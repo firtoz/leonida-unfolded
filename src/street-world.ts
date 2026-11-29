@@ -1393,7 +1393,14 @@ export class StreetWorld {
     const visiblePackedGrass=nativeSurfaceSources&&new Map<string,{score:number;bump?:string}>();
     const nearNativeMesh=nativeSurfaceSources&&streetFrustum(camera,1,streetWebgpuMeshRecovery.foliageRangeMeters);
     for(const {road,bounds} of groundRoads){
-      if(nativeSurfaceSources&&roadNormalVisible(bounds)){
+      const near=roadNormalVisible(bounds);
+      // Distant visible roads still need the authored base layers and height blend.
+      if(nativeSurfaceSources&&!near&&onScreen(bounds,streetHorizon)){
+        for(const key of road.textures)nativeSurfaceSources.add(this.closeTextures.get(key)?closeMaterialPrefix+key:key);
+        for(const key of road.height?.textures??[])if(key)nativeSurfaceSources.add(key);
+        if(road.tint&&!road.tint.surfaceAlpha)nativeSurfaceSources.add(road.tint.texture);
+      }
+      if(nativeSurfaceSources&&near){
         for(const key of road.textures){nativeSurfaceSources.add(key);nativeSurfaceSources.add(closeMaterialPrefix+key);}
         for(const key of road.height?.textures??[])if(key)nativeSurfaceSources.add(key);
         for(const key of road.normals?.textures??[])nativeSurfaceSources.add(key);
@@ -1403,7 +1410,7 @@ export class StreetWorld {
       }
       if(road.detail&&roadDetailVisible(bounds))
         layeredMaterials.push({ids:[...new Set(road.detail.textures)],score:materialScore(bounds,streetDistance(bounds,camera.eye),true)});
-      if(road.normals&&roadNormalVisible(bounds)){
+      if(road.normals&&near){
         this.terrainDetailSupported??=Boolean(this.webgpuPreview||this.gl&&this.gl.getParameter(this.gl.MAX_TEXTURE_IMAGE_UNITS)>terrainDetailUnits[3]);
         if(this.terrainDetailSupported)
           layeredMaterials.push({ids:[...new Set(road.normals.textures)],score:materialScore(bounds,streetDistance(bounds,camera.eye),true)});
