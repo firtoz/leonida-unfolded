@@ -197,8 +197,11 @@ export class StreetWorld {
   private nativeSkylineReloadWanted:ReadonlyMap<string,number>=new Map();
   private readonly nativeReloads=new Map<number,NativeTextureReload>();
   private readonly nativeReloadAfter=new WeakMap<StreetTextureHandle,number>();
+  private readonly visibleReloadOrder=new WeakMap<StreetTextureHandle,number>();
   private nativeReloadSerial=0;
   private nativeReloadNextBatch=0;
+  private visibleReloadNext=false;
+  private visibleReloadSequence=0;
   private readonly closeTextures=new Map<string,StreetTextureHandle|null>();
   private readonly canopyTextures=new Map<string,StreetTextureHandle|null>();
   private readonly canopyPending=new Set<string>();
@@ -714,6 +717,7 @@ export class StreetWorld {
     for(const texture of this.terrainTextures.values())this.deleteMaterialTexture(texture);
     for(const texture of this.canopyTextures.values())if(texture)this.deleteMaterialTexture(texture);
     this.nativeReloads.clear();
+    this.visibleReloadNext=false;
     this.textures.clear();this.pending.clear();this.foregroundRoadPending.clear();
     this.closeTextures.clear();this.closeWanted.clear();this.closeGroundWanted.clear();this.closeRequested.clear();
     this.canopyTextures.clear();this.canopyPending.clear();this.canopyWanted.clear();
@@ -862,7 +866,7 @@ export class StreetWorld {
     if(!preview?.acceptsStreamingSources||this.nativeReloads.size>=streetWebgpuTextureReloadSlots)return;
     const now=performance.now();
     let next=Infinity;
-    const candidates:NativeTextureReload[]=[];
+    const candidates:NativeTextureReload[]=[],visibleCandidates:NativeTextureReload[]=[];
     const inflight=new Set([...this.nativeReloads.values()].map(({handle})=>handle));
     const gather=(handles:Iterable<StreetTextureHandle>,kind?:"shadow"|"skyline"|"canopyShadow"|"canopyDetail")=>{
       for(const handle of handles){
@@ -874,7 +878,9 @@ export class StreetWorld {
             !this.nativeReloadWanted.has(recipe.id)&&!preview.isCanopyShadowInput(handle)&&!visibleColor))continue;
         const after=Math.max(this.nativeReloadNextBatch,this.nativeReloadAfter.get(handle)??0);
         if(after>now){next=Math.min(next,after);continue;}
-        candidates.push({handle,recipe,shadowMask:kind==="shadow"?true:undefined,skyline:kind==="skyline"?true:undefined,
+        if(visibleColor&&!this.visibleReloadOrder.has(handle))
+          this.visibleReloadOrder.set(handle,++this.visibleReloadSequence);
+        (visibleColor?visibleCandidates:candidates).push({handle,recipe,shadowMask:kind==="shadow"?true:undefined,skyline:kind==="skyline"?true:undefined,
           canopyShadow:kind==="canopyShadow"?true:undefined,canopyDetail:kind==="canopyDetail"?true:undefined,visibleColor:visibleColor?true:undefined});
         inflight.add(handle);
         if(kind==="shadow"||kind==="canopyShadow")break;
@@ -893,10 +899,15 @@ export class StreetWorld {
     if(!skylineInFlight)gather(preview.requestedSkylineTextureInputs,"skyline");
     const priority=({recipe:{id},shadowMask,skyline}:NativeTextureReload)=>shadowMask?-1:skyline?-2-this.nativeSkylineReloadWanted.get(id)!:
       this.nativeEarlyReloadWanted.has(id)?2:id.startsWith(nativeCanopyAtlasPrefix)?-.5:this.nativeMeshReloadWanted.has(id)?0:1;
-    // Service draw-driven color misses after the planned material and shadow work.
-    candidates.sort((a,b)=>Number(Boolean(a.visibleColor))-Number(Boolean(b.visibleColor))||priority(b)-priority(a));
-    for(const reload of candidates){
-      if(this.nativeReloads.size>=streetWebgpuTextureReloadSlots)break;
+    candidates.sort((a,b)=>priority(b)-priority(a));
+    visibleCandidates.sort((a,b)=>this.visibleReloadOrder.get(a.handle)!-this.visibleReloadOrder.get(b.handle)!);
+    let planned=0,visible=0;
+    // Alternate actual dispatches while both lanes have work. Retain the
+    // next turn across batches so one free slot is enough to make progress.
+    while(this.nativeReloads.size<streetWebgpuTextureReloadSlots&&(planned<candidates.length||visible<visibleCandidates.length)){
+      const visibleReady=visible<visibleCandidates.length;
+      const reload=visibleReady&&(this.visibleReloadNext||planned===candidates.length)?
+        visibleCandidates[visible++]:candidates[planned++];
       if(reload.skyline&&skylineInFlight)continue;
       const {handle,recipe}=reload,{id,ground}=recipe;
       const canopy=id.startsWith(nativeCanopyAtlasPrefix);
@@ -905,6 +916,10 @@ export class StreetWorld {
       canopyInFlight||=canopy;
       const useRgba=recipe.kind==="color"&&recipe.expandRgbaMips&&(reload.shadowMask||reload.skyline);
       const compression=recipe.kind==="color"&&recipe.format&&!useRgba?this.textureRequestCompression(id,ground):undefined;
+      if(reload.visibleColor){
+        this.visibleReloadOrder.delete(handle);
+        this.visibleReloadNext=false;
+      }else if(visibleReady)this.visibleReloadNext=true;
       const serial=++this.nativeReloadSerial;
       this.nativeReloadAfter.set(handle,now+streetWebgpuTextureReloadRetryMs);
       this.nativeReloads.set(serial,reload);
