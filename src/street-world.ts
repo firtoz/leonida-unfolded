@@ -1,7 +1,7 @@
 import { streetImposterBandGeometry } from "./street-imposter-constants";
 import type { StreetTextureHandle } from "./street-texture-handle";
 import type { StreetWebgpuCanopyEnvironment } from "./street-webgpu-canopy";
-import { streetWebgpuMeshRecovery, streetWebgpuCoarseProps, streetWebgpuCanopyResidency, streetWebgpuSkylineAtlas, streetWebgpuRoomRecovery, streetWebgpuFacadeRecovery, streetWebgpuCompactMip, streetWebgpuNearPropPrefetchLimit, streetWebgpuNearPropPrefetchMeters, streetWebgpuNearRoadDecalMaskGroups, streetWebgpuVisibleRoadDecalGroups, streetWebgpuTextureReloadSlots, streetWebgpuTextureReloadRetryMs, streetWebgpuTextureReloadIntervalMs } from "./street-webgpu-constants";
+import { streetWebgpuMeshRecovery, streetWebgpuCoarseProps, streetWebgpuCanopyResidency, streetWebgpuSkylineAtlas, streetWebgpuRoomRecovery, streetWebgpuFacadeRecovery, streetWebgpuCompactMip, streetWebgpuNearPropPrefetchLimit, streetWebgpuNearPropPrefetchMeters, streetWebgpuNearRoadDecalMaskGroups, streetWebgpuVisibleRoadDecalGroups, streetWebgpuTextureReloadSlots, streetWebgpuTextureReloadRetryMs, streetWebgpuTextureReloadIntervalMs, streetWebgpuStaticLayerRetentionMeters } from "./street-webgpu-constants";
 import { streetAffineInstanceLayout, streetRigidInstanceLayout } from "./street-instance-layout";
 import { aggregateReceiver, groundReceiver, objectReceiver, surfaceReceiver, surfaceStencil, terrainCoverage, terrainReceiver, waterStencil, skylineCoverageBits, streetSkylineDepthBias, streetSkylineStencil } from "./street-stencil-constants";
 import type { StreetWebgpuPreview, StreetWebgpuSurface } from "./street-webgpu-preview";
@@ -219,6 +219,7 @@ export class StreetWorld {
   private readonly groundTextures=new Map<string,StreetTextureHandle|null>();
   private readonly groundPending=new Set<string>();
   private readonly terrainTextures=new Map<string,StreetTextureHandle>();
+  private readonly nativeStaticTextureOwners=new WeakMap<StreetTextureHandle,Set<string>>();
   private readonly materialMaskSlices=new Map<string,number|null>();
   private readonly terrainTextureSizes=new Map<string,number>();
   private terrainTextureBytes=0;
@@ -813,10 +814,34 @@ export class StreetWorld {
     if(texture.webgl)this.gl?.deleteTexture(texture.webgl);
   }
 
+  private rememberNativeStaticTextures(chunk:Chunk,handles:readonly (StreetTextureHandle|undefined)[]){
+    if(chunk.drawDistance>streetWebgpuStaticLayerRetentionMeters**2)return;
+    for(const handle of handles){
+      if(!handle)continue;
+      let owners=this.nativeStaticTextureOwners.get(handle);
+      if(!owners)this.nativeStaticTextureOwners.set(handle,owners=new Set());
+      owners.add(chunk.mesh.id);
+    }
+  }
+
+  private retainsNativeStaticTexture(texture:StreetTextureHandle){
+    const eye=this.streamCamera?.eye,owners=this.nativeStaticTextureOwners.get(texture);
+    if(!eye||!owners)return false;
+    let nearby=false;
+    for(const id of owners){
+      const chunk=this.chunks.get(id);
+      if(!chunk)owners.delete(id);
+      else if(streetDistance(chunk.bounds,eye)<=streetWebgpuStaticLayerRetentionMeters**2)nearby=true;
+    }
+    return nearby;
+  }
+
   private trimTerrainTextures(){
     if(this.loading||this.terrainTextureBytes<=terrainTextureBudget)return;
     for(const [id,texture] of this.terrainTextures){
-      if(this.terrainWanted.has(id))continue;
+      // Keep a painted nearby layer group intact while the camera turns away.
+      // Native device residency and regional chunk ownership still apply.
+      if(this.terrainWanted.has(id)||this.retainsNativeStaticTexture(texture))continue;
       this.deleteMaterialTexture(texture);
       this.terrainTextures.delete(id);
       this.terrainTextureBytes-=this.terrainTextureSizes.get(id)??0;
@@ -3950,6 +3975,10 @@ export class StreetWorld {
                 noise:details.some(detail=>detail?.settings[3])?noise:undefined,
                 normals:readyNormals?surfaceNormals as StreetTextureHandle[]:undefined,parallax:Boolean(parallax),
               })){
+                this.rememberNativeStaticTextures(chunk,[
+                  ...layers,...details.map(detail=>detail?.texture),dirt||undefined,
+                  details.some(detail=>detail?.settings[3])?noise:undefined,...(readyNormals?surfaceNormals||[]:[]),
+                ]);
                 if(trackNativeDetail)nativeDetailIndices+=span.count;
                 drawnOpaque=true;
                 if(primary){

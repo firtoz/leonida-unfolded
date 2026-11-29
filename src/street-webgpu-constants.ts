@@ -19,6 +19,7 @@ export const streetWebgpuTextureReturnHeadroomBytes=4*1024*1024;
 export const streetWebgpuTextureReturnReclaimBytes=2*1024*1024;
 export const streetWebgpuNearRoadDecalMaskGroups=2;
 export const streetWebgpuVisibleRoadDecalGroups=4;
+export const streetWebgpuStaticLayerRetentionMeters=32;
 export const streetWebgpuTextureSourceBudgetBytes=96*1024*1024;
 export const streetWebgpuTextureUploadBytesPerFrame=8*1024*1024;
 export const streetWebgpuTextureAdmission={
