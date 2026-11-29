@@ -74,7 +74,8 @@ type VisibilityPlan = {camera:StreetStreamView;flightTerrain:boolean;visible:Chu
   interiorClips:Map<Chunk,Float32Array>;indoorFoliage?:IndoorFoliageRoom;
   aggregateFallback:Set<Chunk>;instanceRanges:Map<Chunk,InstanceRange[]>;replacements:Map<Chunk,Chunk[]>;
   bridgeFallbacks:Map<Chunk,Chunk>;bridgeParents:Set<Chunk>;skylineChildren:Map<Chunk,Chunk[]>;
-  skylineCoverage:Map<Chunk,{read:number;write:number}>;pairedCanopyChildren:Set<Chunk>};
+  skylineCoverage:Map<Chunk,{read:number;write:number}>;pairedCanopyChildren:Set<Chunk>;
+  drawOrder?:{selected:Chunk[];sorted:Chunk[];ready:Set<Chunk>}};
 type TexturePlan = {wanted:Set<string>;queue:string[];foregroundRoad:string[]};
 type Face = { a:number; b:number; c:number; bounds:Bounds; groundBlend?:boolean };
 type CollisionIndex = { buckets:Map<string,Face[]>; wide:Face[]; side:number };
@@ -3047,7 +3048,7 @@ export class StreetWorld {
     // Keep draw order independent of visibility order. Texture priority and
     // prefab matching use the same enumeration on every repaint.
     const {fallbackTerrain,aggregateFallback,replacements,bridgeFallbacks,bridgeParents,skylineChildren,skylineCoverage,pairedCanopyChildren}=visibility;
-    const visible=visibility.visible.filter(chunk=>{
+    let visible=visibility.visible.filter(chunk=>{
       const parent=bridgeFallbacks.get(chunk);
       return !parent||!this.cache.has(parent);
     });
@@ -3249,16 +3250,27 @@ export class StreetWorld {
     const drawLegacyOpaque=Boolean(legacyGl);
     preview?.begin(camera,frameWidth,frameHeight,lighting,this.origin,visible.length,visibility.interiorClips.values());
     if(gl&&rendererReview.opaque)beginOpaque(gl);
-    // Upload replacements before spending the per-frame budget on other meshes.
-    for(const chunk of visible){
-      const {mesh}=chunk,replaced=replacements.has(chunk);
-      const lateSkyline=skylineChildren.has(chunk)||Boolean(skylineCoverage.get(chunk)?.read);
-      const pass=mesh.overview?6:lateSkyline?5:mesh.kind==="skyline"?(readyParents.has(chunk)?3:4):mesh.indexedTerrain?(mesh.replaces?-1:3):
-        replaced?2:Number(fallbackTerrain.has(chunk));
-      chunk.drawOrder=2*pass+Number(!mesh.replaces);
-      chunk.drawRank=replaced||lateSkyline?(mesh.vegetationLod?.level??mesh.placementLod?.level??chunk.lod?.rank??0):0;
+    // Draw distances are stable within the visibility plan. Bridge residency
+    // and skyline material readiness can still change its sorted draw order.
+    const priorOrder=preview?visibility.drawOrder:undefined;
+    if(priorOrder&&priorOrder.selected.length===visible.length&&
+      visible.every((chunk,index)=>chunk===priorOrder.selected[index])&&
+      priorOrder.ready.size===readyParents.size&&Array.from(readyParents).every(chunk=>priorOrder.ready.has(chunk))){
+      visible=priorOrder.sorted;
+    }else{
+      const selected=preview?visible.slice():undefined;
+      // Upload replacements before spending the per-frame budget on other meshes.
+      for(const chunk of visible){
+        const {mesh}=chunk,replaced=replacements.has(chunk);
+        const lateSkyline=skylineChildren.has(chunk)||Boolean(skylineCoverage.get(chunk)?.read);
+        const pass=mesh.overview?6:lateSkyline?5:mesh.kind==="skyline"?(readyParents.has(chunk)?3:4):mesh.indexedTerrain?(mesh.replaces?-1:3):
+          replaced?2:Number(fallbackTerrain.has(chunk));
+        chunk.drawOrder=2*pass+Number(!mesh.replaces);
+        chunk.drawRank=replaced||lateSkyline?(mesh.vegetationLod?.level??mesh.placementLod?.level??chunk.lod?.rank??0):0;
+      }
+      visible.sort((a,b)=>a.drawOrder-b.drawOrder||a.drawRank-b.drawRank||a.drawDistance-b.drawDistance);
+      if(selected)visibility.drawOrder={selected,sorted:visible,ready:readyParents};
     }
-    visible.sort((a,b)=>a.drawOrder-b.drawOrder||a.drawRank-b.drawRank||a.drawDistance-b.drawDistance);
     const stencil=hasStencil&&(aggregateFallback.size>0||fallbackTerrain.size>0||visible.some(({mesh})=>
       mesh.kind==="terrain"||mesh.kind==="water"||mesh.appearance?.spans.some(span=>span.water)));
     if(legacyGl&&stencil){
