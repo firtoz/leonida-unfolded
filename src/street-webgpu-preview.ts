@@ -1701,8 +1701,8 @@ export class StreetWebgpuPreview {
   drawProp(mesh:StreetChunk,first:number,count:number,texture:StreetTextureHandle|null,
     singleSided:boolean,cutout:boolean,inputs:StreetWebgpuPropInputs){
     if(mesh.packedSlodCenter||inputs.ranges?.length===0||cutout&&!texture)return false;
-    // Draw structures with their original diffuse and cutout while the normal streams.
-    if(texture&&mesh.kind==="structure"&&!mesh.instances&&mesh.terrainTangents&&inputs.normal&&
+    // Keep the authored diffuse and cutout while the optional normal streams.
+    if(texture&&(mesh.kind==="prop"||mesh.kind==="structure"&&!mesh.instances)&&mesh.terrainTangents&&inputs.normal&&
       this.hasTextureInput(texture)&&!this.useTextureInput(inputs.normal))inputs={...inputs,normal:undefined};
     return this.draw(mesh,first,count,texture,singleSided,cutout,"object",false,undefined,undefined,false,undefined,inputs);
   }
