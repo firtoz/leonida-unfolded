@@ -1,3 +1,12 @@
+export const streetPropParallaxStartMeters=3;
+export const streetPropParallaxFadeMeters=15;
+export const streetPropParallaxSteps=15;
+export const streetPropDetailNoiseSide=64;
+export const streetPropDetailNoiseScale=0.02;
+export const streetPropDetailPhases=8;
+export const streetPropDetailPhaseBits=0x3ef47644;
+export const streetPropDetailBlendCompensation=0.1;
+
 // The verified prop_batch_standard_2lyr_pxm permutation. It reuses the
 // ordinary layered prop bindings and the terrain units for its extra maps.
 export const streetPropParallaxShader=`
@@ -18,11 +27,11 @@ vec2 marchPropHeight(highp sampler2D mask,vec2 uv,vec2 dx,vec2 dy,vec2 direction
   float previousGap=previousRay-textureGrad(mask,uv+direction*start,dx,dy).b-1e-6;
   if(previousGap<=0.0)return direction*start;
   float height=0.0;
-  for(int i=1;i<=15;i++){
+  for(int i=1;i<=${streetPropParallaxSteps};i++){
     float fraction=float(i)/steps;
     float ray=1.0-fraction;
     float gap=ray-textureGrad(mask,uv+direction*(start-travel*fraction),dx,dy).b;
-    if(gap<=0.0||i==15){
+    if(gap<=0.0||i==${streetPropParallaxSteps}){
       float denominator=previousGap-gap;
       height=clamp(denominator>0.0?(ray*previousGap-previousRay*gap)/denominator:ray-gap,0.0,1.0);
       break;
@@ -34,12 +43,12 @@ vec2 marchPropHeight(highp sampler2D mask,vec2 uv,vec2 dx,vec2 dy,vec2 direction
 }
 
 float propNoiseRank(ivec2 p){
-  vec2 bytes=texelFetch(terrainTint,p&ivec2(63),0).rg;
+  vec2 bytes=texelFetch(terrainTint,p&ivec2(${streetPropDetailNoiseSide-1}),0).rg;
   return dot(bytes,vec2(256.0,1.0))/257.0;
 }
 
 float propBlueNoise(vec2 uv){
-  vec2 pixel=uv*64.0-0.5;
+  vec2 pixel=uv*${streetPropDetailNoiseSide}.0-0.5;
   ivec2 p=ivec2(floor(pixel));
   vec2 f=fract(pixel);
   return mix(mix(propNoiseRank(p),propNoiseRank(p+ivec2(1,0)),f.x),
@@ -47,15 +56,15 @@ float propBlueNoise(vec2 uv){
 }
 
 float propDetailShift(float phase){
-  return sin(6.28318530718*fract(phase*uintBitsToFloat(0x3ef47644u)));
+  return sin(6.28318530718*fract(phase*uintBitsToFloat(${streetPropDetailPhaseBits}u)));
 }
 
 float propDetail(highp sampler2D atlas,vec2 uv,float strength){
   vec2 dx=dFdx(uv),dy=dFdy(uv);
-  float phase=8.0*propBlueNoise(.02*uv);
+  float phase=${streetPropDetailPhases}.0*propBlueNoise(${streetPropDetailNoiseScale}*uv);
   vec3 a=textureGrad(atlas,uv+propDetailShift(floor(phase)),dx,dy).rgb;
   vec3 b=textureGrad(atlas,uv+propDetailShift(floor(phase)+1.0),dx,dy).rgb;
-  float blend=clamp(fract(phase)+.1*dot(b-a,vec3(1.0)),0.0,1.0);
+  float blend=clamp(fract(phase)+${streetPropDetailBlendCompensation}*dot(b-a,vec3(1.0)),0.0,1.0);
   return clamp(.5+(mix(a.b,b.b,blend)-.5)*strength,0.0,1.0);
 }
 
@@ -69,8 +78,8 @@ vec3 propParallaxColor(vec3 normal,vec3 view,float distance,vec3 palette){
   vec2 offset0=vec2(0.0),offset1=vec2(0.0);
   vec2 dx=dFdx(materialUV),dy=dFdy(materialUV);
   float nv=dot(normal,view),incidence=abs(nv);
-  float fade=clamp((distance-3.0)/15.0,0.0,1.0);
-  float steps=floor(15.0-14.0*clamp(.2*incidence+.8*fade,0.0,1.0));
+  float fade=clamp((distance-${streetPropParallaxStartMeters}.0)/${streetPropParallaxFadeMeters}.0,0.0,1.0);
+  float steps=floor(${streetPropParallaxSteps}.0-${streetPropParallaxSteps-1}.0*clamp(.2*incidence+.8*fade,0.0,1.0));
   float gate=clamp(4.0*(1.0-incidence),0.0,1.0)*(1.0-fade)*
     (1.0-propParallaxVertex.x)*clamp(steps-1.0,0.0,1.0);
   vec3 axis=terrainTangent.xyz-dot(terrainTangent.xyz,normal)*normal;

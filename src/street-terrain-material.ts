@@ -1,10 +1,13 @@
 import type {Image} from "./texture";
 import type {RoadLayers} from "./street-road-material";
+import type {StreetColorBlockLayout} from "./street-color-block-layout";
 
 export type StreetTextureImage=Image&{detailNormal?:Uint8Array<ArrayBuffer>;alphaCutout?:boolean;authoredMips?:Image[];baseLevelOnly?:true};
 export type StreetBlockTexture={
   format:"bc1"|"bc7";
   levels:{width:number;height:number;blocks:Uint8Array<ArrayBuffer>}[];
+  tileLayout?:StreetColorBlockLayout;
+  expandRgbaMips?:true;
   alphaCutout?:boolean;
   roadColorLuminance?:number;
 };
@@ -37,9 +40,18 @@ export const roomGlassTexturePrefix=terrainTexturePrefix+"room-glass:";
 // The first lane reuses the water backdrop sampler during the opaque pass.
 export const terrainDetailUnits=[18,29,30,31] as const;
 export const detailAtlasSlicePrefix=terrainTexturePrefix+"detail-atlas:";
+export const materialMaskPrefix=terrainTexturePrefix+"material-mask:";
 export const materialMaskChainPrefix=terrainTexturePrefix+"material-mask-chain:";
 export const authoredDiffusePrefix=terrainTexturePrefix+"diffuse-chain:";
+export const terrainNormalPrefix=terrainTexturePrefix+"normal:";
+export const terrainWeightPrefix=terrainTexturePrefix+"weights:";
+export const isTerrainBlockChain=(id:string)=>
+  id.startsWith(authoredDiffusePrefix)||id.startsWith(materialMaskChainPrefix)||id.startsWith(terrainNormalPrefix);
 export const authoredControlPrefix=terrainTexturePrefix+"control-chain:";
 export const streetBlueNoiseId=terrainTexturePrefix+"blue-noise-64";
 export const standardPaletteMaterial=83;
 export const waterScumTexturePrefix="water-scum:";
+
+export const terrainProjectedDetailFloor=0.015;
+export const terrainProjectedDetailMipBias=4;
+export const terrainProjectedDetailGain={minimum:0.5,maximum:1.75} as const;

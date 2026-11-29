@@ -1,6 +1,6 @@
-import { streetAmbientOcclusion } from "./street-shadow-constants";
-import { streetFarPlane, streetNearPlane } from "./street-grid";
-import { streetProjection } from "./street-destination";
+import { streetAmbientOcclusion, streetContactShadow } from "./street-shadow-constants";
+import { streetContactShadowFrame } from "./street-contact-shadow-frame";
+import { streetNearPlane } from "./street-grid";
 import type { StreetLighting } from "./street-lighting";
 import type { StreetStreamView } from "./street-priority";
 import { rendererReview } from "./street-renderer-review";
@@ -79,7 +79,7 @@ void main(){
   color=vec4(0.0);
   ivec2 pixel=depthPixel(uv);
   float depth=depthAtPixel(pixel);
-  if(depth>88.0)return;
+  if(depth>${streetContactShadow.fadeEndMeters}.0)return;
   vec2 center=pixelCenter(pixel);
   vec3 surface=position(center,depth);
   vec3 normal=surfaceNormal(pixel,surface);
@@ -89,8 +89,8 @@ void main(){
   if(facing<.08||contact.x<=0.0)return;
   vec3 start=surface+normal*(contact.y+min(.05,footprint*.65));
   float occlusion=0.0;
-  for(int i=1;i<=6;i++){
-    float fraction=float(i)/6.0;
+  for(int i=1;i<=${streetContactShadow.rayStepCount};i++){
+    float fraction=float(i)/${streetContactShadow.rayStepCount}.0;
     vec3 probe=start+sun*(fraction*contact.x);
     if(probe.z<=${streetNearPlane})break;
     vec2 p=probe.xy/probe.z*projection*.5+.5;
@@ -102,7 +102,7 @@ void main(){
     occlusion=max(occlusion,hit*(1.0-.6*fraction));
   }
   float edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
-  color.r=occlusion*smoothstep(.08,.45,facing)*(1.0-smoothstep(40.0,88.0,depth))*smoothstep(0.0,.03,edge);
+  color.r=occlusion*smoothstep(.08,.45,facing)*(1.0-smoothstep(${streetContactShadow.fadeStartMeters}.0,${streetContactShadow.fadeEndMeters}.0,depth))*smoothstep(0.0,.03,edge);
 }`;
 const composite=`#version 300 es
 precision highp float;
@@ -147,16 +147,12 @@ export class StreetContactShadows {
 
   paint(camera:StreetStreamView,lighting:StreetLighting,revision:number,moving:boolean,
     main:WebGLProgram,depth:()=>WebGLTexture|undefined){
-    const {contactShadow,sunDirection,sunlight}=lighting;
-    const ambient=rendererReview.ambientOcclusion;
-    const contact=contactShadow&&sunDirection[2]>=.06&&sunlight[0]>=.16?contactShadow:[0,0] as const;
-    if(this.failed||!ambient&&contact[0]<=0)return;
+    if(this.failed)return;
     const {gl}=this,screenWidth=gl.drawingBufferWidth,screenHeight=gl.drawingBufferHeight;
-    const divisor=moving?3:2;
-    const width=Math.min(960,Math.max(1,Math.floor(screenWidth/divisor)));
-    const height=Math.min(540,Math.max(1,Math.floor(screenHeight/divisor)));
-    const farPlane=camera.farPlane??streetFarPlane;
-    const key=[...camera.eye,camera.yaw,camera.pitch,camera.aspect,camera.fov,farPlane,screenWidth,screenHeight,divisor,revision,ambient,...sunDirection,...contact].join(",");
+    const frame=streetContactShadowFrame(camera,lighting,screenWidth,screenHeight,moving);
+    if(!frame)return;
+    const {ambient,contact,maskWidth:width,maskHeight:height,sun,projection,inverseFar,strength,ambientStrength}=frame;
+    const key=[...camera.eye,...projection,inverseFar,screenWidth,screenHeight,width,height,camera.yaw,camera.pitch,revision,ambient,...sun,...contact].join(",");
     const target=this.allocate(width,height);
     if(!target)return;
     const programs=this.programs??=this.createPrograms();
@@ -166,10 +162,7 @@ export class StreetContactShadows {
     if((ambient||redraw)&&!sceneDepth)return;
     gl.activeTexture(gl.TEXTURE5);
     if(redraw&&sceneDepth){
-      const {yaw,pitch,aspect,fov}=camera;
-      const cx=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
-      const ahead=sunDirection[0]*cx+sunDirection[1]*sy;
-      const projection=streetProjection(fov),location=programs.traceUniform;
+      const location=programs.traceUniform;
       gl.useProgram(programs.trace);
       gl.bindFramebuffer(gl.FRAMEBUFFER,target.framebuffer);
       gl.viewport(0,0,width,height);
@@ -179,12 +172,11 @@ export class StreetContactShadows {
       gl.bindTexture(gl.TEXTURE_2D,sceneDepth);
       gl.uniform1i(location("sceneDepth"),5);
       gl.uniform2f(location("screenSize"),screenWidth,screenHeight);
-      gl.uniform2f(location("projection"),projection/aspect,projection);
-      gl.uniform3f(location("sun"),sunDirection[0]*sy-sunDirection[1]*cx,
-        sunDirection[2]*cp-ahead*sp,ahead*cp+sunDirection[2]*sp);
+      gl.uniform2f(location("projection"),...projection);
+      gl.uniform3f(location("sun"),...sun);
       gl.uniform2f(location("contact"),...contact);
       gl.uniform1i(location("ambientEnabled"),Number(ambient));
-      gl.uniform1f(location("inverseFarPlane"),1/farPlane);
+      gl.uniform1f(location("inverseFarPlane"),inverseFar);
       gl.drawArrays(gl.TRIANGLES,0,3);
       gl.bindFramebuffer(gl.FRAMEBUFFER,null);
       gl.viewport(0,0,screenWidth,screenHeight);
@@ -199,15 +191,15 @@ export class StreetContactShadows {
     const mix=programs.mixUniform;
     gl.uniform1i(mix("mask"),5);
     gl.uniform2f(mix("maskScale"),width/target.width,height/target.height);
-    gl.uniform1f(mix("strength"),.28*Math.min(1,sunlight[0])*(1-.42*lighting.cloudCover));
-    gl.uniform1f(mix("ambientStrength"),ambient ? .32 : 0);
+    gl.uniform1f(mix("strength"),strength);
+    gl.uniform1f(mix("ambientStrength"),ambientStrength);
     gl.uniform1i(mix("sceneDepth"),ambient ? 6 : 5);
     if(ambient&&sceneDepth){
       gl.activeTexture(gl.TEXTURE6);
       gl.bindTexture(gl.TEXTURE_2D,sceneDepth);
       gl.uniform2f(mix("screenSize"),screenWidth,screenHeight);
       gl.uniform2f(mix("maskSize"),width,height);
-      gl.uniform1f(mix("inverseFarPlane"),1/farPlane);
+      gl.uniform1f(mix("inverseFarPlane"),inverseFar);
     }
     gl.drawArrays(gl.TRIANGLES,0,3);
     gl.disable(gl.BLEND);

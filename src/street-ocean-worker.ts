@@ -5,7 +5,9 @@ import {readRpf9PackedMember} from "./rpf9-boot";
 import {openRpf9Preparer} from "./rpf9-prepare";
 import {openStreetWaterResources} from "./street-water-resource";
 
-const N=256,count=N*N;
+import {streetOceanSpectrum} from "./street-water-constants";
+
+const {side:N,slopeChannels}=streetOceanSpectrum,count=N*N;
 const half= (globalThis as typeof globalThis&{Float16Array?:new (source:Float32Array)=>{buffer:ArrayBuffer}}).Float16Array;
 
 export type StreetOceanSource={exe:File;common:File;textures:File};
@@ -188,17 +190,17 @@ async function openSpectrum({exe:executable,common:inputCommon,textures:inputTex
           for(let y=0;y<N;y++)real[y*N+x]=((x+y)&1)?-colReal[y]:colReal[y];
         }
         for(let y=0;y<N;y++)for(let x=0;x<N;x++){
-          const h=real[y*N+x],dy=.5*gradientScale*(real[((y+1)&255)*N+x]-real[((y-1)&255)*N+x]);
+          const dy=.5*gradientScale*(real[((y+1)&255)*N+x]-real[((y-1)&255)*N+x]);
           const dx=.5*gradientScale*(real[y*N+((x+1)&255)]-real[y*N+((x-1)&255)]);
-          const at=(band*count+y*N+x)*4;
-          frame[at]=dx;frame[at+1]=dy;frame[at+2]=dy*dy;frame[at+3]=h;
+          const at=(band*count+y*N+x)*slopeChannels;
+          frame[at]=dx;frame[at+1]=dy;
         }
 
       };
     });
 
     return {lengths,frame(ticks:number){
-      const output=new Float32Array(count*4*bands.length);
+      const output=new Float32Array(count*slopeChannels*bands.length);
       for(const update of bands)update(ticks,output);
       return half?new Uint16Array(new half(output).buffer):output;
     }};

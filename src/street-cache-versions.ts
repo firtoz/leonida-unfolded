@@ -26,6 +26,7 @@ export const streetTextureCacheVersions={
   roadHeightBlocks:2,
   roadHeightRG:3,
   roadColorBlocks:1,
+  terrainLayerBlocks:1,
   groundAuthoredMips:1,
   materialRGBA:3,
   closeColorBlocks:1,

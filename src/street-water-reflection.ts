@@ -1,9 +1,8 @@
 import { streetProjection } from "./street-destination";
-import { streetDistance, type StreetStreamView } from "./street-priority";
+import { streetReflectionSize, StreetWaterReflectionView } from "./street-water-reflection-view";
+import type { StreetStreamView } from "./street-priority";
 
 export const streetWaterReflectionUnit=19;
-const maximumWidth=640,maximumHeight=360;
-const refreshInterval=120;
 type Camera=StreetStreamView;
 type Uniforms=(name:string)=>WebGLUniformLocation|null;
 type Target={
@@ -14,10 +13,7 @@ type Target={
 export class StreetWaterReflection {
   private supported?:boolean;
   private target?:Target;
-  private camera?:Camera;
-  private signature="";
-  private lighting?:object;
-  private drawnAt=-Infinity;
+  private readonly view=new StreetWaterReflectionView();
 
   constructor(private readonly gl:WebGL2RenderingContext){}
 
@@ -25,23 +21,14 @@ export class StreetWaterReflection {
     const {gl}=this;
     this.supported??=gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS)>streetWaterReflectionUnit;
     if(!this.supported)return false;
-    const bucket=(n:number)=>Math.max(16,Math.round(n/16)*16);
-    const width=bucket(Math.min(maximumWidth,maximumHeight*view.aspect));
-    const height=Math.min(maximumHeight,bucket(width/view.aspect));
+    const [width,height]=streetReflectionSize(view.aspect);
     if(!this.target||this.target.width!==width||this.target.height!==height){
       this.dispose();
       this.target=this.allocate(width,height);
-      this.camera=undefined;
+      this.view.reset();
       if(!this.target){this.supported=false;return false;}
     }
-    const previous=this.camera;
-    const displaced=previous?streetDistance([...previous.eye,...previous.eye],view.eye):Infinity;
-    const rotated=previous?Math.hypot(Math.sin(view.yaw)-Math.sin(previous.yaw),Math.cos(view.yaw)-Math.cos(previous.yaw))+
-      Math.abs(view.pitch-previous.pitch):Infinity;
-    const viewpointChanged=!previous||displaced>.03||rotated>.002||previous.fov!==view.fov;
-    const overdue=now-this.drawnAt>=refreshInterval;
-    if(viewpointChanged&&(!moving||overdue||displaced>400||rotated>.2)||
-      this.lighting!==lighting||revision!==this.signature&&overdue){
+    if(this.view.needsRefresh(view,revision,lighting,now,moving)){
       gl.activeTexture(gl.TEXTURE0+streetWaterReflectionUnit);
       gl.bindTexture(gl.TEXTURE_2D,null);
       gl.bindFramebuffer(gl.FRAMEBUFFER,this.target.framebuffer);
@@ -57,12 +44,9 @@ export class StreetWaterReflection {
       gl.bindTexture(gl.TEXTURE_2D,this.target.color);
       gl.generateMipmap(gl.TEXTURE_2D);
       gl.viewport(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight);
-      this.camera=view;
-      this.signature=revision;
-      this.lighting=lighting;
-      this.drawnAt=now;
+      this.view.store(view,revision,lighting,now);
     }
-    const camera=this.camera;
+    const camera=this.view.current;
     if(!camera)return false;
     gl.activeTexture(gl.TEXTURE0+streetWaterReflectionUnit);
     gl.bindTexture(gl.TEXTURE_2D,this.target.color);

@@ -7,5 +7,9 @@ export const rendererReview={
   lod:options.includes("lod"),
   occlusion:options.includes("occlusion"),
   foliageOcclusion:options.includes("foliageOcclusion"),
+  canopyCrop:options.includes("canopyCrop"),
+  canopyBands:options.includes("canopyBands"),
+  canopyShadowMips:options.includes("canopyShadowMips"),
+  roadTrilinear:options.includes("roadTrilinear"),
   ambientOcclusion:options.includes("ambientOcclusion"),
 };

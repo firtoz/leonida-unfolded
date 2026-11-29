@@ -1,18 +1,21 @@
 import { streetTextureCacheVersions } from "./street-cache-versions";
+import {streetTextureAlphaCutout} from "./street-material-constants";
 import { Archive, identify } from "./archive";
 import type { Event, Request } from "./protocol";
 import { inputProfile } from "./recover";
 import type { StreetAssetCache } from "./street-asset-cache";
 import { bakeDynamicTerrain, DynamicTerrainSectorCache, type DynamicTerrainSource, type TerrainSectorReader } from "./street-dynamic-terrain";
-import { dynamicTerrainPrefix, roomGlassTexturePrefix, streetBlueNoiseId, terrainTexturePrefix, type StreetBlockTexture, type StreetTextureImage } from "./street-terrain-material";
+import { dynamicTerrainPrefix, isTerrainBlockChain, roomGlassTexturePrefix, streetBlueNoiseId, terrainTexturePrefix, terrainWeightPrefix, type StreetBlockTexture, type StreetTextureImage } from "./street-terrain-material";
 import { roadHeightPrefix, roadSurfacePrefix, roadSurfaceTintPrefix, roadWeightPrefix } from "./street-road-material";
-import { StreetTextures, isStreetTexturePack } from "./street-textures";
+import { StreetTextures, halfStreetColor, isStreetTexturePack } from "./street-textures";
 import { closeMaterialPrefix, compressedMaterialFormats, compressedRoadColorFormats } from "./street-capacity";
 import { streetInteriorCubePrefix } from "./street-cube-texture";
 import {openRpf9Preparer,rpf9ExecutableName} from "./rpf9-prepare";
 import {readStreetBlueNoise} from "./street-system-textures";
 import {detailAtlasPackPath} from "./texture-pool-blocks";
 import {streetSignFontPack} from "./street-sign-font";
+
+import { streetWebgpuSkylineAtlas } from "./street-webgpu-constants";
 
 const textureProfiles=new Map(inputProfile.filter(({path})=>path.startsWith("data/ttdb/")||path==="textures.rpf")
   .map(spec=>[spec.path,spec]));
@@ -51,11 +54,11 @@ export class StreetMaterialLoader {
     return readStreetBlueNoise(new Archive("textures.rpf",textures),prepare);
   }
 
-  async read({epoch,id,ground,compression}:Extract<Request,{kind:"streetTexture"}>,source?:DynamicTerrainSource,readSector?:TerrainSectorReader){
+  async read({epoch,id,ground,compression,nativeReload,nativeSkyline}:Extract<Request,{kind:"streetTexture"}>,source?:DynamicTerrainSource,readSector?:TerrainSectorReader){
     if(id.startsWith(streetInteriorCubePrefix)){
       const key=id.slice(streetInteriorCubePrefix.length);
       const cube=await this.openTextures().interiorCube(key).catch(()=>null);
-      const event:Event={kind:"streetTexture",epoch,id,ground,image:null,cube:cube??undefined};
+      const event:Event={kind:"streetTexture",epoch,id,ground,nativeReload,image:null,cube:cube??undefined};
       return {event,transfer:cube?.levels.map(level=>level.blocks.buffer)??[]};
     }
     if(id.startsWith(roadHeightPrefix)){
@@ -68,7 +71,7 @@ export class StreetMaterialLoader {
         if(compressed){
           const transfer=compressed.levels.map(mip=>mip.blocks.buffer);
           if(!cached)this.cache?.put("blocks",key,compressed,transfer.reduce((bytes,buffer)=>bytes+buffer.byteLength,0));
-          const event:Event={kind:"streetTexture",epoch,id,ground,image:null,compressed,cached:cached?true:undefined};
+          const event:Event={kind:"streetTexture",epoch,id,ground,nativeReload,image:null,compressed,cached:cached?true:undefined};
           return {event,transfer};
         }
       }
@@ -77,12 +80,26 @@ export class StreetMaterialLoader {
       const levels=cached??await this.openTextures().roadHeightMips(id).catch(()=>null);
       if(levels){
         if(!cached)this.cache?.put("roadHeight",key,levels,levels.reduce((bytes,mip)=>bytes+mip.channels.byteLength,0));
-        const event:Event={kind:"streetTexture",epoch,id,ground,image:null,roadHeight:levels,cached:cached?true:undefined};
+        const event:Event={kind:"streetTexture",epoch,id,ground,nativeReload,image:null,roadHeight:levels,cached:cached?true:undefined};
         return {event,transfer:levels.map(mip=>mip.channels.buffer)};
+      }
+    }
+    if(id.startsWith(terrainWeightPrefix)&&compression&&(compression&compressedMaterialFormats.bc1)){
+      const key=`terrain-layer-blocks-v${streetTextureCacheVersions.terrainLayerBlocks}:${id}`;
+      const saved=await this.cache?.get("blocks",key);
+      const cached=saved?.format==="bc1"&&saved.levels.length===1?saved:undefined;
+      const compressed=cached??await this.openTextures().terrainBlockChain(id,compression).catch(()=>null);
+      if(compressed){
+        const [level]=compressed.levels;
+        if(!cached)this.cache?.put("blocks",key,compressed,level.blocks.byteLength);
+        const event:Event={kind:"streetTexture",epoch,id,ground,nativeReload,image:null,compressed,cached:cached?true:undefined};
+        return {event,transfer:[level.blocks.buffer]};
       }
     }
     const close=id.startsWith(closeMaterialPrefix);
     const glass=id.startsWith(roomGlassTexturePrefix);
+    const terrainBlocks=compression&&isTerrainBlockChain(id);
+    const terrainBlockKey=`terrain-layer-blocks-v${streetTextureCacheVersions.terrainLayerBlocks}:${id}`;
     const roadColor=id.startsWith(closeMaterialPrefix+roadSurfacePrefix);
     if(roadColor&&compression){
       const key=`road-color-srgb-blocks-v${streetTextureCacheVersions.roadColorBlocks}:${id}`;
@@ -92,12 +109,14 @@ export class StreetMaterialLoader {
       if(compressed){
         const transfer=compressed.levels.map(mip=>mip.blocks.buffer);
         if(!cached)this.cache?.put("blocks",key,compressed,transfer.reduce((bytes,buffer)=>bytes+buffer.byteLength,0));
-        const event:Event={kind:"streetTexture",epoch,id,ground,image:null,compressed,cached:cached?true:undefined};
+        const event:Event={kind:"streetTexture",epoch,id,ground,nativeReload,image:null,compressed,cached:cached?true:undefined};
         return {event,transfer};
       }
     }
     const cache=(!close||roadColor)&&(!id.startsWith(dynamicTerrainPrefix)||source)?this.cache:undefined;
     const key=`false:${id}`;
+    const nativeBaseColor=!ground&&!nativeSkyline&&id.startsWith("0x")&&
+      Boolean((compression??0)&compressedMaterialFormats.tiled);
     // Version decoded RGBA separately from compressed GPU blocks and meshes.
     const imageKey=ground?`ground-authored-mips-v${streetTextureCacheVersions.groundAuthoredMips}:${id}`:glass?`glass-mip-chain:${id}`:
       roadColor?`road-color-mips:${id}`:
@@ -107,8 +126,21 @@ export class StreetMaterialLoader {
       id.startsWith(terrainTexturePrefix+"material-mask:")?`material-mask-mips:${id}`:`material-rgba-v${streetTextureCacheVersions.materialRGBA}:${id}`;
     let image:StreetTextureImage|null=null,compressed:StreetBlockTexture|null=null,cached=false;
     try{
+      if(nativeReload!==undefined&&terrainBlocks){
+        // Native reloads ask for blocks only when the original upload already
+        // matched the decoded mip chain. The legacy texture is still resident.
+        const saved=await this.cache?.get("blocks",terrainBlockKey);
+        if(saved&&(compression&compressedMaterialFormats[saved.format])){
+          compressed=saved;
+          cached=true;
+        }else{
+          compressed=await this.openTextures().terrainBlockChain(id,compression).catch(()=>null);
+          if(compressed)this.cache?.put("blocks",terrainBlockKey,compressed,
+            compressed.levels.reduce((bytes,mip)=>bytes+mip.blocks.byteLength,0));
+        }
+      }
       const format=glass?compressedMaterialFormats.bc7:compressedMaterialFormats.bc1;
-      if(!close&&!ground&&((compression??0)&format)){
+      if(!close&&!ground&&!terrainBlocks&&((compression??0)&format)){
         compressed=await cache?.get("blocks",key)??null;
         cached=Boolean(compressed);
         if(!compressed){
@@ -118,31 +150,48 @@ export class StreetMaterialLoader {
         }
       }
       if(!compressed){
-        image=await cache?.get("texture",imageKey)??null;
+        // A block reload must recover the original GPU payload even if a
+        // decoded image for this material is also cached.
+        image=nativeBaseColor&&nativeReload!==undefined?null:await cache?.get("texture",imageKey)??null;
         cached=!!image;
         if(!image){
           const textures=this.openTextures();
           if(close&&compression){
             const blockKey=`close-color-blocks-v${streetTextureCacheVersions.closeColorBlocks}:${id}`;
-            const saved=await this.cache?.get("blocks",blockKey);
+            const tiledKey=`tiled:${blockKey}`;
+            const wantsTiled=Boolean(compression&compressedMaterialFormats.tiled);
+            const saved=await this.cache?.get("blocks",blockKey)??(wantsTiled?await this.cache?.get("blocks",tiledKey):undefined);
             if(saved&&(compression&compressedMaterialFormats[saved.format])){
               compressed=saved;
               cached=true;
             }else{
               compressed=await textures.compressedCloseColor(id,compression).catch(()=>null);
-              if(compressed)this.cache?.put("blocks",blockKey,compressed,
+              if(compressed)this.cache?.put("blocks",compressed.tileLayout?tiledKey:blockKey,compressed,
                 compressed.levels.reduce((bytes,level)=>bytes+level.blocks.byteLength,0));
             }
           }
-          if(!compressed)image=id===streetBlueNoiseId?await this.readBlueNoise():
+          if(!compressed&&nativeBaseColor){
+            const nativeKey=`native-bc7-rgba:${imageKey}`;
+            const saved=await cache?.get("blocks",nativeKey);
+            if(saved?.expandRgbaMips){
+              compressed=saved;
+              cached=true;
+            }else{
+              const material=await textures.nativeBaseColor(id);
+              if(material&&"format" in material){
+                compressed=material;
+                cache?.put("blocks",nativeKey,material,material.levels[0].blocks.byteLength);
+              }else image=material;
+            }
+          }else if(!compressed)image=id===streetBlueNoiseId?await this.readBlueNoise():
             readSector&&source?await bakeDynamicTerrain(source,id=>textures.image(id,false),readSector,this.sectors):
             await textures.image(id,ground);
         }
         if(image&&!ground&&!id.startsWith(terrainTexturePrefix)&&!id.startsWith(roadHeightPrefix)&&image.alphaCutout===undefined){
           let clear=false,visible=false;
           for(let at=3;at<image.rgba.length&&!(clear&&visible);at+=4){
-            clear||=image.rgba[at]<8;
-            visible||=image.rgba[at]>96;
+            clear||=image.rgba[at]<streetTextureAlphaCutout.clearBelow;
+            visible||=image.rgba[at]>streetTextureAlphaCutout.visibleAbove;
           }
           image.alphaCutout=clear&&visible;
         }
@@ -150,8 +199,32 @@ export class StreetMaterialLoader {
           (image.authoredMips?.reduce((bytes,mip)=>bytes+mip.rgba.byteLength,0)??0));
       }
     }catch{image=null;}
-    const event:Event={kind:"streetTexture",epoch,id,ground,image,compressed:compressed??undefined,cached:cached?true:undefined};
-    const transfer:Transferable[]=compressed?compressed.levels.map(level=>level.blocks.buffer):image?[image.rgba.buffer]:[];
+    if(terrainBlocks&&compression&&image&&image.width%4===0&&image.height%4===0&&(image.baseLevelOnly||image.authoredMips?.length)){
+      const saved=await this.cache?.get("blocks",terrainBlockKey);
+      const resident=saved&&(compression&compressedMaterialFormats[saved.format])?saved:undefined;
+      const blocks=resident??await this.openTextures().terrainBlockChain(id,compression).catch(()=>null);
+      const decoded=image.baseLevelOnly?[image]:[image,...image.authoredMips??[]];
+      if(blocks&&blocks.levels.length===decoded.length&&blocks.levels.every(({width,height},i)=>
+        width===decoded[i].width&&height===decoded[i].height)){
+        compressed=blocks;
+        if(!resident)this.cache?.put("blocks",terrainBlockKey,blocks,blocks.levels.reduce((bytes,mip)=>bytes+mip.blocks.byteLength,0));
+      }
+    }
+    if(nativeSkyline&&nativeReload!==undefined){
+      const limit=streetWebgpuSkylineAtlas.maximumSide;
+      if(compressed){
+        const first=compressed.levels.findIndex(level=>Math.max(level.width,level.height)<=limit&&level.width%4===0&&level.height%4===0);
+        if(first>0)compressed={...compressed,levels:compressed.levels.slice(first)};
+      }else if(image){
+        const original=image;
+        let mip:StreetTextureImage=image.authoredMips?.find(level=>Math.max(level.width,level.height)<=limit)??image;
+        while(Math.max(mip.width,mip.height)>limit)mip=halfStreetColor(mip);
+        image={...mip,alphaCutout:original.alphaCutout,baseLevelOnly:original.baseLevelOnly,detailNormal:undefined,authoredMips:undefined};
+      }
+    }
+    const event:Event={kind:"streetTexture",epoch,id,ground,nativeReload,image,compressed:compressed??undefined,cached:cached?true:undefined};
+    const transfer:Transferable[]=compressed?.levels.map(level=>level.blocks.buffer)??[];
+    if(image)transfer.push(image.rgba.buffer);
     if(image?.detailNormal)transfer.push(image.detailNormal.buffer);
     if(image?.authoredMips)transfer.push(...image.authoredMips.map(mip=>mip.rgba.buffer));
     return {event,transfer};

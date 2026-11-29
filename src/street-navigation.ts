@@ -1,4 +1,5 @@
 import { view } from "./archive";
+import { streetNavigationStyle } from "./street-material-constants";
 import type { StreetNavCatalog } from "./street-nav-catalog";
 import type { StreetChunk } from "./street-mesh";
 
@@ -47,7 +48,7 @@ export function decodeNavigationCell(content:Uint8Array,column:number,row:number
   let vertex=0;
   for(const at of records(data,0x70,6,vertexCount)){
     for(let axis=0;axis<3;axis++)vertices[vertex+axis]=data.getUint16(at+axis*2,true)*extent[axis]/65536;
-    vertices[vertex+3]=69;
+    vertices[vertex+3]=streetNavigationStyle.materialId;
     vertex+=4;
   }
   const indexCount=data.getUint32(0x90,true);

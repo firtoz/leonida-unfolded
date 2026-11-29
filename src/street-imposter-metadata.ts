@@ -1,3 +1,4 @@
+import { streetImposterExtentLayout as extent } from "./street-imposter-constants";
 import { Archive, view } from "./archive";
 import type { PreparedRpf9Directory } from "./rpf9-directory";
 import type { openRpf9Preparer } from "./rpf9-prepare";
@@ -9,7 +10,10 @@ type Member = NonNullable<ReturnType<PreparedRpf9Directory["member"]>>;
 type Prepare = Awaited<ReturnType<typeof openRpf9Preparer>>;
 const extentKey = BigInt(`0x${drawableNameKey("data/imposterextents.dat")}`);
 const metadataMountKey = 0x3ff2869f747c66fen;
-const extentStride = 0x510;
+export function readImposterExtentPayload(row:Uint8Array){
+  if(row.byteLength!==extent.rowBytes)return;
+  return row.slice(extent.payloadOffsetBytes,extent.payloadOffsetBytes+extent.views*extent.viewBytes);
+}
 
 export type ImposterAtlasRecord={
   textures:readonly [bigint,bigint,bigint];
@@ -152,11 +156,11 @@ export async function openStreetImposterMetadata(common:Archive,data:Archive,pre
     decodeMember(common,extentMember,0,common.file.size,2*1024*1024),prepare(data,base,storedBytes)
   ]);
   const rows=view(extents),count=rows.getUint32(0,true);
-  if(4+count*extentStride!==extents.length)throw new Error("Invalid impostor extent table");
+  if(4+count*extent.rowBytes!==extents.length)throw new Error("Invalid impostor extent table");
   const entries=new Map<bigint,number>();
   for(let i=0;i<count;i++){
-    const at=4+i*extentStride;
-    entries.set(rows.getBigUint64(at+8,true),at);
+    const at=4+i*extent.rowBytes;
+    entries.set(rows.getBigUint64(at+extent.modelKeyOffsetBytes,true),at);
   }
   const payloads=new Map<bigint,Member>();
   for(let slot=0;slot<metadata.layout.entryCount;slot++){
@@ -184,11 +188,15 @@ export async function openStreetImposterMetadata(common:Archive,data:Archive,pre
     slodModels(){
       return slodModels??=bootTable(0x136).then(readPackedSlodModels);
     },
+    extentPayload(key:bigint){
+      const at=entries.get(key);
+      if(at!==undefined)return readImposterExtentPayload(extents.subarray(at,at+extent.rowBytes));
+    },
     async read(key:bigint){
       const at=entries.get(key),member=payloads.get(key);
       if(at===undefined||!member)return;
       const psin=await decodeMember(data,member,base,end,256*1024);
-      return {psin,views:readImposterViews(psin),extents:extents.subarray(at,at+extentStride)};
+      return {psin,views:readImposterViews(psin),extents:extents.subarray(at,at+extent.rowBytes)};
     }
   };
 }

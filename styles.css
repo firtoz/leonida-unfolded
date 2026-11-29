@@ -372,6 +372,14 @@ progress{width:100%;accent-color:var(--accent)}
 #street-destination label{grid-column:1/-1;color:var(--muted);font-size:.82rem}
 #street-canvas{display:block;width:100%;height:100%;background:#211b2d;touch-action:none;cursor:grab}
 #street-canvas:active{cursor:grabbing}
+.street-native-selected #street-canvas{opacity:0}
+.street-webgpu-preview{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#street-webgpu-failure{position:absolute;inset:0;z-index:6;display:grid;place-items:center;padding:1rem;background:#171123}
+#street-webgpu-failure[hidden]{display:none}
+#street-webgpu-failure>div{width:min(100%,26rem);padding:1.2rem;box-sizing:border-box;background:var(--panel);
+  border:1px solid var(--border);border-radius:.85rem;overflow-wrap:anywhere}
+#street-webgpu-failure h2{font-size:1.2rem}
+#street-webgpu-failure p{margin:.5rem 0 1rem}
 #street-sidebar{position:absolute;z-index:3;top:.65rem;right:.65rem;width:min(16rem,calc(100% - 1.3rem));
   max-height:calc(100% - 1.3rem);overflow:auto;display:grid;gap:.55rem;padding:.82rem;box-sizing:border-box;
   background:#21172ef5;border:1px solid var(--border);border-radius:.65rem;box-shadow:0 4px 22px #100a1ca0}

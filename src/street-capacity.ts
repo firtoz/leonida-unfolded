@@ -38,5 +38,5 @@ export function streetCapacity(device:BrowserCapacity){
 
 export const streetBudgets=streetCapacity(typeof navigator==="undefined"?{}:navigator);
 export const closeMaterialPrefix="close-material:";
-export const compressedMaterialFormats={bc1:1,bc7:2} as const;
+export const compressedMaterialFormats={bc1:1,bc7:2,tiled:16} as const;
 export const compressedRoadColorFormats={bc1:4,bc7:8} as const;

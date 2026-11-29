@@ -27,6 +27,7 @@ export const layerOneMaterialBBindingHash=0x3c4af3d4;
 export const layerTwoMaterialBBindingHash=0xfa0446c7;
 export const layerControlBindingHash=0x38ebcdb3;
 export const opaqueMaterialBTexture="0x59932052cc65cbee";
+export const streetTextureAlphaCutout={clearBelow:8,visibleAbove:96,bcBlockSide:4,sampleGridSides:[2,4]} as const;
 
 // Standard object decal and dirt passes composite over an opaque base material.
 export const decalBlendEffect=0xd41ddcc3;
@@ -109,3 +110,17 @@ export const groundBlendDecalLayout={
 } as const;
 
 export const layerProjectionBindingSlots=[[2,0xc075f9b6],[9,0x32b9df09],[12,0xd883aa9e],[13,0x3d10f3b7],[14,0xce7b968e]] as const;
+
+export const streetDiffuseCutoutAlpha=0.5;
+export const streetVegetationDither={x:0.06711056,y:0.00583715,scale:52.9829189} as const;
+export const streetLeafBacklight={red:0.63,blue:0.37,strength:0.27,start:0.05,end:0.75} as const;
+export const streetDecalDepthBias={slope:-1,constant:-1} as const;
+export const streetFrontDecalNormalOffsetMeters=0.002;
+export const streetNavigationStyle={materialId:69,offsetMeters:0.045,color:[0.32,0.95,0.76] as const};
+
+export const streetLayeredWeightFloor=0.01;
+export const streetDecalControlSharpness=4;
+export const streetDecalPrimaryAlphaFloor=0.025;
+export const streetStaticLayerPowerFloor=0.001;
+
+export const streetSkylineMaterial={distant:70,aggregate:75} as const;

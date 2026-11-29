@@ -3,6 +3,7 @@ import { packedMipBlockOrigin } from "./texture-pool-blocks";
 
 export const streetInteriorCubePrefix="interior-cube:";
 export const streetRoomCubeUnit=26;
+export const streetCubeFaceCount=6;
 
 export type StreetCubeTexture={
   format:"bc1-srgb"|"bc6h-unsigned";

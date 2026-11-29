@@ -1,12 +1,12 @@
 import { streetCloudNoiseSide } from "./street-cloud-noise";
+import { streetCloudShadow,streetCloudShadowRegion,streetSkyEnvironment } from "./street-sky-constants";
 
 export const streetSkyUnit=17;
 export const streetCloudShadowUnit=20;
 export const streetCloudNoiseUnit=21;
 export const streetPreviousSkyUnit=25;
-const width=1024,height=256;
-const skyRowsPerFrame=64,skyBlendMs=220;
-const cloudShadowSide=128,cloudShadowSpan=8;
+const {width,height,rowsPerFrame:skyRowsPerFrame,blendMs:skyBlendMs,mipLevels}=streetSkyEnvironment;
+const cloudShadowSide=streetCloudShadow.side;
 type CloudShadowRegion=readonly [left:number,bottom:number,span:number];
 type SkyObserver=readonly [number,number,number];
 
@@ -91,7 +91,7 @@ export class StreetSky {
     const texture=gl.createTexture();
     if(!texture)return null;
     gl.bindTexture(gl.TEXTURE_2D,texture);
-    gl.texStorage2D(gl.TEXTURE_2D,6,format,width,height);
+    gl.texStorage2D(gl.TEXTURE_2D,mipLevels,format,width,height);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.REPEAT);
@@ -149,7 +149,7 @@ export class StreetSky {
       this.atmosphereObserver=last;
       const distance=Math.hypot(observer[0]-last[0],observer[1]-last[1],observer[2]-last[2]);
       if(this.blendStarted!==undefined&&now-this.blendStarted>=skyBlendMs)this.blendStarted=undefined;
-      if(!this.pending&&this.blendStarted===undefined&&distance>=(moving ? .32 : .10)){
+      if(!this.pending&&this.blendStarted===undefined&&distance>=(moving?streetSkyEnvironment.movingRebakeKm:streetSkyEnvironment.settledRebakeKm)){
         this.spare??=this.createSkyTexture(this.hdrSupported?gl.RGBA16F:gl.RGBA8);
         if(this.spare)this.pending={observer,row:0};
         else this.motionSupported=false;
@@ -213,10 +213,9 @@ export class StreetSky {
       }
       this.cloudShadowTarget=target;this.cloudShadowTexture=texture;
     }
-    const left=Math.round(x/2)*2-cloudShadowSpan/2,bottom=Math.round(y/2)*2-cloudShadowSpan/2;
+    const region=streetCloudShadowRegion(x,y),[left,bottom]=region;
     if(this.cloudShadowLighting!==lighting||this.cloudShadowRegion?.[0]!==left||
       this.cloudShadowRegion?.[1]!==bottom){
-      const region=[left,bottom,cloudShadowSpan] as const;
       gl.bindTexture(gl.TEXTURE_2D,null);
       gl.bindFramebuffer(gl.FRAMEBUFFER,this.cloudShadowTarget);
       gl.viewport(0,0,cloudShadowSide,cloudShadowSide);

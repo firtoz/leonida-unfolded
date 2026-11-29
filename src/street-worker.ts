@@ -41,7 +41,7 @@ import { openStreetWaterResources } from "./street-water-resource";
 import { buildStreetWaterTileIndex, loadStreetWaterTileRegion } from "./street-water-tiles";
 import { streetCloudNoise } from "./street-cloud-noise";
 import type {CloudAssetRequest,CloudAssetReply} from "./street-cloud-worker";
-import { bakeCanopyAtlas,canopyAtlasModel,canopyAtlasPrefix,nativeCanopyAtlasPrefix,nativeCanopyModel,reconstructNativeCanopy } from "./street-canopy-atlas";
+import { bakeCanopyAtlas,canopyAtlasModel,canopyAtlasPrefix,nativeCanopyAtlasPrefix,nativeCanopyModel,packCanopyShadowMips,reconstructNativeCanopy } from "./street-canopy-atlas";
 import {packedImpostorBatchInRange,packedImpostorCoverage,packedImpostorView,type ImpostorCoverage} from "./street-packed-impostors";
 import { Archive } from "./archive";
 import { drawableNameKey } from "./street-drawable-identity";
@@ -237,10 +237,12 @@ export function createStreetWorker(send:(event:Event,transfer?:Transferable[])=>
       nativeAtlasTable??=metadata.then(metadata=>metadata.atlasTable()).catch(()=>undefined);
       const table=nativeAtlasTable;
       cached=(async()=>{
-        const record=(await table)?.get(BigInt("0x"+modelKey));
+        const baseKey=BigInt("0x"+modelKey);
+        const record=(await table)?.get(baseKey);
         if(!record)return;
         const geometry=nativeCanopyModel(record,modelKey);
         if(!geometry)return;
+        geometry.canopyExtents=(await metadata)?.extentPayload(baseKey);
         const {textures:ids}=record;
         const cacheKey=`false:${texture}`;
         let image=await cache?.get("texture",cacheKey);
@@ -305,6 +307,7 @@ export function createStreetWorker(send:(event:Event,transfer?:Transferable[])=>
       if(mesh.terrainSecondaryTangents)buffers.push(mesh.terrainSecondaryTangents.buffer);
       if(mesh.decalOpacity)buffers.push(mesh.decalOpacity.buffer);
       if(mesh.decalBlend)buffers.push(mesh.decalBlend.buffer);
+      if(mesh.canopyExtents)buffers.push(mesh.canopyExtents.buffer);
       if(mesh.instances)buffers.push(mesh.instances.poses.buffer);
       if(mesh.instances?.ordinals)buffers.push(mesh.instances.ordinals.buffer);
       if(mesh.instances?.tintSelectors)buffers.push(mesh.instances.tintSelectors.buffer);
@@ -778,9 +781,15 @@ export function createStreetWorker(send:(event:Event,transfer?:Transferable[])=>
             const current=state;
             const resident=(await baked)?.image??await assetCache?.get("texture",`false:${request.id}`);
             if(state!==current)return;
+            if(request.nativeCanopyShadow&&request.id.startsWith(nativeCanopyAtlasPrefix)){
+              const canopyShadowMips=resident&&packCanopyShadowMips(resident);
+              send({kind:"streetTexture",epoch:request.epoch,id:request.id,ground:false,image:null,
+                nativeReload:request.nativeReload,canopyShadowMips},canopyShadowMips?.map(mip=>mip.channels.buffer)??[]);
+              return;
+            }
             const image=resident?{...resident,rgba:resident.rgba.slice(),
               authoredMips:resident.authoredMips?.map(mip=>({...mip,rgba:mip.rgba.slice()}))}:null;
-            send({kind:"streetTexture",epoch:request.epoch,id:request.id,ground:false,image},
+            send({kind:"streetTexture",epoch:request.epoch,id:request.id,ground:false,image,nativeReload:request.nativeReload},
               image?[image.rgba.buffer,...image.authoredMips?.map(mip=>mip.rgba.buffer)??[]]:[]);
           })();
           return true;

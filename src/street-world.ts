@@ -1,12 +1,23 @@
-import { surfacePaletteMode } from "./street-material-constants";
+import { streetImposterBandGeometry } from "./street-imposter-constants";
+import type { StreetTextureHandle } from "./street-texture-handle";
+import type { StreetWebgpuCanopyEnvironment } from "./street-webgpu-canopy";
+import { streetWebgpuMeshRecovery, streetWebgpuCoarseProps, streetWebgpuCanopyResidency, streetWebgpuSkylineAtlas, streetWebgpuRoomRecovery, streetWebgpuFacadeRecovery, streetWebgpuCompactMip, streetWebgpuNearPropPrefetchLimit, streetWebgpuNearPropPrefetchMeters, streetWebgpuNearRoadDecalMaskGroups, streetWebgpuVisibleRoadDecalGroups, streetWebgpuTextureReloadSlots, streetWebgpuTextureReloadRetryMs, streetWebgpuTextureReloadIntervalMs } from "./street-webgpu-constants";
+import { streetAffineInstanceLayout, streetRigidInstanceLayout } from "./street-instance-layout";
+import { aggregateReceiver, groundReceiver, objectReceiver, surfaceReceiver, surfaceStencil, terrainCoverage, terrainReceiver, waterStencil, skylineCoverageBits, streetSkylineDepthBias, streetSkylineStencil } from "./street-stencil-constants";
+import type { StreetWebgpuPreview, StreetWebgpuSurface } from "./street-webgpu-preview";
+import type { StreetWebgpuShadowCaster } from "./street-webgpu-shadows";
+import type { StreetShadowSample, StreetShadowTarget } from "./street-shadows";
+import type { StreetWebgpuSkyMotion } from "./street-webgpu-sky";
+import type { StreetCloudAssets } from "./street-cloud-assets";
+import { streetStaticLayerPowerFloor, streetDecalDepthBias, surfacePaletteMode } from "./street-material-constants";
 import {StreetOcclusionReview} from "./street-occlusion-review";
 import {beginOpaque,chooseOpaque,endOpaque,registerOpaqueMesh} from "./street-opaque-program";
 import {rendererReview} from "./street-renderer-review";
 import type { InstanceTile, PropMaterialLayers, StaticMaterialLayers, StreetChunk, StreetRoomMaterial } from "./street-mesh";
-import { streetInteriorCubePrefix, streetRoomCubeUnit, type StreetCubeTexture } from "./street-cube-texture";
+import { streetCubeFaceCount,streetInteriorCubePrefix, streetRoomCubeUnit, type StreetCubeTexture } from "./street-cube-texture";
 import { skylineRadius } from "./street-grid";
 import type { Bounds } from "./native-spatial";
-import { authoredControlPrefix, authoredDiffusePrefix, detailAtlasSlicePrefix, dynamicTerrainPrefix, materialMaskChainPrefix, roomGlassTexturePrefix, streetBlueNoiseId, terrainDetailUnits, terrainTexturePrefix, type StreetBlockTexture, type StreetTextureImage, type TerrainLayers } from "./street-terrain-material";
+import { authoredControlPrefix, authoredDiffusePrefix, detailAtlasSlicePrefix, dynamicTerrainPrefix, isTerrainBlockChain, materialMaskChainPrefix, materialMaskPrefix, roomGlassTexturePrefix, signGlyphPrefix, streetBlueNoiseId, terrainDetailUnits, terrainNormalPrefix, terrainTexturePrefix, terrainWeightPrefix, type StreetBlockTexture, type StreetTextureImage, type TerrainLayers } from "./street-terrain-material";
 import { roadDetailFarDepth, roadControlPrefix, roadHeightPrefix, roadSurfacePrefix, roadTintPrefix, roadSurfaceTintPrefix, roadWeightPrefix, roadHeightBlueAlpha, type RoadHeightMip, type RoadLayers } from "./street-road-material";
 import { sameVegetationAffinesByOrdinal, uncoveredVegetationRanges, vegetationDistance, vegetationUpdateSize } from "./street-vegetation";
 import { aerialSkylineRadius, flightTerrainAltitude, flightTerrainRadius, oceanRadius,
@@ -21,10 +32,12 @@ import {authoredLodParent,streetLodInRange,clonedPrefabName,districtAggregate,lo
 import {defaultStreetFov,streetProjection} from "./street-destination";
 import {StreetWaterReflection} from "./street-water-reflection";
 import type {StreetOceanWaves} from "./street-ocean-waves";
+import {streetWaterWave,streetWaterReflection as reflectionSettings} from "./street-water-constants";
 import {createStreetWaveTexture} from "./street-water-spectrum";
 import type {StreetWaterOptics} from "./street-water-optics";
 import {uploadStreetWaterMips,type StreetWaterMaterials} from "./street-water-materials";
-import {canopyAtlasPrefix,nativeCanopyAtlasPrefix,nativeCanopyMaterial} from "./street-canopy-atlas";
+import {canopyAtlasPrefix,nativeCanopyAtlasPrefix,nativeCanopyMaterial,type StreetCanopyShadowMip} from "./street-canopy-atlas";
+import {streetCanopyShadowPriority} from "./street-canopy-shadow-priority";
 import {StreetSceneDepth} from "./street-scene-depth";
 import {StreetContactShadows} from "./street-contact-shadows";
 import {StreetFrameSnapshot} from "./street-frame-snapshot";
@@ -32,6 +45,23 @@ import type {StreetLighting} from "./street-lighting";
 import {hiddenExteriorFoliage,indoorFoliageRoom,visibleIndoorFoliage,type IndoorFoliageRoom} from "./street-indoor-foliage";
 
 type VisibilityCell={key:string;bounds:Bounds;count:number;horizon:number;visible:boolean;contained:boolean};
+type NativeTextureRecipe={id:string;ground:boolean}&(
+  {kind:"color";format?:StreetBlockTexture["format"];baseOnly:boolean;srgb:boolean;authoredMips:boolean;expandRgbaMips?:true}|
+  {kind:"terrainRG";channel:0|2}|
+  {kind:"roadHeight";authored:boolean}|
+  {kind:"roadControl"|"generatedNormal"|"roomCube"}
+);
+type NativeTextureReload={handle:StreetTextureHandle;recipe:NativeTextureRecipe;shadowMask?:true;skyline?:true;canopyShadow?:true;canopyDetail?:true;visibleColor?:true};
+
+function terrainChannels({width,height,rgba}:StreetTextureImage,channel:0|2):RoadHeightMip{
+  const channels=new Uint8Array(width*height*2);
+  for(let i=0;i<channels.length;i+=2){
+    channels[i]=rgba[i*2+channel];
+    channels[i+1]=rgba[i*2+channel+1];
+  }
+  return {width,height,channels};
+}
+
 type TextureCandidate={id:string;overlay?:boolean};
 type Chunk = { mesh:StreetChunk; bounds:Bounds; tiles?:InstanceTile[]; textureBounds?:Map<string,Bounds>;visibilityCell?:VisibilityCell;
   terrainLayers?:{terrain:TerrainLayers;bounds?:Bounds}[]; groundRoads?:{road:RoadLayers;bounds:Bounds}[];
@@ -49,9 +79,9 @@ type Face = { a:number; b:number; c:number; bounds:Bounds; groundBlend?:boolean 
 type CollisionIndex = { buckets:Map<string,Face[]>; wide:Face[]; side:number };
 type SharedGeometry={key:string;vertices:WebGLBuffer;indices:WebGLBuffer;uv?:WebGLBuffer;normals?:WebGLBuffer;
   references:number;bytes:number;visibleFrame:number};
-type Resident = { vao:WebGLVertexArrayObject; vertices:WebGLBuffer; indices:WebGLBuffer; uv?:WebGLBuffer;
+type Resident = { mesh:StreetChunk; vao:WebGLVertexArrayObject|null; vertices:WebGLBuffer|null; indices:WebGLBuffer|null; uv?:WebGLBuffer;
   normals?:WebGLBuffer; terrainColors?:WebGLBuffer; terrainTintUV?:WebGLBuffer; terrainTangents?:WebGLBuffer; terrainSecondaryTangents?:WebGLBuffer; roadUV?:WebGLBuffer; roadWeights?:WebGLBuffer; decalFactors?:WebGLBuffer; poses?:WebGLBuffer; instances:number; instanceMode:number; instanceStart:number; count:number; frame:number; bytes:number; shadowMaterials?:string[]; shadowOnly?:true;
-  indexType:number;indexBytes:2|4;shared?:SharedGeometry;instanceExtras?:true;
+  indexType?:number;indexBytes:2|4;shared?:SharedGeometry;instanceExtras?:true;
   propInstances?:WebGLBuffer;propPalettes?:Map<string,WebGLTexture>;propDirtControls?:true };
 export {streetHorizon} from "./street-priority";
 const chunkSize=128;
@@ -62,13 +92,12 @@ const collisionSide=8;
 const groundTextureLimit=streetBudgets.groundTextures;
 const closeMaterialLimit=streetBudgets.materialSide===512?8:0;
 const dynamicTextureLimit=24;
-const terrainWeightPrefix=terrainTexturePrefix+"weights:";
 const terrainTintPrefix=terrainTexturePrefix+"tint:";
 const propLayerRoles=["diffuse","diffuse","material-mask","material-mask","color"] as const;
 function propLayerTextures(layers:PropMaterialLayers){
   const diffuse=layers.parallax?authoredDiffusePrefix:terrainTexturePrefix+"diffuse:";
   const control=layers.parallax?authoredControlPrefix:terrainTexturePrefix+"color:";
-  const mask=terrainTexturePrefix+"material-mask:";
+  const mask=materialMaskPrefix;
   const ids=layers.textures.map((key,index)=>(index<2?diffuse:index===4?control:mask)+key);
   if(layers.dirt)ids.push(diffuse+layers.dirt);
   if(layers.parallax)ids.push(detailAtlasSlicePrefix+"7",detailAtlasSlicePrefix+"4",streetBlueNoiseId,
@@ -86,7 +115,6 @@ function roomGlassTextures(glass:NonNullable<StreetRoomMaterial["glass"]>){
   return glass.textures.map((key,index)=>terrainTexturePrefix+roomGlassRoles[index]+":"+key);
 }
 const terrainTintLimit=2;
-const terrainNormalPrefix=terrainTexturePrefix+"normal:";
 const terrainNormalLimit=8;
 const largestTerrainWeight=2048*2048;
 const terrainWeightBudget=2*largestTerrainWeight+1024*1024;
@@ -108,11 +136,12 @@ function samePackedFoliage(before:StreetChunk,after:StreetChunk,worldOrigin:read
   }
   // The installed buffer has already been rebased by locate().
   const [dx,dy,dz]=after.origin.map((value,axis)=>value-worldOrigin[axis]);
-  for(let at=0;at<a.poses.length;at+=16){
+  const {strideFloats}=streetAffineInstanceLayout;
+  for(let at=0;at<a.poses.length;at+=strideFloats){
     if(a.poses[at]!==Math.fround(b.poses[at]+dx)||
       a.poses[at+1]!==Math.fround(b.poses[at+1]+dy)||
       a.poses[at+2]!==Math.fround(b.poses[at+2]+dz))return false;
-    for(let component=3;component<16;component++)if(a.poses[at+component]!==b.poses[at+component])return false;
+    for(let component=3;component<strideFloats;component++)if(a.poses[at+component]!==b.poses[at+component])return false;
   }
   return true;
 }
@@ -120,16 +149,24 @@ function textureOrder(scores:ReadonlyMap<string,number>,limit=Infinity,descendin
   return [...scores].sort(([a,x],[b,y])=>
     (descending?comparePriority(y,x):comparePriority(x,y))||compareKeys(a,b)).slice(0,limit).map(([id])=>id);
 }
-const terrainCoverage=0x1,groundReceiver=0x2,objectReceiver=0x4,aggregateReceiver=0x8;
-const surfaceReceiver=groundReceiver|objectReceiver;
-const terrainReceiver=terrainCoverage|groundReceiver;
-const surfaceStencil=terrainCoverage|surfaceReceiver|aggregateReceiver;
-const waterStencil=0x10;
-const skylineCoverageBits=[0x20,0x40,0x80];
 export const streetWaterBackdropUnit=18;
-const matrixAttributes=[[2,3,0],[3,3,12],[4,3,24],[5,3,36]];
-const matrixExtraAttributes=[...matrixAttributes,[15,4,48]];
-const rigidAttributes=[[2,3,0],[3,4,12],[4,2,28]];
+const matrixAttributes=[[2,3,streetAffineInstanceLayout.positionOffsetBytes],
+  ...streetAffineInstanceLayout.rowOffsetBytes.map((offset,row)=>[3+row,3,offset])];
+const matrixExtraAttributes=[...matrixAttributes,[15,4,streetAffineInstanceLayout.extrasOffsetBytes]];
+type StreetMaterialSpan=NonNullable<StreetChunk["appearance"]>["spans"][number];
+const supportsNativeSimpleDecal=(span:StreetMaterialSpan)=>!span.decalLayers&&!span.decalTintMasks&&!span.decalTintMask&&
+  (span.surfacePalette===undefined||span.surfacePalette===true)&&!span.surfacePaletteBackBlend&&
+  !span.surfaceDecalBlend&&!span.propLayers&&!span.retroBlend;
+const supportsNativeLayeredExteriorDecal=(mesh:StreetChunk,span:StreetMaterialSpan)=>
+  (mesh.kind==="structure"||mesh.kind==="prop")&&!mesh.interior&&
+  !span.ground&&Boolean(span.decalLayers)&&!span.decalTintMasks&&!span.decalTintMask&&!span.surfacePalette&&
+  !span.surfacePaletteAlternate&&!span.surfacePaletteBackBlend&&!span.surfaceDecalBlend&&!span.propLayers;
+
+const nativeMeshFoliage=(mesh:StreetChunk)=>mesh.kind==="foliage"&&!mesh.cropCanopy&&
+  !mesh.packedSlodCenter&&
+  !mesh.appearance?.spans.some(span=>span.texture?.startsWith(canopyAtlasPrefix));
+const rigidAttributes=[[2,3,streetRigidInstanceLayout.positionOffsetBytes],
+  [3,4,streetRigidInstanceLayout.rotationOffsetBytes],[4,2,streetRigidInstanceLayout.scaleOffsetBytes]];
 const canopyShadowCaster=(mesh:StreetChunk)=>mesh.kind==="foliage"&&!mesh.packedSlodCenter&&
   Boolean(mesh.appearance?.spans[0]?.texture?.startsWith(nativeCanopyAtlasPrefix));
 const shadowCaster=(mesh:StreetChunk)=>!mesh.interior&&(canopyShadowCaster(mesh)||
@@ -150,24 +187,33 @@ export class StreetWorld {
   private readonly sharedGeometry=new Map<string,SharedGeometry>();
   private readonly canopyTransformMatches=new WeakMap<Chunk,WeakMap<Chunk,boolean>>();
   private readonly collision=new Map<Chunk,CollisionIndex>();
-  private readonly textures=new Map<string,WebGLTexture|null>();
-  private readonly closeTextures=new Map<string,WebGLTexture|null>();
-  private readonly canopyTextures=new Map<string,WebGLTexture|null>();
+  private readonly textures=new Map<string,StreetTextureHandle|null>();
+  private readonly nativeTextureRecipes=new WeakMap<StreetTextureHandle,NativeTextureRecipe>();
+  private nativeReloadWanted:ReadonlySet<string>=new Set();
+  private nativeEarlyReloadWanted:ReadonlySet<string>=new Set();
+  private nativeMeshReloadWanted:ReadonlySet<string>=new Set();
+  private nativeSkylineReloadWanted:ReadonlyMap<string,number>=new Map();
+  private readonly nativeReloads=new Map<number,NativeTextureReload>();
+  private readonly nativeReloadAfter=new WeakMap<StreetTextureHandle,number>();
+  private nativeReloadSerial=0;
+  private nativeReloadNextBatch=0;
+  private readonly closeTextures=new Map<string,StreetTextureHandle|null>();
+  private readonly canopyTextures=new Map<string,StreetTextureHandle|null>();
   private readonly canopyPending=new Set<string>();
   private canopyWanted=new Set<string>();
   private closeWanted=new Set<string>();
   private closeGroundWanted=new Set<string>();
   private closeForegroundWanted=new Set<string>();
   private readonly closeRequested=new Set<string>();
-  private readonly detailNormals=new Map<WebGLTexture,WebGLTexture>();
-  private readonly alphaTextures=new WeakSet<WebGLTexture>();
-  private readonly compressedRoadHeights=new WeakSet<WebGLTexture>();
-  private readonly roadColorLuminance=new WeakMap<WebGLTexture,number>();
+  private readonly detailNormals=new Map<StreetTextureHandle,StreetTextureHandle>();
+  private readonly alphaTextures=new WeakSet<StreetTextureHandle>();
+  private readonly compressedRoadHeights=new WeakSet<StreetTextureHandle>();
+  private readonly roadColorLuminance=new WeakMap<StreetTextureHandle,number>();
   private readonly pending=new Set<string>();
   private readonly foregroundRoadPending=new Set<string>();
-  private readonly groundTextures=new Map<string,WebGLTexture|null>();
+  private readonly groundTextures=new Map<string,StreetTextureHandle|null>();
   private readonly groundPending=new Set<string>();
-  private readonly terrainTextures=new Map<string,WebGLTexture>();
+  private readonly terrainTextures=new Map<string,StreetTextureHandle>();
   private readonly materialMaskSlices=new Map<string,number|null>();
   private readonly terrainTextureSizes=new Map<string,number>();
   private terrainTextureBytes=0;
@@ -178,6 +224,7 @@ export class StreetWorld {
   private layeredMaterialWanted=new Set<string>();
   private groundPlan?:TexturePlan;
   private materialPlan?:TexturePlan;
+  private retireUnreferencedTextures=false;
   private textureView?:{x:number;y:number;z:number;yaw:number;pitch:number;aspect:number;fov:number;time:number;readyParents:Set<Chunk>};
   private textureSelectionDirty=false;
   private readonly anisotropy:EXT_texture_filter_anisotropic|null;
@@ -197,9 +244,9 @@ export class StreetWorld {
   private waterMaterials?:{source:StreetWaterMaterials;bump?:WebGLTexture;foam?:WebGLTexture};
   private waterQuery?:{key:string;query:WebGLQuery};
   private waterVisibility?:{key:string;visible:boolean};
-  private readonly waterReflection:StreetWaterReflection;
-  private readonly sceneDepth:StreetSceneDepth;
-  private readonly contactShadows:StreetContactShadows;
+  private readonly waterReflection?:StreetWaterReflection;
+  private readonly sceneDepth?:StreetSceneDepth;
+  private readonly contactShadows?:StreetContactShadows;
   private readonly roomTexturesSupported:boolean;
   private frameSnapshot?:StreetFrameSnapshot;
   private waterFrame?:{depth:WebGLTexture;draw:()=>boolean};
@@ -230,27 +277,28 @@ export class StreetWorld {
   loading=true;
   error="";
 
-  constructor(private readonly gl:WebGL2RenderingContext,readonly origin:readonly [number,number,number],
+  constructor(private readonly gl:WebGL2RenderingContext|null,readonly origin:readonly [number,number,number],
     private request:(point:readonly [number,number],known:string[])=>void,
-    private requestTexture:(id:string,ground:boolean,compression?:number)=>void,
+    private requestTexture:(id:string,ground:boolean,compression?:number,nativeReload?:number,nativeSkyline?:true,nativeCanopyShadow?:true)=>void,
     private requestNavigation?: (point:readonly [number,number],known:string[])=>void,
     private readonly karstWalk=false,
     private requestVegetation?: (point:readonly [number,number],known:string[],lookOnly?:true)=>void,
     private reportView?: (view:StreetStreamView)=>void,
-    private readonly oceanWaves?:StreetOceanWaves){
-    this.waterReflection=new StreetWaterReflection(gl);
-    this.sceneDepth=new StreetSceneDepth(gl);
-    this.contactShadows=new StreetContactShadows(gl);
-    const srgbS3tc=gl.getExtension("WEBGL_compressed_texture_s3tc_srgb");
-    this.roomTexturesSupported=Boolean(srgbS3tc)&&
-      gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS)>streetRoomCubeUnit;
-    this.anisotropy=gl.getExtension("EXT_texture_filter_anisotropic");
-    this.groundAnisotropy=this.anisotropy
+    private readonly oceanWaves?:StreetOceanWaves,private readonly webgpuPreview?:StreetWebgpuPreview){
+    if(gl){
+      this.waterReflection=new StreetWaterReflection(gl);
+      this.sceneDepth=new StreetSceneDepth(gl);
+      this.contactShadows=new StreetContactShadows(gl);
+    }
+    const srgbS3tc=gl?.getExtension("WEBGL_compressed_texture_s3tc_srgb");
+    this.roomTexturesSupported=Boolean(webgpuPreview||gl&&srgbS3tc&&gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS)>streetRoomCubeUnit);
+    this.anisotropy=gl?.getExtension("EXT_texture_filter_anisotropic")??null;
+    this.groundAnisotropy=gl&&this.anisotropy
       ?Math.min(8,gl.getParameter(this.anisotropy.MAX_TEXTURE_MAX_ANISOTROPY_EXT)):1;
-    const bptc=gl.getExtension("EXT_texture_compression_bptc");
+    const bptc=gl?.getExtension("EXT_texture_compression_bptc");
     this.roomGlassCompression=bptc?.COMPRESSED_SRGB_ALPHA_BPTC_UNORM_EXT;
     this.gpuMaterialFormats={
-      bc1:gl.getExtension("WEBGL_compressed_texture_s3tc")?.COMPRESSED_RGBA_S3TC_DXT1_EXT,
+      bc1:gl?.getExtension("WEBGL_compressed_texture_s3tc")?.COMPRESSED_RGBA_S3TC_DXT1_EXT,
       bc7:bptc?.COMPRESSED_RGBA_BPTC_UNORM_EXT,
     };
     this.materialCompression=(this.gpuMaterialFormats.bc1?compressedMaterialFormats.bc1:0)|
@@ -384,7 +432,7 @@ export class StreetWorld {
   private locate(mesh:StreetChunk):Chunk{
     const [dx,dy,dz]=mesh.origin.map((value,i)=>value-this.origin[i]);
     const {vertices,bounds,instances}=mesh;
-    const positions=instances?.poses??vertices,stride=instances?.affine?16:instances?9:4;
+    const positions=instances?.poses??vertices,stride=instances?.affine?streetAffineInstanceLayout.strideFloats:instances?streetRigidInstanceLayout.strideFloats:4;
     for(let i=0;i<positions.length;i+=stride){
       positions[i]+=dx;positions[i+1]+=dy;positions[i+2]+=dz;
     }
@@ -503,6 +551,10 @@ export class StreetWorld {
       this.collision.delete(chunk);
       this.removeVisibilityCell(chunk);
       this.chunks.delete(key);
+      if(this.usesNativeRenderer){
+        this.retireUnreferencedTextures=true;
+        this.textureSelectionDirty=true;
+      }
       this.rollers.delete(key);
       this.rollerMotion.delete(key);
       if(chunk.mesh.placementLod)this.attachedLodFamilies=undefined;
@@ -566,10 +618,11 @@ export class StreetWorld {
       this.applyRoller(chunk,state.closed,fraction);
       this.collision.delete(chunk);
       const gpu=this.cache.get(chunk);
-      if(gpu){
+      if(this.gl&&gpu?.vertices){
         this.gl.bindBuffer(this.gl.ARRAY_BUFFER,gpu.vertices);
         this.gl.bufferSubData(this.gl.ARRAY_BUFFER,0,mesh.vertices);
       }
+      this.webgpuPreview?.updateRollerGeometry(mesh);
       this.shadowRevision++;
     }
     return moving;
@@ -650,10 +703,11 @@ export class StreetWorld {
     this.reflectionMaterials++;
     this.textureView=undefined;
     for(const texture of this.textures.values())if(texture)this.deleteMaterialTexture(texture);
-    for(const texture of this.closeTextures.values())if(texture)this.gl.deleteTexture(texture);
-    for(const texture of this.groundTextures.values())if(texture)this.gl.deleteTexture(texture);
-    for(const texture of this.terrainTextures.values())this.gl.deleteTexture(texture);
-    for(const texture of this.canopyTextures.values())if(texture)this.gl.deleteTexture(texture);
+    for(const texture of this.closeTextures.values())if(texture)this.deleteMaterialTexture(texture);
+    for(const texture of this.groundTextures.values())if(texture)this.deleteMaterialTexture(texture);
+    for(const texture of this.terrainTextures.values())this.deleteMaterialTexture(texture);
+    for(const texture of this.canopyTextures.values())if(texture)this.deleteMaterialTexture(texture);
+    this.nativeReloads.clear();
     this.textures.clear();this.pending.clear();this.foregroundRoadPending.clear();
     this.closeTextures.clear();this.closeWanted.clear();this.closeGroundWanted.clear();this.closeRequested.clear();
     this.canopyTextures.clear();this.canopyPending.clear();this.canopyWanted.clear();
@@ -671,6 +725,10 @@ export class StreetWorld {
   setWaterOptics(source:StreetWaterOptics){
     if(this.waterOptics?.source===source)return false;
     this.deleteWaterOptics(this.waterOptics);
+    if(this.usesNativeRenderer){
+      this.waterOptics={source};
+      return Boolean(this.webgpuPreview?.setWaterOptics(source));
+    }
     this.waterOptics=this.uploadWaterOptics(source);
     return Boolean(this.waterOptics.scattering&&this.waterOptics.extinction);
   }
@@ -678,17 +736,21 @@ export class StreetWorld {
   setWaterTileRegion(source?:StreetWaterOptics){
     if(this.waterTileRegion?.source===source)return false;
     this.deleteWaterOptics(this.waterTileRegion);
-    this.waterTileRegion=source?this.uploadWaterOptics(source):undefined;
+    if(this.usesNativeRenderer){
+      this.waterTileRegion=source?{source}:undefined;
+      this.webgpuPreview?.setWaterOptics(source,true);
+    }else this.waterTileRegion=source?this.uploadWaterOptics(source):undefined;
     return true;
   }
 
   private deleteWaterOptics(optics:StreetWorld["waterOptics"]){
-    if(optics?.scattering)this.gl.deleteTexture(optics.scattering);
-    if(optics?.extinction)this.gl.deleteTexture(optics.extinction);
+    if(optics?.scattering)this.gl?.deleteTexture(optics.scattering);
+    if(optics?.extinction)this.gl?.deleteTexture(optics.extinction);
   }
 
   private uploadWaterOptics(source:StreetWaterOptics){
     const {gl}=this;
+    if(!gl)return {source};
     const format=gl.getExtension("EXT_texture_compression_bptc")?.COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT_EXT;
     if(!format)return {source};
     const upload=({width,height,bytes}:StreetWaterOptics["scattering"])=>{
@@ -711,8 +773,13 @@ export class StreetWorld {
   setWaterMaterials(source:StreetWaterMaterials){
     if(this.waterMaterials?.source===source)return false;
     const {gl}=this;
-    if(this.waterMaterials?.bump)gl.deleteTexture(this.waterMaterials.bump);
-    if(this.waterMaterials?.foam)gl.deleteTexture(this.waterMaterials.foam);
+    if(this.waterMaterials?.bump)gl?.deleteTexture(this.waterMaterials.bump);
+    if(this.waterMaterials?.foam)gl?.deleteTexture(this.waterMaterials.foam);
+    if(this.usesNativeRenderer){
+      this.waterMaterials={source};
+      return Boolean(this.webgpuPreview?.setWaterMaterials(source));
+    }
+    if(!gl)return false;
     const bc3=gl.getExtension("WEBGL_compressed_texture_s3tc")?.COMPRESSED_RGBA_S3TC_DXT5_EXT;
     const bc7=this.gpuMaterialFormats.bc7;
     gl.activeTexture(gl.TEXTURE11);
@@ -724,17 +791,23 @@ export class StreetWorld {
     return Boolean(bump||foam);
   }
 
-  private deleteMaterialTexture(texture:WebGLTexture){
+  private deleteMaterialTexture(texture:StreetTextureHandle){
     const normal=this.detailNormals.get(texture);
-    if(normal){this.gl.deleteTexture(normal);this.detailNormals.delete(texture);}
-    this.gl.deleteTexture(texture);
+    if(normal){
+      this.nativeTextureRecipes.delete(normal);this.webgpuPreview?.deleteTexture(normal);
+      if(normal.webgl)this.gl?.deleteTexture(normal.webgl);
+      this.detailNormals.delete(texture);
+    }
+    this.nativeTextureRecipes.delete(texture);
+    this.webgpuPreview?.deleteTexture(texture);
+    if(texture.webgl)this.gl?.deleteTexture(texture.webgl);
   }
 
   private trimTerrainTextures(){
     if(this.loading||this.terrainTextureBytes<=terrainTextureBudget)return;
     for(const [id,texture] of this.terrainTextures){
       if(this.terrainWanted.has(id))continue;
-      this.gl.deleteTexture(texture);
+      this.deleteMaterialTexture(texture);
       this.terrainTextures.delete(id);
       this.terrainTextureBytes-=this.terrainTextureSizes.get(id)??0;
       this.terrainTextureSizes.delete(id);
@@ -742,59 +815,239 @@ export class StreetWorld {
     }
   }
 
-  installTexture(id:string,image:StreetTextureImage|null,ground:boolean,compressed?:StreetBlockTexture,cube?:StreetCubeTexture,roadHeightMips?:RoadHeightMip[]){
+  private stageNativeColor(texture:StreetTextureHandle,id:string,ground:boolean,image:StreetTextureImage|null,
+    compressed:StreetBlockTexture|undefined,baseOnly:boolean,srgb:boolean,authoredMips=true){
+    const preview=this.webgpuPreview;
+    if(!preview?.acceptsStreamingSources)return;
+    this.nativeTextureRecipes.set(texture,{id,ground,kind:"color",format:compressed?.format,baseOnly,srgb,authoredMips,
+      expandRgbaMips:compressed?.expandRgbaMips});
+    preview.installTexture(texture,image&&!authoredMips?{...image,authoredMips:undefined}:image,compressed,baseOnly,srgb,id);
+  }
+
+  private terrainColorBlockFormats(id:string){
+    if(id.startsWith(authoredDiffusePrefix))return this.gpuRoadColorFormats;
+    if(id.startsWith(materialMaskChainPrefix))return this.gpuMaterialFormats;
+  }
+
+  private textureRequestCompression(id:string,ground:boolean){
+    const native=this.usesNativeRenderer;
+    const {bc1,bc7,tiled}=compressedMaterialFormats;
+    if(id.startsWith(terrainTexturePrefix)){
+      if(id.startsWith(terrainWeightPrefix))return native||this.gpuMaterialFormats.bc1?bc1:undefined;
+      if((native||this.roomGlassCompression!==undefined)&&id.startsWith(roomGlassTexturePrefix))return bc7;
+      if(native&&isTerrainBlockChain(id))return bc1|bc7;
+      const formats=this.terrainColorBlockFormats(id);
+      if(formats)return (formats.bc1?bc1:0)|(formats.bc7?bc7:0);
+      return;
+    }
+    const material=native?bc1|bc7:this.materialCompression;
+    if(id.startsWith(closeMaterialPrefix)){
+      const roadColor=native?compressedRoadColorFormats.bc1|compressedRoadColorFormats.bc7:this.roadColorCompression;
+      return id.startsWith(closeMaterialPrefix+roadSurfacePrefix)?roadColor:ground?0:native?material|tiled:material;
+    }
+    if(ground)return;
+    if(native&&id.startsWith("0x"))return material|tiled;
+    const format=id.startsWith(roadHeightPrefix)?bc1|bc7:id.startsWith("0x")||id.startsWith(roadWeightPrefix)?bc1:0;
+    return (material&format)||undefined;
+  }
+
+  private requestNativeTextureReloads(){
+    const preview=this.webgpuPreview;
+    if(!preview?.acceptsStreamingSources||this.nativeReloads.size>=streetWebgpuTextureReloadSlots)return;
+    const now=performance.now();
+    let next=Infinity;
+    const candidates:NativeTextureReload[]=[];
+    const inflight=new Set([...this.nativeReloads.values()].map(({handle})=>handle));
+    const gather=(handles:Iterable<StreetTextureHandle>,kind?:"shadow"|"skyline"|"canopyShadow"|"canopyDetail")=>{
+      for(const handle of handles){
+        const recipe=this.nativeTextureRecipes.get(handle);
+        const visibleColor=!kind&&recipe?.kind==="color"&&!this.nativeReloadWanted.has(recipe.id)&&preview.wantsVisibleColorTexture(handle);
+        if(!recipe||inflight.has(handle)||
+          (kind==="shadow"||kind==="canopyShadow"||kind==="canopyDetail"?recipe.kind!=="color":kind==="skyline"?
+            recipe.kind!=="color"||!this.nativeSkylineReloadWanted.has(recipe.id):
+            !this.nativeReloadWanted.has(recipe.id)&&!preview.isCanopyShadowInput(handle)&&!visibleColor))continue;
+        const after=Math.max(this.nativeReloadNextBatch,this.nativeReloadAfter.get(handle)??0);
+        if(after>now){next=Math.min(next,after);continue;}
+        candidates.push({handle,recipe,shadowMask:kind==="shadow"?true:undefined,skyline:kind==="skyline"?true:undefined,
+          canopyShadow:kind==="canopyShadow"?true:undefined,canopyDetail:kind==="canopyDetail"?true:undefined,visibleColor:visibleColor?true:undefined});
+        inflight.add(handle);
+        if(kind==="shadow"||kind==="canopyShadow")break;
+      }
+    };
+    gather(preview.requestedTextureInputs);
+    const active=[...this.nativeReloads.values()];
+    if(!active.some(({shadowMask})=>shadowMask))gather(preview.requestedShadowMaskInputs(),"shadow");
+    let skylineInFlight=active.some(({skyline})=>skyline);
+    let canopyInFlight=active.some(({recipe})=>recipe.id.startsWith(nativeCanopyAtlasPrefix));
+    if(!canopyInFlight){
+      gather(preview.requestedDetailedCanopyInputs,"canopyDetail");
+      gather(preview.requestedCanopyShadowInputs());
+      gather(preview.requestedPackedCanopyShadowInputs(),"canopyShadow");
+    }
+    if(!skylineInFlight)gather(preview.requestedSkylineTextureInputs,"skyline");
+    const priority=({recipe:{id},shadowMask,skyline}:NativeTextureReload)=>shadowMask?-1:skyline?-2-this.nativeSkylineReloadWanted.get(id)!:
+      this.nativeEarlyReloadWanted.has(id)?2:id.startsWith(nativeCanopyAtlasPrefix)?-.5:this.nativeMeshReloadWanted.has(id)?0:1;
+    // Service draw-driven color misses after the planned material and shadow work.
+    candidates.sort((a,b)=>Number(Boolean(a.visibleColor))-Number(Boolean(b.visibleColor))||priority(b)-priority(a));
+    for(const reload of candidates){
+      if(this.nativeReloads.size>=streetWebgpuTextureReloadSlots)break;
+      if(reload.skyline&&skylineInFlight)continue;
+      const {handle,recipe}=reload,{id,ground}=recipe;
+      const canopy=id.startsWith(nativeCanopyAtlasPrefix);
+      if(canopy&&canopyInFlight)continue;
+      skylineInFlight||=Boolean(reload.skyline);
+      canopyInFlight||=canopy;
+      const useRgba=recipe.kind==="color"&&recipe.expandRgbaMips&&(reload.shadowMask||reload.skyline);
+      const compression=recipe.kind==="color"&&recipe.format&&!useRgba?this.textureRequestCompression(id,ground):undefined;
+      const serial=++this.nativeReloadSerial;
+      this.nativeReloadAfter.set(handle,now+streetWebgpuTextureReloadRetryMs);
+      this.nativeReloads.set(serial,reload);
+      this.nativeReloadNextBatch=now+streetWebgpuTextureReloadIntervalMs;
+      this.requestTexture(id,ground,compression,serial,reload.skyline,reload.canopyShadow);
+    }
+    return this.nativeReloads.size<streetWebgpuTextureReloadSlots&&Number.isFinite(next)
+      ?Math.max(1,next-now):undefined;
+  }
+
+  private restoreNativeTexture(serial:number,image:StreetTextureImage|null,compressed?:StreetBlockTexture,roadHeightMips?:RoadHeightMip[],cube?:StreetCubeTexture,canopyShadowMips?:StreetCanopyShadowMip[]){
+    const pending=this.nativeReloads.get(serial);
+    this.nativeReloads.delete(serial);
+    const preview=this.webgpuPreview;
+    if(!pending||!preview?.acceptsStreamingSources)return;
+    const {recipe,handle}=pending,{id}=recipe;
+    if(this.nativeTextureRecipes.get(handle)!==recipe)return;
+    if(pending.canopyDetail){
+      if(recipe.kind==="color"&&image)preview.installDetailedCanopy(handle,image,id,recipe.srgb);
+      return;
+    }
+    if(pending.canopyShadow){
+      if(canopyShadowMips&&preview.installPackedCanopyShadow(handle,canopyShadowMips))this.shadowRevision++;
+      return;
+    }
+    if(pending.shadowMask){
+      if(recipe.kind!=="color"||!preview.wantsShadowMask(handle)||
+        !(recipe.format&&!recipe.expandRgbaMips?compressed?.format===recipe.format:image))return;
+      const rgba=image&&!recipe.authoredMips?{...image,authoredMips:undefined}:image;
+      if(preview.installShadowMask(handle,rgba,recipe.format?compressed:undefined,recipe.baseOnly))this.shadowRevision++;
+      return;
+    }
+    if(pending.skyline){
+      if(recipe.kind==="color"&&this.nativeSkylineReloadWanted.has(id)&&!preview.hasTextureInput(handle)&&
+        (recipe.format&&!recipe.expandRgbaMips?compressed?.format===recipe.format:image))
+        preview.installSkylineAtlas(handle,image,recipe.format?compressed:undefined,recipe.baseOnly,recipe.srgb,id);
+      return;
+    }
+    const canopyShadow=preview.isCanopyShadowInput(handle);
+    if(!this.nativeReloadWanted.has(id)&&!canopyShadow&&!(pending.visibleColor&&preview.wantsVisibleColorTexture(handle))||
+      preview.hasTextureInput(handle))return;
+    switch(recipe.kind){
+      case "color":
+        if(recipe.format?compressed?.format===recipe.format:image)
+          preview.installTexture(handle,image&&!recipe.authoredMips?{...image,authoredMips:undefined}:image,
+            recipe.format?compressed:undefined,recipe.baseOnly,recipe.srgb,id);
+        break;
+      case "terrainRG":
+        if(image){
+          const mips=image.baseLevelOnly?[]:image.authoredMips??[];
+          preview.installRoadHeight(handle,[image,...mips].map(level=>terrainChannels(level,recipe.channel)),!image.baseLevelOnly&&!mips.length,id);
+        }
+        break;
+      case "roadHeight":
+        if(recipe.authored){
+          if(roadHeightMips?.length)preview.installRoadHeight(handle,roadHeightMips,false,id);
+        }else if(image)preview.installRoadHeight(handle,[terrainChannels(image,2)],!image.baseLevelOnly,id);
+        break;
+      case "roadControl":
+        if(image){
+          const red=new Uint8Array(image.width*image.height);
+          for(let i=0;i<red.length;i++)red[i]=image.rgba[i*4];
+          preview.installRoadControl(handle,image.width,image.height,red,id);
+        }
+        break;
+      case "generatedNormal":
+        if(image?.detailNormal)preview.installRoadHeight(handle,[{width:image.width,height:image.height,channels:image.detailNormal}],true,id);
+        break;
+      case "roomCube":
+        if(cube)preview.installRoomCube(handle,cube,id);
+        break;
+    }
+    preview.markReloadedTexture(handle);
+    if(canopyShadow&&preview.hasTextureInput(handle))this.shadowRevision++;
+  }
+
+  installTexture(id:string,image:StreetTextureImage|null,ground:boolean,compressed?:StreetBlockTexture,cube?:StreetCubeTexture,roadHeightMips?:RoadHeightMip[],nativeReload?:number,canopyShadowMips?:StreetCanopyShadowMip[]){
+    if(nativeReload!==undefined){this.restoreNativeTexture(nativeReload,image,compressed,roadHeightMips,cube,canopyShadowMips);return;}
+    const {gl}=this;
+    const legacy=gl&&!this.usesNativeRenderer;
     if(this.occlusionReview)this.occlusionRevision++;
     if(!ground&&(image||compressed)&&this.shadowMaterials?.has(id))this.shadowRevision++;
     if(!ground&&(image||compressed)&&id.startsWith("0x"))this.reflectionMaterials++;
     if(id.startsWith(streetInteriorCubePrefix)){
       if(!this.terrainPending.delete(id))return;
-      const gl=this.gl;
       const format=cube?.format==="bc1-srgb"?
-        gl.getExtension("WEBGL_compressed_texture_s3tc_srgb")?.COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT:
-        gl.getExtension("EXT_texture_compression_bptc")?.COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT_EXT;
-      const texture=cube&&format!==undefined?gl.createTexture():null;
-      if(!cube||!texture||format===undefined){this.terrainMissing.add(id);this.textureSelectionDirty=true;return;}
-      gl.activeTexture(gl.TEXTURE0+streetRoomCubeUnit);
-      gl.bindTexture(gl.TEXTURE_CUBE_MAP,texture);
-      let size=0;
-      for(const [level,{side,blocks}] of cube.levels.entries()){
-        const stride=blocks.length/6;
-        for(let face=0;face<6;face++)
-          gl.compressedTexImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X+face,level,format,side,side,0,
-            blocks.subarray(face*stride,(face+1)*stride));
-        size+=blocks.byteLength;
+        gl?.getExtension("WEBGL_compressed_texture_s3tc_srgb")?.COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT:
+        gl?.getExtension("EXT_texture_compression_bptc")?.COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT_EXT;
+      const texture:StreetTextureHandle={webgl:legacy&&cube&&format!==undefined?gl.createTexture():null};
+      if(!cube||legacy&&(!texture.webgl||format===undefined)){this.terrainMissing.add(id);this.textureSelectionDirty=true;return;}
+      const size=cube.levels.reduce((total,level)=>total+level.blocks.byteLength,0);
+      if(legacy){
+        gl.activeTexture(gl.TEXTURE0+streetRoomCubeUnit);
+        gl.bindTexture(gl.TEXTURE_CUBE_MAP,texture.webgl);
+        for(const [level,{side,blocks}] of cube.levels.entries()){
+          const stride=blocks.length/streetCubeFaceCount;
+          for(let face=0;face<streetCubeFaceCount;face++)
+            gl.compressedTexImage2D(gl.TEXTURE_CUBE_MAP_POSITIVE_X+face,level,format!,side,side,0,
+              blocks.subarray(face*stride,(face+1)*stride));
+        }
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP,gl.TEXTURE_MAX_LEVEL,cube.levels.length-1);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_CUBE_MAP,gl.TEXTURE_WRAP_R,gl.CLAMP_TO_EDGE);
+        gl.activeTexture(gl.TEXTURE1);
       }
-      gl.texParameteri(gl.TEXTURE_CUBE_MAP,gl.TEXTURE_MAX_LEVEL,cube.levels.length-1);
-      gl.texParameteri(gl.TEXTURE_CUBE_MAP,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
-      gl.texParameteri(gl.TEXTURE_CUBE_MAP,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_CUBE_MAP,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_CUBE_MAP,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_CUBE_MAP,gl.TEXTURE_WRAP_R,gl.CLAMP_TO_EDGE);
-      gl.activeTexture(gl.TEXTURE1);
       this.terrainTextures.set(id,texture);
       this.terrainTextureSizes.set(id,size);
       this.terrainTextureBytes+=size;
+      if(this.webgpuPreview?.acceptsStreamingSources){
+        this.nativeTextureRecipes.set(texture,{id,ground,kind:"roomCube"});
+        this.webgpuPreview.installRoomCube(texture,cube,id);
+      }
       this.trimTerrainTextures();
       return;
     }
     if(id.startsWith(terrainTexturePrefix)){
       if(!this.terrainPending.delete(id))return;
       const roomGlass=id.startsWith(roomGlassTexturePrefix);
-      if(roomGlass&&compressed?.format==="bc7"&&this.roomGlassCompression!==undefined){
-        const {gl}=this;
-        const texture=gl.createTexture();
-        gl.activeTexture(gl.TEXTURE1);
-        gl.bindTexture(gl.TEXTURE_2D,texture);
-        let bytes=0;
-        for(const [level,{width,height,blocks}] of compressed.levels.entries()){
-          gl.compressedTexImage2D(gl.TEXTURE_2D,level,this.roomGlassCompression,width,height,0,blocks);
-          bytes+=blocks.byteLength;
+      const weights=id.startsWith(terrainWeightPrefix);
+      const standaloneFormat=weights&&compressed?.format==="bc1"?this.gpuMaterialFormats.bc1:
+        roomGlass&&compressed?.format==="bc7"?this.roomGlassCompression:undefined;
+      if(compressed&&(standaloneFormat!==undefined||!legacy&&(weights&&compressed.format==="bc1"||roomGlass&&compressed.format==="bc7"))){
+        const texture:StreetTextureHandle={webgl:legacy?gl.createTexture():null};
+        const bytes=compressed.levels.reduce((total,level)=>total+level.blocks.byteLength,0);
+        if(legacy){
+          gl.activeTexture(gl.TEXTURE1);
+          gl.bindTexture(gl.TEXTURE_2D,texture.webgl);
+          for(const [level,{width,height,blocks}] of compressed.levels.entries()){
+            gl.compressedTexImage2D(gl.TEXTURE_2D,level,standaloneFormat!,width,height,0,blocks);
+          }
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,compressed.levels.length-1);
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,weights?gl.LINEAR:gl.LINEAR_MIPMAP_LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
         }
-        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,compressed.levels.length-1);
-        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+        if(weights){
+          if(legacy){
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+          }
+          const {width,height}=compressed.levels[0],pixels=width*height;
+          if(this.loading&&pixels!==(this.terrainWeightSizes.get(id)??largestTerrainWeight))this.textureSelectionDirty=true;
+          this.terrainWeightSizes.set(id,pixels);
+        }
         this.terrainTextures.set(id,texture);
         this.terrainTextureSizes.set(id,bytes);this.terrainTextureBytes+=bytes;
+        this.stageNativeColor(texture,id,ground,null,compressed,weights,!weights);
         this.trimTerrainTextures();
         return;
       }
@@ -816,44 +1069,65 @@ export class StreetWorld {
         if(this.loading&&pixels!==(this.terrainWeightSizes.get(id)??largestTerrainWeight))this.textureSelectionDirty=true;
         this.terrainWeightSizes.set(id,pixels);
       }
-      const {gl}=this;
-      const texture=gl.createTexture();
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D,texture);
+      const texture:StreetTextureHandle={webgl:legacy?gl.createTexture():null};
+      if(legacy){
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D,texture.webgl);
+      }
       const normal=id.startsWith(terrainNormalPrefix);
       const twoChannels=normal||id.startsWith(terrainTexturePrefix+"height:");
       const tint=id.startsWith(terrainTintPrefix);
       const diffuse=id.startsWith(terrainTexturePrefix+"diffuse:")||id.startsWith(terrainTexturePrefix+"native-color:")||id.startsWith(authoredDiffusePrefix);
-      const format=tint||diffuse||roomGlass?gl.SRGB8_ALPHA8:gl.RGBA8;
+      const srgb=tint||diffuse||roomGlass;
+      const baseLevelOnly=image.baseLevelOnly;
+      const blockFormat=compressed&&this.terrainColorBlockFormats(id)?.[compressed.format];
+      const nativePacked=twoChannels&&this.webgpuPreview&&!compressed?[] as RoadHeightMip[]:undefined;
       const uploadLevel=(level:number,{width,height,rgba}:StreetTextureImage)=>{
         if(twoChannels){
-          const packed=new Uint8Array(width*height*2);
-          const channel=normal?0:2;
-          for(let i=0;i<packed.length;i+=2){
-            packed[i]=rgba[i*2+channel];
-            packed[i+1]=rgba[i*2+channel+1];
-          }
-          gl.texImage2D(gl.TEXTURE_2D,level,gl.RG8,width,height,0,gl.RG,gl.UNSIGNED_BYTE,packed);
-        }else gl.texImage2D(gl.TEXTURE_2D,level,format,width,height,0,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
+          const packed=terrainChannels({width,height,rgba},normal?0:2);
+          if(legacy)gl.texImage2D(gl.TEXTURE_2D,level,gl.RG8,width,height,0,gl.RG,gl.UNSIGNED_BYTE,packed.channels);
+          if(!baseLevelOnly||level===0)nativePacked?.push(packed);
+        }else if(legacy)gl.texImage2D(gl.TEXTURE_2D,level,srgb?gl.SRGB8_ALPHA8:gl.RGBA8,width,height,0,gl.RGBA,gl.UNSIGNED_BYTE,rgba);
       };
-      if(twoChannels)gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
-      uploadLevel(0,image);
-      if(tint||id.startsWith(terrainWeightPrefix)){
-        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-      }
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,image.baseLevelOnly?gl.LINEAR:gl.LINEAR_MIPMAP_LINEAR);
-      if(this.anisotropy&&(diffuse||id.startsWith(terrainTexturePrefix+"color:")||id.startsWith(detailAtlasSlicePrefix)))
-        gl.texParameterf(gl.TEXTURE_2D,this.anisotropy.TEXTURE_MAX_ANISOTROPY_EXT,Math.min(4,this.groundAnisotropy));
+      if(legacy&&twoChannels)gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
       const mips=image.authoredMips??[];
-      const authoredChain=roomGlass||mips.length>0||image.baseLevelOnly||id===streetBlueNoiseId;
-      if(authoredChain)gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,mips.length);
-      else gl.generateMipmap(gl.TEXTURE_2D);
-      for(const [level,mip] of mips.entries())uploadLevel(level+1,mip);
-      if(twoChannels)gl.pixelStorei(gl.UNPACK_ALIGNMENT,4);
+      const authoredChain=roomGlass||mips.length>0||baseLevelOnly||id===streetBlueNoiseId;
+      let bytes=0;
+      if(compressed&&(blockFormat!==undefined||!legacy)){
+        for(const [level,{width,height,blocks}] of compressed.levels.entries()){
+          if(legacy)gl.compressedTexImage2D(gl.TEXTURE_2D,level,blockFormat!,width,height,0,blocks);
+          bytes+=blocks.byteLength;
+        }
+        if(legacy)gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,compressed.levels.length-1);
+      }else{
+        uploadLevel(0,image);
+        if(legacy){
+          if(authoredChain)gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,mips.length);
+          else gl.generateMipmap(gl.TEXTURE_2D);
+        }
+        for(const [level,mip] of mips.entries())uploadLevel(level+1,mip);
+        const pixelBytes=twoChannels?2:4;
+        bytes=authoredChain?mips.reduce((size,mip)=>size+mip.width*mip.height,image.width*image.height)*pixelBytes:
+          Math.ceil(image.width*image.height*pixelBytes*4/3);
+      }
+      if(legacy){
+        if(tint||id.startsWith(terrainWeightPrefix)){
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+        }
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,image.baseLevelOnly?gl.LINEAR:gl.LINEAR_MIPMAP_LINEAR);
+        if(this.anisotropy&&(diffuse||id.startsWith(terrainTexturePrefix+"color:")||id.startsWith(detailAtlasSlicePrefix)))
+          gl.texParameterf(gl.TEXTURE_2D,this.anisotropy.TEXTURE_MAX_ANISOTROPY_EXT,Math.min(4,this.groundAnisotropy));
+        if(twoChannels)gl.pixelStorei(gl.UNPACK_ALIGNMENT,4);
+      }
+      if(nativePacked?.length){
+        this.nativeTextureRecipes.set(texture,{id,ground,kind:"terrainRG",channel:normal?0:2});
+        this.webgpuPreview?.installRoadHeight(texture,nativePacked,!authoredChain,id);
+      }else if(compressed||tint||diffuse||roomGlass||id===streetBlueNoiseId||id.startsWith(terrainWeightPrefix)||id.startsWith(terrainTexturePrefix+"color:")||
+        id.startsWith(detailAtlasSlicePrefix)||id.startsWith(materialMaskChainPrefix)||id.startsWith(materialMaskPrefix)||
+        id.startsWith(terrainTexturePrefix+"layer-control:"))
+        this.stageNativeColor(texture,id,ground,image,compressed,Boolean(image.baseLevelOnly),srgb);
       this.terrainTextures.set(id,texture);
-      const bytes=authoredChain?mips.reduce((size,mip)=>size+mip.width*mip.height,image.width*image.height)*(twoChannels?2:4):
-        Math.ceil(image.width*image.height*(twoChannels?2:4)*4/3);
       this.terrainTextureSizes.set(id,bytes);this.terrainTextureBytes+=bytes;
       this.trimTerrainTextures();
       return;
@@ -865,46 +1139,55 @@ export class StreetWorld {
     if(close){
       if(!this.closeRequested.delete(key))return;
       if(!this.closeWanted.has(key))return;
+      if(this.webgpuPreview?.acceptsStreamingSources)this.textureSelectionDirty=true;
     }else if(!(canopy?this.canopyPending:ground?this.groundPending:this.pending).delete(id))return;
     if(!ground&&!close&&!canopy&&this.foregroundRoadPending.delete(id)&&!this.foregroundRoadPending.size)
       this.textureSelectionDirty=true;
-    const {gl}=this;
     if(roadHeightMips?.length){
-      const texture=gl.createTexture();
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D,texture);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
-      for(const [level,{width,height,channels}] of roadHeightMips.entries())
-        gl.texImage2D(gl.TEXTURE_2D,level,gl.RG8,width,height,0,gl.RG,gl.UNSIGNED_BYTE,channels);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT,4);
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,roadHeightMips.length-1);
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+      const texture:StreetTextureHandle={webgl:legacy?gl.createTexture():null};
+      if(legacy){
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D,texture.webgl);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+        for(const [level,{width,height,channels}] of roadHeightMips.entries())
+          gl.texImage2D(gl.TEXTURE_2D,level,gl.RG8,width,height,0,gl.RG,gl.UNSIGNED_BYTE,channels);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT,4);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,roadHeightMips.length-1);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+      }
       textures.set(key,texture);
+      if(this.webgpuPreview?.acceptsStreamingSources){
+        this.nativeTextureRecipes.set(texture,{id,ground,kind:"roadHeight",authored:true});
+        this.webgpuPreview.installRoadHeight(texture,roadHeightMips,false,id);
+      }
       return;
     }
     const roadLuminance=compressed?.roadColorLuminance;
     const compressedFormat=compressed?(roadLuminance===undefined?this.gpuMaterialFormats:this.gpuRoadColorFormats)[compressed.format]:undefined;
-    if(compressed&&compressedFormat){
-      const texture=gl.createTexture();
-      gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D,texture);
-      for(const [level,{width,height,blocks}] of compressed.levels.entries())
-        gl.compressedTexImage2D(gl.TEXTURE_2D,level,compressedFormat,width,height,0,blocks);
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,compressed.levels.length-1);
+    if(compressed&&(!legacy||compressedFormat)){
+      const texture:StreetTextureHandle={webgl:legacy?gl.createTexture():null};
       const mask=id.startsWith(roadWeightPrefix);
       const height=id.startsWith(roadHeightPrefix);
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,mask?gl.LINEAR:gl.LINEAR_MIPMAP_LINEAR);
-      if(!mask&&!height&&this.anisotropy)gl.texParameterf(gl.TEXTURE_2D,this.anisotropy.TEXTURE_MAX_ANISOTROPY_EXT,
-        Math.min(4,this.groundAnisotropy));
+      if(legacy){
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D,texture.webgl);
+        for(const [level,{width,height,blocks}] of compressed.levels.entries())
+          gl.compressedTexImage2D(gl.TEXTURE_2D,level,compressedFormat!,width,height,0,blocks);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,compressed.levels.length-1);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,mask?gl.LINEAR:gl.LINEAR_MIPMAP_LINEAR);
+        if(!mask&&!height&&this.anisotropy)gl.texParameterf(gl.TEXTURE_2D,this.anisotropy.TEXTURE_MAX_ANISOTROPY_EXT,
+          Math.min(4,this.groundAnisotropy));
+      }
       if(height)this.compressedRoadHeights.add(texture);
       if(roadLuminance!==undefined)this.roadColorLuminance.set(texture,roadLuminance);
       const resident=this.textures.get(key);
       if(compressed.alphaCutout||resident&&this.alphaTextures.has(resident))this.alphaTextures.add(texture);
       textures.set(key,texture);
+      if(!canopy)this.stageNativeColor(texture,id,ground,null,compressed,mask,false);
       return;
     }
     if(image&&id.startsWith(dynamicTerrainPrefix)){
-      const limit=gl.getParameter(gl.MAX_TEXTURE_SIZE);
+      const limit=this.webgpuPreview?.maxTextureDimension2D??(gl?gl.getParameter(gl.MAX_TEXTURE_SIZE):0);
       if(image.width>limit||image.height>limit)image=null;
     }
     if(!image){
@@ -913,61 +1196,85 @@ export class StreetWorld {
       // the queue repeatedly retry visible materials it had already checked.
       textures.set(key,null);this.textureSelectionDirty=true;return;
     }
-    const texture=gl.createTexture();
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D,texture);
+    const texture:StreetTextureHandle={webgl:legacy?gl.createTexture():null};
+    if(legacy){
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D,texture.webgl);
+    }
     const roadHeight=id.startsWith(roadHeightPrefix);
     const roadSurfaceTint=id.startsWith(roadSurfaceTintPrefix);
-    const colorFormat=id.startsWith(roadTintPrefix)||roadSurfaceTint?gl.SRGB8_ALPHA8:gl.RGBA8;
+    const srgb=id.startsWith(roadTintPrefix)||roadSurfaceTint;
     if(roadHeight){
       const channels=roadHeightBlueAlpha(image.rgba);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
-      gl.texImage2D(gl.TEXTURE_2D,0,gl.RG8,image.width,image.height,0,gl.RG,gl.UNSIGNED_BYTE,channels);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT,4);
+      if(this.webgpuPreview?.acceptsStreamingSources){
+        this.nativeTextureRecipes.set(texture,{id,ground,kind:"roadHeight",authored:false});
+        this.webgpuPreview.installRoadHeight(texture,[{width:image.width,height:image.height,channels}],!image.baseLevelOnly,id);
+      }
+      if(legacy){
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RG8,image.width,image.height,0,gl.RG,gl.UNSIGNED_BYTE,channels);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT,4);
+      }
     }else if(id.startsWith(roadControlPrefix)){
       const red=new Uint8Array(image.width*image.height);
       for(let i=0;i<red.length;i++)red[i]=image.rgba[i*4];
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
-      gl.texImage2D(gl.TEXTURE_2D,0,gl.R8,image.width,image.height,0,gl.RED,gl.UNSIGNED_BYTE,red);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT,4);
-    }else gl.texImage2D(gl.TEXTURE_2D,0,colorFormat,image.width,image.height,0,gl.RGBA,gl.UNSIGNED_BYTE,image.rgba);
-    if(canopy||id.startsWith(roadTintPrefix)||id.startsWith(roadControlPrefix)){
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-    }
+      if(this.webgpuPreview?.acceptsStreamingSources){
+        this.nativeTextureRecipes.set(texture,{id,ground,kind:"roadControl"});
+        this.webgpuPreview.installRoadControl(texture,image.width,image.height,red,id);
+      }
+      if(legacy){
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.R8,image.width,image.height,0,gl.RED,gl.UNSIGNED_BYTE,red);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT,4);
+      }
+    }else if(legacy)gl.texImage2D(gl.TEXTURE_2D,0,srgb?gl.SRGB8_ALPHA8:gl.RGBA8,image.width,image.height,0,gl.RGBA,gl.UNSIGNED_BYTE,image.rgba);
     const refinedRoadColor=close&&roadColor;
     const authoredMips=ground||refinedRoadColor||roadSurfaceTint||id.startsWith(nativeCanopyAtlasPrefix)?image.authoredMips:undefined;
-    if((ground||roadSurfaceTint)&&authoredMips?.length)
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,authoredMips.length);
-    if(id.startsWith(nativeCanopyAtlasPrefix))
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,authoredMips?.length??
-        Math.max(0,Math.floor(Math.log2(Math.min(image.width,image.height)/16))));
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,image.baseLevelOnly?gl.LINEAR:gl.LINEAR_MIPMAP_LINEAR);
-    if(image.baseLevelOnly)gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,0);
-    if(!roadHeight&&!roadSurfaceTint&&!image.baseLevelOnly&&this.anisotropy)
-      gl.texParameterf(gl.TEXTURE_2D,this.anisotropy.TEXTURE_MAX_ANISOTROPY_EXT,
-        ground&&!roadColor?this.groundAnisotropy:Math.min(4,this.groundAnisotropy));
+    if(legacy){
+      if(canopy||id.startsWith(roadTintPrefix)||id.startsWith(roadControlPrefix)){
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+      }
+      if((ground||roadSurfaceTint)&&authoredMips?.length)
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,authoredMips.length);
+      if(id.startsWith(nativeCanopyAtlasPrefix))
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,authoredMips?.length??
+          Math.max(0,Math.floor(Math.log2(Math.min(image.width,image.height)/16))));
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,image.baseLevelOnly?gl.LINEAR:gl.LINEAR_MIPMAP_LINEAR);
+      if(image.baseLevelOnly)gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAX_LEVEL,0);
+      if(!roadHeight&&!roadSurfaceTint&&!image.baseLevelOnly&&this.anisotropy)
+        gl.texParameterf(gl.TEXTURE_2D,this.anisotropy.TEXTURE_MAX_ANISOTROPY_EXT,
+          ground&&!roadColor?this.groundAnisotropy:Math.min(4,this.groundAnisotropy));
+      if(authoredMips?.length){
+        const tail=authoredMips.at(-1)!;
+        // Projected roads still use a 1×1 color reference. Keep the generated
+        // tail below the last authored level for that approximation.
+        if(refinedRoadColor&&Math.max(tail.width,tail.height)>1)gl.generateMipmap(gl.TEXTURE_2D);
+        for(const [index,mip] of authoredMips.entries())
+          gl.texImage2D(gl.TEXTURE_2D,index+1,srgb?gl.SRGB8_ALPHA8:gl.RGBA8,mip.width,mip.height,0,gl.RGBA,gl.UNSIGNED_BYTE,mip.rgba);
+      }else if(!image.baseLevelOnly)gl.generateMipmap(gl.TEXTURE_2D);
+    }
     if(image.alphaCutout)this.alphaTextures.add(texture);
-    if(authoredMips?.length){
-      const tail=authoredMips.at(-1)!;
-      // Projected roads still use a 1×1 color reference. Keep the generated
-      // tail below the last authored level for that approximation.
-      if(refinedRoadColor&&Math.max(tail.width,tail.height)>1)gl.generateMipmap(gl.TEXTURE_2D);
-      for(const [index,mip] of authoredMips.entries())
-        gl.texImage2D(gl.TEXTURE_2D,index+1,colorFormat,mip.width,mip.height,0,gl.RGBA,gl.UNSIGNED_BYTE,mip.rgba);
-    }else if(!image.baseLevelOnly)gl.generateMipmap(gl.TEXTURE_2D);
     textures.set(key,texture);
+    if((!canopy||id.startsWith(nativeCanopyAtlasPrefix))&&!roadHeight&&!id.startsWith(roadControlPrefix))
+      this.stageNativeColor(texture,id,ground,image,undefined,false,srgb,authoredMips===image.authoredMips);
     if(!close&&!canopy&&!ground&&image.detailNormal?.length===image.width*image.height*2){
-      const normal=gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D,normal);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
-      gl.texImage2D(gl.TEXTURE_2D,0,gl.RG8,image.width,image.height,0,gl.RG,gl.UNSIGNED_BYTE,image.detailNormal);
-      gl.pixelStorei(gl.UNPACK_ALIGNMENT,4);
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-      gl.generateMipmap(gl.TEXTURE_2D);
+      const normal:StreetTextureHandle={webgl:legacy?gl.createTexture():null};
+      if(legacy){
+        gl.bindTexture(gl.TEXTURE_2D,normal.webgl);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT,1);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RG8,image.width,image.height,0,gl.RG,gl.UNSIGNED_BYTE,image.detailNormal);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT,4);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+        gl.generateMipmap(gl.TEXTURE_2D);
+      }
       this.detailNormals.set(texture,normal);
+      if(this.webgpuPreview?.acceptsStreamingSources){
+        this.nativeTextureRecipes.set(normal,{id,ground,kind:"generatedNormal"});
+        this.webgpuPreview.installRoadHeight(normal,[{width:image.width,height:image.height,channels:image.detailNormal}],true,id);
+      }
     }
   }
 
@@ -1010,6 +1317,7 @@ export class StreetWorld {
     const materials=new Map<string,number>(),nearbyMaterials=new Map<string,number>(),nearbyGroundMaterials=new Map<string,number>(),decals=new Map<string,number>();
     const visibleFacades=new Map<string,number>(),visiblePanels=new Map<string,number>(),closeMaterials=new Map<string,number>();
     const skylineCloseMaterials=new Map<string,number>();
+    const nativeSkylineScores=this.webgpuPreview?.acceptsStreamingSources?new Map<string,number>():undefined;
     const nearbyProps:{range:number;surface:string;other:string[]}[]=[];
     const skylineMaterials=new Map<string,number>(),lowSkylineMaterials=new Map<string,number>(),waterDecals=new Map<string,number>();
     const objectNormals=new Map<string,number>();
@@ -1022,16 +1330,120 @@ export class StreetWorld {
     }
     const roadDetailVisible=streetFrustum(camera,1,roadDetailFarDepth);
     const roadNormalVisible=streetFrustum(camera,1,32);
+    const nativeSurfaceSources=this.webgpuPreview?new Set<string>():undefined;
+    const nativeEarlySurfaceSources=nativeSurfaceSources&&new Set<string>();
+    const nativeRoadDecalMaskGroups=nativeSurfaceSources&&new Map<string,{ids:[string,string];score:number}>();
+    const nativeVisibleRoadDecals=nativeSurfaceSources&&new Map<string,{ids:string[];score:number}>();
+    type ProjectedInputs={ids:string[];area:number;glass?:true;compactDirt?:string;instanced?:true};
+    const nativeRoomGroups=nativeSurfaceSources&&new Map<string,ProjectedInputs>();
+    const nativeLayeredFacades=new Map<string,ProjectedInputs>();
+    const nativeOpaqueFacades=new Map<string,ProjectedInputs>();
+    const nativeDistantFacades=nativeSurfaceSources&&new Map<string,ProjectedInputs>();
+    const nativePaletteCutoutFacades=new Map<string,ProjectedInputs>();
+    const nativePalettePropGroups=new Map<string,ProjectedInputs>();
+    const nativeCoarsePropGroups=new Map<string,ProjectedInputs>();
+    const closePropInputs=new Set<string>();
+    const nativeExteriorDecals=nativeSurfaceSources&&new Map<string,number>();
+    const nativeLayeredExteriorDecals=nativeSurfaceSources&&new Map<string,ProjectedInputs>();
+    const nativeSignGroups=new Map<string,ProjectedInputs>();
+    const nativeFoliageGroups=new Map<string,ProjectedInputs>();
+    const nativeMixedFoliageGroups=new Map<string,ProjectedInputs>();
+    const nativeCanopyScores=nativeSurfaceSources&&new Map<string,number>();
+    const compactMaterialSides=new Map<string,number>();
+    const recordFacade=(groups:typeof nativeLayeredFacades,ids:string[],extent:Bounds,compactDirt?:string,instanced?:true)=>{
+      const screen=streetScreenBounds(extent,camera);
+      if(!screen)return;
+      const [x0,y0,x1,y1]=screen;
+      const area=Math.max(0,Math.min(1,x1)-Math.max(-1,x0))*Math.max(0,Math.min(1,y1)-Math.max(-1,y0));
+      const score=area/(1+Math.sqrt(streetDistance(extent,camera.eye))/streetWebgpuNearPropPrefetchMeters);
+      const key=ids.join(",");
+      const previous=groups.get(key);
+      if(score>(previous?.area??0))groups.set(key,{ids,area:score,compactDirt,instanced:instanced||previous?.instanced});
+      else if(instanced&&previous)previous.instanced=true;
+    };
+    const nearPaletteProps=new Map<string,{range:number;bump?:string;mask?:string}>();
+    const visibleAffine=nativeSurfaceSources&&new Map<string,{score:number;bump?:string}>();
+    const visibleRigid=nativeSurfaceSources&&new Map<string,{score:number;bump?:string}>();
+    const visibleFoliage=nativeSurfaceSources&&new Map<string,{score:number;bump?:string}>();
+    const visiblePackedGrass=nativeSurfaceSources&&new Map<string,{score:number;bump?:string}>();
+    const nearNativeMesh=nativeSurfaceSources&&streetFrustum(camera,1,streetWebgpuMeshRecovery.foliageRangeMeters);
     for(const {road,bounds} of groundRoads){
+      if(nativeSurfaceSources&&roadNormalVisible(bounds)){
+        for(const key of road.textures){nativeSurfaceSources.add(key);nativeSurfaceSources.add(closeMaterialPrefix+key);}
+        for(const key of road.height?.textures??[])if(key)nativeSurfaceSources.add(key);
+        for(const key of road.normals?.textures??[])nativeSurfaceSources.add(key);
+        for(const key of road.detail?.textures??[])nativeSurfaceSources.add(key);
+        if(road.tint)nativeSurfaceSources.add(road.tint.texture);
+        if(road.parallax)nativeSurfaceSources.add(road.parallax.texture);
+      }
       if(road.detail&&roadDetailVisible(bounds))
         layeredMaterials.push({ids:[...new Set(road.detail.textures)],score:materialScore(bounds,streetDistance(bounds,camera.eye),true)});
       if(road.normals&&roadNormalVisible(bounds)){
-        this.terrainDetailSupported??=this.gl.getParameter(this.gl.MAX_TEXTURE_IMAGE_UNITS)>terrainDetailUnits[3];
+        this.terrainDetailSupported??=Boolean(this.webgpuPreview||this.gl&&this.gl.getParameter(this.gl.MAX_TEXTURE_IMAGE_UNITS)>terrainDetailUnits[3]);
         if(this.terrainDetailSupported)
           layeredMaterials.push({ids:[...new Set(road.normals.textures)],score:materialScore(bounds,streetDistance(bounds,camera.eye),true)});
       }
     }
     for(const {mesh,bounds,spanBounds} of visible){
+      if(nativeCanopyScores&&mesh.kind==="foliage"&&mesh.instances?.affine&&!mesh.packedSlodCenter&&
+        mesh.appearance?.spans.length===1&&onScreen(bounds,meshHorizon(mesh))){
+        const id=mesh.appearance.spans[0].texture;
+        if(id?.startsWith(nativeCanopyAtlasPrefix)){
+          const score=materialScore(bounds,streetDistance(bounds,camera.eye),true);
+          nativeCanopyScores.set(id,Math.max(score,nativeCanopyScores.get(id)??0));
+        }
+      }
+      if(nearNativeMesh&&!mesh.roller){
+        const horizon=meshHorizon(mesh);
+        const selected=mesh.kind==="prop"&&mesh.instances?.affine&&!mesh.packedSlodCenter&&!mesh.packedVegetationTint?visibleAffine:
+          nearNativeMesh(bounds)&&nativeMeshFoliage(mesh)?(mesh.packedVegetationTint?visiblePackedGrass:visibleFoliage):undefined;
+        const groupInputs=selected&&selected===visibleFoliage?new Set<string>():undefined;
+        let hasOpaque=false,hasCutout=false;
+        if(selected&&onScreen(bounds,horizon))for(const [index,span] of (mesh.appearance?.spans??[]).entries()){
+          const {texture,bump}=span;
+          if(!texture||span.overlay||span.ground||span.water||span.terrain||span.road||span.room||span.staticLayers||
+            span.propLayers||span.instancePalette||span.pairedSignBacking||span.surfacePaletteAlternate||span.surfacePaletteBackBlend||
+            typeof span.surfacePalette==="string"||this.textures.get(texture)===null)continue;
+          const extent=spanBounds?.[index]??bounds;
+          if(!(mesh.kind==="foliage"?nearNativeMesh(extent):onScreen(extent,horizon)))continue;
+          const score=materialScore(extent,streetDistance(extent,camera.eye),true);
+          if(score>(selected.get(texture)?.score??0))selected.set(texture,{score,bump});
+          if(groupInputs){
+            hasCutout||=Boolean(span.cutout);
+            hasOpaque||=!span.cutout;
+            groupInputs.add(texture);
+            if(this.closeTextures.get(texture))groupInputs.add(closeMaterialPrefix+texture);
+            if(bump&&this.lightingMaterials)groupInputs.add(bump);
+          }
+        }
+        if(groupInputs?.size)
+          recordFacade(hasOpaque&&hasCutout?nativeMixedFoliageGroups:nativeFoliageGroups,[...groupInputs],bounds);
+      }
+      if(nativeSurfaceSources&&(mesh.kind==="terrain"||mesh.kind==="road")&&
+        (roadNormalVisible(bounds)||onScreen(bounds,streetHorizon))){
+        for(const [index,span] of (mesh.appearance?.spans??[]).entries()){
+          if(!span.overlay||span.noDecalColor||!span.texture)continue;
+          const extent=spanBounds?.[index]??bounds,near=roadNormalVisible(extent);
+          const masks=span.decalLayers&&span.decalTintMasks;
+          if(near){
+            nativeSurfaceSources.add(span.texture);
+            for(const id of span.decalLayers??[])if(id)nativeSurfaceSources.add(id);
+            for(const id of masks??[])nativeSurfaceSources.add(id);
+          }
+          if(!masks||!span.decalLayers||span.decalTintMask||span.frontOnlyDecal||span.surfacePalette||
+            span.surfacePaletteAlternate||span.surfacePaletteBackBlend||span.surfaceDecalBlend||span.propLayers)continue;
+          const score=materialScore(extent,streetDistance(extent,camera.eye),true);
+          if(near&&nativeRoadDecalMaskGroups){
+            const key=masks.join(",");
+            if(score>(nativeRoadDecalMaskGroups.get(key)?.score??0))nativeRoadDecalMaskGroups.set(key,{ids:masks,score});
+          }else if(nativeVisibleRoadDecals&&onScreen(extent,streetHorizon)){
+            const [second,control]=span.decalLayers;
+            const ids=control?[span.texture,second,control,...masks]:[span.texture,second,...masks];
+            const key=ids.join(",");
+            if(score>(nativeVisibleRoadDecals.get(key)?.score??0))nativeVisibleRoadDecals.set(key,{ids,score});
+          }
+        }
+      }
       if(mesh.kind==="skyline"){
         const selected=mesh.drawDistance===lowSkylineHorizon?lowSkylineMaterials:skylineMaterials;
         for(const [i,{texture,overlay,ground}] of (mesh.appearance?.spans??[]).entries()){
@@ -1044,6 +1456,13 @@ export class StreetWorld {
           // object. Let its atlas compete with nearby opaque surfaces.
           if(selected===skylineMaterials)
             skylineCloseMaterials.set(texture,Math.max(score,skylineCloseMaterials.get(texture)??0));
+          if(nativeSkylineScores){
+            const projected=streetScreenBounds(extent,camera);
+            const area=projected?
+              Math.max(0,Math.min(1,projected[2])-Math.max(-1,projected[0]))*
+              Math.max(0,Math.min(1,projected[3])-Math.max(-1,projected[1])):4;
+            nativeSkylineScores.set(texture,Math.max(area,nativeSkylineScores.get(texture)??0));
+          }
         }
         continue;
       }
@@ -1061,9 +1480,14 @@ export class StreetWorld {
           const range=streetDistance(extent,camera.eye);
           if(staticLayers&&range<24**2&&onScreen(extent,streetHorizon)){
             const score=materialScore(extent,range,true);
-            layeredMaterials.push({ids:staticLayerTextures(staticLayers),score});
-            if(this.lightingMaterials&&staticLayers.normals)
-              layeredMaterials.push({ids:staticLayers.normals.map(key=>terrainNormalPrefix+key),score});
+            const ids=staticLayerTextures(staticLayers);
+            layeredMaterials.push({ids,score});
+            for(const id of ids)nativeEarlySurfaceSources?.add(id);
+            if(this.lightingMaterials&&staticLayers.normals){
+              const normals=staticLayers.normals.map(key=>terrainNormalPrefix+key);
+              layeredMaterials.push({ids:normals,score});
+              for(const id of normals)nativeEarlySurfaceSources?.add(id);
+            }
           }
           if(decalTintMasks&&onScreen(extent,streetHorizon))
             layeredMaterials.push({ids:decalTintMasks,score:materialScore(extent,range,true)});
@@ -1080,41 +1504,90 @@ export class StreetWorld {
       const horizon=meshHorizon(mesh);
       const objectRange=streetDistance(bounds,camera.eye),objectInFrame=onScreen(bounds,horizon);
       const objectScore=materialScore(bounds,objectRange,objectInFrame);
+      const spans=mesh.appearance?.spans;
+      if(nativeEarlySurfaceSources&&objectInFrame&&roadNormalVisible(bounds)&&spans?.some(span=>
+        span.overlay&&span.texture?.startsWith(signGlyphPrefix))){
+        const ids=new Set<string>();
+        for(const span of spans){
+          const {texture,bump}=span;
+          if(!texture||span.noDecalColor||span.overlay&&!texture.startsWith(signGlyphPrefix))continue;
+          ids.add(texture);
+          if(this.closeTextures.get(texture))ids.add(closeMaterialPrefix+texture);
+          if(bump&&this.lightingMaterials)ids.add(bump);
+        }
+        if(ids.size)recordFacade(nativeSignGroups,[...ids],bounds);
+      }
       let propRange=Infinity;
       if(mesh.kind==="prop"&&mesh.instances&&!mesh.instances.affine&&objectRange<32**2){
         const {poses}=mesh.instances;
-        for(let at=0;at<poses.length;at+=9){
+        for(let at=0;at<poses.length;at+=streetRigidInstanceLayout.strideFloats){
           const px=poses[at],py=poses[at+1],pz=poses[at+2];
           const range=(px-x)**2+(py-y)**2+(pz-z)**2;
           if(range<32**2&&range<propRange&&onScreen([px-1,py-1,pz-1,px+1,py+1,pz+1],horizon))propRange=range;
         }
       }
       let propSurface:string|undefined,propSurfaceCount=0;
+      let paletteCutoutDecals:string[]|undefined;
       const propTextures=Number.isFinite(propRange)?new Set<string>():undefined;
-      for(const [index,{texture,bump,overlay,ground,count,noDecalColor,propLayers:authored,staticLayers,room,decalTintMask,surfacePalette,surfaceDecalBlend}] of (mesh.appearance?.spans??[]).entries()){
+      const coarseProp=!propTextures&&objectInFrame&&mesh.kind==="prop"&&mesh.instances&&!mesh.instances.affine&&
+        objectRange>=32**2&&objectRange<streetWebgpuCoarseProps.rangeMeters**2;
+      const palettePropInputs=nativeEarlySurfaceSources&&(propTextures||coarseProp)?new Map<string,{bump?:string;mask?:string}>():undefined;
+      for(const [index,span] of (mesh.appearance?.spans??[]).entries()){
+        const {texture,bump,overlay,ground,count,noDecalColor,propLayers:authored,staticLayers,room,decalTintMask,surfacePalette,surfaceDecalBlend}=span;
         if(noDecalColor)continue;
         const extent=spanBounds?.[index];
+        const closeFacade=Boolean(nativeEarlySurfaceSources&&mesh.kind==="structure"&&!mesh.instances&&roadNormalVisible(extent??bounds));
+        const instanceMask=span.instancePalette&&typeof surfacePalette==="string"?surfacePalette:undefined;
+        const nativePaletteProp=!span.pairedSignBacking&&!span.surfacePaletteAlternate&&
+          (span.instancePalette?surfacePalette===true||instanceMask:surfacePalette===true&&!span.surfacePaletteBackBlend);
+        if(nativeEarlySurfaceSources&&texture&&nativePaletteProp&&!overlay&&
+          propRange<=streetWebgpuNearPropPrefetchMeters**2&&roadNormalVisible(extent??bounds)&&
+          propRange<(nearPaletteProps.get(texture)?.range??Infinity))
+          nearPaletteProps.set(texture,{range:propRange,bump,mask:instanceMask});
         if((authored||staticLayers||room||decalTintMask||surfacePalette||surfaceDecalBlend)&&(extent?onScreen(extent,horizon):objectInFrame)){
           if(authored&&mesh.instances?.propLayerControls&&(!authored.dirt||mesh.instances.propDirtControls))
             layeredMaterials.push({ids:propLayerTextures(authored),score:objectScore});
           if(staticLayers){
             const ids=staticLayerTextures(staticLayers);
             layeredMaterials.push({ids,score:objectScore});
-            if(staticLayers.dirt)layeredMaterials.push({ids:[authoredDiffusePrefix+staticLayers.dirt],score:objectScore});
+            const drawInputs=closeFacade?[...ids]:undefined;
+            const dirt=staticLayers.dirt?authoredDiffusePrefix+staticLayers.dirt:undefined;
+            if(dirt){
+              layeredMaterials.push({ids:[dirt],score:objectScore});
+              drawInputs?.push(dirt);
+            }
+            if(this.lightingMaterials&&staticLayers.normals)drawInputs?.push(...staticLayers.normals.map(key=>terrainNormalPrefix+key));
             for(const [index,detail] of (staticLayers.detail??[]).entries()){
               const slice=detail?.[4]??(detail?this.materialMaskSlices.get(ids[index+2]):undefined);
               if(slice!=null&&detail){
                 const atlas=detailAtlasSlicePrefix+slice;
-                layeredMaterials.push({ids:detail[3]?[atlas,streetBlueNoiseId]:[atlas],score:objectScore});
+                const detailInputs=detail[3]?[atlas,streetBlueNoiseId]:[atlas];
+                layeredMaterials.push({ids:detailInputs,score:objectScore});
+                drawInputs?.push(...detailInputs);
               }
             }
+            if(drawInputs&&!overlay)recordFacade(nativeLayeredFacades,[...new Set(drawInputs)],extent??bounds,dirt);
           }
           if(decalTintMask)layeredMaterials.push({ids:[decalTintMask],score:objectScore});
           if(typeof surfacePalette==="string")layeredMaterials.push({ids:[surfacePalette],score:objectScore});
           if(surfaceDecalBlend)layeredMaterials.push({ids:[surfaceDecalBlend.control,surfaceDecalBlend.dirt],score:objectScore});
           if(room&&this.roomTexturesSupported){
-            layeredMaterials.push({ids:[streetInteriorCubePrefix+room.colorCube,terrainTexturePrefix+"diffuse:"+room.projected],score:objectScore});
-            if(room.glass)layeredMaterials.push({ids:roomGlassTextures(room.glass),score:objectScore});
+            const ids=[streetInteriorCubePrefix+room.colorCube,terrainTexturePrefix+"diffuse:"+room.projected];
+            layeredMaterials.push({ids,score:objectScore});
+            const glass=room.glass&&roomGlassTextures(room.glass);
+            if(glass)layeredMaterials.push({ids:glass,score:objectScore});
+            if(nativeRoomGroups){
+              const screen=streetScreenBounds(extent??bounds,camera);
+              if(screen){
+                const [x0,y0,x1,y1]=screen;
+                const area=Math.max(0,Math.min(1,x1)-Math.max(-1,x0))*Math.max(0,Math.min(1,y1)-Math.max(-1,y0));
+                const group=[...ids,...(glass??[]),...(texture?[this.closeTextures.get(texture)?closeMaterialPrefix+texture:texture]:[])];
+                const weighted=area/(1+Math.sqrt(streetDistance(extent??bounds,camera.eye))/streetWebgpuNearPropPrefetchMeters);
+                const key=group.join(",");
+                if(weighted>(nativeRoomGroups.get(key)?.area??0))
+                  nativeRoomGroups.set(key,{ids:group,area:weighted,glass:glass?true:undefined});
+              }
+            }
           }
         }
         if(texture&&!ground&&!texture.startsWith(dynamicTerrainPrefix)&&this.textures.get(texture)!==null){
@@ -1123,16 +1596,71 @@ export class StreetWorld {
             (mesh.kind==="prop"?.45:1);
           propTextures?.add(texture);
           if(overlay){
-            if(inFrame)decals.set(texture,Math.max(score,decals.get(texture)??0));
+            if(inFrame){
+              decals.set(texture,Math.max(score,decals.get(texture)??0));
+              if(texture.startsWith(signGlyphPrefix))nativeEarlySurfaceSources?.add(texture);
+              else if(nativeLayeredExteriorDecals&&span.decalLayers&&supportsNativeLayeredExteriorDecal(mesh,span)){
+                const [secondary,control]=span.decalLayers;
+                recordFacade(nativeLayeredExteriorDecals,control?[texture,secondary,control]:[texture,secondary],
+                  extent??bounds,undefined,mesh.instances?true:undefined);
+              }else if(nativeExteriorDecals&&!mesh.interior&&supportsNativeSimpleDecal(span)&&
+                (closeFacade||mesh.kind==="prop"&&!mesh.instances?.affine&&roadNormalVisible(extent??bounds)))
+                nativeExteriorDecals.set(texture,Math.max(score,nativeExteriorDecals.get(texture)??0));
+            }
             continue;
+          }
+          if(palettePropInputs&&nativePaletteProp&&!authored&&!staticLayers&&!room&&inFrame)
+            palettePropInputs.set(texture,{bump,mask:instanceMask});
+          if(visibleRigid&&propTextures&&inFrame&&!nativePaletteProp&&!mesh.packedSlodCenter&&!mesh.packedVegetationTint&&
+            !authored&&!staticLayers&&!room&&!span.water&&!span.terrain&&!span.road&&!span.instancePalette&&
+            !span.pairedSignBacking&&!span.surfacePaletteAlternate&&!span.surfacePaletteBackBlend&&typeof surfacePalette!=="string"){
+            const score=1/(1+propRange);
+            if(score>(visibleRigid.get(texture)?.score??0))visibleRigid.set(texture,{score,bump});
+          }
+          if(nativeEarlySurfaceSources&&objectRange<32**2&&inFrame){
+            closePropInputs.add(this.closeTextures.get(texture)?closeMaterialPrefix+texture:texture);
+            if(bump&&this.lightingMaterials)closePropInputs.add(bump);
+          }
+          if(closeFacade&&!staticLayers&&!room&&!authored){
+            const paletteCutout=surfacePalette===true&&span.cutout&&!span.instancePalette&&!span.pairedSignBacking&&
+              !span.surfacePaletteAlternate&&!span.surfacePaletteBackBlend;
+            if(!surfacePalette||paletteCutout){
+              const ids=[this.closeTextures.get(texture)?closeMaterialPrefix+texture:texture];
+              if(bump&&this.lightingMaterials)ids.push(bump);
+              if(paletteCutout&&!mesh.interior){
+                if(!paletteCutoutDecals){
+                  const decals=new Map<string,number>();
+                  for(const [decalIndex,decal] of spans?.entries()??[]){
+                    if(!decal.texture||this.textures.get(decal.texture)===null||!decal.overlay||decal.ground||
+                      decal.noDecalColor||!supportsNativeSimpleDecal(decal))continue;
+                    const decalBounds=spanBounds?.[decalIndex]??bounds;
+                    if(!roadNormalVisible(decalBounds))continue;
+                    const score=materialScore(decalBounds,streetDistance(decalBounds,camera.eye),true);
+                    decals.set(decal.texture,Math.max(score,decals.get(decal.texture)??0));
+                  }
+                  paletteCutoutDecals=textureOrder(decals,streetWebgpuFacadeRecovery.paletteCutoutDecalsPerGroup,true);
+                }
+                ids.push(...paletteCutoutDecals);
+              }
+              recordFacade(paletteCutout?nativePaletteCutoutFacades:nativeOpaqueFacades,ids,extent??bounds);
+            }
           }
           if(mesh.kind==="structure"&&inFrame&&range<32**2){
             nearbyMaterials.set(texture,Math.min(range,nearbyMaterials.get(texture)??Infinity));
           }
           if(inFrame&&(mesh.kind==="structure"?range<32**2:propTextures!==undefined))
             closeMaterials.set(texture,Math.max(score,closeMaterials.get(texture)??0));
-          if(mesh.kind==="structure"&&inFrame&&range<128**2)
+          const visibleFacade=mesh.kind==="structure"&&inFrame&&range<128**2;
+          if(visibleFacade)
             visibleFacades.set(texture,Math.max(score,visibleFacades.get(texture)??0));
+          if(nativeDistantFacades&&visibleFacade&&!mesh.instances&&!mesh.interior&&
+            !closeFacade&&!authored&&!staticLayers&&!room&&!span.terrain&&!span.road&&
+            !span.water&&!span.instancePalette&&!span.pairedSignBacking&&!span.surfacePaletteAlternate&&
+            !span.surfacePaletteBackBlend&&typeof surfacePalette!=="string"){
+            const ids=[this.closeTextures.get(texture)?closeMaterialPrefix+texture:texture];
+            if(bump&&this.lightingMaterials&&mesh.terrainTangents)ids.push(bump);
+            recordFacade(nativeDistantFacades,ids,extent??bounds);
+          }
           if(mesh.kind==="structure"&&inFrame&&extent&&range>=32**2){
             const dx=extent[3]-extent[0],dy=extent[4]-extent[1],height=extent[5]-extent[2];
             // Thin upright faces such as signs are easy to lose in the area
@@ -1157,6 +1685,15 @@ export class StreetWorld {
             objectNormals.set(bump,range);
           materials.set(texture,Math.max(score,materials.get(texture)??0));
         }
+      }
+      if(palettePropInputs){
+        const ids=new Set<string>();
+        for(const [id,{bump,mask}] of palettePropInputs){
+          ids.add(this.closeTextures.get(id)?closeMaterialPrefix+id:id);
+          if(bump&&this.lightingMaterials)ids.add(bump);
+          if(mask)ids.add(mask);
+        }
+        if(ids.size>1)recordFacade(coarseProp?nativeCoarsePropGroups:nativePalettePropGroups,[...ids],bounds);
       }
       if(propSurface&&propTextures){
         propTextures.delete(propSurface);
@@ -1189,7 +1726,7 @@ export class StreetWorld {
       this.closeWanted=new Set([...this.closeGroundWanted,...this.closeForegroundWanted,...upgrades,...skylineUpgrades]);
     }
     for(const [id,texture] of this.closeTextures)if(texture&&!this.closeWanted.has(id)){
-      this.gl.deleteTexture(texture);
+      this.deleteMaterialTexture(texture);
       this.closeTextures.delete(id);
     }
     const byArea=textureOrder(materials,Infinity,true);
@@ -1223,7 +1760,7 @@ export class StreetWorld {
         const extent=bounds??chunk.bounds;
         const [x0,y0,z0,x1,y1,z1]=extent;
         if(terrain.detail&&roadDetailVisible(extent)){
-          this.terrainDetailSupported??=this.gl.getParameter(this.gl.MAX_TEXTURE_IMAGE_UNITS)>terrainDetailUnits[3];
+          this.terrainDetailSupported??=Boolean(this.webgpuPreview||this.gl&&this.gl.getParameter(this.gl.MAX_TEXTURE_IMAGE_UNITS)>terrainDetailUnits[3]);
           if(this.terrainDetailSupported)
             layeredMaterials.push({ids:[...new Set(terrain.detail.textures)],score:materialScore(extent,streetDistance(extent,camera.eye),true)});
         }
@@ -1235,11 +1772,176 @@ export class StreetWorld {
       compareKeys(a.terrain.textures[0],b.terrain.textures[0]));
     const visibleObjectNormals=textureOrder(objectNormals);
     layeredMaterials.sort((a,b)=>comparePriority(b.score,a.score)||compareKeys(a.ids[0],b.ids[0]));
-    this.prepareTerrainTextures(layers,visibleObjectNormals,layeredMaterials);
+    this.prepareTerrainTextures(layers,visibleObjectNormals,layeredMaterials,nativeSurfaceSources);
+    if(nativeSurfaceSources&&nativeExteriorDecals){
+      for(const id of textureOrder(nativeExteriorDecals,streetWebgpuFacadeRecovery.decalMaterials,true))nativeSurfaceSources.add(id);
+    }
+    if(nativeEarlySurfaceSources&&nativeVisibleRoadDecals){
+      const ranked=[...nativeVisibleRoadDecals.values()].sort((a,b)=>comparePriority(b.score,a.score));
+      for(const {ids} of ranked.slice(0,streetWebgpuVisibleRoadDecalGroups))for(const id of ids){
+        nativeEarlySurfaceSources.add(id);
+        compactMaterialSides.set(id,streetWebgpuCompactMip.minimumSide);
+      }
+    }
+    const placedDecalSources=new Set<string>();
+    if(nativeEarlySurfaceSources){
+      for(const [groups,limit] of [[nativeRoomGroups,streetWebgpuRoomRecovery.visibleGroups],
+        [nativeLayeredFacades,streetWebgpuFacadeRecovery.layeredGroups],[nativeOpaqueFacades,streetWebgpuFacadeRecovery.opaqueGroups],
+        [nativeLayeredExteriorDecals,streetWebgpuFacadeRecovery.layeredDecalGroups],
+        [nativePaletteCutoutFacades,streetWebgpuFacadeRecovery.paletteCutoutGroups],[nativePalettePropGroups,streetWebgpuMeshRecovery.palettePropGroups],
+        [nativeSignGroups,streetWebgpuMeshRecovery.signGroups],[nativeFoliageGroups,streetWebgpuMeshRecovery.foregroundFoliageGroups],
+        [nativeMixedFoliageGroups,streetWebgpuMeshRecovery.mixedFoliageGroups]] as const){
+        if(!groups?.size)continue;
+        const sorted=[...groups.values()];
+        const ranked:ProjectedInputs[]=[];
+        if(groups===nativeMixedFoliageGroups){
+          // Compare the screen coverage gained per additional material.
+          const covered=new Set(nativeEarlySurfaceSources);
+          while(ranked.length<limit){
+            let best:ProjectedInputs|undefined,bestScore=0;
+            for(const group of sorted){
+              const missing=group.ids.filter(id=>!covered.has(id)).length;
+              if(!missing)continue;
+              const score=group.area/missing;
+              if(score>bestScore){best=group;bestScore=score;}
+            }
+            if(!best)break;
+            ranked.push(best);
+            for(const id of best.ids)covered.add(id);
+          }
+        }else{
+          sorted.sort((a,b)=>b.area-a.area);
+          ranked.push(...sorted.slice(0,limit));
+        }
+        if(groups===nativeRoomGroups&&!ranked.some(group=>group.glass)){
+          const glass=sorted.find(group=>group.glass);
+          if(glass)ranked[ranked.length-1]=glass;
+        }
+        if(groups===nativeLayeredExteriorDecals&&!ranked.some(group=>group.instanced)){
+          const instanced=sorted.find(group=>group.instanced);
+          if(instanced)ranked[ranked.length-1]=instanced;
+        }
+        for(const {ids,glass,compactDirt,instanced} of ranked){
+          for(const id of ids){
+            nativeEarlySurfaceSources.add(id);
+            if(instanced&&groups===nativeLayeredExteriorDecals)placedDecalSources.add(id);
+          }
+          if(groups===nativeLayeredFacades||groups===nativeLayeredExteriorDecals||groups===nativeSignGroups||groups===nativePalettePropGroups||
+            groups===nativeMixedFoliageGroups||glass)for(const id of ids){
+            const minimum=id===compactDirt?streetWebgpuFacadeRecovery.minimumDirtMipSide:streetWebgpuCompactMip.minimumSide;
+            compactMaterialSides.set(id,Math.max(minimum,compactMaterialSides.get(id)??0));
+          }
+        }
+      }
+    }
+    if(nativeSurfaceSources&&nativeEarlySurfaceSources&&visibleAffine&&visibleRigid&&visibleFoliage&&visiblePackedGrass){
+      // Keep close palette groups small so they can stream together with the road.
+      const closePaletteProps=[...nearPaletteProps].sort((a,b)=>comparePriority(a[1].range,b[1].range)||compareKeys(a[0],b[0]));
+      const foregroundSources=new Set<string>();
+      const visibleCanopyAtlases=nativeCanopyScores?textureOrder(nativeCanopyScores,streetWebgpuCanopyResidency.atlasGroups,true):[];
+      if(nativeRoadDecalMaskGroups?.size){
+        const ranked=[...nativeRoadDecalMaskGroups.values()].sort((a,b)=>comparePriority(b.score,a.score));
+        for(const {ids} of ranked.slice(0,streetWebgpuNearRoadDecalMaskGroups))
+          for(const id of ids)foregroundSources.add(id);
+      }
+      for(const [id,{bump,mask}] of closePaletteProps.slice(0,streetWebgpuNearPropPrefetchLimit)){
+        foregroundSources.add(this.closeTextures.get(id)?closeMaterialPrefix+id:id);
+        if(bump&&this.lightingMaterials)foregroundSources.add(bump);
+        if(mask)foregroundSources.add(mask);
+      }
+      for(const id of foregroundSources)nativeEarlySurfaceSources.add(id);
+      for(const id of nativeEarlySurfaceSources)nativeSurfaceSources.add(id);
+      const nativeMeshSources=new Set<string>();
+      for(const [materials,limit] of [[visibleAffine,streetWebgpuMeshRecovery.affineMaterials],
+        [visibleRigid,streetWebgpuMeshRecovery.rigidMaterials],
+        [visiblePackedGrass,streetWebgpuMeshRecovery.packedGrassMaterials],
+        [visibleFoliage,streetWebgpuMeshRecovery.foliageMaterials]] as const){
+        const ranked=[...materials].sort((a,b)=>comparePriority(b[1].score,a[1].score)||compareKeys(a[0],b[0]));
+        let selected=0;
+        for(const [id,{bump}] of ranked){
+          const color=this.closeTextures.get(id)?closeMaterialPrefix+id:id;
+          if(materials===visibleRigid&&nativeSurfaceSources.has(color)&&
+            (!bump||!this.lightingMaterials||nativeSurfaceSources.has(bump)))continue;
+          if(materials===visiblePackedGrass&&(nativeSurfaceSources.has(color)||nativeMeshSources.has(color))&&
+            (!bump||!this.lightingMaterials||nativeSurfaceSources.has(bump)||nativeMeshSources.has(bump)))continue;
+          if(!nativeSurfaceSources.has(color))nativeMeshSources.add(color);
+          if(bump&&this.lightingMaterials&&!nativeSurfaceSources.has(bump))nativeMeshSources.add(bump);
+          if(++selected===limit)break;
+        }
+      }
+      const distantFacades=[...(nativeDistantFacades?.values()??[])].sort((a,b)=>comparePriority(b.area,a.area)||
+        compareKeys(a.ids[0],b.ids[0]));
+      let distantGroups=0;
+      for(const {ids} of distantFacades){
+        const needed=ids.filter(id=>!nativeSurfaceSources.has(id)&&!nativeMeshSources.has(id));
+        if(!needed.length)continue;
+        for(const id of needed)nativeMeshSources.add(id);
+        if(++distantGroups===streetWebgpuFacadeRecovery.distantGroups)break;
+      }
+      const nativeCoarsePropKeys=new Set<string>();
+      let coarseBytes=0;
+      for(const {ids} of [...nativeCoarsePropGroups.values()].sort((a,b)=>b.area-a.area)){
+        const needed=ids.filter(id=>!closePropInputs.has(id)&&!nativeSurfaceSources.has(id)&&!nativeMeshSources.has(id)&&!nativeCoarsePropKeys.has(id));
+        const bytes=needed.length*streetWebgpuCoarseProps.estimatedTextureBytes;
+        if(coarseBytes+bytes>streetWebgpuCoarseProps.textureBudgetBytes)continue;
+        for(const id of needed)nativeCoarsePropKeys.add(id);
+        coarseBytes+=bytes;
+      }
+      const nativeCanopyKeys=new Set([...new Set([...visibleCanopyAtlases,
+        ...[...this.canopyWanted].filter(id=>id.startsWith(nativeCanopyAtlasPrefix))])].slice(0,streetWebgpuCanopyResidency.atlasGroups));
+      const nativeSkylineKeys=new Map<string,number>();
+      if(nativeSkylineScores){
+        const ranked=textureOrder(nativeSkylineScores,Infinity,true).filter(id=>this.textures.get(id)||this.closeTextures.get(id));
+        for(const [rank,id] of ranked.slice(0,streetWebgpuSkylineAtlas.groups).entries()){
+          // A coarse WebGL handle can supply the same authored UVs. Request
+          // only one compact copy and leave shared full-resolution inputs alone.
+          const key=this.textures.get(id)?id:closeMaterialPrefix+id;
+          if(!nativeSurfaceSources.has(key)&&!nativeMeshSources.has(key))nativeSkylineKeys.set(key,rank);
+        }
+      }
+      this.webgpuPreview?.setPlacedDecalSources(placedDecalSources);
+      this.webgpuPreview?.setSurfaceSourceKeys(nativeSurfaceSources,nativeEarlySurfaceSources,nativeMeshSources,foregroundSources,
+        nativeSkylineKeys,nativeCanopyKeys,compactMaterialSides,visibleCanopyAtlases,nativeCoarsePropKeys);
+      this.nativeSkylineReloadWanted=nativeSkylineKeys;
+      this.nativeReloadWanted=new Set([...nativeSurfaceSources,...nativeMeshSources,...nativeCanopyKeys,...nativeCoarsePropKeys]);
+      this.nativeEarlyReloadWanted=nativeEarlySurfaceSources;
+      this.nativeMeshReloadWanted=new Set([...nativeMeshSources,...nativeCoarsePropKeys]);
+    }
+    if(this.retireUnreferencedTextures&&!this.loading){
+      this.retireUnreferencedTextures=false;
+      this.retireDepartedTextures();
+    }
+  }
+
+  private retireDepartedTextures(){
+    // Keep offscreen materials for meshes still owned by the current regions.
+    const referenced=new Set([...this.materialPlan!.wanted,...this.groundPlan!.wanted,...this.nativeReloadWanted]);
+    for(const {mesh} of this.chunks.values())for(const {texture,fallback,decalLayers,road} of mesh.appearance?.spans??[]){
+      if(texture)referenced.add(texture);
+      if(fallback)referenced.add(fallback);
+      for(const id of decalLayers??[])if(id)referenced.add(id);
+      if(!road)continue;
+      for(const id of road.textures)referenced.add(id);
+      for(const id of road.height?.textures??[])if(id)referenced.add(id);
+      if(road.tint)referenced.add(road.tint.texture);
+      if(road.parallax)referenced.add(road.parallax.texture);
+    }
+    for(const [textures,pending] of [[this.textures,this.pending],[this.groundTextures,this.groundPending]] as const){
+      for(const [id,texture] of textures){
+        // Preserve failed lookups until the user refreshes textures.
+        if(!texture||referenced.has(id))continue;
+        this.deleteMaterialTexture(texture);
+        textures.delete(id);
+      }
+      for(const id of pending)if(!referenced.has(id)){
+        pending.delete(id);
+        this.foregroundRoadPending.delete(id);
+      }
+    }
   }
 
   private prepareTerrainTextures(ordered:readonly {terrain:TerrainLayers}[],objectNormals:readonly string[],
-    layeredMaterials:readonly {ids:string[]}[]){
+    layeredMaterials:readonly {ids:string[]}[],nativeSurfaceSources?:Set<string>){
     const wanted=new Set<string>(),masks=new Set<string>(),tints=new Set<string>(),normals=new Set<string>();
     let weightPixels=0;
     for(const {terrain} of ordered){
@@ -1253,12 +1955,20 @@ export class StreetWorld {
       if(mask)masks.add(mask);
       weightPixels+=extra;
       for(const id of required)wanted.add(id);
-      if(tint&&!terrain.vertexWeightUV&&(!this.loading||tints.size<terrainTintLimit)&&!this.terrainMissing.has(tint))tints.add(tint);
+      // A terrain group can be far enough to miss road detail priority and
+      // still cover visible ground. Preserve the inputs of planned groups.
+      if(nativeSurfaceSources)for(const id of required)nativeSurfaceSources.add(id);
+      if(tint&&!terrain.vertexWeightUV&&(!this.loading||tints.size<terrainTintLimit)&&!this.terrainMissing.has(tint)){
+        tints.add(tint);nativeSurfaceSources?.add(tint);
+      }
       const normal=terrain.normals;
       normal?.textures.forEach((id,i)=>{
-        if((!this.loading||normals.size<terrainNormalLimit)&&normal.strength[i]>0&&!this.terrainMissing.has(id))
+        if((!this.loading||normals.size<terrainNormalLimit)&&normal.strength[i]>0&&!this.terrainMissing.has(id)){
           normals.add(id);
+          nativeSurfaceSources?.add(id);
+        }
       });
+      if(nativeSurfaceSources)for(const id of terrain.detail?.textures??[])nativeSurfaceSources.add(id);
     }
     for(const tint of tints)wanted.add(tint);
     for(const normal of normals)wanted.add(normal);
@@ -1298,9 +2008,7 @@ export class StreetWorld {
   }
   private requestTerrainTexture(id:string){
     this.terrainPending.add(id);
-    const compression=this.roomGlassCompression!==undefined&&id.startsWith(roomGlassTexturePrefix)?
-      compressedMaterialFormats.bc7:undefined;
-    this.requestTexture(id,false,compression);
+    this.requestTexture(id,false,this.textureRequestCompression(id,false));
   }
   private requestCanopyTextures(){
     if(this.loading||this.canopyPending.size>=4)return;
@@ -1308,7 +2016,7 @@ export class StreetWorld {
     for(const [key,texture] of this.canopyTextures){
       if(this.canopyTextures.size+this.canopyPending.size<limit)break;
       if(this.canopyWanted.has(key))continue;
-      if(texture)this.gl.deleteTexture(texture);
+      if(texture)this.deleteMaterialTexture(texture);
       if(texture&&this.shadowMaterials?.has(key))this.shadowRevision++;
       this.canopyTextures.delete(key);
     }
@@ -1419,12 +2127,6 @@ export class StreetWorld {
     const pending=ground?this.groundPending:this.pending;
     const parallel=ground?streetBudgets.groundReads:streetBudgets.materialReads;
     const textures=ground?this.groundTextures:this.textures;
-    const compression=(id:string)=>{
-      if(ground)return;
-      const format=id.startsWith(roadHeightPrefix)?compressedMaterialFormats.bc1|compressedMaterialFormats.bc7:
-        id.startsWith("0x")||id.startsWith(roadWeightPrefix)?compressedMaterialFormats.bc1:0;
-      return (this.materialCompression&format)||undefined;
-    };
     // A road needs its full material group before it can draw. Give the first
     // visible group its own admission while the region is still receiving meshes.
     if(!ground&&this.loading&&!this.foregroundRoadPending.size){
@@ -1432,7 +2134,7 @@ export class StreetWorld {
         if(pending.has(id)||textures.has(id))continue;
         pending.add(id);
         this.foregroundRoadPending.add(id);
-        this.requestTexture(id,false,compression(id));
+        this.requestTexture(id,false,this.textureRequestCompression(id,false));
       }
     }
     const scheduled=()=>pending.size-(ground?0:this.foregroundRoadPending.size);
@@ -1445,7 +2147,7 @@ export class StreetWorld {
       if(dynamic&&dynamicPending)continue;
       pending.add(id);
       dynamicPending||=dynamic;
-      this.requestTexture(id,ground,compression(id));
+      this.requestTexture(id,ground,this.textureRequestCompression(id,ground));
     }
   }
 
@@ -1471,14 +2173,10 @@ export class StreetWorld {
     return [vertices[at],vertices[at+1],vertices[at+2]] as const;
   }
 
-  private upload(chunk:Chunk):Resident{
+  private upload(chunk:Chunk,deferLegacy=false):Resident{
     const {gl}=this,mesh=chunk.mesh,{vertices,instances}=mesh;
-    const instanceCount=instances?instances.poses.length/(instances.affine?16:9):0;
-    // 0xffff is reserved for fixed primitive restart in WebGL2.
-    const compact=mesh.indices.BYTES_PER_ELEMENT===2||vertices.length<=0xffff*4;
-    const geometryKey=instances&&mesh.geometryKey?[mesh.geometryKey,vertices.length,mesh.indices.length,
-      Number(compact),mesh.appearance?.uv.length??0,mesh.normals?.length??0].join(":"):undefined;
-    let shared=geometryKey?this.sharedGeometry.get(geometryKey):undefined;
+    const instanceCount=instances?instances.poses.length/(instances.affine?streetAffineInstanceLayout:streetRigidInstanceLayout).strideFloats:0;
+    const instanceMode=instances?.affine?2:instances?1:0;
     let shadowMaterials:string[]|undefined;
     if(shadowCaster(mesh)||distantShadowCaster(mesh)){
       this.shadowRevision++;
@@ -1487,6 +2185,16 @@ export class StreetWorld {
       const references=this.shadowMaterials??=new Map();
       for(const id of shadowMaterials)references.set(id,(references.get(id)??0)+1);
     }
+    // Native geometry is built from this mesh on demand. A user-selected
+    // switch to WebGL creates a fresh world and uploads its own buffers.
+    if(!gl||deferLegacy)return {mesh,vao:null,vertices:null,indices:null,
+      instances:instanceCount,instanceMode,instanceStart:0,count:mesh.indices.length,frame:this.frame,bytes:0,
+      indexBytes:4,shadowMaterials};
+    // 0xffff is reserved for fixed primitive restart in WebGL2.
+    const compact=mesh.indices.BYTES_PER_ELEMENT===2||vertices.length<=0xffff*4;
+    const geometryKey=instances&&mesh.geometryKey?[mesh.geometryKey,vertices.length,mesh.indices.length,
+      Number(compact),mesh.appearance?.uv.length??0,mesh.normals?.length??0].join(":"):undefined;
+    let shared=geometryKey?this.sharedGeometry.get(geometryKey):undefined;
     const vao=gl.createVertexArray(),vertexBuffer=shared?.vertices??gl.createBuffer(),indexBuffer=shared?.indices??gl.createBuffer();
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER,vertexBuffer);
@@ -1585,7 +2293,7 @@ export class StreetWorld {
       const attributes=instanceExtras?matrixExtraAttributes:instances.affine?matrixAttributes:rigidAttributes;
       for(const [attribute,size,offset] of attributes){
         gl.enableVertexAttribArray(attribute);
-        gl.vertexAttribPointer(attribute,size,gl.FLOAT,false,instances.affine?64:36,offset);
+        gl.vertexAttribPointer(attribute,size,gl.FLOAT,false,(instances.affine?streetAffineInstanceLayout:streetRigidInstanceLayout).strideBytes,offset);
         gl.vertexAttribDivisor(attribute,1);
       }
       const selectors=instances.tintSelectors,controls=instances.propLayerControls,dirt=instances.propDirtControls;
@@ -1638,14 +2346,15 @@ export class StreetWorld {
       mesh.terrainTangents,mesh.terrainSecondaryTangents,mesh.road?.uv,mesh.road?.weights,decalData,
       instances?.poses].reduce((sum,buffer)=>sum+(buffer?.byteLength??0),0);
     this.meshBytes+=bytes;
-    return {vao,vertices:vertexBuffer,indices:indexBuffer,uv,normals,terrainColors,terrainTintUV,terrainTangents,terrainSecondaryTangents,roadUV,roadWeights,decalFactors,poses,instances:instanceCount,
-      instanceMode:instances?.affine?2:instances?1:0,instanceStart:0,instanceExtras,propInstances,propPalettes,propDirtControls,
+    return {mesh,vao,vertices:vertexBuffer,indices:indexBuffer,uv,normals,terrainColors,terrainTintUV,terrainTangents,terrainSecondaryTangents,roadUV,roadWeights,decalFactors,poses,instances:instanceCount,
+      instanceMode,instanceStart:0,instanceExtras,propInstances,propPalettes,propDirtControls,
       count:mesh.indices.length,indexType:compact?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT,indexBytes:compact?2:4,
       frame:this.frame,bytes,shadowMaterials,shared};
   }
 
   private drawTriangles(gpu:Resident,first:number,count:number,ranges?:InstanceRange[]){
     const {gl}=this;
+    if(!gl||!gpu.vao||gpu.indexType===undefined)return;
     if(this.occlusionReview){
       const selected=this.occlusionReview.filter(gpu,ranges);
       if(selected===null)return;
@@ -1661,7 +2370,7 @@ export class StreetWorld {
       gl.drawElementsInstanced(gl.TRIANGLES,count,gpu.indexType,start,gpu.instances);
       return;
     }
-    const affine=gpu.instanceMode===2,stride=affine?64:36;
+    const affine=gpu.instanceMode===2,stride=(affine?streetAffineInstanceLayout:streetRigidInstanceLayout).strideBytes;
     let posesBound=false;
     for(const range of ranges??[{first:0,count:gpu.instances}]){
       if(gpu.instanceStart!==range.first){
@@ -1680,7 +2389,9 @@ export class StreetWorld {
   }
 
   private captureWaterBackdrop(pitch:number,fov:number,uniform:(name:string)=>WebGLUniformLocation|null){
-    const {gl}=this,width=gl.drawingBufferWidth;
+    const {gl}=this;
+    if(!gl)return 0;
+    const width=gl.drawingBufferWidth;
     const horizon=(.5-.5*Math.tan(pitch)*streetProjection(fov))*gl.drawingBufferHeight;
     // Ocean surface fragments sit below the horizon. Leave a small edge for filtering.
     const height=Math.min(gl.drawingBufferHeight,Math.max(0,Math.ceil(horizon+4)));
@@ -1711,6 +2422,7 @@ export class StreetWorld {
 
   private beginWaterVisibility(key:string){
     const {gl}=this,pending=this.waterQuery;
+    if(!gl)return false;
     if(pending&&gl.getQueryParameter(pending.query,gl.QUERY_RESULT_AVAILABLE)){
       this.waterVisibility={key:pending.key,visible:Boolean(gl.getQueryParameter(pending.query,gl.QUERY_RESULT))};
       gl.deleteQuery(pending.query);
@@ -1725,15 +2437,43 @@ export class StreetWorld {
   }
 
   private readonly reprojectShadow=new WeakMap<StreetChunk,boolean>();
+  setShadowSampling(near:StreetShadowSample|undefined,distant:StreetShadowSample|undefined){
+    this.webgpuPreview?.setShadowSampling(near,distant);
+  }
+
+  get presentsNativeShadows(){
+    return Boolean(this.usesNativeRenderer&&this.webgpuPreview?.acceptsShadows&&
+      !this.occlusionReview&&!rendererReview.occlusion&&!rendererReview.foliageOcclusion&&!rendererReview.opaque&&!rendererReview.shadows);
+  }
+
+  get usesNativeRenderer(){
+    return Boolean(this.webgpuPreview&&!this.occlusionReview&&!rendererReview.opaque);
+  }
+
+  get supportsNativeSky(){return Boolean(this.webgpuPreview?.acceptsStreamingSources);}
+  deferNativeFrame(wake:()=>void){
+    return !this.occlusionReview&&!rendererReview.opaque&&this.webgpuPreview?.deferFrame(wake);
+  }
+  setNativeClouds(assets:StreetCloudAssets){return this.webgpuPreview?.setNativeClouds(assets);}
+  setCloudNoise(noise:Uint8Array<ArrayBuffer>){return this.webgpuPreview?.setCloudNoise(noise);}
+  setNativeWaterTime(time:number){this.webgpuPreview?.setWaterTime(time);}
+  setCanopyEnvironment(environment:StreetWebgpuCanopyEnvironment|undefined){this.webgpuPreview?.setCanopyEnvironment(environment);}
+  setSkyMotion(motion:StreetWebgpuSkyMotion){this.webgpuPreview?.setSkyMotion(motion);}
+
   paintShadows(center:StreetStreamView["eye"],inside:(bounds:Bounds)=>boolean,settled:boolean,
     uniform:(name:string)=>WebGLUniformLocation|null,distant=false,
-    bindFixed?:()=>typeof uniform){
+    bindFixed?:()=>typeof uniform,native?:{target:StreetShadowTarget;axes:number[][];eye:StreetStreamView["eye"];
+      camera:StreetStreamView;receiverZ?:number}){
     const {gl}=this,alpha=uniform("alphaLayer"),instanced=uniform("instanced");
+    const nativeCasters:StreetWebgpuShadowCaster[]|undefined=native&&this.webgpuPreview?.acceptsShadows?[]:undefined;
+    const drawLegacyShadow=gl&&!this.usesNativeRenderer;
     const vegetationRange=uniform("vegetationRange");
     let canopyRange=0;
-    gl.disable(gl.CULL_FACE);
-    gl.disable(gl.STENCIL_TEST);
-    gl.activeTexture(gl.TEXTURE1);
+    if(drawLegacyShadow){
+      gl.disable(gl.CULL_FACE);
+      gl.disable(gl.STENCIL_TEST);
+      gl.activeTexture(gl.TEXTURE1);
+    }
     if(settled&&!this.loading){
       const start=performance.now();
       let extraCount=0,extraBytes=0;
@@ -1745,23 +2485,27 @@ export class StreetWorld {
       }).sort((a,b)=>streetDistance(a.bounds,center)-streetDistance(b.bounds,center)):[];
       // A building can cast into view even when its own camera bounds are outside.
       for(const chunk of nearby.slice(0,Math.min(4,24-extraCount))){
-        const gpu=this.upload(chunk);
+        const gpu=this.upload(chunk,!drawLegacyShadow);
         gpu.shadowOnly=true;
         this.cache.set(chunk,gpu);
         extraBytes+=gpu.bytes;
         if(extraBytes>=12*1024*1024||performance.now()-start>1.5)break;
       }
     }
-    let instanceMode=0,lastMask:WebGLTexture|null=null,masked=false;
-    let defer=false,currentRange=0;
-    const ordinary:{gpu:Resident;first:number;count:number;mask:WebGLTexture|null;ranges?:InstanceRange[];fade:number}[]=[];
-    const draw=(gpu:Resident,first:number,count:number,mask:WebGLTexture|null,ranges?:InstanceRange[])=>{
+    const shadowImpact=native?.receiverZ!==undefined?streetCanopyShadowPriority(native.camera,native.receiverZ,native.axes[2]):undefined;
+    let shadowFootprint:number|undefined;
+    let instanceMode=0,lastMask:StreetTextureHandle|null=null,masked=false;
+    let defer=false,currentRange=0,nativeMesh:StreetChunk|undefined,maskDistance:number|undefined,nativeCanopy:true|undefined;
+    const ordinary:{gpu:Resident;first:number;count:number;mask:StreetTextureHandle|null;ranges?:InstanceRange[];fade:number}[]=[];
+    const draw=(gpu:Resident,first:number,count:number,mask:StreetTextureHandle|null,ranges?:InstanceRange[])=>{
+      if(nativeMesh)nativeCasters?.push({mesh:nativeMesh,first,count,mask,ranges,range:currentRange,maskDistance,canopy:nativeCanopy,shadowFootprint});
+      if(!gl||!drawLegacyShadow||!gpu.vao)return;
       if(defer){ordinary.push({gpu,first,count,mask,ranges,fade:currentRange});return;}
       if(masked!==Boolean(mask)){
         masked=Boolean(mask);
         gl.uniform1i(alpha,masked?2:0);
       }
-      if(mask&&mask!==lastMask){gl.bindTexture(gl.TEXTURE_2D,mask);lastMask=mask;}
+      if(mask&&mask!==lastMask){gl.bindTexture(gl.TEXTURE_2D,mask.webgl);lastMask=mask;}
       this.drawTriangles(gpu,first,count,ranges);
     };
     for(const [chunk,gpu] of this.cache){
@@ -1791,7 +2535,12 @@ export class StreetWorld {
       }
       const range=canopyShadowCaster(mesh)||mesh.vegetationFadeStart!==undefined?mesh.vegetation??0:0;
       currentRange=range;
-      if(!defer){
+      nativeCanopy=mesh.instances?.affine&&canopyShadowCaster(mesh)?true:undefined;
+      nativeMesh=nativeCasters&&!mesh.packedSlodCenter&&
+        (nativeCanopy||!mesh.appearance?.spans.some(span=>span.texture?.startsWith(canopyAtlasPrefix)))?mesh:undefined;
+      maskDistance=nativeMesh&&native?streetDistance(bounds,native.eye):undefined;
+      shadowFootprint=nativeCanopy&&shadowImpact?shadowImpact(bounds):undefined;
+      if(drawLegacyShadow&&!defer){
         gl.bindVertexArray(gpu.vao);
         if(range!==canopyRange){
           gl.uniform3f(vegetationRange,range,range,0);
@@ -1822,13 +2571,15 @@ export class StreetWorld {
       }
       if(count)draw(gpu,first,count,null,ranges);
     }
-    gl.uniform1i(alpha,0);
-    gl.uniform1i(instanced,0);
-    if(canopyRange)gl.uniform3f(vegetationRange,0,0,0);
-    if(bindFixed&&ordinary.length){
+    if(drawLegacyShadow){
+      gl.uniform1i(alpha,0);
+      gl.uniform1i(instanced,0);
+      if(canopyRange)gl.uniform3f(vegetationRange,0,0,0);
+    }
+    if(gl&&bindFixed&&ordinary.length){
       const locations=bindFixed();
       const alpha=locations("alphaLayer"),instanced=locations("instanced"),vegetation=locations("vegetationRange");
-      let mode=-1,range=-1,cutout:WebGLTexture|null|undefined,vao:WebGLVertexArrayObject|undefined;
+      let mode=-1,range=-1,cutout:StreetTextureHandle|null|undefined,vao:WebGLVertexArrayObject|null|undefined;
       for(const {gpu,first,count,mask,ranges,fade} of ordinary){
         if(vao!==gpu.vao){vao=gpu.vao;gl.bindVertexArray(vao);}
         if(mode!==gpu.instanceMode){mode=gpu.instanceMode;gl.uniform1i(instanced,mode);}
@@ -1836,48 +2587,56 @@ export class StreetWorld {
         if(cutout!==mask){
           if(cutout===undefined||Boolean(cutout)!==Boolean(mask))gl.uniform1i(alpha,mask?2:0);
           cutout=mask;
-          if(mask)gl.bindTexture(gl.TEXTURE_2D,mask);
+          if(mask)gl.bindTexture(gl.TEXTURE_2D,mask.webgl);
         }
         this.drawTriangles(gpu,first,count,ranges);
       }
     }
+    if(native&&nativeCasters)this.webgpuPreview?.queueShadowCascade(native.target,native.axes,native.eye,nativeCasters);
   }
 
-  private paintWaterReflection(camera:StreetStreamView,plane:number,visible:Chunk[],uniform:(name:string)=>WebGLUniformLocation|null){
-    const {gl}=this;
-    const inView=streetFrustum(camera,1.12);
-    const candidates=visible.filter(({mesh,bounds})=>bounds[5]>plane+.1&&
-      (mesh.kind==="structure"||mesh.kind==="skyline"||mesh.kind==="road"&&bounds[5]>plane+2)&&
-      inView([bounds[0],bounds[1],2*plane-bounds[5],bounds[3],bounds[4],2*plane-Math.max(plane,bounds[2])],580))
+  private *waterReflectionPackets(camera:StreetStreamView,plane:number,visible:Chunk[]){
+    const settings=reflectionSettings;
+    const inView=streetFrustum(camera,settings.casterFrustumScale);
+    const candidates=visible.filter(({mesh,bounds})=>bounds[5]>plane+settings.casterPlaneClearanceMeters&&
+      (mesh.kind==="structure"||mesh.kind==="skyline"||mesh.kind==="road"&&bounds[5]>plane+settings.elevatedRoadMeters)&&
+      inView([bounds[0],bounds[1],2*plane-bounds[5],bounds[3],bounds[4],2*plane-Math.max(plane,bounds[2])],settings.casterRadiusMeters))
       .sort((a,b)=>a.drawDistance-b.drawDistance);
-    let remainingIndices=780000,remainingDraws=220;
-    let lastTexture:WebGLTexture|null=null,masked=false;
-    gl.uniform1i(uniform("instanced"),0);
-    gl.uniform1i(uniform("useMaterial"),0);
-    gl.uniform1i(uniform("alphaLayer"),0);
+    let remainingIndices:number=settings.maximumIndices,remainingDraws:number=settings.maximumDraws;
     for(const chunk of candidates){
       const gpu=this.cache.get(chunk);
       if(!gpu||gpu.frame!==this.frame||gpu.instances)continue;
-      const spans=chunk.mesh.appearance?.spans;
-      if(!spans?.length)continue;
-      gl.bindVertexArray(gpu.vao);
-      for(const span of spans){
+      for(const span of chunk.mesh.appearance?.spans??[]){
         if(span.overlay||span.water||span.terrain||span.count>remainingIndices)continue;
         const texture=span.texture?this.textures.get(span.texture)??null:null;
         if(span.cutout&&!texture)continue;
-        if(texture!==lastTexture){
-          if(texture)gl.bindTexture(gl.TEXTURE_2D,texture);
-          if(Boolean(texture)!==Boolean(lastTexture))gl.uniform1i(uniform("useMaterial"),Number(Boolean(texture)));
-          lastTexture=texture;
-        }
-        if(masked!==Boolean(span.cutout)){
-          masked=Boolean(span.cutout);
-          gl.uniform1i(uniform("alphaLayer"),masked?2:0);
-        }
-        this.drawTriangles(gpu,span.first,span.count);
+        yield {gpu,mesh:chunk.mesh,first:span.first,count:span.count,texture,cutout:Boolean(span.cutout)};
         remainingIndices-=span.count;
         if(--remainingDraws<=0)return;
       }
+    }
+  }
+
+  private paintWaterReflection(packets:Iterable<{gpu:Resident;first:number;count:number;texture:StreetTextureHandle|null;cutout:boolean}>,
+    uniform:(name:string)=>WebGLUniformLocation|null){
+    const {gl}=this;
+    if(!gl)return;
+    let lastTexture:StreetTextureHandle|null=null,lastVao:WebGLVertexArrayObject|null|undefined,masked=false;
+    gl.uniform1i(uniform("instanced"),0);
+    gl.uniform1i(uniform("useMaterial"),0);
+    gl.uniform1i(uniform("alphaLayer"),0);
+    for(const {gpu,first,count,texture,cutout} of packets){
+      if(gpu.vao!==lastVao){gl.bindVertexArray(gpu.vao);lastVao=gpu.vao;}
+      if(texture!==lastTexture){
+        if(texture)gl.bindTexture(gl.TEXTURE_2D,texture.webgl);
+        if(Boolean(texture)!==Boolean(lastTexture))gl.uniform1i(uniform("useMaterial"),Number(Boolean(texture)));
+        lastTexture=texture;
+      }
+      if(masked!==cutout){
+        masked=cutout;
+        gl.uniform1i(uniform("alphaLayer"),masked?2:0);
+      }
+      this.drawTriangles(gpu,first,count);
     }
   }
 
@@ -2031,7 +2790,7 @@ export class StreetWorld {
       if(mesh.kind!=="prop"||!instances||instances.affine||!mesh.modelName)continue;
       const clones=clonedPrefabs.get(mesh.modelName);
       if(!clones)continue;
-      const ranges=instanceRanges.get(detail)??[{first:0,count:instances.poses.length/9}];
+      const ranges=instanceRanges.get(detail)??[{first:0,count:instances.poses.length/streetRigidInstanceLayout.strideFloats}];
       for(const clone of clones){
         const [px,py,pz]=clone.mesh.origin.map((value,axis)=>value-this.origin[axis]);
         const matched=ranges.some(({first,count})=>{
@@ -2183,38 +2942,50 @@ export class StreetWorld {
 
   replayWater(width:number,height:number,program:WebGLProgram){
     const snapshot=this.waterFrame;
-    if(!snapshot||!this.frameSnapshot?.restore(width,height,snapshot.depth,program))return null;
+    if(this.usesNativeRenderer||!snapshot||!this.frameSnapshot?.restore(width,height,snapshot.depth,program))return null;
     return snapshot.draw();
   }
 
-  paint(camera:StreetStreamView,moving:boolean,lighting:StreetLighting|undefined,
+  paint(camera:StreetStreamView,viewport:readonly [number,number],moving:boolean,lighting:StreetLighting|undefined,
     useMaterial:WebGLUniformLocation|null,alphaLayer:WebGLUniformLocation|null,groundAtlas:WebGLUniformLocation|null,
-    instanced:WebGLUniformLocation|null,uniform:(name:string)=>WebGLUniformLocation|null,program:WebGLProgram,
+    instanced:WebGLUniformLocation|null,uniform:(name:string)=>WebGLUniformLocation|null,program:WebGLProgram|null,
     allowWaterReplay:boolean,drawSky?:()=>void,redraw?:()=>void){
     this.waterFrame=undefined;
     this.frame++;
     const {eye,aspect,yaw,pitch,fov=defaultStreetFov}=camera,[x,y,z]=eye,inView=streetFrustum(camera);
     const {gl}=this;
-    gl.activeTexture(gl.TEXTURE1);
-    const canopySampleCoverage=this.canopySampleCoverage??=gl.getParameter(gl.SAMPLES)>1;
-    gl.uniform1i(uniform("canopySampleCoverage"),Number(canopySampleCoverage));
+    const nativeRenderer=this.usesNativeRenderer;
+    const legacyGl=nativeRenderer?undefined:gl;
+    const [frameWidth,frameHeight]=legacyGl?[legacyGl.drawingBufferWidth,legacyGl.drawingBufferHeight]:viewport;
+    const needsCanopyDetail=(bounds:Bounds)=>{
+      if(streetDistance(bounds,eye)>=streetWebgpuCanopyResidency.detailRangeMeters**2||!inView(bounds))return false;
+      const screen=streetScreenBounds(bounds,camera);
+      // A close visible tile can straddle the near plane even if much of
+      // its canopy is on screen. Do not reject it as unprojectable.
+      return !screen||(Math.min(1,screen[3])-Math.max(-1,screen[1]))*frameHeight/2>=
+        streetWebgpuCanopyResidency.detailMinimumProjectedPixels;
+    };
+    legacyGl?.activeTexture(legacyGl.TEXTURE1);
+    const canopySampleCoverage=legacyGl?this.canopySampleCoverage??=legacyGl.getParameter(legacyGl.SAMPLES)>1:false;
+    legacyGl?.uniform1i(uniform("canopySampleCoverage"),Number(canopySampleCoverage));
     let draws=0,uploads=0,textured=0,groundDraws=0,detailDraws=0,navigationDraws=0,roadDraws=0,roadDecals=0,terrainDraws=0,vegetationDraws=0;
-    let last:WebGLTexture|null=null;
-    let normalTexture:WebGLTexture|undefined;
+    let last:StreetTextureHandle|null=null;
+    let normalTexture:StreetTextureHandle|undefined;
     let normalStrength:number|undefined;
     const bumpiness=uniform("detailNormalBumpiness");
-    const useDetailNormal=(normal?:WebGLTexture,strength?:number)=>{
+    const useDetailNormal=(normal?:StreetTextureHandle,strength?:number)=>{
+      if(!legacyGl)return;
       if(normalStrength!==strength){
         normalStrength=strength;
-        gl.uniform2f(bumpiness,Number(strength!==undefined),strength??1);
+        legacyGl?.uniform2f(bumpiness,Number(strength!==undefined),strength??1);
       }
       if(normalTexture!==normal){
         normalTexture=normal;
-        gl.uniform1i(uniform("hasDetailNormal"),Number(Boolean(normal)));
+        legacyGl?.uniform1i(uniform("hasDetailNormal"),Number(Boolean(normal)));
         if(normal){
-          gl.activeTexture(gl.TEXTURE12);
-          gl.bindTexture(gl.TEXTURE_2D,normal);
-          gl.activeTexture(gl.TEXTURE1);
+          legacyGl?.activeTexture(legacyGl.TEXTURE12);
+          legacyGl?.bindTexture(legacyGl.TEXTURE_2D,normal?.webgl??null);
+          legacyGl?.activeTexture(legacyGl.TEXTURE1);
         }
       }
     };
@@ -2227,20 +2998,22 @@ export class StreetWorld {
     let fadeStart=0,fadeEnd=0,linearFade=0;
     const cropChildRange=uniform("cropChildRange");
     let cropFadeStart=0,cropFadeEnd=0;
-    const hasStencil=Boolean(gl.getContextAttributes()?.stencil);
+    const hasStencil=nativeRenderer||Boolean(legacyGl?.getContextAttributes()?.stencil);
     const visibility=this.visibleChunks(camera,inView,hasStencil);
+    let preview:StreetWebgpuPreview|undefined;
     let portalClip:Float32Array|undefined,clipScaleSet=false;
     const useInteriorClip=(edges?:Float32Array)=>{
       if(portalClip===edges)return;
       portalClip=edges;
+      preview?.setInteriorClip(edges);
       if(edges){
         if(!clipScaleSet){
-          gl.uniform2f(uniform("interiorClipScale"),2/gl.drawingBufferWidth,2/gl.drawingBufferHeight);
+          legacyGl?.uniform2f(uniform("interiorClipScale"),2/frameWidth,2/frameHeight);
           clipScaleSet=true;
         }
-        gl.uniform4fv(uniform("interiorClipEdges[0]"),edges);
+        legacyGl?.uniform4fv(uniform("interiorClipEdges[0]"),edges);
       }
-      gl.uniform1i(uniform("interiorClipEdgeCount"),(edges?.length??0)/4);
+      legacyGl?.uniform1i(uniform("interiorClipEdgeCount"),(edges?.length??0)/4);
     };
     // Keep draw order independent of visibility order. Texture priority and
     // prefab matching use the same enumeration on every repaint.
@@ -2257,7 +3030,7 @@ export class StreetWorld {
       this.rollerOutsideView(camera)&&
       visible.some(chunk=>chunk.mesh.interior?.scene.id===room.scene.id&&chunk.mesh.kind==="structure")&&
       !visible.some(chunk=>chunk.mesh.interior?.scene.id===room.scene.id&&chunk.mesh.kind==="structure"&&!this.cache.has(chunk));
-    const hiddenFoliage=roomReady?hiddenExteriorFoliage(room,camera,gl.drawingBufferWidth,gl.drawingBufferHeight):undefined;
+    const hiddenFoliage=roomReady?hiddenExteriorFoliage(room,camera,frameWidth,frameHeight):undefined;
     const propState=uniform("propLayerState");
     const parallaxMarch=uniform("propParallaxMarch");
     const staticLayerState=uniform("staticLayerState");
@@ -2284,28 +3057,28 @@ export class StreetWorld {
     };
     const bindPropMaterial=({palette,layers,width,reciprocal,parallax}:NonNullable<ReturnType<typeof readyPropMaterial>>)=>{
       for(const [index,texture] of layers.entries()){
-        gl.activeTexture(gl.TEXTURE0+(index<5?index+2:index+3));
-        gl.bindTexture(gl.TEXTURE_2D,texture);
+        legacyGl?.activeTexture(legacyGl.TEXTURE0+(index<5?index+2:index+3));
+        legacyGl?.bindTexture(legacyGl.TEXTURE_2D,texture?.webgl??null);
       }
-      gl.activeTexture(gl.TEXTURE7);
-      gl.bindTexture(gl.TEXTURE_2D,palette);
-      gl.activeTexture(gl.TEXTURE1);
-      gl.uniform2f(propState,width,reciprocal);
-      if(parallax)gl.uniform4f(parallaxMarch,...parallax);
+      legacyGl?.activeTexture(legacyGl.TEXTURE7);
+      legacyGl?.bindTexture(legacyGl.TEXTURE_2D,palette);
+      legacyGl?.activeTexture(legacyGl.TEXTURE1);
+      legacyGl?.uniform2f(propState,width,reciprocal);
+      if(parallax)legacyGl?.uniform4f(parallaxMarch,...parallax);
     };
-    type Overlay={gpu:Resident;first:number;count:number;texture:WebGLTexture;road:boolean;groundOnly:boolean;frontOnly?:boolean;
-      clip?:Float32Array;singleSided?:boolean;
-      layers?:[WebGLTexture,WebGLTexture?];retroBlend?:number;retroPrimaryUV0?:true;tintMasks?:[WebGLTexture,WebGLTexture];ranges?:InstanceRange[];
-      tintMask?:WebGLTexture;fullTint?:true;alternateTint?:[number,number,number,number];surfaceBlend?:{control:WebGLTexture;dirt:WebGLTexture;reciprocal:number};
+    type Overlay={gpu:Resident;first:number;count:number;texture:StreetTextureHandle;road:boolean;groundOnly:boolean;frontOnly?:boolean;
+      clip?:Float32Array;singleSided?:boolean;nativeMesh?:StreetChunk;exteriorDecal?:boolean;
+      layers?:[StreetTextureHandle,StreetTextureHandle?];nativeLayerKey?:object;retroBlend?:number;retroPrimaryUV0?:true;tintMasks?:[StreetTextureHandle,StreetTextureHandle];ranges?:InstanceRange[];
+      tintMask?:StreetTextureHandle;fullTint?:true;alternateTint?:[number,number,number,number];surfaceBlend?:{control:StreetTextureHandle;dirt:StreetTextureHandle;reciprocal:number};
       propMaterial?:ReturnType<typeof readyPropMaterial>};
     const overlays:Overlay[]=[],waterOverlays:Overlay[]=[];
-    const water:{gpu:Resident;first:number;count:number;ranges?:InstanceRange[];ocean:boolean;clip?:Float32Array}[]=[];
+    const water:{gpu:Resident;mesh:StreetChunk;first:number;count:number;ranges?:InstanceRange[];ocean:boolean;clip?:Float32Array}[]=[];
     let animateWater=false;
     const queueWater=(chunk:Chunk,gpu:Resident,first:number,count:number,ranges?:InstanceRange[])=>{
-      water.push({gpu,first,count,ranges,ocean:chunk.mesh.id.startsWith("ocean:"),clip:visibility.interiorClips.get(chunk)});
-      if(chunk.drawDistance<240**2)animateWater=true;
+      water.push({gpu,mesh:chunk.mesh,first,count,ranges,ocean:chunk.mesh.id.startsWith("ocean:"),clip:visibility.interiorClips.get(chunk)});
+      if(chunk.drawDistance<streetWaterWave.farMeters**2)animateWater=true;
     };
-    const fills:{gpu:Resident;chunk:Chunk;first:number;count:number;texture:WebGLTexture|null}[]=[];
+    const fills:{gpu:Resident;chunk:Chunk;first:number;count:number;texture:StreetTextureHandle|null}[]=[];
     const coveredOverviewCells=new Map<string,number>();
     const childNames=new Set(visible.flatMap(({lodParent})=>lodParent?[lodParent]:[]));
     const fallbackParents=new Map<string,Chunk[]>();
@@ -2349,7 +3122,7 @@ export class StreetWorld {
       const clones=prefabClones.get(name);
       if(!clones)continue;
       const ranges:InstanceRange[]=[];
-      const candidates=instanceRanges.get(chunk)??[{first:0,count:instances.poses.length/9}];
+      const candidates=instanceRanges.get(chunk)??[{first:0,count:instances.poses.length/streetRigidInstanceLayout.strideFloats}];
       let suppressed=false;
       for(const {first,count} of candidates)for(let i=first;i<first+count;i++){
         const at=i*9;
@@ -2401,7 +3174,8 @@ export class StreetWorld {
       this.closeRequested.add(id);
       // Projected roads sample the coarsest mip as their color reference.
       // Generate the complete chain from the larger authored color image.
-      this.requestTexture(closeMaterialPrefix+id,ground,road?this.roadColorCompression:ground?0:this.materialCompression);
+      const key=closeMaterialPrefix+id;
+      this.requestTexture(key,ground,this.textureRequestCompression(key,ground));
     }
     const reviewCoarse=rendererReview.lod?new Set<Chunk>():undefined;
     if(reviewCoarse){
@@ -2424,15 +3198,15 @@ export class StreetWorld {
         const box=streetScreenBounds(child.bounds,camera);
         const coarseBox=streetScreenBounds(parent.bounds,camera);
         if(!box||!coarseBox)continue;
-        const width=(Math.max(box[2],coarseBox[2])-Math.min(box[0],coarseBox[0]))*gl.drawingBufferWidth*.5;
-        const height=(Math.max(box[3],coarseBox[3])-Math.min(box[1],coarseBox[1]))*gl.drawingBufferHeight*.5;
+        const width=(Math.max(box[2],coarseBox[2])-Math.min(box[0],coarseBox[0]))*frameWidth*.5;
+        const height=(Math.max(box[3],coarseBox[3])-Math.min(box[1],coarseBox[1]))*frameHeight*.5;
         if(Math.max(width,height)<=24)reviewCoarse.add(child);
       }
     }
     const runOcclusion=(rendererReview.occlusion||rendererReview.foliageOcclusion)&&!reviewCoarse?.size;
     const canSampleOcclusion=runOcclusion&&!moving&&!this.loading&&!this.pendingBoxes.size&&
       !visibility.indoorFoliage&&![...this.rollerMotion.values()].some(state=>state.fraction!==0||state.to!==0);
-    if(runOcclusion)this.occlusionReview??=new StreetOcclusionReview(gl);
+    if(gl&&runOcclusion)this.occlusionReview??=new StreetOcclusionReview(gl);
     if(this.occlusionReview){
       if(this.occlusionLighting!==lighting){this.occlusionLighting=lighting;this.occlusionRevision++;}
       const foliage=rendererReview.occlusion?undefined:new Set<Resident>();
@@ -2442,7 +3216,10 @@ export class StreetWorld {
       }
       this.occlusionReview.begin(camera,this.occlusionRevision+this.shadowRevision,canSampleOcclusion,foliage);
     }
-    if(rendererReview.opaque)beginOpaque(gl);
+    preview=!this.occlusionReview&&!rendererReview.opaque?this.webgpuPreview:undefined;
+    const drawLegacyOpaque=Boolean(legacyGl);
+    preview?.begin(camera,frameWidth,frameHeight,lighting,this.origin,visible.length,visibility.interiorClips.values());
+    if(gl&&rendererReview.opaque)beginOpaque(gl);
     // Upload replacements before spending the per-frame budget on other meshes.
     for(const chunk of visible){
       const {mesh}=chunk,replaced=replacements.has(chunk);
@@ -2455,9 +3232,9 @@ export class StreetWorld {
     visible.sort((a,b)=>a.drawOrder-b.drawOrder||a.drawRank-b.drawRank||a.drawDistance-b.drawDistance);
     const stencil=hasStencil&&(aggregateFallback.size>0||fallbackTerrain.size>0||visible.some(({mesh})=>
       mesh.kind==="terrain"||mesh.kind==="water"||mesh.appearance?.spans.some(span=>span.water)));
-    if(stencil){
-      gl.stencilMask(0xff);
-      gl.clear(gl.STENCIL_BUFFER_BIT);
+    if(legacyGl&&stencil){
+      legacyGl?.stencilMask(0xff);
+      legacyGl.clear(legacyGl.STENCIL_BUFFER_BIT);
     }
     let skyline=false,stencilSurface=-1,stencilFallback=false,stencilLod=false,settling=false,culling=false;
     let stencilRead=0,stencilWrite=0;
@@ -2465,18 +3242,20 @@ export class StreetWorld {
     const useFoliageLighting=(enabled:boolean)=>{
       if(foliageLighting===enabled)return;
       foliageLighting=enabled;
-      gl.uniform1i(uniform("foliageLighting"),Number(enabled));
+      legacyGl?.uniform1i(uniform("foliageLighting"),Number(enabled));
     };
     const cullBackFaces=(enabled:boolean)=>{
-      if(culling===enabled)return;
+      if(!legacyGl||culling===enabled)return;
       culling=enabled;
-      if(enabled)gl.enable(gl.CULL_FACE);
-      else gl.disable(gl.CULL_FACE);
+      if(enabled)legacyGl?.enable(legacyGl.CULL_FACE);
+      else legacyGl?.disable(legacyGl.CULL_FACE);
     };
     let uploadTime=0,visibleCount=0,visibleBytes=0;
     const replacedBridges=new Set<Chunk>();
     const bridgesCoveredThisFrame=new Set<Chunk>();
     const drawableSkyline=new Set<Chunk>();
+    const nativeDrawableSkyline=new Set<Chunk>();
+    const nativeSkyline=preview?.acceptsStreamingSources?preview:undefined;
     const drawableCanopy=new Map<Chunk,{missing:Set<string>;ranges:InstanceRange[]}>();
     for(const chunk of visible){
       if(reviewCoarse?.has(chunk))continue;
@@ -2496,9 +3275,16 @@ export class StreetWorld {
       let cropStart=0,cropEnd=0;
       let ranges=instanceRanges.get(chunk);
       if(ranges?.length===0)continue;
-      if(skylineChildren.get(chunk)?.every(child=>drawableSkyline.has(child))){
+      const attachedSkyline=skylineChildren.get(chunk);
+      const webglSkylineCovered=Boolean(attachedSkyline?.every(child=>drawableSkyline.has(child)));
+      const webgpuSkylineCovered=Boolean(nativeSkyline&&attachedSkyline?.every(child=>nativeDrawableSkyline.has(child)));
+      const skylineMesh=chunk.mesh.kind==="skyline";
+      const drawNativeSkyline=nativeSkyline&&skylineMesh&&!webgpuSkylineCovered&&
+        !chunk.mesh.instances;
+      if(webgpuSkylineCovered)nativeDrawableSkyline.add(chunk);
+      if(webglSkylineCovered){
         drawableSkyline.add(chunk);
-        continue;
+        if(!drawNativeSkyline)continue;
       }
       if(bridgeParents.has(chunk)){
         if(children?.every(detail=>this.cache.get(detail)?.frame===this.frame||replacedBridges.has(detail))){
@@ -2558,7 +3344,7 @@ export class StreetWorld {
           settling=true;continue;
         }
         const started=performance.now();
-        gpu=this.upload(chunk);this.cache.set(chunk,gpu);uploads++;
+        gpu=this.upload(chunk,!drawLegacyOpaque);this.cache.set(chunk,gpu);uploads++;
         uploadTime+=performance.now()-started;
       }
       if(bridgesCoveredThisFrame.has(chunk)){
@@ -2592,63 +3378,62 @@ export class StreetWorld {
         lodFill?objectReceiver:aggregateFallback.has(chunk)?aggregateReceiver:ground||fallback?terrainReceiver:
         chunk.mesh.kind==="road"?groundReceiver:objectReceiver;
       const coverage=skylineCoverage.get(chunk),read=coverage?.read??0,write=coverage?.write??0;
+      const skylineState=skylineMesh?streetSkylineStencil(surface,lodFill,fallback,read,write,stencil):undefined;
       if(stencil&&(surface!==stencilSurface||fallback!==stencilFallback||lodFill!==stencilLod||
         read!==stencilRead||write!==stencilWrite)){
         stencilSurface=surface;stencilFallback=fallback;stencilLod=lodFill;
         stencilRead=read;stencilWrite=write;
         if(surface){
-          gl.enable(gl.STENCIL_TEST);
-          if(lodFill){
-            // Attachment meshes can sit behind the parent shell. A stencil
-            // bit only records coverage; depth decides which shell is visible.
-            gl.stencilMask(surfaceReceiver|write);
-            gl.stencilFunc(read?gl.EQUAL:gl.ALWAYS,objectReceiver|write,read);
-          }else if(surface===aggregateReceiver){
-            // A district proxy can contain surfaces with no detailed drawable.
-            // Keep these visible while giving any loaded building priority.
-            gl.stencilMask(aggregateReceiver|write);
-            gl.stencilFunc(gl.EQUAL,aggregateReceiver|write,objectReceiver|read);
+          legacyGl?.enable(legacyGl.STENCIL_TEST);
+          if(skylineState){
+            legacyGl?.stencilMask(skylineState.writeMask);
+            legacyGl?.stencilFunc(skylineState.compare==="equal"?legacyGl.EQUAL:skylineState.compare==="not-equal"?legacyGl.NOTEQUAL:legacyGl.ALWAYS,
+              skylineState.reference,skylineState.readMask);
           }else{
-            gl.stencilMask((surface&terrainCoverage?surfaceStencil:surfaceReceiver)|write);
-            gl.stencilFunc(fallback?gl.NOTEQUAL:gl.ALWAYS,surface|write,terrainCoverage);
+            legacyGl?.stencilMask((surface&terrainCoverage?surfaceStencil:surfaceReceiver)|write);
+            legacyGl?.stencilFunc(fallback?legacyGl.NOTEQUAL:legacyGl.ALWAYS,surface|write,terrainCoverage);
           }
-          gl.stencilOp(gl.KEEP,gl.KEEP,gl.REPLACE);
-        }else gl.disable(gl.STENCIL_TEST);
+          legacyGl?.stencilOp(legacyGl.KEEP,legacyGl.KEEP,legacyGl.REPLACE);
+        }else legacyGl?.disable(legacyGl.STENCIL_TEST);
       }
       const offsetSkyline=chunk.mesh.kind==="skyline"&&!lodFill;
       if(offsetSkyline!==skyline){
         skyline=offsetSkyline;
         if(skyline){
-          gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(2,2);
-        }else gl.disable(gl.POLYGON_OFFSET_FILL);
+          legacyGl?.enable(legacyGl.POLYGON_OFFSET_FILL);legacyGl?.polygonOffset(streetSkylineDepthBias.slope,streetSkylineDepthBias.constant);
+        }else legacyGl?.disable(legacyGl.POLYGON_OFFSET_FILL);
       }
-      gl.bindVertexArray(gpu.vao);
+      legacyGl?.bindVertexArray(gpu.vao);
       useFoliageLighting(foliage&&this.lightingMaterials);
       if(packedSlodCenter!==chunk.mesh.packedSlodCenter){
         packedSlodCenter=chunk.mesh.packedSlodCenter;
-        if(packedSlodCenter)gl.uniform4f(packedSlodUniform,...packedSlodCenter,1);
-        else gl.uniform4f(packedSlodUniform,0,0,0,0);
+        if(packedSlodCenter)legacyGl?.uniform4f(packedSlodUniform,...packedSlodCenter,1);
+        else legacyGl?.uniform4f(packedSlodUniform,0,0,0,0);
       }
       const from=chunk.mesh.vegetationFadeStart??0;
       const to=chunk.mesh.vegetationFadeStart===undefined?0:chunk.mesh.vegetation??0;
       const linear=Number(Boolean(chunk.mesh.vegetationLinearFade));
       if(from!==fadeStart||to!==fadeEnd||linear!==linearFade){
-        gl.uniform3f(vegetationRange,from,to,linear);
+        legacyGl?.uniform3f(vegetationRange,from,to,linear);
         fadeStart=from;fadeEnd=to;linearFade=linear;
       }
       if(cropStart!==cropFadeStart||cropEnd!==cropFadeEnd){
-        gl.uniform2f(cropChildRange,cropStart,cropEnd);
+        legacyGl?.uniform2f(cropChildRange,cropStart,cropEnd);
         cropFadeStart=cropStart;cropFadeEnd=cropEnd;
       }
       if(drawBatch!==gpu.instanceMode){
         drawBatch=gpu.instanceMode;
-        gl.uniform1i(instanced,drawBatch);
+        legacyGl?.uniform1i(instanced,drawBatch);
       }
       if(chunk.mesh.kind==="navigation"){
-        useDetailNormal();
-        if(rendererReview.opaque)chooseOpaque(gl,gpu.vao);
-        gl.drawElements(gl.LINES,gpu.count,gpu.indexType,0);
-        navigationDraws++;
+        if(preview){
+          if(preview.draw(chunk.mesh,0,gpu.count,null,false,false,"navigation"))navigationDraws++;
+        }else if(gl&&gpu.indexType!==undefined){
+          useDetailNormal();
+          if(rendererReview.opaque&&gpu.vao)chooseOpaque(gl,gpu.vao);
+          gl.drawElements(gl.LINES,gpu.count,gpu.indexType,0);
+          navigationDraws++;
+        }
         continue;
       }
       const colorRanges=hiddenFoliage&&foliage&&gpu.instances&&!chunk.mesh.interior&&!chunk.mesh.packedSlodCenter&&
@@ -2662,35 +3447,72 @@ export class StreetWorld {
       // outside. Its reverse faces must not enclose a camera inside it.
       const insideProxy=aggregateFallback.has(chunk)&&!gpu.instances&&
         eye.every((value,axis)=>value>=chunk.bounds[axis]&&value<=chunk.bounds[axis+3]);
-      let drawnOpaque=false,missingCoverage=false;
-      const draw=(first:number,count:number,texture:WebGLTexture|null,projected=false,masked=false,singleSided=false,
-        bump?:WebGLTexture|false,vertexPalette=false,bumpStrength?:number)=>{
+      const road=chunk.mesh.kind==="road";
+      const nativeSurface:StreetWebgpuSurface=ground||fallback?(fallback?"terrainFallback":"terrain"):road?"road":"object";
+      const previewOpaque=preview&&!insideProxy&&
+        !lodFill&&!aggregateFallback.has(chunk)&&!read&&!write?preview:undefined;
+      const previewChunk=previewOpaque&&!foliage&&!gpu.instanceMode&&
+        (ground||road||chunk.mesh.kind==="structure"||chunk.mesh.kind==="prop")?previewOpaque:undefined;
+      const meshFoliage=previewOpaque&&nativeMeshFoliage(chunk.mesh);
+      const nativeCanopy=previewOpaque&&foliage&&chunk.mesh.instances?.affine&&
+        chunk.mesh.appearance?.spans.length===1&&chunk.mesh.appearance.spans[0].texture?.startsWith(nativeCanopyAtlasPrefix)?previewOpaque:undefined;
+      const detailedCanopy=Boolean(nativeCanopy&&(chunk.tiles?.length?chunk.tiles.some(({first,count,bounds})=>
+        (!colorRanges||colorRanges.some(range=>first<range.first+range.count&&range.first<first+count))&&needsCanopyDetail(bounds)):
+        needsCanopyDetail(chunk.bounds)));
+      const previewProp=previewOpaque&&nativeSurface==="object"&&
+        (chunk.mesh.kind==="prop"||meshFoliage||chunk.mesh.kind==="structure"&&!gpu.instanceMode)?previewOpaque:undefined;
+      const vegetationFade=(previewProp||nativeCanopy)&&to>0?[from,to,linear] as const:undefined;
+      let drawnOpaque=false,missingCoverage=false,nativeSkylineDrawn=false,nativeSkylineIncomplete=false;
+      const draw=(first:number,count:number,texture:StreetTextureHandle|null,projected=false,masked=false,singleSided=false,
+        bump?:StreetTextureHandle|false,vertexPalette=false,bumpStrength?:number,previewEligible=false,fullPalette=false)=>{
         const alphaMasked=masked||foliage&&!vertexPalette;
         if(!count)return;
         if(alphaMasked&&!texture){missingCoverage=true;return;}
         // Ordinary vegetation meshes also contain opaque bark and branch materials.
         if(masked&&foliage&&texture&&chunk.mesh.vegetation===undefined&&!this.alphaTextures.has(texture))return;
-        if(cutout!==alphaMasked){
-          cutout=alphaMasked;
-          gl.uniform1i(alphaLayer,cutout?2:0);
+        const detailNormal=bump===false?undefined:bump??(texture&&chunk.mesh.terrainTangents?this.detailNormals.get(texture):undefined);
+        const propDraw=previewEligible&&texture&&!projected&&(gpu.instanceMode||detailNormal||fullPalette||foliage);
+        const nativeKey=drawNativeSkyline&&texture?this.nativeTextureRecipes.get(texture)?.id:undefined;
+        const coarseSkyline=nativeKey?.startsWith(closeMaterialPrefix)?this.textures.get(nativeKey.slice(closeMaterialPrefix.length))??undefined:undefined;
+        const native=drawNativeSkyline&&skylineState?
+          nativeSkyline.drawSkyline(chunk.mesh,first,count,texture,insideProxy||singleSided,alphaMasked,projected,skylineState,coarseSkyline):
+          nativeCanopy&&texture&&!projected?
+            nativeCanopy.drawCanopy(chunk.mesh,first,count,texture,colorRanges,vegetationFade,cropStart,cropEnd,
+              Boolean(chunk.mesh.canopyExtents&&(rendererReview.canopyCrop||rendererReview.canopyBands)&&
+                streetDistance(chunk.bounds,eye)<Math.max(streetImposterBandGeometry.distanceFloorMeters,
+                  (chunk.bounds[5]-chunk.bounds[2])*streetImposterBandGeometry.heightMultiplier)**2),detailedCanopy):
+          propDraw?previewProp?.drawProp(chunk.mesh,first,count,texture,
+          singleSided&&!gpu.instanceMode,alphaMasked,{ranges:colorRanges,normal:detailNormal||undefined,
+            strength:bumpStrength,fullPalette,vegetationFade,foliageLighting}):
+          previewEligible&&!detailNormal&&(!(ground||road)||texture)&&
+          previewChunk?.draw(chunk.mesh,first,count,texture,singleSided,alphaMasked,nativeSurface,projected);
+        if(drawNativeSkyline){
+          nativeSkylineDrawn||=Boolean(native);
+          nativeSkylineIncomplete||=!native;
         }
-        const next=projected?chunk:null;
-        if(projection!==next){
-          const [ox,oy]=chunk.mesh.origin;
-          gl.uniform3f(groundAtlas,ox-this.origin[0],oy-this.origin[1],Number(projected));
-          projection=next;
+        if(drawLegacyOpaque&&!webglSkylineCovered&&(!native||skylineMesh)){
+          if(cutout!==alphaMasked){
+            cutout=alphaMasked;
+            legacyGl?.uniform1i(alphaLayer,cutout?2:0);
+          }
+          const next=projected?chunk:null;
+          if(projection!==next){
+            const [ox,oy]=chunk.mesh.origin;
+            legacyGl?.uniform3f(groundAtlas,ox-this.origin[0],oy-this.origin[1],Number(projected));
+            projection=next;
+          }
+          if(last!==texture){
+            if(Boolean(last)!==Boolean(texture))legacyGl?.uniform1i(useMaterial,Number(Boolean(texture)));
+            if(texture)legacyGl?.bindTexture(legacyGl.TEXTURE_2D,texture.webgl);
+            last=texture;
+          }
+          useDetailNormal(detailNormal,bumpStrength);
+          cullBackFaces(insideProxy||singleSided&&!gpu.instanceMode);
+          if(coverSamples)legacyGl?.enable(legacyGl.SAMPLE_ALPHA_TO_COVERAGE);
+          this.drawTriangles(gpu,first,count,colorRanges);
+          if(coverSamples)legacyGl?.disable(legacyGl.SAMPLE_ALPHA_TO_COVERAGE);
         }
-        if(last!==texture){
-          if(Boolean(last)!==Boolean(texture))gl.uniform1i(useMaterial,Number(Boolean(texture)));
-          if(texture)gl.bindTexture(gl.TEXTURE_2D,texture);
-          last=texture;
-        }
-        useDetailNormal(bump===false?undefined:bump??(texture&&gpu.terrainTangents?this.detailNormals.get(texture):undefined),bumpStrength);
-        cullBackFaces(insideProxy||singleSided&&!gpu.instanceMode);
-        if(coverSamples)gl.enable(gl.SAMPLE_ALPHA_TO_COVERAGE);
-        this.drawTriangles(gpu,first,count,colorRanges);
         drawnOpaque=true;
-        if(coverSamples)gl.disable(gl.SAMPLE_ALPHA_TO_COVERAGE);
         if(chunk.mesh.vegetation!==undefined)vegetationDraws+=colorRanges?.length??1;
         if(texture){
           if(ground)groundDraws++;
@@ -2700,11 +3522,11 @@ export class StreetWorld {
       const spans=chunk.mesh.appearance?.spans;
       if(!spans)draw(0,gpu.count,null);
       else{
-        let first=0,count=0,current:WebGLTexture|null=null,projected=false,masked=false,singleSided=false;
-        let currentBump:WebGLTexture|undefined;
+        let first=0,count=0,current:StreetTextureHandle|null=null,projected=false,masked=false,singleSided=false;
+        let currentBump:StreetTextureHandle|undefined;
         let currentBumpStrength:number|undefined;
         const flush=()=>{
-          draw(first,count,current,projected,masked,singleSided,currentBump,false,currentBumpStrength);
+          draw(first,count,current,projected,masked,singleSided,currentBump,false,currentBumpStrength,true);
           count=0;
         };
         // A contained cell encloses its member chunks, so its plane test
@@ -2728,110 +3550,132 @@ export class StreetWorld {
             continue;
           }
           if(span.terrain){
-            const layers=span.terrain.textures.map(id=>this.terrainTextures.get(id));
-            const tint=span.terrain.tint,tintTexture=tint&&this.terrainTextures.get(tint.texture);
-            const atlas=span.terrain.projectedDetail&&span.fallback&&this.groundTextures.get(span.fallback);
-            if((!span.terrain.projectedDetail||atlas)&&layers.every(layer=>layer)&&(!(span.terrain.vertexWeightUV||span.terrain.nativeLocalBlend)||!tint||tintTexture)){
+            const material=span.terrain;
+            const layers=material.textures.map(id=>this.terrainTextures.get(id));
+            const tint=material.tint,tintTexture=tint&&this.terrainTextures.get(tint.texture);
+            const atlas=material.projectedDetail&&span.fallback&&this.groundTextures.get(span.fallback);
+            if((!material.projectedDetail||atlas)&&layers.every(layer=>layer)&&(!(material.vertexWeightUV||material.nativeLocalBlend)||!tint||tintTexture)){
               flush();
-              useDetailNormal();
-              const vertexWeightUV=span.terrain.vertexWeightUV;
-              for(const [i,layer] of layers.entries()){
-                gl.activeTexture(gl.TEXTURE2+i+Number(Boolean(vertexWeightUV)));
-                gl.bindTexture(gl.TEXTURE_2D,layer!);
-              }
-              gl.activeTexture(gl.TEXTURE1);
-              gl.uniform1i(uniform("terrainEnabled"),1);
-              gl.uniform1i(uniform("terrainProjectedDetail"),Number(Boolean(atlas)));
-              gl.uniform1i(uniform("terrainHasHeightLayers"),Number(layers.length===(vertexWeightUV?8:9)));
-              const nativeBlend=Boolean(span.terrain.nativeLocalBlend);
-              gl.uniform1i(uniform("terrainNativeLocalBlend"),Number(nativeBlend));
-              if(this.terrainDetailSupported){
-                const detail=span.terrain.detail;
-                const maps=detail?.textures.map(id=>this.terrainTextures.get(id));
-                const ready=Boolean(detail&&maps?.every(Boolean));
-                gl.uniform1i(uniform("terrainLocalDetail"),Number(ready));
-                if(ready&&detail&&maps){
-                  for(const [lane,map] of maps.entries()){
-                    gl.activeTexture(gl.TEXTURE0+terrainDetailUnits[lane]);
-                    gl.bindTexture(gl.TEXTURE_2D,map!);
-                  }
-                  gl.activeTexture(gl.TEXTURE1);
-                  gl.uniform4f(uniform("terrainDetailU"),...detail.u);
-                  gl.uniform4f(uniform("terrainDetailV"),...detail.v);
-                  gl.uniform4f(uniform("terrainDetailStrength"),...detail.strength);
-                }
-              }
-              const wrapMask=nativeBlend&&span.terrain.maskUV===3;
-              if(wrapMask){
-                if(!this.wrappingTerrainMask){
-                  this.wrappingTerrainMask=gl.createSampler();
-                  gl.samplerParameteri(this.wrappingTerrainMask,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
-                  gl.samplerParameteri(this.wrappingTerrainMask,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
-                }
-                gl.bindSampler(2,this.wrappingTerrainMask);
-              }
-              gl.uniform1i(uniform("terrainUsesVertexWeights"),vertexWeightUV?1:0);
-              gl.uniform1i(uniform("terrainBlendsVertexWeights"),span.terrain.vertexBlend?1:0);
-              gl.uniform1i(uniform("terrainMaskUV3"),span.terrain.maskUV===3?1:0);
-              gl.uniform4f(uniform("terrainSecondaryLayers"),...(vertexWeightUV??span.terrain.layerUV??[0,0,0,0]));
-              gl.uniform4f(uniform("roadPrimary"),...span.terrain.primary);
-              gl.uniform4f(uniform("roadPowers"),...span.terrain.powers);
-              gl.uniform4f(uniform("terrainHeightGain"),...span.terrain.heightGain);
-              gl.uniform4f(uniform("terrainHeightBias"),...span.terrain.heightBias);
-              const normal=span.terrain.normals;
-              const normalMaps=gpu.terrainTangents&&normal?.textures.map((id,i)=>
+              const vertexWeightUV=material.vertexWeightUV;
+              const firstLayer=vertexWeightUV?0:1;
+              const hasHeights=layers.length===firstLayer+8;
+              const nativeBlend=Boolean(material.nativeLocalBlend);
+              const wrapMask=nativeBlend&&material.maskUV===3;
+              const detail=material.detail;
+              const maps=this.terrainDetailSupported?detail?.textures.map(id=>this.terrainTextures.get(id)):undefined;
+              const readyDetails=maps?.every(Boolean)?maps as StreetTextureHandle[]:undefined;
+              const normal=material.normals;
+              const normalMaps=chunk.mesh.terrainTangents&&normal?.textures.map((id,i)=>
                 normal.strength[i]>0?this.terrainTextures.get(id):undefined);
               const hasNormalMaps=Boolean(normalMaps&&normalMaps.some(Boolean));
-              gl.uniform1i(uniform("terrainHasNormals"),hasNormalMaps?1:0);
+              const vertexTint=material.vertexTint;
+              if(previewChunk?.drawLayeredTerrain(chunk.mesh,span.first,span.count,Boolean(span.singleSided),nativeSurface,{
+                material,colors:layers.slice(firstLayer,firstLayer+4) as StreetTextureHandle[],
+                heights:hasHeights?layers.slice(firstLayer+4) as StreetTextureHandle[]:undefined,
+                mask:vertexWeightUV?undefined:layers[0],maskClamp:!wrapMask&&material.textures[0]?.startsWith(terrainWeightPrefix),
+                atlas:atlas||undefined,details:readyDetails,normals:hasNormalMaps?normalMaps||undefined:undefined,
+                tint:tintTexture,vertexTint:Boolean(vertexTint&&chunk.mesh.terrainColors),
+              })){
+                drawnOpaque=true;
+                terrainDraws++;
+                if(atlas){
+                  if(ground)groundDraws++;
+                  else textured++;
+                }
+                continue;
+              }
+              if(!drawLegacyOpaque)continue;
+              useDetailNormal();
+              for(const [i,layer] of layers.entries()){
+                legacyGl?.activeTexture(legacyGl.TEXTURE2+i+Number(Boolean(vertexWeightUV)));
+                legacyGl?.bindTexture(legacyGl.TEXTURE_2D,layer?.webgl??null);
+              }
+              legacyGl?.activeTexture(legacyGl.TEXTURE1);
+              legacyGl?.uniform1i(uniform("terrainEnabled"),1);
+              legacyGl?.uniform1i(uniform("terrainProjectedDetail"),Number(Boolean(atlas)));
+              legacyGl?.uniform1i(uniform("terrainHasHeightLayers"),Number(hasHeights));
+              legacyGl?.uniform1i(uniform("terrainNativeLocalBlend"),Number(nativeBlend));
+              if(this.terrainDetailSupported){
+                legacyGl?.uniform1i(uniform("terrainLocalDetail"),Number(Boolean(readyDetails)));
+                if(detail&&readyDetails){
+                  for(const [lane,map] of readyDetails.entries()){
+                    legacyGl?.activeTexture(legacyGl.TEXTURE0+terrainDetailUnits[lane]);
+                    legacyGl?.bindTexture(legacyGl.TEXTURE_2D,map?.webgl??null);
+                  }
+                  legacyGl?.activeTexture(legacyGl.TEXTURE1);
+                  legacyGl?.uniform4f(uniform("terrainDetailU"),...detail.u);
+                  legacyGl?.uniform4f(uniform("terrainDetailV"),...detail.v);
+                  legacyGl?.uniform4f(uniform("terrainDetailStrength"),...detail.strength);
+                }
+              }
+              if(legacyGl&&wrapMask){
+                if(!this.wrappingTerrainMask){
+                  const sampler=legacyGl.createSampler();
+                  if(sampler){
+                    this.wrappingTerrainMask=sampler;
+                    legacyGl.samplerParameteri(sampler,legacyGl.TEXTURE_MIN_FILTER,legacyGl.LINEAR_MIPMAP_LINEAR);
+                    legacyGl.samplerParameteri(sampler,legacyGl.TEXTURE_MAG_FILTER,legacyGl.LINEAR);
+                  }
+                }
+                legacyGl.bindSampler(2,this.wrappingTerrainMask??null);
+              }
+              legacyGl?.uniform1i(uniform("terrainUsesVertexWeights"),vertexWeightUV?1:0);
+              legacyGl?.uniform1i(uniform("terrainBlendsVertexWeights"),span.terrain.vertexBlend?1:0);
+              legacyGl?.uniform1i(uniform("terrainMaskUV3"),span.terrain.maskUV===3?1:0);
+              legacyGl?.uniform4f(uniform("terrainSecondaryLayers"),...(vertexWeightUV??span.terrain.layerUV??[0,0,0,0]));
+              legacyGl?.uniform4f(uniform("roadPrimary"),...span.terrain.primary);
+              legacyGl?.uniform4f(uniform("roadPowers"),...span.terrain.powers);
+              legacyGl?.uniform4f(uniform("terrainHeightGain"),...span.terrain.heightGain);
+              legacyGl?.uniform4f(uniform("terrainHeightBias"),...span.terrain.heightBias);
+              legacyGl?.uniform1i(uniform("terrainHasNormals"),hasNormalMaps?1:0);
               if(hasNormalMaps&&normal&&normalMaps){
                 for(const [i,map] of normalMaps.entries()){
                   if(!map)continue;
-                  gl.activeTexture(gl.TEXTURE12+i);
-                  gl.bindTexture(gl.TEXTURE_2D,map);
+                  legacyGl?.activeTexture(legacyGl.TEXTURE12+i);
+                  legacyGl?.bindTexture(legacyGl.TEXTURE_2D,map?.webgl??null);
                 }
-                gl.activeTexture(gl.TEXTURE1);
-                gl.uniform4iv(uniform("terrainNormalAvailable"),normalMaps.map(map=>map?1:0));
-                gl.uniform4f(uniform("terrainNormalStrength"),...normal.strength);
+                legacyGl?.activeTexture(legacyGl.TEXTURE1);
+                legacyGl?.uniform4iv(uniform("terrainNormalAvailable"),normalMaps.map(map=>map?1:0));
+                legacyGl?.uniform4f(uniform("terrainNormalStrength"),...normal.strength);
               }
-              const vertexTint=span.terrain.vertexTint;
-              gl.uniform1i(uniform("terrainHasVertexTint"),vertexTint&&gpu.terrainColors?1:0);
-              if(vertexTint&&gpu.terrainColors){
-                gl.uniform1i(uniform("terrainVertexTintBeforeSector"),vertexTint.beforeSector?1:0);
-                gl.uniform1i(uniform("terrainVertexTintUsesAlpha"),vertexTint.maskAlpha?1:0);
-                gl.uniform4f(uniform("terrainVertexTintInvertAlpha"),...vertexTint.invertAlpha);
-                gl.uniform4f(uniform("terrainVertexTintMode"),...vertexTint.mode);
-                gl.uniform4f(uniform("terrainVertexTintScale"),...vertexTint.scale);
-                gl.uniform4f(uniform("terrainVertexTintAmount"),...vertexTint.amount);
+              legacyGl?.uniform1i(uniform("terrainHasVertexTint"),vertexTint&&chunk.mesh.terrainColors?1:0);
+              if(vertexTint&&chunk.mesh.terrainColors){
+                legacyGl?.uniform1i(uniform("terrainVertexTintBeforeSector"),vertexTint.beforeSector?1:0);
+                legacyGl?.uniform1i(uniform("terrainVertexTintUsesAlpha"),vertexTint.maskAlpha?1:0);
+                legacyGl?.uniform4f(uniform("terrainVertexTintInvertAlpha"),...vertexTint.invertAlpha);
+                legacyGl?.uniform4f(uniform("terrainVertexTintMode"),...vertexTint.mode);
+                legacyGl?.uniform4f(uniform("terrainVertexTintScale"),...vertexTint.scale);
+                legacyGl?.uniform4f(uniform("terrainVertexTintAmount"),...vertexTint.amount);
               }
-              gl.uniform1i(uniform("terrainHasTint"),tintTexture?1:0);
+              legacyGl?.uniform1i(uniform("terrainHasTint"),tintTexture?1:0);
               if(tint&&tintTexture){
-                gl.activeTexture(gl.TEXTURE11);
-                gl.bindTexture(gl.TEXTURE_2D,tintTexture);
-                gl.activeTexture(gl.TEXTURE1);
-                gl.uniform1i(uniform("terrainTintUVMode"),tint.uv??1);
-                gl.uniform1i(uniform("terrainTintInset"),tint.inset?1:0);
-                gl.uniform1i(uniform("terrainTintUsesAlpha"),tint.maskAlpha?1:0);
-                gl.uniform4f(uniform("terrainTintMode"),...tint.mode);
-                gl.uniform4f(uniform("terrainTintScale"),...tint.scale);
-                gl.uniform4f(uniform("terrainTintAmount"),...tint.amount);
+                legacyGl?.activeTexture(legacyGl.TEXTURE11);
+                legacyGl?.bindTexture(legacyGl.TEXTURE_2D,tintTexture?.webgl??null);
+                legacyGl?.activeTexture(legacyGl.TEXTURE1);
+                legacyGl?.uniform1i(uniform("terrainTintUVMode"),tint.uv??1);
+                legacyGl?.uniform1i(uniform("terrainTintInset"),tint.inset?1:0);
+                legacyGl?.uniform1i(uniform("terrainTintUsesAlpha"),tint.maskAlpha?1:0);
+                legacyGl?.uniform4f(uniform("terrainTintMode"),...tint.mode);
+                legacyGl?.uniform4f(uniform("terrainTintScale"),...tint.scale);
+                legacyGl?.uniform4f(uniform("terrainTintAmount"),...tint.amount);
               }
               if(atlas)draw(span.first,span.count,atlas,true,false,Boolean(span.singleSided),false);
               else{
                 cullBackFaces(Boolean(span.singleSided)&&!gpu.instanceMode);
                 this.drawTriangles(gpu,span.first,span.count,ranges);
               }
-              if(wrapMask)gl.bindSampler(2,null);
-              gl.uniform1i(uniform("terrainEnabled"),0);
+              if(wrapMask)legacyGl?.bindSampler(2,null);
+              legacyGl?.uniform1i(uniform("terrainEnabled"),0);
               terrainDraws++;
               continue;
             }
           }
-          if(span.road&&gpu.roadWeights&&!span.overlay){
+          if(span.road&&chunk.mesh.road&&!span.overlay){
             const road=span.road;
             const layers=road.textures.slice(road.vertexOnly?0:1).map(id=>this.closeTextures.get(id)??this.textures.get(id));
             const mask=road.vertexOnly?undefined:this.textures.get(road.textures[0]);
             const heights=road.height?.textures.map(id=>id?this.textures.get(id):null);
-            const authoredInputs=Boolean(gpu.terrainColors&&(road.vertexOnly||mask)&&heights?.every(Boolean));
+            const authoredInputs=Boolean(chunk.mesh.terrainColors&&(road.vertexOnly||mask)&&heights?.every(Boolean));
             const authoredLocal=Boolean(road.localVertexColor&&authoredInputs);
             const tint=road.tint,tintTexture=tint&&this.textures.get(tint.texture);
             const authoredTint=Boolean(tint?.vertexScale&&tintTexture&&authoredInputs);
@@ -2842,113 +3686,134 @@ export class StreetWorld {
             if(layers.every(layer=>layer)&&(road.vertexOnly||mask||atlas)&&(!projected||atlas)&&
               (!tint||tint.surfaceAlpha||tintTexture)&&(!height||height.textures.every((id,i)=>!id||heights?.[i]))){
               flush();
-              useDetailNormal();
-              if(mask){
-                gl.activeTexture(gl.TEXTURE2);
-                gl.bindTexture(gl.TEXTURE_2D,mask);
-              }
-              for(const [i,layer] of layers.entries()){
-                gl.activeTexture(gl.TEXTURE3+i);
-                gl.bindTexture(gl.TEXTURE_2D,layer!);
-              }
-              const [red,green,blue,residual]=layers.map(texture=>this.roadColorLuminance.get(texture!)??-1);
-              gl.uniform4f(uniform("roadColorReference"),red,green,blue,residual);
-              if(height&&heights){
-                for(const [i,map] of heights.entries()){
-                  gl.activeTexture(gl.TEXTURE7+i);
-                  gl.bindTexture(gl.TEXTURE_2D,map??layers.at(-1)!);
-                }
-                gl.uniform4f(uniform("terrainHeightGain"),...height.gain);
-                gl.uniform4f(uniform("terrainHeightBias"),...height.cutoff);
-                const [red,green,blue,residual]=heights.map(map=>Number(Boolean(map&&this.compressedRoadHeights.has(map))));
-                gl.uniform4f(uniform("roadHeightChannels"),red,green,blue,residual);
-              }
-              if(tint&&tintTexture){
-                gl.activeTexture(gl.TEXTURE11);
-                gl.bindTexture(gl.TEXTURE_2D,tintTexture);
-                gl.uniform4f(uniform("terrainTintScale"),...tint.scale);
-                gl.uniform4f(uniform("terrainTintAmount"),...tint.amount);
-                if(tint.vertexAmount){
-                  gl.uniform4f(uniform("roadVertexTintAmount"),...tint.vertexAmount);
-                  gl.uniform4f(uniform("roadVertexTintScale"),...(tint.vertexScale??[1,1,1,1] as const));
-                }
-              }
-              const parallax=authoredLocal&&road.parallax;
-              const control=parallax&&gpu.normals&&gpu.terrainSecondaryTangents&&chunk.mesh.decalOpacity&&this.textures.get(parallax.texture);
-              if(parallax&&control){
-                // This road variant does not use the sector tint sampler.
-                gl.activeTexture(gl.TEXTURE11);
-                gl.bindTexture(gl.TEXTURE_2D,control);
-                gl.uniform2f(uniform("roadControlOrigin"),parallax.origin[0]-this.origin[0],parallax.origin[1]-this.origin[1]);
-                gl.uniform4f(uniform("roadParallaxStrength"),...parallax.strength);
-                gl.uniform4f(uniform("roadParallaxCenter"),...parallax.center);
-                gl.uniform4f(uniform("roadParallaxRefine"),...parallax.refine);
-                gl.uniform1i(uniform("roadHasParallax"),1);
-              }
+              const references=[this.roadColorLuminance.get(layers[0]!)??-1,this.roadColorLuminance.get(layers[1]!)??-1,
+                this.roadColorLuminance.get(layers[2]!)??-1,this.roadColorLuminance.get(layers[3]!)??-1] as const;
+              const packedHeight=[0,1,2,3].map(i=>Number(Boolean(heights?.[i]&&this.compressedRoadHeights.has(heights[i]!))));
               const detail=road.detail;
               const detailMaps=detail?.textures.map(id=>this.terrainTextures.get(id));
               const hasDetail=Boolean((!road.localVertexColor||authoredLocal)&&detailMaps?.every(map=>map!==undefined));
+              const normals=height&&road.normals;
+              const normalMaps=normals&&normals.textures.map(id=>this.terrainTextures.get(id));
+              const hasNormals=Boolean(this.terrainDetailSupported&&normalMaps&&normalMaps.every(Boolean)&&chunk.mesh.terrainTangents);
+              const parallax=authoredLocal&&road.parallax;
+              const control=parallax&&chunk.mesh.normals&&chunk.mesh.terrainSecondaryTangents&&chunk.mesh.decalOpacity&&this.textures.get(parallax.texture);
+              const tintMode=tintTexture&&tint?.vertexAmount&&(!tint.vertexScale||authoredTint)?authoredTint?3:2:
+                tintTexture&&!tint?.surfaceAlpha?1:undefined;
+              if(previewChunk?.drawLayeredRoad(
+                chunk.mesh,span.first,span.count,Boolean(span.singleSided),nativeSurface,{
+                  material:road,colors:layers as StreetTextureHandle[],mask:mask||undefined,atlas:atlas||undefined,
+                  heights:height?heights:undefined,references,packedHeight:[packedHeight[0],packedHeight[1],packedHeight[2],packedHeight[3]],
+                  heightMode:height?height.authored?2:1:0,localColor:authoredLocal,
+                  details:hasDetail?detailMaps as StreetTextureHandle[]:undefined,normals:hasNormals?normalMaps as StreetTextureHandle[]:undefined,
+                  tint:tintMode?tintTexture||undefined:undefined,tintMode,tintClamp:tint?.texture.startsWith(roadTintPrefix),
+                  control:control||undefined,
+                })){
+                drawnOpaque=true;
+                textured++;roadDraws++;
+                continue;
+              }
+              if(!drawLegacyOpaque)continue;
+              useDetailNormal();
+              if(mask){
+                legacyGl?.activeTexture(legacyGl.TEXTURE2);
+                legacyGl?.bindTexture(legacyGl.TEXTURE_2D,mask?.webgl??null);
+              }
+              for(const [i,layer] of layers.entries()){
+                legacyGl?.activeTexture(legacyGl.TEXTURE3+i);
+                legacyGl?.bindTexture(legacyGl.TEXTURE_2D,layer?.webgl??null);
+              }
+              legacyGl?.uniform4f(uniform("roadColorReference"),...references);
+              if(height&&heights){
+                for(const [i,map] of heights.entries()){
+                  legacyGl?.activeTexture(legacyGl.TEXTURE7+i);
+                  legacyGl?.bindTexture(legacyGl.TEXTURE_2D,(map??layers.at(-1))?.webgl??null);
+                }
+                legacyGl?.uniform4f(uniform("terrainHeightGain"),...height.gain);
+                legacyGl?.uniform4f(uniform("terrainHeightBias"),...height.cutoff);
+                legacyGl?.uniform4fv(uniform("roadHeightChannels"),packedHeight);
+              }
+              if(tint&&tintTexture){
+                legacyGl?.activeTexture(legacyGl.TEXTURE11);
+                legacyGl?.bindTexture(legacyGl.TEXTURE_2D,tintTexture?.webgl??null);
+                legacyGl?.uniform4f(uniform("terrainTintScale"),...tint.scale);
+                legacyGl?.uniform4f(uniform("terrainTintAmount"),...tint.amount);
+                if(tint.vertexAmount){
+                  legacyGl?.uniform4f(uniform("roadVertexTintAmount"),...tint.vertexAmount);
+                  legacyGl?.uniform4f(uniform("roadVertexTintScale"),...(tint.vertexScale??[1,1,1,1] as const));
+                }
+              }
+              if(parallax&&control){
+                // This road variant does not use the sector tint sampler.
+                legacyGl?.activeTexture(legacyGl.TEXTURE11);
+                legacyGl?.bindTexture(legacyGl.TEXTURE_2D,control?.webgl??null);
+                legacyGl?.uniform2f(uniform("roadControlOrigin"),parallax.origin[0]-this.origin[0],parallax.origin[1]-this.origin[1]);
+                legacyGl?.uniform4f(uniform("roadParallaxStrength"),...parallax.strength);
+                legacyGl?.uniform4f(uniform("roadParallaxCenter"),...parallax.center);
+                legacyGl?.uniform4f(uniform("roadParallaxRefine"),...parallax.refine);
+                legacyGl?.uniform1i(uniform("roadHasParallax"),1);
+              }
               if(detail&&detailMaps&&hasDetail){
                 // The road pass borrows the terrain-normal units for its color detail.
                 for(const [i,map] of detailMaps.entries()){
-                  gl.activeTexture(gl.TEXTURE12+i);
-                  gl.bindTexture(gl.TEXTURE_2D,map!);
+                  legacyGl?.activeTexture(legacyGl.TEXTURE12+i);
+                  legacyGl?.bindTexture(legacyGl.TEXTURE_2D,map?.webgl??null);
                 }
-                gl.uniform4f(uniform("roadDetailU"),...detail.u);
-                gl.uniform4f(uniform("roadDetailV"),...detail.v);
-                gl.uniform4f(uniform("roadDetailStrength"),...detail.strength);
+                legacyGl?.uniform4f(uniform("roadDetailU"),...detail.u);
+                legacyGl?.uniform4f(uniform("roadDetailV"),...detail.v);
+                legacyGl?.uniform4f(uniform("roadDetailStrength"),...detail.strength);
                 const normal=detail.normalStrength;
-                gl.uniform4f(uniform("roadDetailNormalStrength"),normal?.[0]??0,normal?.[1]??0,normal?.[2]??0,normal?.[3]??0);
+                legacyGl?.uniform4f(uniform("roadDetailNormalStrength"),normal?.[0]??0,normal?.[1]??0,normal?.[2]??0,normal?.[3]??0);
               }
               if(this.terrainDetailSupported){
-                const normals=height&&road.normals;
-                const maps=normals&&normals.textures.map(id=>this.terrainTextures.get(id));
-                const ready=Boolean(maps&&maps.every(Boolean)&&gpu.terrainTangents);
-                if(ready&&normals&&maps){
+                if(hasNormals&&normals&&normalMaps){
                   // The road can reuse the secondary terrain material samplers.
-                  for(const [lane,map] of maps.entries()){
-                    gl.activeTexture(gl.TEXTURE0+terrainDetailUnits[lane]);
-                    gl.bindTexture(gl.TEXTURE_2D,map!);
+                  for(const [lane,map] of normalMaps.entries()){
+                    legacyGl?.activeTexture(legacyGl.TEXTURE0+terrainDetailUnits[lane]);
+                    legacyGl?.bindTexture(legacyGl.TEXTURE_2D,map?.webgl??null);
                   }
-                  gl.uniform4f(uniform("roadBaseNormalStrength"),...normals.strength);
+                  legacyGl?.uniform4f(uniform("roadBaseNormalStrength"),...normals.strength);
                 }
-                gl.uniform1i(uniform("roadHasBaseNormals"),Number(ready));
+                legacyGl?.uniform1i(uniform("roadHasBaseNormals"),Number(hasNormals));
               }
-              gl.activeTexture(gl.TEXTURE1);
+              legacyGl?.activeTexture(legacyGl.TEXTURE1);
               if(atlas){
                 const [ox,oy]=chunk.mesh.origin;
-                gl.uniform3f(groundAtlas,ox-this.origin[0],oy-this.origin[1],1);
+                legacyGl?.uniform3f(groundAtlas,ox-this.origin[0],oy-this.origin[1],1);
                 projection=chunk;
-                if(last!==atlas)gl.bindTexture(gl.TEXTURE_2D,atlas);
-                if(!last)gl.uniform1i(useMaterial,1);
+                if(last!==atlas)legacyGl?.bindTexture(legacyGl.TEXTURE_2D,atlas?.webgl??null);
+                if(!last)legacyGl?.uniform1i(useMaterial,1);
                 last=atlas;
               }
-              gl.uniform1i(uniform("roadEnabled"),1);
-              gl.uniform1i(uniform("roadVertexOnly"),mask?0:1);
-              gl.uniform1i(uniform("roadMaskUV"),road.maskUV??0);
-              gl.uniform1f(uniform("roadProjectedDetail"),atlas?road.vertexOnly||mask?1:-1:0);
-              gl.uniform1i(uniform("roadUsesHeight"),height?1:0);
-              gl.uniform1i(uniform("roadAuthoredHeight"),height?.authored?1:0);
-              gl.uniform1i(uniform("terrainHasTint"),tintTexture&&!tint?.surfaceAlpha?1:0);
-              gl.uniform1i(uniform("roadSurfaceTint"),tintTexture&&tint?.vertexAmount&&(!tint.vertexScale||authoredTint)?1:0);
-              gl.uniform1i(uniform("roadInverseVertexAlpha"),Number(authoredTint));
-              gl.uniform1i(uniform("roadLocalVertexColor"),authoredLocal?1:0);
-              gl.uniform1i(uniform("roadHasDetail"),hasDetail?1:0);
-              gl.uniform4f(uniform("roadPrimary"),...span.road.primary);
-              gl.uniform4f(uniform("roadSecondary"),...span.road.secondary);
-              gl.uniform4f(uniform("roadPrimaryLayers"),...(span.road.primaryLayers??[1,0,0,0]));
-              gl.uniform4f(uniform("roadPowers"),...span.road.powers);
+              legacyGl?.uniform1i(uniform("roadEnabled"),1);
+              legacyGl?.uniform1i(uniform("roadVertexOnly"),mask?0:1);
+              legacyGl?.uniform1i(uniform("roadMaskUV"),road.maskUV??0);
+              legacyGl?.uniform1f(uniform("roadProjectedDetail"),atlas?road.vertexOnly||mask?1:-1:0);
+              legacyGl?.uniform1i(uniform("roadUsesHeight"),height?1:0);
+              legacyGl?.uniform1i(uniform("roadAuthoredHeight"),height?.authored?1:0);
+              legacyGl?.uniform1i(uniform("terrainHasTint"),tintTexture&&!tint?.surfaceAlpha?1:0);
+              legacyGl?.uniform1i(uniform("roadSurfaceTint"),tintTexture&&tint?.vertexAmount&&(!tint.vertexScale||authoredTint)?1:0);
+              legacyGl?.uniform1i(uniform("roadInverseVertexAlpha"),Number(authoredTint));
+              legacyGl?.uniform1i(uniform("roadLocalVertexColor"),authoredLocal?1:0);
+              legacyGl?.uniform1i(uniform("roadHasDetail"),hasDetail?1:0);
+              legacyGl?.uniform4f(uniform("roadPrimary"),...span.road.primary);
+              legacyGl?.uniform4f(uniform("roadSecondary"),...span.road.secondary);
+              legacyGl?.uniform4f(uniform("roadPrimaryLayers"),...(span.road.primaryLayers??[1,0,0,0]));
+              legacyGl?.uniform4f(uniform("roadPowers"),...span.road.powers);
               cullBackFaces(Boolean(span.singleSided)&&!gpu.instanceMode);
               this.drawTriangles(gpu,span.first,span.count,ranges);
-              if(control)gl.uniform1i(uniform("roadHasParallax"),0);
-              gl.uniform1i(uniform("roadEnabled"),0);
+              if(control)legacyGl?.uniform1i(uniform("roadHasParallax"),0);
+              legacyGl?.uniform1i(uniform("roadEnabled"),0);
               textured++;roadDraws++;
               continue;
             }
           }
           const textures=(span.ground??ground)?this.groundTextures:this.textures;
-          const primary=span.texture?(span.texture.startsWith(canopyAtlasPrefix)?this.canopyTextures.get(span.texture):
-            (!(span.ground??ground)&&!span.overlay?this.closeTextures.get(span.texture):undefined)??textures.get(span.texture))??null:null;
+          const canopyTexture=span.texture?.startsWith(canopyAtlasPrefix);
+          const baseColor=span.texture?(canopyTexture?this.canopyTextures:textures).get(span.texture):undefined;
+          const refinedColor=span.texture&&!canopyTexture&&!(span.ground??ground)&&!span.overlay?
+            this.closeTextures.get(span.texture):undefined;
+          const primary=baseColor&&refinedColor&&previewProp&&chunk.mesh.kind==="structure"&&!chunk.mesh.instances&&!span.staticLayers&&!span.room?
+            previewProp.structureColor(baseColor,refinedColor):refinedColor??baseColor??null;
           if(roomState&&span.room&&!span.overlay){
             const cube=this.terrainTextures.get(streetInteriorCubePrefix+span.room.colorCube);
             const projection=this.terrainTextures.get(terrainTexturePrefix+"diffuse:"+span.room.projected);
@@ -2956,28 +3821,35 @@ export class StreetWorld {
             // projected layer is loading or unavailable.
             if(cube){
               flush();
-              gl.activeTexture(gl.TEXTURE0+streetRoomCubeUnit);
-              gl.bindTexture(gl.TEXTURE_CUBE_MAP,cube);
-              gl.uniform1i(roomHasProjection,Number(Boolean(projection)));
-              if(projection){
-                gl.activeTexture(gl.TEXTURE2);
-                gl.bindTexture(gl.TEXTURE_2D,projection);
-              }
               const glass=span.room.glass;
               const layers=glass&&roomGlassTextures(glass).map(id=>this.terrainTextures.get(id));
-              if(glass&&layers?.every(layer=>layer!==undefined)){
-                for(const [index,map] of layers.entries()){
-                  gl.activeTexture(gl.TEXTURE3+index);
-                  gl.bindTexture(gl.TEXTURE_2D,map);
-                }
-                gl.uniform3f(roomDensity,...glass.density);
-                gl.uniform4f(roomAbsorption,...glass.absorption);
+              const glassLayers=layers?.every(layer=>layer!==undefined)?layers as StreetTextureHandle[]:undefined;
+              if(previewChunk?.drawRoom(chunk.mesh,span.first,span.count,Boolean(span.singleSided),nativeSurface,
+                primary,span.room,cube,projection,glassLayers)){
+                drawnOpaque=true;
+                if(primary){if(ground)groundDraws++;else textured++;}
+                continue;
               }
-              gl.activeTexture(gl.TEXTURE1);
-              gl.uniform4f(roomState,...span.room.parameters);
+              legacyGl?.activeTexture(legacyGl.TEXTURE0+streetRoomCubeUnit);
+              legacyGl?.bindTexture(legacyGl.TEXTURE_CUBE_MAP,cube?.webgl??null);
+              legacyGl?.uniform1i(roomHasProjection,Number(Boolean(projection)));
+              if(projection){
+                legacyGl?.activeTexture(legacyGl.TEXTURE2);
+                legacyGl?.bindTexture(legacyGl.TEXTURE_2D,projection?.webgl??null);
+              }
+              if(glass&&glassLayers){
+                for(const [index,map] of glassLayers.entries()){
+                  legacyGl?.activeTexture(legacyGl.TEXTURE3+index);
+                  legacyGl?.bindTexture(legacyGl.TEXTURE_2D,map?.webgl??null);
+                }
+                legacyGl?.uniform3f(roomDensity,...glass.density);
+                legacyGl?.uniform4f(roomAbsorption,...glass.absorption);
+              }
+              legacyGl?.activeTexture(legacyGl.TEXTURE1);
+              legacyGl?.uniform4f(roomState,...span.room.parameters);
               draw(span.first,span.count,primary,false,false,Boolean(span.singleSided));
-              gl.uniform4f(roomState,0,0,0,0);
-              gl.uniform4f(roomAbsorption,0,0,0,0);
+              legacyGl?.uniform4f(roomState,0,0,0,0);
+              legacyGl?.uniform4f(roomAbsorption,0,0,0,0);
               continue;
             }
           }
@@ -2986,53 +3858,73 @@ export class StreetWorld {
             const layers=ids.map(id=>this.terrainTextures.get(id));
             if(layers.every(layer=>layer!==undefined)){
               flush();
-              for(const [index,texture] of layers.entries()){
-                gl.activeTexture(gl.TEXTURE2+index);
-                gl.bindTexture(gl.TEXTURE_2D,texture);
-              }
-              for(const [index,location] of staticDetailUniforms.entries()){
+              const noise=authored.detail?.some(detail=>detail?.[3])?this.terrainTextures.get(streetBlueNoiseId):undefined;
+              const details=staticDetailUniforms.map((_,index)=>{
                 const detail=authored.detail?.[index];
                 const slice=detail?.[4]??(detail?this.materialMaskSlices.get(ids[index+2]):undefined);
                 const texture=slice!=null?this.terrainTextures.get(detailAtlasSlicePrefix+slice):undefined;
-                const noise=detail?.[3]?this.terrainTextures.get(streetBlueNoiseId):undefined;
-                if(detail&&texture&&(!detail[3]||noise)){
-                  gl.activeTexture(gl.TEXTURE7+index);
-                  gl.bindTexture(gl.TEXTURE_2D,texture);
-                  if(noise){
-                    gl.activeTexture(gl.TEXTURE11);
-                    gl.bindTexture(gl.TEXTURE_2D,noise);
-                  }
-                  gl.uniform4f(location,detail[0],detail[1],detail[2],detail[3]);
-                }else gl.uniform4f(location,0,0,0,0);
-              }
+                if(detail&&texture&&(!detail[3]||noise))
+                  return {texture,settings:[detail[0],detail[1],detail[2],detail[3]] as const};
+              });
               const dirt=authored.dirt&&chunk.mesh.decalOpacity&&this.terrainTextures.get(authoredDiffusePrefix+authored.dirt);
-              if(dirt){
-                gl.activeTexture(gl.TEXTURE9);
-                gl.bindTexture(gl.TEXTURE_2D,dirt);
-              }
-              const surfaceNormals=this.lightingMaterials&&gpu.terrainTangents&&authored.normals?.map(key=>
+              const surfaceNormals=this.lightingMaterials&&chunk.mesh.terrainTangents&&authored.normals?.map(key=>
                 this.terrainTextures.get(terrainNormalPrefix+key));
               const readyNormals=Boolean(surfaceNormals&&surfaceNormals.every(Boolean));
+              const parallax=authored.parallax&&chunk.mesh.terrainTangents?authored.parallax:undefined;
+              const fallbackNormal=!readyNormals&&primary&&chunk.mesh.terrainTangents&&this.detailNormals.get(primary);
+              if((!span.cutout||primary)&&!fallbackNormal&&previewChunk?.drawStaticLayers(
+                chunk.mesh,span.first,span.count,Boolean(span.singleSided),nativeSurface,{
+                material:authored,layers:layers as StreetTextureHandle[],details,dirt:dirt||undefined,
+                noise:details.some(detail=>detail?.settings[3])?noise:undefined,
+                normals:readyNormals?surfaceNormals as StreetTextureHandle[]:undefined,parallax:Boolean(parallax),
+              })){
+                drawnOpaque=true;
+                if(primary){
+                  if(ground)groundDraws++;
+                  else textured++;
+                }
+                continue;
+              }
+              for(const [index,texture] of layers.entries()){
+                legacyGl?.activeTexture(legacyGl.TEXTURE2+index);
+                legacyGl?.bindTexture(legacyGl.TEXTURE_2D,texture?.webgl??null);
+              }
+              for(const [index,location] of staticDetailUniforms.entries()){
+                const detail=details[index];
+                if(detail){
+                  legacyGl?.activeTexture(legacyGl.TEXTURE7+index);
+                  legacyGl?.bindTexture(legacyGl.TEXTURE_2D,detail.texture?.webgl??null);
+                  if(detail.settings[3]&&noise){
+                    legacyGl?.activeTexture(legacyGl.TEXTURE11);
+                    legacyGl?.bindTexture(legacyGl.TEXTURE_2D,noise?.webgl??null);
+                  }
+                  legacyGl?.uniform4f(location,...detail.settings);
+                }else legacyGl?.uniform4f(location,0,0,0,0);
+              }
+              if(dirt){
+                legacyGl?.activeTexture(legacyGl.TEXTURE9);
+                legacyGl?.bindTexture(legacyGl.TEXTURE_2D,dirt?.webgl??null);
+              }
               if(readyNormals&&surfaceNormals){
                 useDetailNormal();
                 for(const [index,normal] of surfaceNormals.entries()){
-                  gl.activeTexture(gl.TEXTURE12+index);
-                  gl.bindTexture(gl.TEXTURE_2D,normal!);
+                  legacyGl?.activeTexture(legacyGl.TEXTURE12+index);
+                  legacyGl?.bindTexture(legacyGl.TEXTURE_2D,normal?.webgl??null);
                 }
               }
-              gl.uniform1i(staticLayerDirt,dirt?authored.dirtDirect?2:1:0);
-              gl.uniform1i(staticLayerDirtUV1,Number(Boolean(authored.dirtDirect)));
-              if(authored.parallax&&gpu.terrainTangents)gl.uniform4f(staticLayerMarch,...authored.parallax);
-              else gl.uniform4f(staticLayerMarch,0,0,0,0);
-              gl.uniform1i(staticLayerNormals,Number(readyNormals));
-              gl.uniform4f(staticLayerControlChannels,...(authored.controlChannels??[0,0,1,0] as const));
-              gl.uniform2f(staticLayerPaletteStrength,...(authored.paletteStrength??[1,1] as const));
-              gl.uniform2f(staticLayerSecondaryScale,...(authored.secondaryScale??[1,1] as const));
-              gl.uniform1i(staticLayerControlUV0,Number(Boolean(authored.controlUV0)));
-              gl.activeTexture(gl.TEXTURE1);
-              gl.uniform2f(staticLayerState,1/Math.max(.001,authored.weightPower**2),authored.layerControl);
+              legacyGl?.uniform1i(staticLayerDirt,dirt?authored.dirtDirect?2:1:0);
+              legacyGl?.uniform1i(staticLayerDirtUV1,Number(Boolean(authored.dirtDirect)));
+              if(parallax)legacyGl?.uniform4f(staticLayerMarch,...parallax);
+              else legacyGl?.uniform4f(staticLayerMarch,0,0,0,0);
+              legacyGl?.uniform1i(staticLayerNormals,Number(readyNormals));
+              legacyGl?.uniform4f(staticLayerControlChannels,...(authored.controlChannels??[0,0,1,0] as const));
+              legacyGl?.uniform2f(staticLayerPaletteStrength,...(authored.paletteStrength??[1,1] as const));
+              legacyGl?.uniform2f(staticLayerSecondaryScale,...(authored.secondaryScale??[1,1] as const));
+              legacyGl?.uniform1i(staticLayerControlUV0,Number(Boolean(authored.controlUV0)));
+              legacyGl?.activeTexture(legacyGl.TEXTURE1);
+              legacyGl?.uniform2f(staticLayerState,1/Math.max(streetStaticLayerPowerFloor,authored.weightPower**2),authored.layerControl);
               draw(span.first,span.count,primary,false,Boolean(span.cutout),Boolean(span.singleSided),readyNormals?false:undefined);
-              gl.uniform2f(staticLayerState,0,0);
+              legacyGl?.uniform2f(staticLayerState,0,0);
               continue;
             }
           }
@@ -3043,8 +3935,8 @@ export class StreetWorld {
               bindPropMaterial(propMaterial);
               draw(span.first,span.count,primary,false,Boolean(span.cutout),Boolean(span.singleSided),
                 propMaterial.parallax?false:undefined);
-              if(propMaterial.parallax)gl.uniform4f(parallaxMarch,0,0,0,0);
-              gl.uniform2f(propState,0,0);
+              if(propMaterial.parallax)legacyGl?.uniform4f(parallaxMarch,0,0,0,0);
+              legacyGl?.uniform2f(propState,0,0);
               continue;
             }
           }
@@ -3056,18 +3948,33 @@ export class StreetWorld {
             if(primary&&(span.vertexOpacity||this.alphaTextures.has(primary))){
               const [secondId,controlId]=span.decalLayers??[];
               const secondary=secondId&&this.textures.get(secondId),control=controlId&&this.textures.get(controlId);
-              const layers:[WebGLTexture,WebGLTexture?]|undefined=secondary&&(!controlId||control)
+              const layers:[StreetTextureHandle,StreetTextureHandle?]|undefined=secondary&&(!controlId||control)
                 ?[secondary,control||undefined]:undefined;
               if(span.retroBlend&&!layers)continue;
-              const tintMasks=span.decalTintMasks?.map(id=>this.terrainTextures.get(id));
+              const masks=span.decalTintMasks?.map(id=>this.terrainTextures.get(id));
+              const tintMasks:[StreetTextureHandle,StreetTextureHandle]|undefined=masks?.[0]&&masks[1]?[masks[0],masks[1]]:undefined;
               const blend=span.surfaceDecalBlend;
               const blendControl=blend&&this.terrainTextures.get(blend.control),dirt=blend&&this.terrainTextures.get(blend.dirt);
+              const nativeLayerKey=layers&&span.decalLayers&&!span.surfacePalette&&!span.surfacePaletteAlternate&&
+                (!span.decalTintMasks||tintMasks&&!span.frontOnlyDecal)
+                ?span.decalLayers:undefined;
+              const signGlyph=span.texture?.startsWith(signGlyphPrefix)&&span.surfacePalette===true&&!chunk.mesh.instances?.affine&&
+                !span.decalLayers&&!span.decalTintMask&&!span.decalTintMasks&&!span.surfacePaletteAlternate&&
+                !span.surfacePaletteBackBlend&&!blend&&!span.propLayers?true:undefined;
+              const exteriorDecal=Boolean(signGlyph||!ground&&!road&&!chunk.mesh.interior&&!chunk.mesh.instances?.affine&&
+                supportsNativeSimpleDecal(span)&&(chunk.mesh.kind==="structure"||chunk.mesh.kind==="prop"));
+              const layeredExteriorDecal=nativeLayerKey&&supportsNativeLayeredExteriorDecal(chunk.mesh,span);
+              const nativeMesh=preview&&(exteriorDecal||layeredExteriorDecal||!gpu.instanceMode&&(
+                (ground||road||chunk.mesh.interior)&&(nativeLayerKey||!span.frontOnlyDecal&&!span.decalLayers)&&
+                (!span.decalTintMasks||nativeLayerKey)&&!span.decalTintMask&&
+                (span.surfacePalette===undefined||span.surfacePalette===true)&&!span.surfacePaletteBackBlend&&
+                !blend&&!span.propLayers))?chunk.mesh:undefined;
               (chunk.mesh.kind==="water"?waterOverlays:overlays).push({gpu,first:span.first,count:span.count,texture:primary,
-                clip:interiorClip,
+                clip:interiorClip,nativeMesh,exteriorDecal,
                 road:chunk.mesh.kind==="road"||Boolean(span.decalLayers),groundOnly:ground,
-                frontOnly:span.frontOnlyDecal,singleSided:span.singleSided,layers,retroBlend:span.retroBlend,
+                frontOnly:span.frontOnlyDecal,singleSided:span.singleSided,layers,nativeLayerKey,retroBlend:span.retroBlend,
                 retroPrimaryUV0:span.retroPrimaryUV0,ranges,
-                tintMasks:tintMasks?.[0]&&tintMasks[1]?[tintMasks[0],tintMasks[1]]:undefined,
+                tintMasks,
                 tintMask:span.decalTintMask?this.terrainTextures.get(span.decalTintMask)??undefined:undefined,
                 fullTint:span.surfacePalette===true?true:undefined,
                 alternateTint:span.surfacePaletteAlternate,
@@ -3089,45 +3996,59 @@ export class StreetWorld {
             continue;
           }
           const alphaMasked=Boolean(span.cutout)&&!replacement;
-          const bump=this.lightingMaterials&&primary&&gpu.terrainTangents&&span.bump?this.terrainTextures.get(span.bump):undefined;
+          const bump=this.lightingMaterials&&primary&&chunk.mesh.terrainTangents&&span.bump?this.terrainTextures.get(span.bump):undefined;
           const strength=bump?span.bumpStrength:undefined;
           const paletteMask=typeof span.surfacePalette==="string"?this.terrainTextures.get(span.surfacePalette):undefined;
           const instancePalette=span.instancePalette;
+          if(previewProp&&instancePalette&&primary&&chunk.mesh.terrainColors&&!span.pairedSignBacking&&
+            (span.surfacePalette===true||paletteMask)){
+            flush();
+            if(previewProp.drawProp(chunk.mesh,span.first,span.count,primary,Boolean(span.singleSided)&&!gpu.instanceMode,alphaMasked,{
+              ranges:colorRanges,normal:bump??(chunk.mesh.terrainTangents?this.detailNormals.get(primary):undefined),strength,vegetationFade,foliageLighting,
+              instancePalette:{source:instancePalette,mask:paletteMask,maskScale:paletteMask?span.surfacePaletteMaskScale??1:0,
+                backBlend:span.surfacePaletteBackBlend??0},
+            })){
+              drawnOpaque=true;
+              textured++;
+              continue;
+            }
+          }
           const palette=instancePalette&&gpu.propDirtControls&&gpu.propPalettes?.get(instancePalette.paletteKey);
-          if(primary&&gpu.terrainColors&&(span.surfacePalette===true||paletteMask)&&(!instancePalette||palette)){
+          if(primary&&chunk.mesh.terrainColors&&(span.surfacePalette===true||paletteMask)&&(!instancePalette||palette)){
             flush();
             const paletteMaskScale=span.surfacePaletteMaskScale;
             const backBlend=span.surfacePaletteBackBlend;
             const alternate=span.surfacePaletteAlternate;
-            if(backBlend)gl.uniform1f(uniform("surfacePaletteBackBlend"),backBlend);
-            if(alternate)gl.uniform4f(uniform("surfacePaletteAlternate"),...alternate);
+            if(backBlend)legacyGl?.uniform1f(uniform("surfacePaletteBackBlend"),backBlend);
+            if(alternate)legacyGl?.uniform4f(uniform("surfacePaletteAlternate"),...alternate);
             if(palette&&instancePalette){
-              gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_2D,palette);
-              gl.activeTexture(gl.TEXTURE1);
-              gl.uniform2f(propState,-instancePalette.palette.length/4,Number(Boolean(instancePalette.zeroDirtOnly)));
+              legacyGl?.activeTexture(legacyGl.TEXTURE7);legacyGl?.bindTexture(legacyGl.TEXTURE_2D,palette);
+              legacyGl?.activeTexture(legacyGl.TEXTURE1);
+              legacyGl?.uniform2f(propState,-instancePalette.palette.length/4,Number(Boolean(instancePalette.zeroDirtOnly)));
             }
             if(paletteMask){
-              gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,paletteMask);
-              gl.activeTexture(gl.TEXTURE1);
-              if(paletteMaskScale!==undefined)gl.uniform1f(uniform("surfacePaletteMaskScale"),paletteMaskScale);
+              legacyGl?.activeTexture(legacyGl.TEXTURE2);legacyGl?.bindTexture(legacyGl.TEXTURE_2D,paletteMask?.webgl??null);
+              legacyGl?.activeTexture(legacyGl.TEXTURE1);
+              if(paletteMaskScale!==undefined)legacyGl?.uniform1f(uniform("surfacePaletteMaskScale"),paletteMaskScale);
             }
-            gl.uniform1i(uniform("decalPaletteEnabled"),1);
-            gl.uniform1i(uniform("surfacePaletteMode"),paletteMask?surfacePaletteMode.mask:surfacePaletteMode.full);
+            legacyGl?.uniform1i(uniform("decalPaletteEnabled"),1);
+            legacyGl?.uniform1i(uniform("surfacePaletteMode"),paletteMask?surfacePaletteMode.mask:surfacePaletteMode.full);
             // The inset and carrier can quantize to the same window depth.
             // Preserve their authored order without moving either surface.
             const bias=span.pairedSignBacking&&!skyline;
             if(bias){
-              gl.enable(gl.POLYGON_OFFSET_FILL);
-              gl.polygonOffset(0,-2);
+              legacyGl?.enable(legacyGl.POLYGON_OFFSET_FILL);
+              legacyGl?.polygonOffset(0,-2);
             }
-            draw(span.first,span.count,primary,false,alphaMasked,Boolean(span.singleSided),bump,false,strength);
-            if(bias)gl.disable(gl.POLYGON_OFFSET_FILL);
-            if(palette)gl.uniform2f(propState,0,0);
-            if(paletteMaskScale!==undefined)gl.uniform1f(uniform("surfacePaletteMaskScale"),1);
-            if(backBlend)gl.uniform1f(uniform("surfacePaletteBackBlend"),0);
-            if(alternate)gl.uniform4f(uniform("surfacePaletteAlternate"),0,0,0,0);
-            gl.uniform1i(uniform("surfacePaletteMode"),surfacePaletteMode.disabled);
-            gl.uniform1i(uniform("decalPaletteEnabled"),0);
+            const nativePalette=span.surfacePalette===true&&!palette&&!backBlend&&!alternate&&!bias;
+            draw(span.first,span.count,primary,false,alphaMasked,Boolean(span.singleSided),bump,false,strength,nativePalette,nativePalette);
+            if(bias)legacyGl?.disable(legacyGl.POLYGON_OFFSET_FILL);
+            if(palette)legacyGl?.uniform2f(propState,0,0);
+            if(paletteMaskScale!==undefined)legacyGl?.uniform1f(uniform("surfacePaletteMaskScale"),1);
+            if(backBlend)legacyGl?.uniform1f(uniform("surfacePaletteBackBlend"),0);
+            if(alternate)legacyGl?.uniform4f(uniform("surfacePaletteAlternate"),0,0,0,0);
+            legacyGl?.uniform1i(uniform("surfacePaletteMode"),surfacePaletteMode.disabled);
+            legacyGl?.uniform1i(uniform("decalPaletteEnabled"),0);
             continue;
           }
           // Skipped decal spans can leave gaps in the opaque index ranges.
@@ -3141,7 +4062,8 @@ export class StreetWorld {
         }
         flush();
       }
-      if(chunk.mesh.kind==="skyline"&&drawnOpaque&&!missingCoverage)drawableSkyline.add(chunk);
+      if(skylineMesh&&drawnOpaque&&!missingCoverage)drawableSkyline.add(chunk);
+      if(nativeSkylineDrawn&&!nativeSkylineIncomplete&&!missingCoverage)nativeDrawableSkyline.add(chunk);
       if(missingCanopyMaterials&&ranges&&vegetationDraws>priorVegetationDraws)
         drawableCanopy.set(chunk,{missing:missingCanopyMaterials,ranges});
       draws++;
@@ -3159,95 +4081,116 @@ export class StreetWorld {
     useInteriorClip();
     cullBackFaces(false);
     useFoliageLighting(false);
-    if(packedSlodCenter)gl.uniform4f(packedSlodUniform,0,0,0,0);
-    if(stencil)gl.disable(gl.STENCIL_TEST);
-    if(skyline)gl.disable(gl.POLYGON_OFFSET_FILL);
+    if(packedSlodCenter)legacyGl?.uniform4f(packedSlodUniform,0,0,0,0);
+    if(stencil)legacyGl?.disable(legacyGl.STENCIL_TEST);
+    if(skyline)legacyGl?.disable(legacyGl.POLYGON_OFFSET_FILL);
     if(fills.length){
       useDetailNormal();
-      gl.uniform1i(alphaLayer,0);gl.uniform1i(instanced,0);
-      gl.enable(gl.STENCIL_TEST);
-      gl.stencilMask(terrainReceiver);
-      gl.stencilFunc(gl.EQUAL,0,surfaceStencil);
-      gl.stencilOp(gl.KEEP,gl.KEEP,gl.INVERT);
+      legacyGl?.uniform1i(alphaLayer,0);legacyGl?.uniform1i(instanced,0);
+      legacyGl?.enable(legacyGl.STENCIL_TEST);
+      legacyGl?.stencilMask(terrainReceiver);
+      legacyGl?.stencilFunc(legacyGl.EQUAL,0,surfaceStencil);
+      legacyGl?.stencilOp(legacyGl.KEEP,legacyGl.KEEP,legacyGl.INVERT);
       const fillOrder=(chunk:Chunk)=>chunk.mesh.overview?(chunk.mesh.id.startsWith("seabed:")?3:2):Number(Boolean(chunk.mesh.visualOnly));
       fills.sort((a,b)=>fillOrder(a.chunk)-fillOrder(b.chunk));
       const coveredCellsUniform=uniform("overviewCoveredCells");
       let coveredCells=0;
       for(const {gpu,chunk,first,count,texture} of fills){
+        useInteriorClip(visibility.interiorClips.get(chunk));
+        if(texture&&!chunk.mesh.overview&&!gpu.instanceMode&&
+          preview?.draw(chunk.mesh,first,count,texture,false,false,"fill",true)){
+          groundDraws++;
+          continue;
+        }
+        if(!drawLegacyOpaque)continue;
         // Coarse land fills distant gaps from above. Detailed terrain owns its
         // cells in world space, even where its silhouette leaves sky visible.
         cullBackFaces(chunk.mesh.id.startsWith("overview:"));
         const covered=coveredOverviewCells.get(chunk.mesh.id)??0;
         if(covered!==coveredCells){
-          gl.uniform1ui(coveredCellsUniform,covered);
+          legacyGl?.uniform1ui(coveredCellsUniform,covered);
           coveredCells=covered;
         }
-        useInteriorClip(visibility.interiorClips.get(chunk));
         const [ox,oy]=chunk.mesh.origin;
-        gl.bindVertexArray(gpu.vao);
-        gl.uniform1i(useMaterial,Number(Boolean(texture)));
-        gl.uniform3f(groundAtlas,ox-this.origin[0],oy-this.origin[1],Number(Boolean(texture)));
-        if(texture)gl.bindTexture(gl.TEXTURE_2D,texture);
+        legacyGl?.bindVertexArray(gpu.vao);
+        legacyGl?.uniform1i(useMaterial,Number(Boolean(texture)));
+        legacyGl?.uniform3f(groundAtlas,ox-this.origin[0],oy-this.origin[1],Number(Boolean(texture)));
+        if(texture)legacyGl?.bindTexture(legacyGl.TEXTURE_2D,texture.webgl);
         this.drawTriangles(gpu,first,count);
         if(texture)groundDraws++;
       }
-      if(coveredCells)gl.uniform1ui(coveredCellsUniform,0);
+      if(coveredCells)legacyGl?.uniform1ui(coveredCellsUniform,0);
       cullBackFaces(false);
       useInteriorClip();
-      gl.disable(gl.STENCIL_TEST);
+      legacyGl?.disable(legacyGl.STENCIL_TEST);
     }
-    const drawOverlays=(overlays:Overlay[],countDraws=true)=>{
+    const drawOverlays=(overlays:Overlay[],countDraws=true,native=false)=>{
       if(!overlays.length)return;
       useDetailNormal();
-      gl.uniform1i(useMaterial,1);gl.uniform1i(alphaLayer,1);
-      gl.uniform3f(groundAtlas,0,0,0);
-      gl.uniform1i(instanced,0);
-      gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
-      gl.depthMask(false);
-      gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(-1,-1);
+      legacyGl?.uniform1i(useMaterial,1);legacyGl?.uniform1i(alphaLayer,1);
+      legacyGl?.uniform3f(groundAtlas,0,0,0);
+      legacyGl?.uniform1i(instanced,0);
+      legacyGl?.enable(legacyGl.BLEND);legacyGl?.blendFunc(legacyGl.SRC_ALPHA,legacyGl.ONE_MINUS_SRC_ALPHA);
+      legacyGl?.depthMask(false);
+      legacyGl?.enable(legacyGl.POLYGON_OFFSET_FILL);legacyGl?.polygonOffset(streetDecalDepthBias.slope,streetDecalDepthBias.constant);
       let groundStencil=false;
       if(stencil){
-        gl.stencilMask(0);
-        gl.stencilFunc(gl.EQUAL,groundReceiver,groundReceiver);
+        legacyGl?.stencilMask(0);
+        legacyGl?.stencilFunc(legacyGl.EQUAL,groundReceiver,groundReceiver);
       }
-      for(const {gpu,first,count,texture,road,groundOnly,frontOnly,singleSided,layers,retroBlend,retroPrimaryUV0,tintMasks,tintMask,fullTint,alternateTint,ranges,surfaceBlend,propMaterial,clip} of overlays){
-        cullBackFaces(Boolean(singleSided));
+      for(const {gpu,first,count,texture,road,groundOnly,frontOnly,singleSided,layers,nativeLayerKey,retroBlend,retroPrimaryUV0,tintMasks,tintMask,fullTint,alternateTint,ranges,surfaceBlend,propMaterial,clip,nativeMesh,exteriorDecal} of overlays){
+        const receiver=stencil&&groundOnly;
         useInteriorClip(clip);
+        const nativeDraw=native&&nativeMesh&&(exteriorDecal?
+          preview?.drawExteriorDecal(nativeMesh,first,count,texture,Boolean(singleSided),Boolean(frontOnly),Boolean(fullTint),alternateTint,ranges):
+          layers&&nativeLayerKey?
+          preview?.drawLayeredDecal(nativeMesh,first,count,Boolean(singleSided||!nativeMesh.instances&&frontOnly),
+            receiver?"groundDecal":frontOnly?"frontDecal":"decal",texture,layers,nativeLayerKey,retroBlend??0,Boolean(retroPrimaryUV0),tintMasks,ranges):
+          preview?.draw(nativeMesh,first,count,texture,Boolean(singleSided),false,
+            receiver?(fullTint?"groundPaletteDecal":"groundDecal"):(fullTint?"paletteDecal":"decal"),
+            false,undefined,alternateTint));
+        if(nativeDraw){
+          if(road)roadDecals++;
+          else groundDraws++;
+          continue;
+        }
+        if(native&&!drawLegacyOpaque)continue;
+        cullBackFaces(Boolean(singleSided));
         if(stencil&&groundStencil!==groundOnly){
           groundStencil=groundOnly;
-          if(groundStencil)gl.enable(gl.STENCIL_TEST);
-          else gl.disable(gl.STENCIL_TEST);
+          if(groundStencil)legacyGl?.enable(legacyGl.STENCIL_TEST);
+          else legacyGl?.disable(legacyGl.STENCIL_TEST);
         }
-        gl.bindVertexArray(gpu.vao);
-        gl.bindTexture(gl.TEXTURE_2D,texture);
+        legacyGl?.bindVertexArray(gpu.vao);
+        legacyGl?.bindTexture(legacyGl.TEXTURE_2D,texture?.webgl??null);
         if(layers||tintMask||surfaceBlend){
-          gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,layers?.[0]??tintMask??surfaceBlend?.control??null);
+          legacyGl?.activeTexture(legacyGl.TEXTURE2);legacyGl?.bindTexture(legacyGl.TEXTURE_2D,(layers?.[0]??tintMask??surfaceBlend?.control??null)?.webgl??null);
           const secondary=layers?.[1]??surfaceBlend?.dirt;
-          if(secondary){gl.activeTexture(gl.TEXTURE3);gl.bindTexture(gl.TEXTURE_2D,secondary);}
-          gl.activeTexture(gl.TEXTURE1);
+          if(secondary){legacyGl?.activeTexture(legacyGl.TEXTURE3);legacyGl?.bindTexture(legacyGl.TEXTURE_2D,secondary?.webgl??null);}
+          legacyGl?.activeTexture(legacyGl.TEXTURE1);
         }
-        gl.uniform1i(uniform("twoLayerDecal"),Number(Boolean(layers)));
-        gl.uniform1i(uniform("hasDecalControl"),Number(Boolean(layers?.[1])));
-        gl.uniform1i(uniform("frontOnlyDecal"),Number(Boolean(frontOnly)));
-        gl.uniform1f(uniform("retroBlend"),retroBlend??0);
-        gl.uniform1i(uniform("retroPrimaryUV0"),Number(Boolean(retroPrimaryUV0)));
+        legacyGl?.uniform1i(uniform("twoLayerDecal"),Number(Boolean(layers)));
+        legacyGl?.uniform1i(uniform("hasDecalControl"),Number(Boolean(layers?.[1])));
+        legacyGl?.uniform1i(uniform("frontOnlyDecal"),Number(Boolean(frontOnly)));
+        legacyGl?.uniform1f(uniform("retroBlend"),retroBlend??0);
+        legacyGl?.uniform1i(uniform("retroPrimaryUV0"),Number(Boolean(retroPrimaryUV0)));
         if(tintMasks){
-          gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D,tintMasks[0]);
-          gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,tintMasks[1]);
-          gl.activeTexture(gl.TEXTURE1);
+          legacyGl?.activeTexture(legacyGl.TEXTURE4);legacyGl?.bindTexture(legacyGl.TEXTURE_2D,tintMasks[0]?.webgl??null);
+          legacyGl?.activeTexture(legacyGl.TEXTURE5);legacyGl?.bindTexture(legacyGl.TEXTURE_2D,tintMasks[1]?.webgl??null);
+          legacyGl?.activeTexture(legacyGl.TEXTURE1);
         }
-        gl.uniform1i(uniform("decalPaletteEnabled"),Number(Boolean(tintMasks||tintMask||fullTint)));
-        if(alternateTint)gl.uniform4f(uniform("surfacePaletteAlternate"),...alternateTint);
-        if(tintMask||fullTint||alternateTint)gl.uniform1i(uniform("surfacePaletteMode"),alternateTint?surfacePaletteMode.constant:fullTint?surfacePaletteMode.full:surfacePaletteMode.mask);
-        if(surfaceBlend)gl.uniform1f(uniform("surfaceDecalReciprocal"),surfaceBlend.reciprocal);
-        gl.uniform1i(instanced,gpu.instanceMode);
+        legacyGl?.uniform1i(uniform("decalPaletteEnabled"),Number(Boolean(tintMasks||tintMask||fullTint)));
+        if(alternateTint)legacyGl?.uniform4f(uniform("surfacePaletteAlternate"),...alternateTint);
+        if(tintMask||fullTint||alternateTint)legacyGl?.uniform1i(uniform("surfacePaletteMode"),alternateTint?surfacePaletteMode.constant:fullTint?surfacePaletteMode.full:surfacePaletteMode.mask);
+        if(surfaceBlend)legacyGl?.uniform1f(uniform("surfaceDecalReciprocal"),surfaceBlend.reciprocal);
+        legacyGl?.uniform1i(instanced,gpu.instanceMode);
         if(propMaterial)bindPropMaterial(propMaterial);
         this.drawTriangles(gpu,first,count,ranges);
-        if(propMaterial)gl.uniform2f(propState,0,0);
-        if(tintMasks||tintMask||fullTint)gl.uniform1i(uniform("decalPaletteEnabled"),0);
-        if(tintMask||fullTint||alternateTint)gl.uniform1i(uniform("surfacePaletteMode"),surfacePaletteMode.disabled);
-        if(alternateTint)gl.uniform4f(uniform("surfacePaletteAlternate"),0,0,0,0);
-        if(surfaceBlend)gl.uniform1f(uniform("surfaceDecalReciprocal"),0);
+        if(propMaterial)legacyGl?.uniform2f(propState,0,0);
+        if(tintMasks||tintMask||fullTint)legacyGl?.uniform1i(uniform("decalPaletteEnabled"),0);
+        if(tintMask||fullTint||alternateTint)legacyGl?.uniform1i(uniform("surfacePaletteMode"),surfacePaletteMode.disabled);
+        if(alternateTint)legacyGl?.uniform4f(uniform("surfacePaletteAlternate"),0,0,0,0);
+        if(surfaceBlend)legacyGl?.uniform1f(uniform("surfaceDecalReciprocal"),0);
         if(countDraws){
           if(road)roadDecals++;
           else groundDraws++;
@@ -3255,135 +4198,158 @@ export class StreetWorld {
       }
       cullBackFaces(false);
       useInteriorClip();
-      if(groundStencil)gl.disable(gl.STENCIL_TEST);
-      gl.disable(gl.POLYGON_OFFSET_FILL);
-      gl.depthMask(true);gl.disable(gl.BLEND);
+      if(groundStencil)legacyGl?.disable(legacyGl.STENCIL_TEST);
+      legacyGl?.disable(legacyGl.POLYGON_OFFSET_FILL);
+      legacyGl?.depthMask(true);legacyGl?.disable(legacyGl.BLEND);
     };
     // Shade only sky samples left uncovered by the opaque pass, before
     // decals and water can blend against or sample the background.
-    if(rendererReview.opaque)endOpaque(gl);
+    if(gl&&rendererReview.opaque)endOpaque(gl);
     this.occlusionReview?.end(camera,visible,this.cache,canSampleOcclusion&&!settling&&!uploads,redraw);
-    drawSky?.();
-    drawOverlays(overlays);
-    let depthTexture:WebGLTexture|undefined;
-    const readSceneDepth=(rows?:number)=>depthTexture??=this.sceneDepth.capture(rows);
-    if(lighting&&!this.loading)this.contactShadows.paint(camera,lighting,this.shadowRevision,moving,program,readSceneDepth);
-    const waveWind=lighting?.oceanBeaufort;
+    if(drawLegacyOpaque)drawSky?.();
+    preview?.drawSky();
+    drawOverlays(overlays,true,true);
     const ocean=z+this.origin[2]>.3&&water.some(entry=>entry.ocean);
     const aerialBackdrop=ocean&&!animateWater&&this.flightTerrain;
+    const waveWind=lighting?.oceanBeaufort;
     const nativeOcean=aerialBackdrop&&waveWind!==undefined&&this.oceanWaves?.available;
-    const waterView=(animateWater||nativeOcean)&&!moving?[...eye,yaw,pitch,aspect,fov,this.shadowRevision].join(","):"";
+    const oceanPhase=nativeOcean?this.oceanWaves?.update(time,waveWind!,allowWaterReplay):undefined;
+    const seaLevel=-this.origin[2];
+    const reflectionRequest=ocean&&animateWater&&lighting&&!this.loading&&z-seaLevel<reflectionSettings.maximumHeightMeters?
+      {plane:seaLevel,now:time,moving,revision:`${this.shadowRevision}:${this.reflectionMaterials}`,
+        packets:()=>this.waterReflectionPackets(camera,seaLevel,visible)}:undefined;
+    preview?.drawContactShadows(this.shadowRevision,moving,this.loading,settling||uploads>0);
+    if(preview&&water.length){
+      const packets=water.slice()
+        .sort((a,b)=>Number(a.ocean)-Number(b.ocean))
+        .map(({mesh,first,count,ranges,ocean,clip})=>({mesh,first,count,ranges,ocean,clip}));
+      preview.drawWater(packets,Boolean(ocean&&(animateWater||aerialBackdrop)&&lighting),aerialBackdrop,oceanPhase,reflectionRequest);
+    }
+    const nativeUploadPending=preview?.present();
+    const nativeColor=Boolean(preview);
+    if(preview?.takeShadowMaskRetry())this.shadowRevision++;
+    const nativeReloadDelay=this.requestNativeTextureReloads();
+    let depthTexture:WebGLTexture|undefined;
+    const readSceneDepth=(rows?:number)=>depthTexture??=this.sceneDepth?.capture(rows);
+    if(!nativeColor&&program&&lighting&&!this.loading)this.contactShadows?.paint(camera,lighting,this.shadowRevision,moving,program,readSceneDepth);
+    const waterView=!nativeColor&&(animateWater||nativeOcean)&&!moving?[...eye,yaw,pitch,aspect,fov,this.shadowRevision].join(","):"";
     const cacheWater=allowWaterReplay&&waterView&&!this.loading&&!settling&&!this.pendingBoxes.size&&
       !waterOverlays.some(overlay=>overlay.groundOnly)&&this.waterVisibility?.key===waterView&&this.waterVisibility.visible;
-    const opaqueFrame=cacheWater?(this.frameSnapshot??=new StreetFrameSnapshot(gl)).capture(program):undefined;
+    const opaqueFrame=gl&&cacheWater&&program?(this.frameSnapshot??=new StreetFrameSnapshot(gl)).capture(program):undefined;
     if(opaqueFrame)readSceneDepth();
     const drawWaterPass=(replaying=false)=>{
       const backdrop=uniform("hasWaterBackdrop");
-      const hasOceanWaves=Boolean(nativeOcean&&this.oceanWaves?.bind(performance.now(),waveWind!,allowWaterReplay,uniform));
-      gl.uniform1i(uniform("hasOceanWaves"),Number(hasOceanWaves));
+      const phase=replaying&&nativeOcean?this.oceanWaves?.update(performance.now(),waveWind!,allowWaterReplay):oceanPhase;
+      const hasOceanWaves=Boolean(this.oceanWaves?.bind(phase,uniform));
+      legacyGl?.uniform1i(uniform("hasOceanWaves"),Number(hasOceanWaves));
       const reflection=uniform("hasWaterReflection");
-      const seaLevel=-this.origin[2];
-      gl.uniform1f(uniform("waterReflectionPlane"),seaLevel);
-      gl.uniform1i(reflection,Number(ocean&&animateWater&&lighting&&!this.loading&&z-seaLevel<45&&this.waterReflection.update(camera,
-        `${this.shadowRevision}:${this.reflectionMaterials}`,lighting,time,moving,uniform,
-        ()=>this.paintWaterReflection(camera,seaLevel,visible,uniform))));
+      legacyGl?.uniform1f(uniform("waterReflectionPlane"),seaLevel);
+      legacyGl?.uniform1i(reflection,Number(Boolean(reflectionRequest&&lighting&&this.waterReflection?.update(camera,
+        reflectionRequest.revision,lighting,time,moving,uniform,
+        ()=>this.paintWaterReflection(reflectionRequest.packets(),uniform)))));
       let captured=0;
       // Aerial shallows still need the wet-seabed composite when their water
       // is outside the near animation range.
       if(ocean&&(animateWater||aerialBackdrop)&&this.lightingMaterials){
         if(opaqueFrame&&this.waterBackdropSupported){
-          gl.activeTexture(gl.TEXTURE0+streetWaterBackdropUnit);
-          gl.bindTexture(gl.TEXTURE_2D,opaqueFrame.texture);
-          gl.uniform1i(uniform("waterBackdrop"),streetWaterBackdropUnit);
-          gl.uniform2f(uniform("waterViewport"),opaqueFrame.width,opaqueFrame.height);
-          gl.activeTexture(gl.TEXTURE1);
+          legacyGl?.activeTexture(legacyGl.TEXTURE0+streetWaterBackdropUnit);
+          legacyGl?.bindTexture(legacyGl.TEXTURE_2D,opaqueFrame.texture);
+          legacyGl?.uniform1i(uniform("waterBackdrop"),streetWaterBackdropUnit);
+          legacyGl?.uniform2f(uniform("waterViewport"),opaqueFrame.width,opaqueFrame.height);
+          legacyGl?.activeTexture(legacyGl.TEXTURE1);
           captured=opaqueFrame.height;
         }else if(!replaying)captured=this.captureWaterBackdrop(pitch,fov,uniform);
       }
       const depth=captured?readSceneDepth(captured):undefined;
-      gl.uniform1i(backdrop,Number(captured>0&&(!aerialBackdrop||Boolean(depth))));
-      gl.uniform1i(uniform("waterBackdropNeedsBottom"),Number(aerialBackdrop));
-      gl.uniform1i(uniform("hasWaterSceneDepth"),Number(Boolean(depth)));
+      legacyGl?.uniform1i(backdrop,Number(captured>0&&(!aerialBackdrop||Boolean(depth))));
+      legacyGl?.uniform1i(uniform("waterBackdropNeedsBottom"),Number(aerialBackdrop));
+      legacyGl?.uniform1i(uniform("hasWaterSceneDepth"),Number(Boolean(depth)));
       if(depth){
-        gl.activeTexture(gl.TEXTURE5);gl.bindTexture(gl.TEXTURE_2D,depth);
-        gl.activeTexture(gl.TEXTURE1);
+        legacyGl?.activeTexture(legacyGl.TEXTURE5);legacyGl?.bindTexture(legacyGl.TEXTURE_2D,depth);
+        legacyGl?.activeTexture(legacyGl.TEXTURE1);
       }
       useDetailNormal();
       const waveTexture=uniform("hasWaveTexture");
       const waveMaterials=this.lightingMaterials?this.waterMaterials:undefined;
       if(this.lightingMaterials){
-        gl.activeTexture(gl.TEXTURE11);
-        if(!waveMaterials?.bump)this.waveTexture??=createStreetWaveTexture(gl);
+        legacyGl?.activeTexture(legacyGl.TEXTURE11);
+        if(!waveMaterials?.bump)this.waveTexture??=gl?createStreetWaveTexture(gl):undefined;
         const bump=waveMaterials?.bump??this.waveTexture;
-        if(bump)gl.bindTexture(gl.TEXTURE_2D,bump);
+        if(bump)legacyGl?.bindTexture(legacyGl.TEXTURE_2D,bump);
         if(waveMaterials?.foam){
-          gl.activeTexture(gl.TEXTURE4);gl.bindTexture(gl.TEXTURE_2D,waveMaterials.foam);
+          legacyGl?.activeTexture(legacyGl.TEXTURE4);legacyGl?.bindTexture(legacyGl.TEXTURE_2D,waveMaterials.foam);
         }
-        gl.activeTexture(gl.TEXTURE1);
+        legacyGl?.activeTexture(legacyGl.TEXTURE1);
       }
-      gl.uniform1i(waveTexture,Number(this.lightingMaterials&&Boolean(waveMaterials?.bump||this.waveTexture)));
-      gl.uniform1i(uniform("hasAuthoredWaterBump"),Number(Boolean(waveMaterials?.bump)));
-      gl.uniform1i(uniform("hasWaterFoam"),Number(Boolean(waveMaterials?.foam)));
+      legacyGl?.uniform1i(waveTexture,Number(this.lightingMaterials&&Boolean(waveMaterials?.bump||this.waveTexture)));
+      legacyGl?.uniform1i(uniform("hasAuthoredWaterBump"),Number(Boolean(waveMaterials?.bump)));
+      legacyGl?.uniform1i(uniform("hasWaterFoam"),Number(Boolean(waveMaterials?.foam)));
       const optics=this.lightingMaterials?this.waterOptics:undefined;
-      gl.uniform1i(uniform("hasWaterOptics"),Number(Boolean(optics?.scattering&&optics?.extinction)));
+      legacyGl?.uniform1i(uniform("hasWaterOptics"),Number(Boolean(optics?.scattering&&optics?.extinction)));
       if(optics?.scattering&&optics.extinction){
-        gl.uniform4fv(uniform("waterOpticsBounds"),optics.source.bounds);
-        gl.activeTexture(gl.TEXTURE2);gl.bindTexture(gl.TEXTURE_2D,optics.scattering);
-        gl.activeTexture(gl.TEXTURE3);gl.bindTexture(gl.TEXTURE_2D,optics.extinction);
-        gl.activeTexture(gl.TEXTURE1);
+        legacyGl?.uniform4fv(uniform("waterOpticsBounds"),optics.source.bounds);
+        legacyGl?.activeTexture(legacyGl.TEXTURE2);legacyGl?.bindTexture(legacyGl.TEXTURE_2D,optics.scattering);
+        legacyGl?.activeTexture(legacyGl.TEXTURE3);legacyGl?.bindTexture(legacyGl.TEXTURE_2D,optics.extinction);
+        legacyGl?.activeTexture(legacyGl.TEXTURE1);
       }
       const region=optics?this.waterTileRegion:undefined;
-      gl.uniform1i(uniform("hasWaterTileRegion"),Number(Boolean(region?.scattering&&region?.extinction)));
+      legacyGl?.uniform1i(uniform("hasWaterTileRegion"),Number(Boolean(region?.scattering&&region?.extinction)));
       if(region?.scattering&&region.extinction){
-        gl.uniform4fv(uniform("waterTileBounds"),region.source.bounds);
-        gl.activeTexture(gl.TEXTURE6);gl.bindTexture(gl.TEXTURE_2D,region.scattering);
-        gl.activeTexture(gl.TEXTURE7);gl.bindTexture(gl.TEXTURE_2D,region.extinction);
-        gl.activeTexture(gl.TEXTURE1);
+        legacyGl?.uniform4fv(uniform("waterTileBounds"),region.source.bounds);
+        legacyGl?.activeTexture(legacyGl.TEXTURE6);legacyGl?.bindTexture(legacyGl.TEXTURE_2D,region.scattering);
+        legacyGl?.activeTexture(legacyGl.TEXTURE7);legacyGl?.bindTexture(legacyGl.TEXTURE_2D,region.extinction);
+        legacyGl?.activeTexture(legacyGl.TEXTURE1);
       }
-      gl.uniform1i(useMaterial,0);
-      gl.uniform1i(alphaLayer,0);
-      gl.uniform1i(uniform("frontOnlyDecal"),0);
+      legacyGl?.uniform1i(useMaterial,0);
+      legacyGl?.uniform1i(alphaLayer,0);
+      legacyGl?.uniform1i(uniform("frontOnlyDecal"),0);
       const drawWater=({gpu,first,count,ranges,clip}:typeof water[number])=>{
         useInteriorClip(clip);
-        gl.bindVertexArray(gpu.vao);
-        gl.uniform1i(instanced,gpu.instanceMode);
+        legacyGl?.bindVertexArray(gpu.vao);
+        legacyGl?.uniform1i(instanced,gpu.instanceMode);
         this.drawTriangles(gpu,first,count,ranges);
       };
       // Resolve the closest surface first so overlapping ocean and authored
       // water do not each tint the same background.
       const depthOnly=uniform("waterDepthOnly");
-      gl.uniform1i(depthOnly,1);
-      gl.colorMask(false,false,false,false);
+      legacyGl?.uniform1i(depthOnly,1);
+      legacyGl?.colorMask(false,false,false,false);
       for(const entry of water)drawWater(entry);
-      gl.colorMask(true,true,true,true);
-      gl.uniform1i(depthOnly,0);
-      gl.depthFunc(gl.EQUAL);
-      gl.depthMask(false);
+      legacyGl?.colorMask(true,true,true,true);
+      legacyGl?.uniform1i(depthOnly,0);
+      legacyGl?.depthFunc(legacyGl.EQUAL);
+      legacyGl?.depthMask(false);
       if(stencil){
-        gl.enable(gl.STENCIL_TEST);
-        gl.stencilMask(waterStencil);
-        gl.stencilFunc(gl.EQUAL,0,waterStencil);
-        gl.stencilOp(gl.KEEP,gl.KEEP,gl.INVERT);
+        legacyGl?.enable(legacyGl.STENCIL_TEST);
+        legacyGl?.stencilMask(waterStencil);
+        legacyGl?.stencilFunc(legacyGl.EQUAL,0,waterStencil);
+        legacyGl?.stencilOp(legacyGl.KEEP,legacyGl.KEEP,legacyGl.INVERT);
       }
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+      legacyGl?.enable(legacyGl.BLEND);
+      legacyGl?.blendFunc(legacyGl.SRC_ALPHA,legacyGl.ONE_MINUS_SRC_ALPHA);
       const checking=this.beginWaterVisibility(waterView);
       for(const entry of water)if(!entry.ocean)drawWater(entry);
       for(const entry of water)if(entry.ocean)drawWater(entry);
       useInteriorClip();
-      if(checking)gl.endQuery(gl.ANY_SAMPLES_PASSED_CONSERVATIVE);
-      gl.disable(gl.BLEND);
-      if(stencil)gl.disable(gl.STENCIL_TEST);
-      gl.depthMask(true);
-      gl.depthFunc(gl.LESS);
-      gl.uniform1i(backdrop,0);
-      gl.uniform1i(reflection,0);
-      gl.uniform1i(uniform("hasOceanWaves"),0);
+      if(legacyGl&&checking)legacyGl.endQuery(legacyGl.ANY_SAMPLES_PASSED_CONSERVATIVE);
+      legacyGl?.disable(legacyGl.BLEND);
+      if(stencil)legacyGl?.disable(legacyGl.STENCIL_TEST);
+      legacyGl?.depthMask(true);
+      legacyGl?.depthFunc(legacyGl.LESS);
+      legacyGl?.uniform1i(backdrop,0);
+      legacyGl?.uniform1i(reflection,0);
+      legacyGl?.uniform1i(uniform("hasOceanWaves"),0);
     };
-    if(fadeEnd)gl.uniform3f(vegetationRange,0,0,0);
-    if(cropFadeEnd)gl.uniform2f(cropChildRange,0,0);
-    if(water.length)drawWaterPass();
-    drawOverlays(waterOverlays);
+    if(fadeEnd)legacyGl?.uniform3f(vegetationRange,0,0,0);
+    if(cropFadeEnd)legacyGl?.uniform2f(cropChildRange,0,0);
+    if(nativeColor){
+      if(this.waterQuery)legacyGl?.deleteQuery(this.waterQuery.query);
+      this.waterQuery=undefined;
+      this.waterVisibility=undefined;
+    }else{
+      if(water.length)drawWaterPass();
+      drawOverlays(waterOverlays);
+    }
     if(opaqueFrame&&depthTexture){
       this.waterFrame={depth:depthTexture,draw:()=>{
         drawWaterPass(true);
@@ -3391,13 +4357,15 @@ export class StreetWorld {
         return this.waterVisibility?.key!==waterView||this.waterVisibility.visible;
       }};
     }
-    this.paintPending(inView,eye,uniform);
+    if(!nativeColor)this.paintPending(inView,eye,uniform);
     this.trimMeshCache(visibleCount,visibleBytes);
     // A water chunk can intersect the camera bounds while a building covers
     // every water pixel. Skip the idle animation cost until the view changes.
     const animated=Boolean((animateWater||nativeOcean&&this.oceanWaves?.available)&&
-      !(waterView&&this.waterVisibility?.key===waterView&&!this.waterVisibility.visible));
-    const textureDelay=this.textureSelectionDirty?Math.max(1,100-(time-(this.textureView?.time??time))):undefined;
+      (nativeColor?preview?.hasNativeWaterFrame:!(waterView&&this.waterVisibility?.key===waterView&&!this.waterVisibility.visible)));
+    const planDelay=this.textureSelectionDirty?Math.max(1,100-(time-(this.textureView?.time??time))):Infinity;
+    const nextTextureDelay=Math.min(nativeUploadPending?1:Infinity,planDelay,nativeReloadDelay??Infinity);
+    const textureDelay=Number.isFinite(nextTextureDelay)?nextTextureDelay:undefined;
     return {draws,textured,groundDraws,detailDraws,navigationDraws,roadDraws,roadDecals,terrainDraws,vegetationDraws,settling,textureDelay,animateWater:animated};
   }
 
@@ -3421,6 +4389,7 @@ export class StreetWorld {
       .sort((a,b)=>streetDistance(a,eye)-streetDistance(b,eye)).slice(0,16);
     if(!bounds.length)return;
     const {gl}=this,vertices:number[]=[];
+    if(!gl)return;
     for(const box of bounds)for(let axis=0;axis<3;axis++)for(let corner=0;corner<8;corner++){
       if(corner&(1<<axis))continue;
       for(const c of [corner,corner|(1<<axis)])vertices.push(box[c&1?3:0],box[c&2?4:1],box[c&4?5:2],72);
@@ -3655,49 +4624,51 @@ export class StreetWorld {
         else this.shadowMaterials?.delete(id);
       }
     }
-    this.gl.deleteVertexArray(gpu.vao);
+    this.webgpuPreview?.deleteGeometry(gpu.mesh);
+    this.gl?.deleteVertexArray(gpu.vao);
     if(!gpu.shared||!--gpu.shared.references){
-      this.gl.deleteBuffer(gpu.vertices);this.gl.deleteBuffer(gpu.indices);
-      if(gpu.uv)this.gl.deleteBuffer(gpu.uv);
-      if(gpu.normals)this.gl.deleteBuffer(gpu.normals);
+      this.gl?.deleteBuffer(gpu.vertices);this.gl?.deleteBuffer(gpu.indices);
+      if(gpu.uv)this.gl?.deleteBuffer(gpu.uv);
+      if(gpu.normals)this.gl?.deleteBuffer(gpu.normals);
       if(gpu.shared){
         this.sharedGeometry.delete(gpu.shared.key);
         this.meshBytes-=gpu.shared.bytes;
       }
     }
-    if(gpu.terrainColors)this.gl.deleteBuffer(gpu.terrainColors);
-    if(gpu.terrainTintUV)this.gl.deleteBuffer(gpu.terrainTintUV);
-    if(gpu.terrainTangents)this.gl.deleteBuffer(gpu.terrainTangents);
-    if(gpu.terrainSecondaryTangents)this.gl.deleteBuffer(gpu.terrainSecondaryTangents);
-    if(gpu.roadUV)this.gl.deleteBuffer(gpu.roadUV);
-    if(gpu.roadWeights)this.gl.deleteBuffer(gpu.roadWeights);
-    if(gpu.decalFactors)this.gl.deleteBuffer(gpu.decalFactors);
-    if(gpu.poses)this.gl.deleteBuffer(gpu.poses);
-    if(gpu.propInstances)this.gl.deleteBuffer(gpu.propInstances);
-    for(const texture of gpu.propPalettes?.values()??[])this.gl.deleteTexture(texture);
+    if(gpu.terrainColors)this.gl?.deleteBuffer(gpu.terrainColors);
+    if(gpu.terrainTintUV)this.gl?.deleteBuffer(gpu.terrainTintUV);
+    if(gpu.terrainTangents)this.gl?.deleteBuffer(gpu.terrainTangents);
+    if(gpu.terrainSecondaryTangents)this.gl?.deleteBuffer(gpu.terrainSecondaryTangents);
+    if(gpu.roadUV)this.gl?.deleteBuffer(gpu.roadUV);
+    if(gpu.roadWeights)this.gl?.deleteBuffer(gpu.roadWeights);
+    if(gpu.decalFactors)this.gl?.deleteBuffer(gpu.decalFactors);
+    if(gpu.poses)this.gl?.deleteBuffer(gpu.poses);
+    if(gpu.propInstances)this.gl?.deleteBuffer(gpu.propInstances);
+    for(const texture of gpu.propPalettes?.values()??[])this.gl?.deleteTexture(texture);
   }
 
   dispose(){
-    if(this.wrappingTerrainMask)this.gl.deleteSampler(this.wrappingTerrainMask);
+    if(this.wrappingTerrainMask)this.gl?.deleteSampler(this.wrappingTerrainMask);
     this.occlusionReview?.dispose();
-    if(this.boxBuffers){this.gl.deleteVertexArray(this.boxBuffers.vao);this.gl.deleteBuffer(this.boxBuffers.vertices);}
-    if(this.waterBackdrop)this.gl.deleteTexture(this.waterBackdrop.texture);
-    if(this.waveTexture)this.gl.deleteTexture(this.waveTexture);
+    if(this.boxBuffers){this.gl?.deleteVertexArray(this.boxBuffers.vao);this.gl?.deleteBuffer(this.boxBuffers.vertices);}
+    if(this.waterBackdrop)this.gl?.deleteTexture(this.waterBackdrop.texture);
+    if(this.waveTexture)this.gl?.deleteTexture(this.waveTexture);
     this.deleteWaterOptics(this.waterOptics);
     this.deleteWaterOptics(this.waterTileRegion);
-    if(this.waterMaterials?.bump)this.gl.deleteTexture(this.waterMaterials.bump);
-    if(this.waterMaterials?.foam)this.gl.deleteTexture(this.waterMaterials.foam);
-    if(this.waterQuery)this.gl.deleteQuery(this.waterQuery.query);
-    this.waterReflection.dispose();
+    if(this.waterMaterials?.bump)this.gl?.deleteTexture(this.waterMaterials.bump);
+    if(this.waterMaterials?.foam)this.gl?.deleteTexture(this.waterMaterials.foam);
+    if(this.waterQuery)this.gl?.deleteQuery(this.waterQuery.query);
+    this.waterReflection?.dispose();
     this.oceanWaves?.dispose();
-    this.sceneDepth.dispose();
-    this.contactShadows.dispose();
+    this.sceneDepth?.dispose();
+    this.contactShadows?.dispose();
     this.frameSnapshot?.dispose();
     for(const gpu of this.cache.values())this.release(gpu);
     for(const texture of this.textures.values())if(texture)this.deleteMaterialTexture(texture);
-    for(const texture of this.closeTextures.values())if(texture)this.gl.deleteTexture(texture);
-    for(const texture of this.canopyTextures.values())if(texture)this.gl.deleteTexture(texture);
-    for(const texture of this.groundTextures.values())if(texture)this.gl.deleteTexture(texture);
-    for(const texture of this.terrainTextures.values())this.gl.deleteTexture(texture);
+    for(const texture of this.closeTextures.values())if(texture)this.deleteMaterialTexture(texture);
+    for(const texture of this.canopyTextures.values())if(texture)this.deleteMaterialTexture(texture);
+    for(const texture of this.groundTextures.values())if(texture)this.deleteMaterialTexture(texture);
+    for(const texture of this.terrainTextures.values())if(texture.webgl)this.gl?.deleteTexture(texture.webgl);
+    this.webgpuPreview?.dispose();
   }
 }

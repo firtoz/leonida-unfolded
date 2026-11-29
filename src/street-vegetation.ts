@@ -25,6 +25,7 @@ export type VegetationLod = {
 export const grassDrawRadius=30, canopyDrawRadius=280;
 export const nativePaletteMaterial=81;
 export const nativePackedTintMaterial=82;
+export const nativePackedTintInstanceTag=2;
 export const vegetationUpdateSize=16;
 export const grassQueryRadius=grassDrawRadius+vegetationUpdateSize;
 export const canopyQueryRadius=canopyDrawRadius+vegetationUpdateSize;
@@ -526,7 +527,7 @@ export async function placeVegetation(mesh:StreetChunk,model:VegetationModel,bat
     const local=position.map((v,axis)=>v-origin[axis]);
     group.poses.push(...local,...matrix);
     if(grass&&mesh.packedVegetationTint){
-      group.poses.push(data.getUint8(offset+8)/255,data.getUint8(offset+9)/255,data.getUint8(offset+10)/255,2);
+      group.poses.push(data.getUint8(offset+8)/255,data.getUint8(offset+9)/255,data.getUint8(offset+10)/255,nativePackedTintInstanceTag);
     }else group.poses.push(1,1,1,1);
     group.ids.push(id+":"+i);
     if(!grass)group.ordinals.push(i);

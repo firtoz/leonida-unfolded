@@ -1,9 +1,11 @@
+import {streetTextureAlphaCutout} from "./street-material-constants";
+import {bc7Order,bc7LinearOrder,bc7Tile64KOffsets,streetColorBlockLayouts} from "./street-color-block-layout";
 import { opaqueMaterialBTexture } from "./street-material-constants";
 import { inflate, view, type Archive } from "./archive";
 import { decodeBcpackBc1 } from "./bcpack";
 import { readableRoadMasks, retroDecalControls, roadDecalControl, roadWeightPrefix, elevatedRoadWeightPrefix, projectedRoadWeightPrefix, roadHeightPrefix, roadControlPrefix, roadSurfacePrefix, roadTintPrefix, roadSurfaceTintPrefix, roadHeightBlueAlpha, type RoadHeightMip } from "./street-road-material";
 import { streetSignFontPack, streetSignFontTexture } from "./street-sign-font";
-import { detailAtlasSlicePrefix, roomGlassTexturePrefix, signGlyphPrefix, terrainTexturePrefix, waterScumTexturePrefix, type StreetBlockTexture, type StreetTextureImage } from "./street-terrain-material";
+import { authoredDiffusePrefix, detailAtlasSlicePrefix, materialMaskChainPrefix, roomGlassTexturePrefix, signGlyphPrefix, terrainNormalPrefix, terrainTexturePrefix, terrainWeightPrefix, waterScumTexturePrefix, type StreetBlockTexture, type StreetTextureImage } from "./street-terrain-material";
 import { closeMaterialPrefix, compressedMaterialFormats, compressedRoadColorFormats, streetBudgets } from "./street-capacity";
 import { bc1, blockOffset, loadPack, readMip, readTextureChunk, textureChunkSize, type Image, type Pack, type Texture } from "./texture";
 import { detailAtlasPackPath, imposterAtlasPackPath, poolBlockFormat, readImposterBc1Mips, readImposterBc7Mips, readPoolBc1, readPoolBc1BlockChain, readPoolBc1Chain, readPoolBc4Top, readPoolBc16, readPoolBc7ArraySlice, readPoolBc7Chain, wideBc1Offset } from "./texture-pool-blocks";
@@ -18,20 +20,6 @@ type ColorDecoder = {
 };
 
 let decoder:Promise<ColorDecoder>|undefined;
-const bc7Order=Uint8Array.from({length:256},(_,i)=>{
-  const x=i%16,y=i>>4;
-  return (x&1)|((y&1)<<1)|((x&2)<<1)|((y&6)<<2)|((x&4)<<3)|((y&8)<<3)|((x&8)<<4);
-});
-const bc7LinearOrder=Uint8Array.from({length:256},(_,i)=>{
-  const x=i%16,y=i>>4;
-  return (y&3)|((x&3)<<2)|((y&4)<<2)|((x&4)<<3)|((y&8)<<3)|((x&8)<<4);
-});
-const bc7Tile64KOffsets=Uint16Array.from({length:4096},(_,block)=>{
-  const order=[0,6,1,7,8,2,9,3,10,4,11,5];
-  let address=0;
-  for(let i=0;i<order.length;i++)address|=(block>>order[i]&1)<<i;
-  return address*16;
-});
 const rgbaTile64KOffsets=Uint16Array.from({length:16384},(_,texel)=>{
   const order=[0,1,7,8,9,2,10,3,11,4,12,5,13,6];
   let address=0;
@@ -46,14 +34,50 @@ async function colorDecoder(){
   return instance.exports as unknown as ColorDecoder;
 }
 
+function materialTilesMapped(linear:boolean,width:number,height:number,mode:number,byteLength:number){
+  return !linear&&(width===height&&[64,128,256,512].includes(width)||
+    mode===0x273&&height===2*width&&[64,128,256].includes(width)||
+    mode===0x31b&&width===512&&height===128&&byteLength===131072);
+}
+
+async function readWitnessedBc7(tiled:Uint8Array,width:number,height:number,mode:number,linear:boolean):Promise<StreetBlockTexture|null>{
+  const tileLayout=linear?"bc7LinearTile":materialTilesMapped(false,width,height,mode,tiled.byteLength)?
+    "bc7MappedTile":"bc7Tile";
+  const {width:tileWidth,height:tileHeight,blockBytes,mapped}=streetColorBlockLayouts[tileLayout];
+  const blockSide=streetTextureAlphaCutout.bcBlockSide;
+  const columns=width/blockSide,rows=height/blockSide;
+  const pitch=Math.ceil(columns/tileWidth),order=linear?bc7LinearOrder:bc7Order;
+  const wasm=await (decoder??=colorDecoder());
+  const memory=new Uint8Array(wasm.memory.buffer),input=wasm.input(),output=wasm.output();
+  let clear=false,visible=false;
+  for(const side of streetTextureAlphaCutout.sampleGridSides){
+    for(let row=0;row<side;row++)for(let column=0;column<side;column++){
+      const x=Math.floor((column+.5)*columns/side),y=Math.floor((row+.5)*rows/side);
+      const tx=Math.floor(x/tileWidth),ty=Math.floor(y/tileHeight);
+      const tile=mapped?(ty&1)|((tx&1)<<1)|((ty&2)<<1)|((tx&2)<<2)|((tx&4)<<2)|((ty&4)<<3):ty*pitch+tx;
+      const address=(tile*tileWidth*tileHeight+order[(y%tileHeight)*tileWidth+x%tileWidth])*blockBytes;
+      if(address+blockBytes>tiled.byteLength)continue;
+      memory.set(tiled.subarray(address,address+blockBytes),input);
+      wasm.decode_bc7(blockSide,blockSide);
+      for(let pixel=3;pixel<blockSide*blockSide*4;pixel+=4){
+        const alpha=memory[output+pixel];
+        clear||=alpha<streetTextureAlphaCutout.clearBelow;
+        visible||=alpha>streetTextureAlphaCutout.visibleAbove;
+      }
+      if(clear&&visible)return {format:"bc7",tileLayout,levels:[{width,height,blocks:new Uint8Array(tiled)}],
+        alphaCutout:true,expandRgbaMips:true};
+    }
+  }
+  return null;
+}
+
+type QualifyMaterialBc7=(tiled:Uint8Array,width:number,height:number,mode:number,linear:boolean)=>Promise<StreetBlockTexture|null>;
 async function decodeMaterialBlocks(tiled:Uint8Array,width:number,height:number,mode:number,linear=mode===0x319||mode===0x318):Promise<Image>{
   const wasm=await (decoder??=colorDecoder());
   const memory=new Uint8Array(wasm.memory.buffer),offset=wasm.input();
   const columns=width/4,rows=height/4,tilePitch=Math.ceil(columns/16);
   const order=linear?bc7LinearOrder:bc7Order;
-  const mappedTiles=!linear&&(width===height&&[64,128,256,512].includes(width)||
-    mode===0x273&&height===2*width&&[64,128,256].includes(width)||
-    mode===0x31b&&width===512&&height===128&&tiled.byteLength===131072);
+  const mappedTiles=materialTilesMapped(linear,width,height,mode,tiled.byteLength);
   for(let y=0;y<rows;y++)for(let x=0;x<columns;x++){
     const tileX=x>>4,tileY=y>>4;
     const tile=(mappedTiles
@@ -71,16 +95,19 @@ function supportedColor(mode:number){
   return [0x23b,0x240,0x241,0x243,0x273,0x318,0x319,0x31b].includes(mode);
 }
 
-function halfColor({width,height,rgba}:Image):Image{
-  const w=width/2,h=height/2,out=new Uint8ClampedArray(w*h*4);
+export function halfStreetColor({width,height,rgba}:Image):Image{
+  const w=Math.max(1,width>>1),h=Math.max(1,height>>1),out=new Uint8ClampedArray(w*h*4);
   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
     const src=(2*y*width+2*x)*4,dst=(y*w+x)*4;
-    for(let c=0;c<4;c++)out[dst+c]=(rgba[src+c]+rgba[src+4+c]+rgba[src+width*4+c]+rgba[src+width*4+4+c])/4;
+    const right=width>1?4:0,down=height>1?width*4:0;
+    for(let c=0;c<4;c++)out[dst+c]=(rgba[src+c]+rgba[src+right+c]+rgba[src+down+c]+rgba[src+down+right+c])/4;
   }
   return {width:w,height:h,rgba:out};
 }
 
-async function readColor(pack:Pack,texture:Texture,surface=false):Promise<Image|null>{
+function readColor(pack:Pack,texture:Texture,surface?:boolean):Promise<Image|null>;
+function readColor(pack:Pack,texture:Texture,surface:boolean,qualify:QualifyMaterialBc7):Promise<Image|StreetBlockTexture|null>;
+async function readColor(pack:Pack,texture:Texture,surface=false,qualify?:QualifyMaterialBc7):Promise<Image|StreetBlockTexture|null>{
   const target=surface?512:streetBudgets.materialSide;
   const format=poolBlockFormat(texture);
   if(format===1&&texture.pack===imposterAtlasPackPath)return readPoolBc1(pack,texture,target,true);
@@ -88,7 +115,7 @@ async function readColor(pack:Pack,texture:Texture,surface=false):Promise<Image|
     const source=await readPoolBc16(pack,texture,target,format);
     if(source)return decodePoolColor(source,format);
   }
-  return (await readKnownColor(pack,texture,surface))??readPoolBc1(pack,texture,target,true);
+  return (await readKnownColor(pack,texture,surface,qualify))??readPoolBc1(pack,texture,target,true);
 }
 
 async function decodePoolColor({width,height,blocks}:NonNullable<Awaited<ReturnType<typeof readPoolBc16>>>,format:3|7):Promise<Image>{
@@ -152,7 +179,9 @@ function decodePoolBcChannels({width,height,blocks}:{width:number;height:number;
   return {width,height,rgba};
 }
 
-async function readKnownColor(pack:Pack,texture:Texture,surface=false):Promise<Image|null>{
+function readKnownColor(pack:Pack,texture:Texture,surface?:boolean):Promise<Image|null>;
+function readKnownColor(pack:Pack,texture:Texture,surface:boolean,qualify:QualifyMaterialBc7|undefined):Promise<Image|StreetBlockTexture|null>;
+async function readKnownColor(pack:Pack,texture:Texture,surface=false,qualify?:QualifyMaterialBc7):Promise<Image|StreetBlockTexture|null>{
   const block16=texture.mode===0x31b||texture.mode===0x319||texture.mode===0x273;
   if(!supportedColor(texture.mode))return null;
   if(texture.mode===0x240)return (await readKnownGroundColor(pack,texture,true))??
@@ -202,7 +231,7 @@ async function readKnownColor(pack:Pack,texture:Texture,surface=false):Promise<I
       if(textureChunkSize(pack,row)!==size)continue;
       try{
         const raw=await readTextureChunk(pack,row,size);
-        if(raw)return decodeMaterialBlocks(raw,512,128,texture.mode);
+        if(raw)return (qualify&&await qualify(raw,512,128,texture.mode,false))??decodeMaterialBlocks(raw,512,128,texture.mode);
       }catch{
         // Try the standard levels below if this packed mip is unreadable.
       }
@@ -232,9 +261,13 @@ async function readKnownColor(pack:Pack,texture:Texture,surface=false):Promise<I
       try{
         const raw=await readTextureChunk(pack,row,size);
         if(raw){
+          if(qualify&&block16&&texture.mode!==0x273&&level!==larger){
+            const native=await qualify(raw,width,height,texture.mode,linearBc7);
+            if(native)return native;
+          }
           const image=block16?await decodeMaterialBlocks(raw,width,height,texture.mode,linearBc7||linearBc3):
             bc1Pages?bc1Tiles64K(raw,width,height,true):bc1(raw,width,height,true);
-          return level===larger?halfColor(image):image;
+          return level===larger?halfStreetColor(image):image;
         }
       }catch{
         // A missing or unreadable texture falls back to the viewer material.
@@ -247,7 +280,7 @@ async function readKnownColor(pack:Pack,texture:Texture,surface=false):Promise<I
     const size=2048*2048/2,row=texture.end-1;
     if(textureChunkSize(pack,row)===size){
       const raw=await readTextureChunk(pack,row,size);
-      if(raw)return halfColor(halfColor(bc1Tiles64K(raw,2048,2048,true)));
+      if(raw)return halfStreetColor(halfStreetColor(bc1Tiles64K(raw,2048,2048,true)));
     }
   }
   // Only use packed BC1 fallback as colour when the descriptor declares sRGB.
@@ -335,6 +368,20 @@ async function readWideWeightBlocks(pack:Pack,texture:Texture){
   return textureChunkSize(pack,start)===size?readTextureChunk(pack,start,size,decodeBcpackBc1):null;
 }
 
+async function readCompressedWideWeights(pack:Pack,texture:Texture){
+  const {width,height,surface}=texture;
+  if(surface?.format!==71||surface.dimension!==1||surface.depth!==1||surface.mipLevels!==1)return null;
+  const raw=await readWideWeightBlocks(pack,texture);
+  if(!raw)return null;
+  const columns=width/4,rows=height/4,pitch=Math.ceil(columns/128);
+  const blocks=new Uint8Array(raw.length);
+  for(let y=0;y<rows;y++)for(let x=0;x<columns;x++){
+    const at=wideBc1Offset(x,y,pitch);
+    blocks.set(raw.subarray(at,at+8),(y*columns+x)*8);
+  }
+  return {format:"bc1",levels:[{width,height,blocks}]} satisfies StreetBlockTexture;
+}
+
 async function readRoadMask(pack:Pack,texture:Texture):Promise<Image|null>{
   const {width,height,mode,start,end}=texture;
   const large=mode===0x239&&(width===512||width===1024)&&height===2048;
@@ -350,7 +397,7 @@ async function readRoadMask(pack:Pack,texture:Texture):Promise<Image|null>{
 }
 
 async function readTiledBc7(pack:Pack,row:number,width:number,height:number,offset=0):Promise<Image|null>{
-  const side=256,tileSize=65536;
+  const side=256;
   if(!Number.isInteger(width)||!Number.isInteger(height)||width<=0||height<=0||
     width>2048||height>2048||width%side||height%side)return null;
   const size=width*height;
@@ -550,7 +597,7 @@ export async function readTerrainLayerInput(
       const raw=await readTextureChunk(pack,row,size);
       if(raw){
         let image=bc1(raw,width,height,true);
-        while(image.width>512)image=halfColor(image);
+        while(image.width>512)image=halfStreetColor(image);
         return image;
       }
     }
@@ -667,14 +714,22 @@ async function readCompressedCloseColor(pack:Pack,texture:Texture,supported:numb
   const levels:StreetBlockTexture["levels"]=[];
   const blockBytes=format==="bc1"?8:16;
   const linearBc7=format==="bc7"&&texture.tileMode===2;
+  const layout=format==="bc1"?"bc1Tile":linearBc7?"bc7LinearTile":"bc7Page";
+  const {width:tileWidth,height:tileHeight}=streetColorBlockLayouts[layout];
+  const tileLayout=supported&compressedMaterialFormats.tiled?layout:undefined;
   for(let level=0;level<3;level++){
     const width=texture.width>>level,height=texture.height>>level,row=texture.end-level-1;
     const columns=width/4,rows=height/4,size=columns*rows*blockBytes;
-    const aligned=format==="bc1"?width%128===0&&height%64===0:
-      linearBc7?width%64===0&&height%64===0:width%256===0&&height%256===0;
+    const aligned=columns%tileWidth===0&&rows%tileHeight===0;
     if(row<=texture.start||!aligned||textureChunkSize(pack,row)!==size)break;
     const tiled=await readTextureChunk(pack,row,size);
     if(!tiled)break;
+    if(tileLayout){
+      const blocks=tiled.buffer instanceof ArrayBuffer&&tiled.byteOffset===0&&tiled.byteLength===tiled.buffer.byteLength?
+        tiled as Uint8Array<ArrayBuffer>:new Uint8Array(tiled);
+      levels.push({width,height,blocks});
+      continue;
+    }
     // WebGL expects the original BC blocks in row order. Repack the Xbox tiles
     // without decoding to RGBA or replacing the authored mip levels.
     const blocks=new Uint8Array(size);
@@ -686,7 +741,7 @@ async function readCompressedCloseColor(pack:Pack,texture:Texture,supported:numb
     }
     levels.push({width,height,blocks});
   }
-  return levels.length>=2?{format,levels}:null;
+  return levels.length>=2?{format,levels,tileLayout}:null;
 }
 
 function bc1AlphaCutout(blocks:Uint8Array){
@@ -907,6 +962,27 @@ export class StreetTextures {
     return levels?{format:"bc7",levels}:null;
   }
 
+  async terrainBlockChain(id:string,supported:number):Promise<StreetBlockTexture|null>{
+    const diffuse=id.startsWith(authoredDiffusePrefix);
+    const normal=id.startsWith(terrainNormalPrefix);
+    const weights=id.startsWith(terrainWeightPrefix);
+    const prefix=diffuse?authoredDiffusePrefix:normal?terrainNormalPrefix:weights?terrainWeightPrefix:materialMaskChainPrefix;
+    const key=id.slice(prefix.length);
+    const source=weights&&compactMaskKeys.has(key)?await this.findSource(key):await this.findSourceWithAlias(key);
+    if(!source)return null;
+    const {pack,texture}=source,{surface}=texture;
+    if(surface?.dimension!==1||surface.depth!==1)return null;
+    if(weights)return supported&compressedMaterialFormats.bc1?readCompressedWideWeights(pack,texture):null;
+    const format=surface.format;
+    if((format===72&&(diffuse||normal)||format===71&&normal)&&(supported&compressedMaterialFormats.bc1)){
+      const chain=await readPoolBc1BlockChain(pack,texture,format);
+      return chain?{format:"bc1",levels:chain.levels}:null;
+    }
+    if(surface.format!==(diffuse?99:98)||!(supported&compressedMaterialFormats.bc7))return null;
+    const levels=await readPoolBc7Chain(pack,texture,diffuse?99:98);
+    return levels?{format:"bc7",levels}:null;
+  }
+
   async compressedRoadHeight(id:string,supported:number):Promise<StreetBlockTexture|null>{
     const source=await this.findSourceWithAlias(id.slice(roadHeightPrefix.length));
     if(!source)return null;
@@ -945,17 +1021,7 @@ export class StreetTextures {
       if(!/^0x[0-9a-f]{16}$/.test(key))return null;
       const source=await this.findSourceWithAlias(key);
       if(!source)return null;
-      const {pack,texture}=source,{width,height,surface}=texture;
-      if(surface?.format!==71||surface.dimension!==1||surface.depth!==1||surface.mipLevels!==1)return null;
-      const raw=await readWideWeightBlocks(pack,texture);
-      if(!raw)return null;
-      const columns=width/4,rows=height/4,pitch=Math.ceil(columns/128);
-      const blocks=new Uint8Array(raw.length);
-      for(let y=0;y<rows;y++)for(let x=0;x<columns;x++){
-        const at=wideBc1Offset(x,y,pitch);
-        blocks.set(raw.subarray(at,at+8),(y*columns+x)*8);
-      }
-      return {format:"bc1",levels:[{width,height,blocks}]} satisfies StreetBlockTexture;
+      return readCompressedWideWeights(source.pack,source.texture);
     }
     if(!/^0x[0-9a-f]{16}$/.test(id)||readableRoadMasks.has(id)||id===roadDecalControl||retroDecalControls.has(id))return null;
     const source=await this.findSourceWithAlias(id);
@@ -974,6 +1040,12 @@ export class StreetTextures {
     if(images.length)return images;
     const image=await readColor(pack,texture);
     return image?[image]:[];
+  }
+
+  async nativeBaseColor(id:string):Promise<StreetTextureImage|StreetBlockTexture|null>{
+    if(id===roadDecalControl||retroDecalControls.has(id)||readableRoadMasks.has(id))return this.image(id,false);
+    const source=await this.findSourceWithAlias(id);
+    return source?readColor(source.pack,source.texture,false,readWitnessedBc7):null;
   }
 
   async image(id:string,ground:boolean,terrainMips=true):Promise<StreetTextureImage|null>{
@@ -1204,7 +1276,7 @@ export class StreetTextures {
           const bytes=await readTextureChunk(source.pack,start,size);
           if(!bytes)return null;
           const image=bc1Tiles64K(bytes,width,height,true);
-          return width===512?image:halfColor(image);
+          return width===512?image:halfStreetColor(image);
         }
         if(mode===0x243&&tileMode===2&&width===1024&&height===1024&&mipCount===7){
           const mip=await readMip(source.pack,source.texture,512);

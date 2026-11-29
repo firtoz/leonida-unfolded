@@ -189,6 +189,13 @@
     </header>
     <div class="street-stage" id="street-loading-host">
       <canvas id="street-canvas" tabindex="0" aria-label="First-person view of recovered gameplay geometry"></canvas>
+      <section id="street-webgpu-failure" aria-labelledby="street-webgpu-failure-title" hidden>
+        <div>
+          <h2 id="street-webgpu-failure-title">WebGPU stopped</h2>
+          <p id="street-webgpu-failure-detail"></p>
+          <button class="primary" id="street-switch-webgl" type="button">Switch to WebGL</button>
+        </div>
+      </section>
       <aside id="street-sidebar" aria-label="Explore settings" hidden>
         <h3>Explore settings</h3>
         <button id="street-flight" type="button" aria-pressed="false" disabled>Flight mode</button>

@@ -19,6 +19,7 @@ import {
   layerOneMaterialABindingHash, layerTwoMaterialABindingHash, dirtBindingHash, detailArrayBindingHash,
   normalBindingHash, signGlyphBindingHash, waterCausticsTexture, layerProjectionBindingSlots,
   groundBlendDecalLayout,
+  streetSkylineMaterial,
 } from "./street-material-constants";
 import type { StreetAssetCache } from "./street-asset-cache";
 import { inflate, readResources, text, view, type Archive, type Range } from "./archive";
@@ -72,7 +73,7 @@ export type StreetRoomMaterial={
     absorption:[number,number,number,number]};
 };
 type SurfaceDecalBlend = {control:string; dirt:string; reciprocal:number};
-type SurfaceInstancePalette=Pick<PropMaterialLayers,"palette"|"paletteKey">&{zeroDirtOnly?:true};
+export type SurfaceInstancePalette=Pick<PropMaterialLayers,"palette"|"paletteKey">&{zeroDirtOnly?:true};
 type MaterialSpan = {first:number;count:number;texture:string|null;vertexPalette?:true;bump?:string;bumpStrength?:number;ground?:boolean;water?:boolean;cutout?:boolean;overlay?:boolean;frontOnlyDecal?:boolean;singleSided?:boolean;groundBlend?:boolean;vertexOpacity?:boolean;noDecalColor?:true;fallback?:string;textureBounds?:Bounds;road?:RoadLayers;terrain?:TerrainLayers;decalLayers?:DecalLayers;retroBlend?:number;retroPrimaryUV0?:true;decalTintMasks?:[string,string];decalTintMask?:string;surfacePalette?:string|true;surfacePaletteMaskScale?:number;surfacePaletteBackBlend?:number;surfacePaletteAlternate?:[number,number,number,number];instancePalette?:SurfaceInstancePalette;pairedSignBacking?:true;surfaceDecalBlend?:SurfaceDecalBlend;propLayers?:PropMaterialLayers;staticLayers?:StaticMaterialLayers;room?:StreetRoomMaterial};
 type Appearance = {uv:Float32Array<ArrayBuffer>;spans:MaterialSpan[]};
 type AppearanceBuilder = {uv:number[];spans:MaterialSpan[];normals?:{first:number;values:Int16Array}[];foliage?:boolean;coarseGeometry?:boolean;
@@ -96,6 +97,7 @@ export type StreetChunk = StreetMesh & {id:string;bounds:Bounds;kind:"terrain"|"
   packedSlodCenter?:readonly [number,number,number];
   packedVegetationTint?:true;
   cropCanopy?:true;
+  canopyExtents?:Uint8Array<ArrayBuffer>;
   vegetationLinearFade?:true;
   vegetationLod?:{key:string;parent?:string;count:number;level:number;fallback?:true;
     instanceSlots?:true;parentInstance?:number;parentIndices?:number[]};
@@ -1119,7 +1121,7 @@ export async function loadStreetAsset(archive:Archive,asset:StreetAsset,withMate
     (withMaterials||mixedWater)&&kind!=="water"?
       {uv:[],spans:[],normals:[],mixedWater,foliage:kind==="foliage",road:kind==="road"?[]:undefined,decalOpacity:kind==="road"||kind==="structure"?[]:undefined,decalBlend:kind==="road"||kind==="structure"?[]:undefined}:undefined;
   const aggregate=kind==="skyline"&&(asset.aggregate||districtAggregate.test(asset.name));
-  const material=kind==="water"&&!scum?67:kind==="road"?68:kind==="skyline"?(aggregate?75:70):66;
+  const material=kind==="water"&&!scum?67:kind==="road"?68:kind==="skyline"?(aggregate?streetSkylineMaterial.aggregate:streetSkylineMaterial.distant):66;
   appendDrawable(blocks,asset,0,0,placement,placement.position,material,vertices,indices,true,appearance,
     asset.parts,asset.geometryDescriptor??(asset.indexed?indexedDescriptor(blocks.metadata,asset):undefined),undefined,withMaterials);
   if(!indices.length)throw new Error("Empty street drawable.");

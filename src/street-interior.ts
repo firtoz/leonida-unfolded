@@ -40,6 +40,7 @@ type Aperture={polygon:ScreenPoint[];bounds:ScreenRect};
 const screenEpsilon=1e-8;
 const fullScreen:Aperture={polygon:[[-1,-1],[1,-1],[1,1],[-1,1]],bounds:[-1,-1,1,1]};
 export const interiorClipEdgeCapacity=48;
+export const interiorClipEdgeTolerance=0.000001;
 export const interiorPortalVisibilityOnly=4;
 
 export function packInteriorClip(openings:readonly Aperture[]){

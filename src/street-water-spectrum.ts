@@ -1,8 +1,9 @@
-const size=128;
+export const streetWaveFieldSide=128;
+const size=streetWaveFieldSide;
 
 // A periodic height field with independent phases. Keep longer waves
 // directionally aligned and allow short ripples to mingle across them.
-function waveSlopes(){
+export function waveSlopes(){
   const tau=Math.PI*2;
   const east=new Float32Array(size*size),north=new Float32Array(size*size);
   let seed=0x5f8276a3;

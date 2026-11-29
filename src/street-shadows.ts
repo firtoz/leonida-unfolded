@@ -3,6 +3,8 @@ import type { Bounds } from "./native-spatial";
 import { streetBudgets } from "./street-capacity";
 
 type Vec=readonly [number,number,number];
+export type StreetShadowSample={axes:number[][];layer:number;previousAxes?:number[][];previousWeight:number};
+export type StreetShadowTarget={size:number;layer:number;distant:boolean};
 export const streetShadowUnit=streetShadowMap.nearSamplerUnit;
 export const streetDistantShadowUnit=streetShadowMap.distantSamplerUnit;
 const dot=(a:Vec,b:Vec)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
@@ -22,31 +24,40 @@ export class StreetShadows {
   private frame?:{axes:number[][];center:Vec;sun:Vec;extent:number};
   private previousAxes?:number[][];
   private layer=0;
+  sample?:StreetShadowSample;
 
   private readonly unit:number;
   private size:number;
 
-  constructor(private readonly gl:WebGL2RenderingContext,private readonly distant=false){
+  constructor(private readonly gl:WebGL2RenderingContext|null,private readonly distant=false,
+    textureLimit=gl?.getParameter(gl.MAX_TEXTURE_SIZE)??streetBudgets.nearShadowSize){
     this.unit=distant?streetDistantShadowUnit:streetShadowUnit;
-    this.size=distant?streetShadowMap.distantSize:Math.min(streetBudgets.nearShadowSize,gl.getParameter(gl.MAX_TEXTURE_SIZE));
+    this.size=distant?streetShadowMap.distantSize:Math.min(streetBudgets.nearShadowSize,textureLimit);
   }
 
   bindSampler(location:WebGLUniformLocation|null){
-    this.gl.uniform1i(location,this.unit);
+    this.gl?.uniform1i(location,this.unit);
+  }
+
+  invalidate(){
+    this.key="";
+    this.frame=undefined;
+    this.previousAxes=undefined;
   }
 
   update(eye:Vec,origin:Vec,sun:Vec,sunIntensity:number,revision:number,now:number,settled:boolean,yaw:number,altitude:number,
-    uniform:(name:string)=>WebGLUniformLocation|null,draw:(center:Vec,inside:(bounds:Bounds)=>boolean,axes:number[][])=>void){
+    uniform:(name:string)=>WebGLUniformLocation|null,draw:(center:Vec,inside:(bounds:Bounds)=>boolean,axes:number[][],target:StreetShadowTarget)=>void){
     const {gl}=this;
-    const enabled=uniform(this.distant?"sunDistantShadows":"sunShadows");
-    if(!enabled)return;
-    gl.uniform1i(enabled,0);
+    const enabled=gl?uniform(this.distant?"sunDistantShadows":"sunShadows"):null;
+    this.sample=undefined;
+    if(gl&&!enabled)return;
+    gl?.uniform1i(enabled,0);
     if(sun[2]<.10||sunIntensity<=0||this.distant&&altitude<48)return;
-    if(this.distant&&!settled&&!this.target)return;
-    if(!this.target&&!this.allocate()){
+    if(this.distant&&!settled&&!this.target&&!this.frame)return;
+    if(gl&&!this.target&&!this.allocate(gl)){
       if(this.distant||this.size<=streetShadowMap.nearDefaultSize)return;
       this.size=streetShadowMap.nearDefaultSize;
-      if(!this.allocate())return;
+      if(!this.allocate(gl))return;
     }
     // In flight a larger patch is visible and the terrain under the camera
     // is usually out of frame. Keep walking shadows at their original density.
@@ -56,11 +67,11 @@ export class StreetShadows {
     const center=streetShadowCenter(eye,origin,yaw,reach,altitude);
     const key=[...center,...sun,extent,settled].join(",");
     const setAxes=(prefix:string,rows:number[][])=>{
-      gl.uniform4fv(uniform(prefix+"X"),rows[0]);
-      gl.uniform4fv(uniform(prefix+"Y"),rows[1]);
-      gl.uniform4fv(uniform(prefix+"Z"),rows[2]);
+      gl?.uniform4fv(uniform(prefix+"X"),rows[0]);
+      gl?.uniform4fv(uniform(prefix+"Y"),rows[1]);
+      gl?.uniform4fv(uniform(prefix+"Z"),rows[2]);
     };
-    gl.activeTexture(gl.TEXTURE0+this.unit);
+    if(gl)gl.activeTexture(gl.TEXTURE0+this.unit);
     const elapsed=now-this.paintedAt;
     const updateInterval=this.distant?750:settled?120:340;
     const prior=this.frame;
@@ -85,43 +96,49 @@ export class StreetShadows {
         const reach=(Math.abs(a)*(x1-x0)+Math.abs(b)*(y1-y0)+Math.abs(c)*(z1-z0))*.5;
         return Math.abs(projected)<=1+reach;
       });
-      const textureTarget=this.distant?gl.TEXTURE_2D:gl.TEXTURE_2D_ARRAY;
-      gl.bindTexture(textureTarget,null);
-      gl.bindFramebuffer(gl.FRAMEBUFFER,this.target);
       if(!this.distant){
         // Keep the outgoing depth layer while the new projection takes over.
         this.previousAxes=prior&&altitude>0&&dot(prior.sun,sun)>.99998&&drift<=extent*.35?prior.axes:undefined;
         this.layer=1-this.layer;
-        gl.framebufferTextureLayer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,this.texture,0,this.layer);
       }
-      gl.viewport(0,0,this.size,this.size);
-      gl.clear(gl.DEPTH_BUFFER_BIT);
-      gl.enable(gl.POLYGON_OFFSET_FILL);
-      gl.polygonOffset(1.6,2);
-      draw(center,inside,axes);
-      gl.disable(gl.POLYGON_OFFSET_FILL);
-      gl.bindFramebuffer(gl.FRAMEBUFFER,null);
-      gl.viewport(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight);
+      if(gl){
+        gl.bindTexture(this.distant?gl.TEXTURE_2D:gl.TEXTURE_2D_ARRAY,null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,this.target);
+        if(!this.distant)gl.framebufferTextureLayer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,this.texture,0,this.layer);
+        gl.viewport(0,0,this.size,this.size);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        gl.enable(gl.POLYGON_OFFSET_FILL);
+        gl.polygonOffset(streetShadowMap.slopeBias,streetShadowMap.depthBias);
+      }
+      draw(center,inside,axes,{size:this.size,layer:this.layer,distant:this.distant});
+      if(gl){
+        gl.disable(gl.POLYGON_OFFSET_FILL);
+        gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+        gl.viewport(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight);
+      }
       this.key=key;this.revision=revision;this.paintedAt=now;
       this.frame={axes,center,sun,extent};
     }
     if(this.frame)setAxes(this.distant?"distantShadow":"shadow",this.frame.axes);
     const fade=this.previousAxes?Math.max(0,1-(now-this.paintedAt)/streetShadowMap.transitionMs):0;
     if(!this.distant){
-      gl.uniform1f(uniform("shadowLayer"),this.layer);
-      gl.uniform1f(uniform("shadowPreviousWeight"),fade);
+      gl?.uniform1f(uniform("shadowLayer"),this.layer);
+      gl?.uniform1f(uniform("shadowPreviousWeight"),fade);
       if(fade>0&&this.previousAxes)setAxes("shadowPrevious",this.previousAxes);
     }
-    gl.activeTexture(gl.TEXTURE0+this.unit);
-    gl.bindTexture(this.distant?gl.TEXTURE_2D:gl.TEXTURE_2D_ARRAY,this.texture);
-    gl.uniform1i(enabled,Number(Boolean(this.frame)&&(!this.distant||dot(this.frame!.sun,sun)>.99998)));
-    gl.activeTexture(gl.TEXTURE0);
+    const active=this.frame&&(!this.distant||dot(this.frame.sun,sun)>.99998);
+    if(gl){
+      gl.activeTexture(gl.TEXTURE0+this.unit);
+      gl.bindTexture(this.distant?gl.TEXTURE_2D:gl.TEXTURE_2D_ARRAY,this.texture);
+      gl.uniform1i(enabled,Number(Boolean(active)));
+      gl.activeTexture(gl.TEXTURE0);
+    }
+    if(active&&this.frame)this.sample={axes:this.frame.axes,layer:this.layer,previousAxes:this.previousAxes,previousWeight:fade};
     if(fade>0)return 16;
     return pending&&(!this.distant||settled)&&(key!==this.key||revision!==this.revision)?Math.max(1,updateInterval-elapsed):undefined;
   }
 
-  private allocate(){
-    const {gl}=this;
+  private allocate(gl:WebGL2RenderingContext){
     const target=gl.createFramebuffer(),texture=gl.createTexture();
     gl.activeTexture(gl.TEXTURE0+this.unit);
     const textureTarget=this.distant?gl.TEXTURE_2D:gl.TEXTURE_2D_ARRAY;
@@ -147,7 +164,9 @@ export class StreetShadows {
   }
 
   dispose(){
-    this.gl.deleteFramebuffer(this.target);
-    this.gl.deleteTexture(this.texture);
+    if(this.gl){
+      this.gl.deleteFramebuffer(this.target);
+      this.gl.deleteTexture(this.texture);
+    }
   }
 }

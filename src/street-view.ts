@@ -1,38 +1,46 @@
-import { surfacePaletteMode } from "./street-material-constants";
-import { streetShadowReceiver } from "./street-shadow-constants";
+import type { StreetWebgpuPreview } from "./street-webgpu-preview";
+import { streetDecalControlSharpness, streetDecalPrimaryAlphaFloor, streetLayeredWeightFloor, streetDiffuseCutoutAlpha, streetFrontDecalNormalOffsetMeters, streetLeafBacklight, streetNavigationStyle, streetSkylineMaterial, streetVegetationDither, surfacePaletteMode } from "./street-material-constants";
+import { streetShadowMap, streetShadowReceiver, streetWebgpuShadowMasks } from "./street-shadow-constants";
 import {StreetEdgeAA} from "./street-edge-aa";
 import {install as installOpaque,disposeOpaque} from "./street-opaque-program";
 import {rendererReview} from "./street-renderer-review";
 import type { StreetFpsChart } from "./street-fps-chart";
 import type { StreetChunk, StreetMesh } from "./street-mesh";
-import { nativePackedTintMaterial, nativePaletteMaterial } from "./street-vegetation";
+import { nativePackedTintInstanceTag, nativePackedTintMaterial, nativePaletteMaterial } from "./street-vegetation";
 import { CELL, type Rect } from "./recover";
 import { streetHorizon, streetWaterBackdropUnit, StreetWorld } from "./street-world";
 import { overviewTerrainTileSize, streetNearPlane } from "./street-grid";
 import { makeProgram, uniforms } from "./view-gl";
 import { defaultStreetFov, headingDegrees, maximumStreetPitch, streetDestinationAngles, streetProjection, type StreetDestination } from "./street-destination";
-import {standardPaletteMaterial,terrainDetailUnits,type StreetBlockTexture,type StreetTextureImage} from "./street-terrain-material";
-import { roadDetailFarDepth, roadDetailNearDepth, type RoadHeightMip } from "./street-road-material";
+import {standardPaletteMaterial,terrainDetailUnits,terrainProjectedDetailFloor,terrainProjectedDetailGain,terrainProjectedDetailMipBias,type StreetBlockTexture,type StreetTextureImage} from "./street-terrain-material";
+import { roadDetailFarDepth, roadDetailNearDepth, roadHeightMinimumContribution, roadParallaxSectorMeters, roadParallaxFadeStartMeters, roadParallaxFadeSpanMeters, roadParallaxRefineStep, roadWeightBaseline, roadWeightDenominatorMinimum, type RoadHeightMip } from "./street-road-material";
 import {streetRoomCubeUnit,type StreetCubeTexture} from "./street-cube-texture";
 import {streetRoomShader} from "./street-room-material";
-import {interiorClipEdgeCapacity} from "./street-interior";
-import {streetPropParallaxShader} from "./street-prop-parallax";
+import {interiorClipEdgeCapacity,interiorClipEdgeTolerance} from "./street-interior";
+import {streetPropParallaxStartMeters,streetPropParallaxFadeMeters,streetPropParallaxSteps,streetPropParallaxShader} from "./street-prop-parallax";
 import type {StreetPendingBox,StreetStreamView} from "./street-priority";
 import {streetLighting,streetProjectionFarPlane} from "./street-lighting";
 import type { StreetEnvironment } from "./street-environment";
+import { streetOceanSpectrum,streetWaterMaterial,streetWaterWave,streetWaterReflection as reflectionSettings } from "./street-water-constants";
 import type { StreetWaterOptics } from "./street-water-optics";
 import type { StreetWaterMaterials } from "./street-water-materials";
 import type { StreetOceanSource } from "./street-ocean-worker";
 import { StreetOceanWaves,streetOceanWaveUnits } from "./street-ocean-waves";
-import {streetDistantShadowUnit,streetShadowUnit,StreetShadows} from "./street-shadows";
+import {streetDistantShadowUnit,streetShadowUnit,StreetShadows,type StreetShadowTarget} from "./street-shadows";
 import {streetCloudNoiseUnit,streetCloudShadowUnit,streetPreviousSkyUnit,streetSkyUnit,StreetSky} from "./street-sky";
 import {nativeCloudVolumeShader,StreetNativeClouds,streetCloudDensityUnit,streetNativeCloudNoiseUnit} from "./street-native-clouds";
 import type {StreetCloudAssets} from "./street-cloud-assets";
 import {streetWaterReflectionUnit} from "./street-water-reflection";
 import {StreetFrameBudget} from "./street-frame-budget";
 import {atmosphericScattering} from "./street-atmosphere";
-import {nativeCanopyMaterial} from "./street-canopy-atlas";
+import {streetCloudShadow} from "./street-sky-constants";
+import {nativeCanopyMaterial,streetCanopySampling,type StreetCanopyShadowMip} from "./street-canopy-atlas";
 import type {Bounds} from "./native-spatial";
+
+const oceanWaterMaterial=`${streetWaterMaterial.ocean}.0`;
+const localWaterMaterial=`${streetWaterMaterial.local}.0`;
+const primaryWaterWave=streetWaterWave.primary.join(",");
+const secondaryWaterWave=streetWaterWave.secondary.join(",");
 
 const canopyBasis=`
 vec3 canopyRight(vec3 axis,vec3 toward){
@@ -295,7 +303,7 @@ void main(){
 #endif
   if(mesh.w==${nativePackedTintMaterial}.0){
     terrainVertexColor=vec4(1.0,1.0,1.0,0.0);
-    if(instanced==2&&instanceExtras.w==2.0){
+    if(instanced==2&&instanceExtras.w==${nativePackedTintInstanceTag}.0){
       vec3 rgb=instanceExtras.rgb;
       terrainVertexColor=vec4(mix(vec3(1.0),rgb*rgb,vertexTintUV.x),vertexTintUV.y);
     }
@@ -314,23 +322,23 @@ void main(){
     gl_Position=vec4(dot(point,shadowX),dot(point,shadowY),dot(point,shadowZ),1.0);
     return;
   }
-  if(lightingEnabled&&material==71.0){
+  if(lightingEnabled&&material==${oceanWaterMaterial}){
     vec2 p=world.xy+waterOrigin;
-    float swell=.10*sin(dot(p,vec2(.121,.169))-waterTime*1.01)
-      +.055*sin(dot(p,vec2(-.21,.075))-waterTime*.73);
-    world.z+=swell*waveStrength*smoothstep(.4,2.5,materialUV.x)*(1.0-smoothstep(95.0,230.0,distance(eye.xy,world.xy)));
+    float swell=${streetWaterWave.primaryHeight}*sin(dot(p,vec2(${primaryWaterWave}))-waterTime*${streetWaterWave.primarySpeed})
+      +${streetWaterWave.secondaryHeight}*sin(dot(p,vec2(${secondaryWaterWave}))-waterTime*${streetWaterWave.secondarySpeed});
+    world.z+=swell*waveStrength*smoothstep(.4,2.5,materialUV.x)*(1.0-smoothstep(${streetWaterWave.vertexFadeStartMeters}.0,${streetWaterWave.vertexFadeEndMeters}.0,distance(eye.xy,world.xy)));
   }
   vec3 d=world-eye;
   if(roadHasParallax){
     vec3 tangent=vertexSecondaryTangent.xyz;
     vec3 bitangent=cross(tangent,surfaceNormal)*vertexSecondaryTangent.w;
-    float fade=(1.0-vertexDecalFactors.x)*clamp(1.0-(length(d)-3.0)/15.0,0.0,1.0);
+    float fade=(1.0-vertexDecalFactors.x)*clamp(1.0-(length(d)-${roadParallaxFadeStartMeters}.0)/${roadParallaxFadeSpanMeters}.0,0.0,1.0);
     terrainSecondaryTangent=vec4(dot(tangent,d),dot(bitangent,d),dot(surfaceNormal,d),fade);
   }
   if(waterReflectionPass)d.z=2.0*waterReflectionPlane-world.z-eye.z;
   // A shallow overlap with the receiver can outlast raster depth bias.
-  if(frontOnlyDecal)d+=surfaceNormal*0.002;
-  if(material==69.0)d.z+=0.045;
+  if(frontOnlyDecal)d+=surfaceNormal*${streetFrontDecalNormalOffsetMeters};
+  if(material==${streetNavigationStyle.materialId}.0)d.z+=${streetNavigationStyle.offsetMeters};
   float ahead=dot(d.xy,heading);
   float depth=ahead*pitch.x+d.z*pitch.y;
   viewDepth=depth;
@@ -351,7 +359,7 @@ vec2 canopyAtlasUV(float tile,vec2 uv){
   return (canopyTile(tile)+clampCanopyUV(uv))/vec2(16.0,8.0);
 }
 float canopyReprojection(vec3 coverage,vec3 depth,float total){
-  return clamp(2.0*dot(coverage,0.5-depth)/(total+.00010001659),-1.0,1.0);
+  return clamp(2.0*dot(coverage,0.5-depth)/(total+${streetCanopySampling.reprojectionEpsilon}),-1.0,1.0);
 }`;
 
 const fixedDepthShadowFragment=`#version 300 es
@@ -361,7 +369,7 @@ flat in float vegetationCoverage;
 uniform sampler2D materialColor;
 uniform int alphaLayer;
 void main(){
-  if(vegetationCoverage<=0.0||(alphaLayer==2&&texture(materialColor,materialUV).a<.5))discard;
+  if(vegetationCoverage<=0.0||(alphaLayer==2&&texture(materialColor,materialUV).a<${streetDiffuseCutoutAlpha}))discard;
 }`;
 
 const shadowFragment=`#version 300 es
@@ -391,9 +399,9 @@ void main(){
     if(texture(materialColor,materialUV).a<.5)discard;
     return;
   }
-  vec2 d0=texture(materialColor,canopyAtlasUV(canopyTiles.x,canopyUV0.xy)+depthHalf,4.0-3.0*canopyWeights.x).rg;
-  vec2 d1=texture(materialColor,canopyAtlasUV(canopyTiles.y,canopyUV1.xy)+depthHalf,4.0-3.0*canopyWeights.y).rg;
-  vec2 d2=texture(materialColor,canopyAtlasUV(canopyTiles.z,canopyUV2.xy)+depthHalf,4.0-3.0*canopyWeights.z).rg;
+  vec2 d0=texture(materialColor,canopyAtlasUV(canopyTiles.x,canopyUV0.xy)+depthHalf,${streetCanopySampling.samplingLodBias}.0-${streetCanopySampling.samplingLodWeight}.0*canopyWeights.x).rg;
+  vec2 d1=texture(materialColor,canopyAtlasUV(canopyTiles.y,canopyUV1.xy)+depthHalf,${streetCanopySampling.samplingLodBias}.0-${streetCanopySampling.samplingLodWeight}.0*canopyWeights.y).rg;
+  vec2 d2=texture(materialColor,canopyAtlasUV(canopyTiles.z,canopyUV2.xy)+depthHalf,${streetCanopySampling.samplingLodBias}.0-${streetCanopySampling.samplingLodWeight}.0*canopyWeights.z).rg;
   vec3 coverage=canopyWeights*vec3(d0.g,d1.g,d2.g);
   float total=dot(coverage,vec3(1.0));
   if(total<=0.0)discard;
@@ -408,11 +416,11 @@ void main(){
   total=dot(coverage,vec3(1.0));
   // Reproduce the ordered test with unit gain, zero floor and no additional fade.
   ivec2 pixel=ivec2(gl_FragCoord.xy)&1;
-  vec4 thresholds=vec4(.4,.8,.6,.2);
-  if(2.0*total<thresholds[pixel.x+2*pixel.y])discard;
+  vec4 thresholds=vec4(${streetCanopySampling.shadowThresholds.join(",")});
+  if(${streetCanopySampling.shadowCoverageGain}.0*total<thresholds[pixel.x+2*pixel.y])discard;
   vec3 depths=vec3(surfaceTowardSun(canopyTiles.x,uv0,d0.r),
     surfaceTowardSun(canopyTiles.y,uv1,d1.r),surfaceTowardSun(canopyTiles.z,uv2,d2.r));
-  float towardSun=dot(coverage,depths)/(total+.00010001659);
+  float towardSun=dot(coverage,depths)/(total+${streetCanopySampling.reprojectionEpsilon});
   // WebGL's forward depth reverses the native conservative max.
   gl_FragDepth=max(0.0,gl_FragCoord.z-max(0.0,towardSun)*canopyDepthSpan);
 }`;
@@ -666,9 +674,9 @@ vec4 sampleWorldMaterial(vec2 uv,bool normalEnabled,out vec3 atlasNormal,out flo
   atlasDisplacement=0.0;
   if(material!=${nativeCanopyMaterial}.0)return texture(materialColor,uv);
   vec2 depthHalf=vec2(.5,0);
-  vec4 d0=texture(materialColor,canopyAtlasUV(canopyTiles.x,canopyUV0.xy)+depthHalf,4.0-3.0*canopyWeights.x);
-  vec4 d1=texture(materialColor,canopyAtlasUV(canopyTiles.y,canopyUV1.xy)+depthHalf,4.0-3.0*canopyWeights.y);
-  vec4 d2=texture(materialColor,canopyAtlasUV(canopyTiles.z,canopyUV2.xy)+depthHalf,4.0-3.0*canopyWeights.z);
+  vec4 d0=texture(materialColor,canopyAtlasUV(canopyTiles.x,canopyUV0.xy)+depthHalf,${streetCanopySampling.samplingLodBias}.0-${streetCanopySampling.samplingLodWeight}.0*canopyWeights.x);
+  vec4 d1=texture(materialColor,canopyAtlasUV(canopyTiles.y,canopyUV1.xy)+depthHalf,${streetCanopySampling.samplingLodBias}.0-${streetCanopySampling.samplingLodWeight}.0*canopyWeights.y);
+  vec4 d2=texture(materialColor,canopyAtlasUV(canopyTiles.z,canopyUV2.xy)+depthHalf,${streetCanopySampling.samplingLodBias}.0-${streetCanopySampling.samplingLodWeight}.0*canopyWeights.z);
   vec3 coverage=canopyWeights*vec3(d0.g,d1.g,d2.g);
   float total=dot(coverage,vec3(1.0));
   float shift=canopyReprojection(coverage,vec3(d0.r,d1.r,d2.r),total);
@@ -713,13 +721,13 @@ vec4 layeredDecal(vec4 primary,vec2 uv){
   if(retroBlend>0.0)primary=texture(materialColor,primaryUV);
   // Blend the two authored diffuse layers using vertex weight and control blue.
   float weight=clamp(decalBlend*(hasDecalControl?1.0+texture(roadColors[0],uv).b:1.0),0.0,1.0);
-  float sharpness=retroBlend>0.0?retroBlend:hasDecalControl?4.0:1.0;
+  float sharpness=retroBlend>0.0?retroBlend:hasDecalControl?${streetDecalControlSharpness}.0:1.0;
   weight=weight/mix(sharpness,1.0,weight)*secondary.a;
   vec3 a=linearColor(primary.rgb),b=linearColor(secondary.rgb);
   if(decalPaletteEnabled){
     a*=mix(vec3(1.0),terrainVertexColor.rgb,texture(roadColors[1],primaryUV).a);
     b*=mix(vec3(1.0),terrainVertexColor.rgb,texture(roadColors[2],secondaryUV).a);
-    if(primary.a<0.025)return vec4(srgbColor(b),secondary.a*weight);
+    if(primary.a<${streetDecalPrimaryAlphaFloor})return vec4(srgbColor(b),secondary.a*weight);
   }
   vec3 mixed=mix(a,b,weight);
   return vec4(srgbColor(mixed),mix(primary.a,secondary.a,weight));
@@ -793,21 +801,21 @@ vec3 roadColor(inout vec3 normal){
     vec2 layer3=roadSurfaceChannels(texture(terrainHeights[3],uv3),roadHeightChannels.w);
     baseHeights=vec4(layer0.x,layer1.x,layer2.x,layer3.x);
     packedAlpha=vec4(layer0.y,layer1.y,layer2.y,layer3.y);
-    weights=clamp(weights*max(vec4(0.01),(baseHeights-terrainHeightBias)*terrainHeightGain),0.0,1.0);
+    weights=clamp(weights*max(vec4(${roadHeightMinimumContribution}),(baseHeights-terrainHeightBias)*terrainHeightGain),0.0,1.0);
   }else if(roadUsesHeight){
-    vec4 heights=vec4(terrainHeightBias.x>0.01?roadSurfaceChannels(texture(terrainHeights[0],uv0),roadHeightChannels.x).x:0.0,
-      terrainHeightBias.y>0.01?roadSurfaceChannels(texture(terrainHeights[1],uv1),roadHeightChannels.y).x:0.0,
-      terrainHeightBias.z>0.01?roadSurfaceChannels(texture(terrainHeights[2],uv2),roadHeightChannels.z).x:0.0,
-      terrainHeightBias.w>0.01?roadSurfaceChannels(texture(terrainHeights[3],uv3),roadHeightChannels.w).x:0.0);
-    weights=clamp(weights*max(vec4(0.01),terrainHeightBias-heights)*terrainHeightGain,0.0,1.0);
+    vec4 heights=vec4(terrainHeightBias.x>${roadHeightMinimumContribution}?roadSurfaceChannels(texture(terrainHeights[0],uv0),roadHeightChannels.x).x:0.0,
+      terrainHeightBias.y>${roadHeightMinimumContribution}?roadSurfaceChannels(texture(terrainHeights[1],uv1),roadHeightChannels.y).x:0.0,
+      terrainHeightBias.z>${roadHeightMinimumContribution}?roadSurfaceChannels(texture(terrainHeights[2],uv2),roadHeightChannels.z).x:0.0,
+      terrainHeightBias.w>${roadHeightMinimumContribution}?roadSurfaceChannels(texture(terrainHeights[3],uv3),roadHeightChannels.w).x:0.0);
+    weights=clamp(weights*max(vec4(${roadHeightMinimumContribution}),terrainHeightBias-heights)*terrainHeightGain,0.0,1.0);
   }
-  weights/=max(max(max(weights.x,weights.y),max(weights.z,weights.w)),0.00001);
-  weights=pow(weights,roadPowers)-0.001;
+  weights/=max(max(max(weights.x,weights.y),max(weights.z,weights.w)),${roadWeightDenominatorMinimum});
+  weights=pow(weights,roadPowers)-${roadWeightBaseline};
   // Count the zero-weight auxiliary lane in the traced height-blend path.
-  float normalization=dot(weights,vec4(1.0))-(roadAuthoredHeight?0.001:0.0);
-  weights=clamp(weights/max(normalization,0.00001),0.0,1.0);
+  float normalization=dot(weights,vec4(1.0))-(roadAuthoredHeight?${roadWeightBaseline}:0.0);
+  weights=clamp(weights/max(normalization,${roadWeightDenominatorMinimum}),0.0,1.0);
   if(roadHasParallax){
-    vec2 sectorUV=(world.xy-roadControlOrigin)/512.0;
+    vec2 sectorUV=(world.xy-roadControlOrigin)/${roadParallaxSectorMeters}.0;
     float control=textureLod(terrainTint,vec2(sectorUV.x,1.0-sectorUV.y),0.0).r;
     // Use the initialized camera state, with the displacement override off.
     float fade=terrainSecondaryTangent.w*(1.0-control);
@@ -822,7 +830,7 @@ vec3 roadColor(inout vec3 normal){
       roadSurfaceChannels(texture(terrainHeights[1],shifted),roadHeightChannels.y).x,
       roadSurfaceChannels(texture(terrainHeights[2],shifted),roadHeightChannels.z).x,
       roadSurfaceChannels(texture(terrainHeights[3],shifted),roadHeightChannels.w).x);
-    vec2 refined=shifted-ray*(.7*.02)*refine*(1.0-dot(weights,shiftedHeights));
+    vec2 refined=shifted-ray*${roadParallaxRefineStep}*refine*(1.0-dot(weights,shiftedHeights));
     uv0=refined;uv1=refined;uv2=refined;uv3=refined;
   }
   vec3 c0=roadLayerLinear(texture(roadColors[0],uv0).rgb,roadColorReference.x);
@@ -898,7 +906,7 @@ vec3 roadColor(inout vec3 normal){
       roadLayerMean(roadColors[3],uv3,roadColorReference.w)));
     const vec3 luminance=vec3(0.2126,0.7152,0.0722);
     float detail=clamp(dot(blended,luminance)/max(0.01,average),0.45,1.8);
-    vec2 atlasUV=(world.xy-groundAtlas.xy)/128.0;
+    vec2 atlasUV=(world.xy-groundAtlas.xy)/${CELL}.0;
     vec3 sector=linearColor(texture(materialColor,clamp(vec2(atlasUV.x,1.0-atlasUV.y),0.0,1.0)).rgb);
     // A missing texture mask leaves only the authored vertex contribution.
     blended=clamp(sector*mix(1.0,detail,roadProjectedDetail<0.0?roadWeights.a:1.0),0.0,1.0);
@@ -925,8 +933,8 @@ float terrainLayerDetail(sampler2D source,vec2 uv){
   // The mip bias makes the contrast converge to neutral at a distance.
   const vec3 luminance=vec3(0.2126,0.7152,0.0722);
   float fine=dot(linearColor(texture(source,uv).rgb),luminance);
-  float coarse=dot(linearColor(texture(source,uv,4.0).rgb),luminance);
-  return (fine+0.015)/(coarse+0.015)-1.0;
+  float coarse=dot(linearColor(texture(source,uv,${terrainProjectedDetailMipBias}.0).rgb),luminance);
+  return (fine+${terrainProjectedDetailFloor})/(coarse+${terrainProjectedDetailFloor})-1.0;
 }
 vec3 terrainColor(inout vec3 normal){
   vec3 mask=terrainUsesVertexWeights?roadWeights.rgb:texture(roadMask,terrainMaskUV3?terrainThirdUV:materialUV).rgb;
@@ -936,7 +944,7 @@ vec3 terrainColor(inout vec3 normal){
     weights=mix(weights,vec4(roadWeights.rgb,residual),roadWeights.a);
   }
   if(terrainNativeLocalBlend)weights=clamp(weights,0.0,1.0);
-  vec4 detailWeights=weights/max(dot(weights,vec4(1.0)),0.00001);
+  vec4 detailWeights=weights/max(dot(weights,vec4(1.0)),${roadWeightDenominatorMinimum});
   vec2 uv=materialUV*roadPrimary.xy+roadPrimary.zw;
   vec4 secondary=terrainSecondaryLayers;
   vec2 uv0=mix(uv,roadSecondaryUV,secondary.x),uv1=mix(uv,roadSecondaryUV,secondary.y);
@@ -946,17 +954,17 @@ vec3 terrainColor(inout vec3 normal){
     packed0=texture(terrainHeights[0],uv0).rg;packed1=texture(terrainHeights[1],uv1).rg;
     packed2=texture(terrainHeights[2],uv2).rg;packed3=texture(terrainHeights[3],uv3).rg;
     vec4 h=vec4(packed0.r,packed1.r,packed2.r,packed3.r);
-    weights=clamp(weights*max(vec4(0.01),(h-terrainHeightBias)*terrainHeightGain),0.0,1.0);
-    weights/=max(max(max(weights.x,weights.y),max(weights.z,weights.w)),0.00001);
-    weights=pow(weights,roadPowers)-0.001;
+    weights=clamp(weights*max(vec4(${roadHeightMinimumContribution}),(h-terrainHeightBias)*terrainHeightGain),0.0,1.0);
+    weights/=max(max(max(weights.x,weights.y),max(weights.z,weights.w)),${roadWeightDenominatorMinimum});
+    weights=pow(weights,roadPowers)-${roadWeightBaseline};
     if(terrainUsesVertexWeights||terrainNativeLocalBlend){
       // The original denominator includes the zero-weight fifth lane.
-      weights=clamp(weights/max(dot(weights,vec4(1.0))-0.001,0.00001),0.0,1.0);
+      weights=clamp(weights/max(dot(weights,vec4(1.0))-${roadWeightBaseline},${roadWeightDenominatorMinimum}),0.0,1.0);
     }else{
       weights=max(vec4(0.0),weights);
-      weights/=max(dot(weights,vec4(1.0)),0.00001);
+      weights/=max(dot(weights,vec4(1.0)),${roadWeightDenominatorMinimum});
     }
-  }else weights/=max(dot(weights,vec4(1.0)),0.00001);
+  }else weights/=max(dot(weights,vec4(1.0)),${roadWeightDenominatorMinimum});
   if(terrainHasNormals&&dot(weights,weights)>0.0){
     vec3 flatNormal=vec3(0.0,0.0,1.0);
     vec3 n0=terrainNormalAvailable.x?unpackTerrainNormal(texture(terrainNormals[0],uv0).rg,terrainNormalStrength.x):flatNormal;
@@ -983,8 +991,8 @@ vec3 terrainColor(inout vec3 normal){
       terrainLayerDetail(roadColors[2],uv2),terrainLayerDetail(roadColors[3],uv3));
     // Height blending can hide the finer grains in a layer whose base color
     // is already present in the sector atlas. Weight detail by painted coverage.
-    float gain=clamp(1.0+dot(localDetail,detailWeights),0.5,1.75);
-    vec2 atlasUV=(world.xy-groundAtlas.xy)/128.0;
+    float gain=clamp(1.0+dot(localDetail,detailWeights),${terrainProjectedDetailGain.minimum},${terrainProjectedDetailGain.maximum});
+    vec2 atlasUV=(world.xy-groundAtlas.xy)/${CELL}.0;
     vec3 sector=linearColor(texture(materialColor,clamp(vec2(atlasUV.x,1.0-atlasUV.y),0.0,1.0)).rgb);
     return srgbColor(clamp(sector*gain,0.0,1.0));
   }
@@ -1224,11 +1232,11 @@ float cloudSunVisibility(vec3 position){
 #if STREET_CLOUD_SHADOWS
   if(hasCloudShadows){
     float altitude=cameraAltitude+position.z-eye.z;
-    vec2 projected=(position.xy+waterOrigin-sunDirection.xy*altitude/max(.16,sunDirection.z))*.001;
+    vec2 projected=(position.xy+waterOrigin-sunDirection.xy*altitude/max(${streetCloudShadow.minimumSunElevation},sunDirection.z))*.001;
     vec2 uv=(projected-cloudShadowRegion.xy)/cloudShadowRegion.z;
     float edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
     if(edge>0.0){
-      float fade=smoothstep(0.0,.09,edge)*(1.0-smoothstep(cloudLayer.x,cloudLayer.y,altitude*.001));
+      float fade=smoothstep(0.0,${streetCloudShadow.fadeUv},edge)*(1.0-smoothstep(cloudLayer.x,cloudLayer.y,altitude*.001));
       return mix(1.0,texture(cloudShadowMask,uv).r,cloudShadowAlpha*fade);
     }
   }
@@ -1258,9 +1266,10 @@ float sunVisibility(vec3 position,vec3 normal){
     vec4 point=vec4(position+normal*${streetShadowReceiver.distantNormalOffsetMeters},1.0);
     vec3 outer=vec3(dot(point,distantShadowX),dot(point,distantShadowY),dot(point,distantShadowZ))*.5+.5;
     float border=min(min(outer.x,1.0-outer.x),min(outer.y,1.0-outer.y));
-    if(border>.02&&outer.z>0.0&&outer.z<1.0){
+    if(border>${streetShadowReceiver.distantBlendInnerUv}&&outer.z>0.0&&outer.z<1.0){
       outer.z-=mix(${streetShadowReceiver.distantGrazingDepthBias},${streetShadowReceiver.distantFacingDepthBias},max(0.0,dot(normal,sunDirection)));
-      farVisibility=mix(1.0,texture(distantShadowDepth,outer),smoothstep(.02,.14,border)*.96);
+      farVisibility=mix(1.0,texture(distantShadowDepth,outer),
+        smoothstep(${streetShadowReceiver.distantBlendInnerUv},${streetShadowReceiver.distantBlendOuterUv},border)*${streetShadowReceiver.distantMaximumWeight});
     }
   }
 #endif
@@ -1285,7 +1294,7 @@ void main(){
     bool inside=true,visible=false;
     for(int i=0;i<interiorClipEdgeCount;i++){
       vec4 edge=interiorClipEdges[i];
-      inside=inside&&dot(edge.xyz,vec3(point,1.0))>=-0.000001;
+      inside=inside&&dot(edge.xyz,vec3(point,1.0))>=-${interiorClipEdgeTolerance};
       if(edge.w>0.0){
         if(inside){visible=true;break;}
         inside=true;
@@ -1294,13 +1303,13 @@ void main(){
     if(!visible)discard;
   }
   if(!skyPass&&vegetationCoverage<1.0){
-    float threshold=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+    float threshold=fract(${streetVegetationDither.scale}*fract(dot(gl_FragCoord.xy,vec2(${streetVegetationDither.x},${streetVegetationDither.y}))));
     if(vegetationCoverage<=threshold)discard;
   }
   if(waterReflectionPass){
     if(world.z<waterReflectionPlane)discard;
     vec4 diffuse=useMaterial?sampleWorldMaterial(materialUV):vec4(.42,.45,.47,1.0);
-    if(alphaLayer==2&&diffuse.a<.48)discard;
+    if(alphaLayer==2&&diffuse.a<${reflectionSettings.alphaCutout})discard;
     vec3 face=cross(dFdx(world),dFdy(world));
     vec3 n=normalize(dot(surfaceNormal,surfaceNormal)>.001?surfaceNormal:face);
     vec3 light=mix(groundLight,skyLight*ambientSkyGain,.5+.5*n.z)+sunlight*(max(0.0,dot(n,sunDirection))*cloudSunVisibility(world));
@@ -1315,12 +1324,12 @@ void main(){
       vec2 ground=cloudShadowRegion.xy+(skyPoint*.5+.5)*cloudShadowRegion.z;
       float thickness=cloudLayer.y-cloudLayer.x;
       float density=0.0;
-      for(int i=0;i<8;i++){
-        float altitude=cloudLayer.x+(float(i)+.5)*thickness/8.0;
-        vec2 xy=ground+sunDirection.xy*altitude/max(.16,sunDirection.z);
+      for(int i=0;i<${streetCloudShadow.samples};i++){
+        float altitude=cloudLayer.x+(float(i)+.5)*thickness/${streetCloudShadow.samples}.0;
+        vec2 xy=ground+sunDirection.xy*altitude/max(${streetCloudShadow.minimumSunElevation},sunDirection.z);
         density+=cloudVolume(vec3(xy,altitude),2.0);
       }
-      float transmission=exp(-density*cloudLayer.z*thickness*.42/max(.16,sunDirection.z));
+      float transmission=exp(-density*cloudLayer.z*thickness*.42/max(${streetCloudShadow.minimumSunElevation},sunDirection.z));
       color=vec4(transmission,0.0,0.0,1.0);
       return;
     }
@@ -1343,13 +1352,13 @@ void main(){
   }
   if(material==72.0){color=vec4(1.0,0.58,0.77,0.43);return;}
   if(alphaLayer==1&&frontOnlyDecal&&gl_FrontFacing==(mirroredInstance!=0))discard;
-  if(material==69.0){color=vec4(0.32,0.95,0.76,1.0);return;}
-  if(material==70.0&&max(abs(world.x-eye.x),abs(world.y-eye.y))<${streetHorizon.toFixed(1)})discard;
-  if(material==67.0||material==71.0){
+  if(material==${streetNavigationStyle.materialId}.0){color=vec4(${streetNavigationStyle.color.join(",")},1.0);return;}
+  if(material==${streetSkylineMaterial.distant}.0&&max(abs(world.x-eye.x),abs(world.y-eye.y))<${streetHorizon.toFixed(1)})discard;
+  if(material==${localWaterMaterial}||material==${oceanWaterMaterial}){
     if(waterDepthOnly){color=vec4(0.0);return;}
     vec2 p=world.xy+waterOrigin;
     vec2 east=vec2(.63,.29),north=vec2(-.36,.84);
-    float distance=length(eye-world),detail=1.0-smoothstep(35.0,240.0,distance);
+    float distance=length(eye-world),detail=1.0-smoothstep(${streetWaterWave.nearMeters}.0,${streetWaterWave.farMeters}.0,distance);
     vec2 footprint=fwidth(p),slope=vec2(0.0);
     vec2 wideWaves=p*.0412+vec2(-.042,-.023)*waterTime;
     vec2 fineWaves=vec2(dot(p,vec2(.65,.76)),dot(p,vec2(-.76,.65)))*.171+vec2(.121,.042)*waterTime;
@@ -1376,9 +1385,9 @@ void main(){
           secondary=vec2(dot(secondary,vec2(.65,-.76)),dot(secondary,vec2(.76,.65)));
           slope=slope*.26+primary*.63+secondary*mix(.28,.49,wavePatch);
         }
-        if(material==71.0){
-          vec2 a=vec2(.121,.169),b=vec2(-.21,.075);
-          slope+=(a*.10*cos(dot(p,a)-waterTime*1.01)+b*.055*cos(dot(p,b)-waterTime*.73))*
+        if(material==${oceanWaterMaterial}){
+          vec2 a=vec2(${primaryWaterWave}),b=vec2(${secondaryWaterWave});
+          slope+=(a*${streetWaterWave.primaryHeight}*cos(dot(p,a)-waterTime*${streetWaterWave.primarySpeed})+b*${streetWaterWave.secondaryHeight}*cos(dot(p,b)-waterTime*${streetWaterWave.secondarySpeed}))*
             smoothstep(.4,2.5,materialUV.x);
         }
       }
@@ -1405,10 +1414,10 @@ void main(){
       slope*=waveStrength;
     }
 #if STREET_OCEAN_WAVES
-    if(hasOceanWaves&&material==71.0){
+    if(hasOceanWaves&&material==${oceanWaterMaterial}){
       vec2 dx=dFdx(p),dy=dFdy(p);
       slope=vec2(0.0);
-      for(int band=0;band<3;band++){
+      for(int band=0;band<${streetOceanSpectrum.bands};band++){
         float length=oceanBandLengths[band];
         vec3 at=vec3(p/length,float(band));
         vec2 first=textureGrad(oceanWaves0,at,dx/length,dy/length).rg;
@@ -1421,10 +1430,10 @@ void main(){
     vec3 view=normalize(eye-world);
     vec3 reflected=reflect(-view,normal);
     float fresnel=pow(1.0-clamp(dot(normal,view),0.0,1.0),4.0);
-    float depth=material==71.0?materialUV.x:1.25;
+    float depth=material==${oceanWaterMaterial}?materialUV.x:1.25;
 #if STREET_REFRACTION
     bool waterHasBottom=!waterBackdropNeedsBottom;
-    if(hasWaterSceneDepth&&material==71.0&&depth<26.0&&gl_FragCoord.y<waterViewport.y){
+    if(hasWaterSceneDepth&&material==${oceanWaterMaterial}&&depth<26.0&&gl_FragCoord.y<waterViewport.y){
       float sampled=texelFetch(roadColors[2],ivec2(gl_FragCoord.xy),0).r;
       float plane=sceneDistance(gl_FragCoord.z);
       float actual=(sceneDistance(sampled)-plane)*(eye.z-world.z)/max(plane,.01);
@@ -1453,7 +1462,7 @@ void main(){
       float nativeOptics=0.0;
       vec3 nativeAbsorption=vec3(absorption);
       vec2 opticsUV=vec2(p.x-waterOpticsBounds.x,waterOpticsBounds.y-p.y)/max(waterOpticsBounds.zw,vec2(1.0));
-      if(hasWaterOptics&&material==71.0&&all(greaterThanEqual(opticsUV,vec2(0.0)))&&all(lessThanEqual(opticsUV,vec2(1.0)))){
+      if(hasWaterOptics&&material==${oceanWaterMaterial}&&all(greaterThanEqual(opticsUV,vec2(0.0)))&&all(lessThanEqual(opticsUV,vec2(1.0)))){
         // These original atlases carry per-metre spectral coefficients.
         vec3 nativeExtinction=textureLod(roadColors[0],opticsUV,0.0).rgb;
         vec3 nativeScattering=textureLod(roadMask,opticsUV,0.0).rgb;
@@ -1498,7 +1507,7 @@ void main(){
       vec3 skyReflection=filteredSky(bounced,2.0);
       vec3 reflectedSky=skyHdr?skyReflection:linearColor(skyReflection);
 #if STREET_REFLECTION
-      if(hasWaterReflection&&material==71.0){
+      if(hasWaterReflection&&material==${oceanWaterMaterial}){
         vec3 d=vec3(world.xy,waterReflectionPlane)-waterReflectionEye;
         vec2 forward=waterReflectionAngles.xy,right=vec2(forward.y,-forward.x);
         float ahead=dot(d.xy,forward);
@@ -1525,7 +1534,7 @@ void main(){
         sunlit*max(0.0,sunDirection.z);
       opacity=1.0-(1.0-absorption)*(1.0-reflection);
       vec3 added=scatter*nativeAbsorption*(1.0-reflection)+reflectedSky*reflection+sunlight*glitter;
-      if(material==71.0&&detail>.01&&depth>.13&&depth<7.0&&sunDirection.z>.15){
+      if(material==${oceanWaterMaterial}&&detail>.01&&depth>.13&&depth<7.0&&sunDirection.z>.15){
         vec2 projected=p+sunDirection.xy*depth/max(.33,sunDirection.z);
         float a=dot(projected,vec2(1.28,1.61))-waterTime*2.1;
         float b=dot(projected,vec2(-1.55,1.11))+waterTime*1.9;
@@ -1534,7 +1543,7 @@ void main(){
         added+=sunlight*caustic*visible*sunlit*(1.0-reflection)*.028;
       }
 #if STREET_REFRACTION
-      if(hasWaterBackdrop&&waterHasBottom&&material==71.0&&depth<20.0&&gl_FragCoord.y<waterViewport.y){
+      if(hasWaterBackdrop&&waterHasBottom&&material==${oceanWaterMaterial}&&depth<20.0&&gl_FragCoord.y<waterViewport.y){
         vec2 right=vec2(heading.y,-heading.x);
         vec2 distortion=vec2(dot(slope,right),dot(slope,heading))*
           (min(depth,5.0)*2.8*detail/(1.0+distance*.035));
@@ -1569,9 +1578,9 @@ void main(){
       glint=0.0;
     }
     water+=glare*glint*.5*detail;
-    float shore=material==71.0?(1.0-smoothstep(.05,.60,depth))*detail:0.0;
+    float shore=material==${oceanWaterMaterial}?(1.0-smoothstep(.05,.60,depth))*detail:0.0;
     float foam=shore*smoothstep(.42,.88,sin(phase)*sin(crossPhase))*.38;
-    if(lightingEnabled&&material==71.0&&depth<4.3&&detail>0.0){
+    if(lightingEnabled&&material==${oceanWaterMaterial}&&depth<4.3&&detail>0.0){
       // Shoaling crests follow bathymetry, with broken edges from the
       // shorter wave field. Stop drawing crests when they become subpixel.
       float phaseDepth=depth*2.95+1.36*(wavePatch-.5)+1.10*valueNoise(p*.041)+.38*sin(dot(p,vec2(.38,.13))+waterTime*.4);
@@ -1600,7 +1609,7 @@ void main(){
   if(material==65.0)base=vec3(0.47,0.56,0.35);
   else if(material==66.0||material==${standardPaletteMaterial}.0)base=vec3(0.72,0.60,0.47);
   else if(material==68.0)base=vec3(0.34,0.35,0.36);
-  else if(material==70.0||material==75.0)base=vec3(0.49,0.53,0.55);
+  else if(material==${streetSkylineMaterial.distant}.0||material==${streetSkylineMaterial.aggregate}.0)base=vec3(0.49,0.53,0.55);
   else if(material==73.0)base=vec3(0.46,0.45,0.42);
   else if(material==74.0){
     if(overviewCoveredCells!=0u){
@@ -1658,8 +1667,8 @@ void main(){
     if(staticLayerMarch.x>0.0){
       vec2 dx=dFdx(materialUV),dy=dFdy(materialUV);
       float nv=dot(n,toward),incidence=abs(nv);
-      float fade=clamp((distance-3.0)/15.0,0.0,1.0);
-      float steps=floor(15.0-14.0*clamp(.2*incidence+.8*fade,0.0,1.0));
+      float fade=clamp((distance-${streetPropParallaxStartMeters}.0)/${streetPropParallaxFadeMeters}.0,0.0,1.0);
+      float steps=floor(${streetPropParallaxSteps}.0-${streetPropParallaxSteps-1}.0*clamp(.2*incidence+.8*fade,0.0,1.0));
       float gate=clamp(4.0*(1.0-incidence),0.0,1.0)*(1.0-fade);
       vec3 axis=terrainTangent.xyz-dot(terrainTangent.xyz,n)*n;
       if(steps>1.0&&gate>0.0&&abs(nv)>1e-5&&dot(axis,axis)>1e-8&&terrainTangent.w!=0.0){
@@ -1676,7 +1685,7 @@ void main(){
     vec4 secondary=texture(roadColors[0],uv1);
     float raw=clamp(terrainVertexColor.a*(1.0+control),0.0,1.0);
     float reciprocal=staticLayerState.x;
-    float shaped=clamp(raw/max(.01,reciprocal+(1.0-reciprocal)*raw),0.0,1.0);
+    float shaped=clamp(raw/max(${streetLayeredWeightFloor},reciprocal+(1.0-reciprocal)*raw),0.0,1.0);
     float weight=clamp(shaped*min(1.0,3.0*staticLayerState.y),0.0,1.0)*secondary.a;
     if(staticLayerNormals){
       vec3 normal0=unpackTerrainNormal(texture(terrainNormals[0],uv0).rg,1.0);
@@ -1750,7 +1759,7 @@ void main(){
     base=roadColor(n);
     shade=mix(1.0,shade,0.55);
   }else if(useMaterial){
-    vec2 atlasUV=(world.xy-groundAtlas.xy)/128.0;
+    vec2 atlasUV=(world.xy-groundAtlas.xy)/${CELL}.0;
     atlasUV=clamp(vec2(atlasUV.x,1.0-atlasUV.y),0.0,1.0);
     vec3 atlasNormal;
     vec4 source=sampleWorldMaterial(groundAtlas.z>0.5?atlasUV:materialUV,lightingEnabled,atlasNormal,atlasDisplacement);
@@ -1788,7 +1797,7 @@ void main(){
       }else if(material==${nativeCanopyMaterial}.0&&canopySampleCoverage){
         opacity=clamp(2.0*source.a,0.0,1.0);
         if(opacity<=0.0)discard;
-      }else if(source.a<0.5)discard;
+      }else if(source.a<${streetDiffuseCutoutAlpha})discard;
     }
     if(alphaLayer==1)opacity=source.a*decalOpacity;
   }
@@ -1811,8 +1820,8 @@ void main(){
     if(foliageLighting&&alphaLayer==2){
       // Leaf cards pass a small amount of sunlight through their thin side.
       // Opaque wood still uses the ordinary material lighting.
-      float backlight=max(0.0,-incidence)*smoothstep(.05,.75,dot(-toward,sunDirection));
-      light+=sunlight*vec3(.63,1.0,.37)*(.27*backlight*sunlit);
+      float backlight=max(0.0,-incidence)*smoothstep(${streetLeafBacklight.start},${streetLeafBacklight.end},dot(-toward,sunDirection));
+      light+=sunlight*vec3(${streetLeafBacklight.red},1.0,${streetLeafBacklight.blue})*(${streetLeafBacklight.strength}*backlight*sunlit);
     }
     vec3 lit=(material==${nativePaletteMaterial}.0?terrainVertexColor.rgb:linearColor(base))*light;
     if(material==77.0){
@@ -1853,8 +1862,8 @@ function streetProgram(gl:WebGL2RenderingContext,opaque=0){
   let vertexSource=eliminatePassBranches(vertex);
   let fragmentSource=eliminatePassBranches(fragment);
   if(opaque===2){
-    vertexSource=vertexSource.replace("if(lightingEnabled&&material==71.0)","if(false)");
-    fragmentSource=fragmentSource.replace("if(material==67.0||material==71.0)","if(false)");
+    vertexSource=vertexSource.replace(`if(lightingEnabled&&material==${oceanWaterMaterial})`,"if(false)");
+    fragmentSource=fragmentSource.replace(`if(material==${localWaterMaterial}||material==${oceanWaterMaterial})`,"if(false)");
   }
   return makeProgram(gl,vertexSource.replace("#version 300 es\n","#version 300 es\n"+
     "#define STREET_ROOMS "+Number(units>streetRoomCubeUnit)+"\n"),fragmentSource.replace("#version 300 es\n","#version 300 es\n"+defines));
@@ -1883,15 +1892,15 @@ export type StreetPose={
 };
 
 export class StreetView {
-  private readonly gl:WebGL2RenderingContext;
-  private readonly edgeAA:StreetEdgeAA;
-  private program:WebGLProgram;
+  private readonly gl:WebGL2RenderingContext|null;
+  private readonly edgeAA?:StreetEdgeAA;
+  private program:WebGLProgram|null=null;
   private shadowShader?:{program:WebGLProgram;locations:ReturnType<typeof uniforms>;source:readonly [string,string]};
   private shaderSource=[vertex,fragment];
-  private locations:ReturnType<typeof uniforms>;
-  private readonly vao:WebGLVertexArrayObject;
-  private readonly geometry:WebGLBuffer;
-  private readonly elements:WebGLBuffer;
+  private locations:ReturnType<typeof uniforms>=()=>null;
+  private readonly vao:WebGLVertexArrayObject|null=null;
+  private readonly geometry:WebGLBuffer|null=null;
+  private readonly elements:WebGLBuffer|null=null;
   private readonly keys=new Set<string>();
   private readonly floors=new Map<string,Floor[]>();
   private readonly events=new AbortController();
@@ -1933,12 +1942,12 @@ export class StreetView {
   private readonly world:StreetWorld|null;
   private readonly shadows:StreetShadows;
   private distantShadows?:StreetShadows;
-  private sky:StreetSky;
-  private nativeClouds:StreetNativeClouds;
-  private frameBudget:StreetFrameBudget;
+  private sky?:StreetSky;
+  private nativeClouds?:StreetNativeClouds;
+  private frameBudget?:StreetFrameBudget;
   private shadowTimer=0;
   private readonly karstYaw:number|undefined;
-  private readonly aerial:WebGLTexture;
+  private readonly aerial:WebGLTexture|null;
   private readonly aerialCanvas=document.createElement("canvas");
   private texturePlanTimer=0;
   private aerialRect:Rect=[0,0,0,0];
@@ -1950,52 +1959,67 @@ export class StreetView {
 
   constructor(private canvas:HTMLCanvasElement,
     private mesh:StreetMesh|{origin:[number,number,number];request:(point:readonly [number,number],known:string[])=>void;
-      requestTexture:(id:string,ground:boolean,compression?:number)=>void;requestNavigation?:(point:readonly [number,number],known:string[])=>void;
+      requestTexture:(id:string,ground:boolean,compression?:number,nativeReload?:number,nativeSkyline?:true,nativeCanopyShadow?:true)=>void;requestNavigation?:(point:readonly [number,number],known:string[])=>void;
       requestVegetation?:(point:readonly [number,number],known:string[],lookOnly?:true)=>void;
       streamView?:(view:StreetStreamView)=>void;karstYaw?:number;pickedSpawn?:StreetSpawn;ocean?:StreetOceanSource;
-      initialDestination?:StreetDestination},
+      initialDestination?:StreetDestination;webgpuPreview?:StreetWebgpuPreview},
     private status:HTMLElement,
     private hud:{bearing:HTMLElement;minimap:HTMLCanvasElement;marker:HTMLElement;fps:StreetFpsChart;flight?:HTMLButtonElement;roadName?:(x:number,y:number,z:number)=>void},
     private imagery?:(canvas:HTMLCanvasElement,rect:Rect,useOverview:boolean)=>boolean){
-    const gl=canvas.getContext("webgl2",{alpha:false,antialias:false,stencil:true,powerPreference:"high-performance"});
-    if(!gl)throw new Error("WebGL 2 is required for Street view.");
+    const preview="request" in mesh?mesh.webgpuPreview:undefined;
+    const gl=preview?null:canvas.getContext("webgl2",{alpha:false,antialias:false,stencil:true,powerPreference:"high-performance"});
+    if(!preview&&!gl)throw new Error("WebGL 2 is required for Street view.");
     this.gl=gl;
-    this.edgeAA=new StreetEdgeAA(gl);
-    this.shadows=new StreetShadows(gl);
-    if(gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS)>streetDistantShadowUnit)this.distantShadows=new StreetShadows(gl,true);
-    this.sky=new StreetSky(gl);
-    this.nativeClouds=new StreetNativeClouds(gl);
-    this.frameBudget=new StreetFrameBudget(gl);
-    this.program=streetProgram(gl);
-    if(rendererReview.opaque)installOpaque(gl,this.program,mode=>streetProgram(gl,mode));
-    this.locations=uniforms(gl,this.program);
-    this.bindSamplers();
-    this.vao=gl.createVertexArray();
-    this.geometry=gl.createBuffer();
-    this.elements=gl.createBuffer();
-    gl.bindVertexArray(this.vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER,this.geometry);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,this.elements);
-    gl.vertexAttribPointer(0,4,gl.FLOAT,false,16,0);
-    gl.enableVertexAttribArray(0);
+    if(preview){
+      this.shadows=new StreetShadows(null,false,preview.maxTextureDimension2D);
+      if(preview.maxTextureDimension2D>=streetShadowMap.distantSize)this.distantShadows=new StreetShadows(null,true);
+    }else{
+      this.shadows=new StreetShadows(gl);
+      if(gl&&gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS)>streetDistantShadowUnit)this.distantShadows=new StreetShadows(gl,true);
+    }
+    if(gl){
+      this.sky=new StreetSky(gl);
+      this.nativeClouds=new StreetNativeClouds(gl);
+      this.edgeAA=new StreetEdgeAA(gl);
+      this.frameBudget=new StreetFrameBudget(gl);
+      this.program=streetProgram(gl);
+      if(rendererReview.opaque)installOpaque(gl,this.program,mode=>streetProgram(gl,mode));
+      this.locations=uniforms(gl,this.program);
+      this.bindSamplers();
+      this.vao=gl.createVertexArray();
+      this.geometry=gl.createBuffer();
+      this.elements=gl.createBuffer();
+      gl.bindVertexArray(this.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER,this.geometry);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,this.elements);
+      gl.vertexAttribPointer(0,4,gl.FLOAT,false,16,0);
+      gl.enableVertexAttribArray(0);
+    }
     this.karstYaw="request" in mesh?mesh.karstYaw:undefined;
     this.world="request" in mesh?new StreetWorld(gl,mesh.origin,mesh.request,mesh.requestTexture,mesh.requestNavigation,
       this.karstYaw!==undefined,mesh.requestVegetation,mesh.streamView,
-      mesh.ocean?new StreetOceanWaves(gl,mesh.ocean,()=>this.draw()):undefined):null;
-    this.aerial=gl.createTexture();
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D,this.aerial);
-    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
-    gl.generateMipmap(gl.TEXTURE_2D);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D,this.aerial);
-    gl.activeTexture(gl.TEXTURE0);
+      mesh.ocean?new StreetOceanWaves(gl,mesh.ocean,()=>this.draw(),mesh.webgpuPreview&&{
+        available:()=>Boolean(mesh.webgpuPreview?.acceptsStreamingSources),
+        upload:(slot,wave)=>mesh.webgpuPreview?.uploadOceanPhase(slot,wave),
+      }):undefined,mesh.webgpuPreview):null;
+    this.aerial=gl?.createTexture()??null;
+    if(gl&&this.aerial){
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D,this.aerial);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D,this.aerial);
+      gl.activeTexture(gl.TEXTURE0);
+    }
     if("vertices" in mesh)this.upload(mesh);
-    gl.vertexAttrib2f(9,1,0);
-    gl.enable(gl.DEPTH_TEST);
+    if(gl){
+      gl.vertexAttrib2f(9,1,0);
+      gl.enable(gl.DEPTH_TEST);
+    }
     this.reset("request" in mesh?mesh.initialDestination:undefined);
     const {signal}=this.events;
     const door=this.rollerAction;
@@ -2044,7 +2068,8 @@ export class StreetView {
   }
 
   private bindSamplers(){
-    const {gl,locations}=this;
+    const {gl,locations,sky}=this;
+    if(!gl||!this.program||!sky)return;
     gl.useProgram(this.program);
     gl.uniform1i(locations("aerial"),0);
     gl.uniform1i(locations("materialColor"),1);
@@ -2061,10 +2086,10 @@ export class StreetView {
     gl.uniform1i(locations("waterBackdrop"),streetWaterBackdropUnit);
     this.shadows.bindSampler(locations("shadowDepth"));
     this.distantShadows?.bindSampler(locations("distantShadowDepth"));
-    this.sky.bindSampler(locations("skyEnvironment"));
+    sky.bindSampler(locations("skyEnvironment"));
     gl.uniform1i(locations("previousSkyEnvironment"),streetPreviousSkyUnit);
-    this.sky.bindCloudShadowSampler(locations("cloudShadowMask"));
-    this.sky.bindCloudNoiseSampler(locations("cloudNoiseVolume"));
+    sky.bindCloudShadowSampler(locations("cloudShadowMask"));
+    sky.bindCloudNoiseSampler(locations("cloudNoiseVolume"));
     gl.uniform1i(locations("nativeCloudDensity"),streetCloudDensityUnit);
     gl.uniform1i(locations("nativeCloudNoise"),streetNativeCloudNoiseUnit);
     gl.uniform1i(locations("oceanWaves0"),streetOceanWaveUnits[0]);
@@ -2109,8 +2134,8 @@ export class StreetView {
   restorePose(pose:StreetPose){
     this.world?.resetInteriorCamera();
     const relocated=Math.hypot(this.x-pose.position[0],this.y-pose.position[1],this.z-pose.position[2])>320;
-    if(relocated)this.sky.invalidate();
-    if(relocated||Math.abs(this.fov-(pose.fov??defaultStreetFov))>10)this.frameBudget.reset();
+    if(relocated)this.sky?.invalidate();
+    if(relocated||Math.abs(this.fov-(pose.fov??defaultStreetFov))>10)this.frameBudget?.reset();
     [this.x,this.y,this.z]=pose.position;
     this.yaw=pose.yaw;this.pitch=pose.pitch;this.flying=pose.flying;this.airborne=pose.airborne;
     this.fov=pose.fov??defaultStreetFov;
@@ -2146,9 +2171,19 @@ export class StreetView {
   private fixedDepthShadowShader?:WebGLProgram;
   private fixedDepthShadowLocations?:ReturnType<typeof uniforms>;
   private paintShadowCascade(center:StreetStreamView["eye"],inside:(bounds:Bounds)=>boolean,axes:number[][],
-    settled:boolean,distant=false){
+    settled:boolean,target:StreetShadowTarget,camera:StreetStreamView){
     const {gl,world,lighting}=this;
     if(!world||!lighting)return;
+    if(world.usesNativeRenderer){
+      const receiver=rendererReview.canopyShadowMips&&!target.distant
+        ?world.floorBelow(this.x,this.y,this.z+streetWebgpuShadowMasks.packedCanopyReceiverHeightMeters):null;
+      const receiverZ=receiver!==null&&Math.abs(this.z-receiver)<=streetWebgpuShadowMasks.packedCanopyReceiverHeightMeters
+        ?receiver:undefined;
+      const native={target,axes,eye:camera.eye,camera,receiverZ};
+      world.paintShadows(center,inside,settled,()=>null,target.distant,undefined,native);
+      return;
+    }
+    if(!gl)return;
     if(!this.shadowShader){
       const program=makeProgram(gl,vertex,shadowFragment);
       this.shadowShader={program,locations:uniforms(gl,program),source:[vertex,shadowFragment]};
@@ -2176,38 +2211,41 @@ export class StreetView {
     }:undefined;
     try{
       bind(program,locations);
-      world.paintShadows(center,inside,settled,locations,distant,bindFixed);
+      world.paintShadows(center,inside,settled,locations,target.distant,bindFixed);
     }finally{
       gl.useProgram(this.program);
     }
   }
 
   refreshRenderer(){
-    this.sky??=new StreetSky(this.gl);
-    this.nativeClouds??=new StreetNativeClouds(this.gl);
-    this.frameBudget??=new StreetFrameBudget(this.gl);
-    if(!this.distantShadows&&this.gl.getParameter(this.gl.MAX_TEXTURE_IMAGE_UNITS)>streetDistantShadowUnit)
-      this.distantShadows=new StreetShadows(this.gl,true);
-    if(this.shaderSource[0]!==vertex||this.shaderSource[1]!==fragment){
-      const next=streetProgram(this.gl);
-      disposeOpaque(this.gl);
-      this.gl.deleteProgram(this.program);
-      this.program=next;
-      if(rendererReview.opaque)installOpaque(this.gl,next,mode=>streetProgram(this.gl,mode));
-      this.locations=uniforms(this.gl,next);
-      this.shaderSource=[vertex,fragment];
-      if(this.world)this.world.shadowRevision++;
-      const noise=this.sky.cloudNoiseSource;
-      this.sky.dispose();this.sky=new StreetSky(this.gl);
-      if(noise)this.sky.setCloudNoise(noise);
-    }
-    if(this.shadowShader&&(this.shadowShader.source[0]!==vertex||this.shadowShader.source[1]!==shadowFragment)){
-      this.gl.deleteProgram(this.shadowShader.program);
-      this.shadowShader=undefined;
-      if(this.fixedDepthShadowShader)this.gl.deleteProgram(this.fixedDepthShadowShader);
-      this.fixedDepthShadowShader=undefined;
-      this.fixedDepthShadowLocations=undefined;
-      if(this.world)this.world.shadowRevision++;
+    const {gl}=this;
+    if(gl){
+      this.sky??=new StreetSky(gl);
+      this.nativeClouds??=new StreetNativeClouds(gl);
+      if(!this.world?.usesNativeRenderer)this.frameBudget??=new StreetFrameBudget(gl);
+      if(!this.world?.usesNativeRenderer&&!this.distantShadows&&gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS)>streetDistantShadowUnit)
+        this.distantShadows=new StreetShadows(gl,true);
+      if(!this.world?.usesNativeRenderer&&(this.shaderSource[0]!==vertex||this.shaderSource[1]!==fragment)){
+        const next=streetProgram(gl);
+        disposeOpaque(gl);
+        gl.deleteProgram(this.program);
+        this.program=next;
+        if(rendererReview.opaque)installOpaque(gl,next,mode=>streetProgram(gl,mode));
+        this.locations=uniforms(gl,next);
+        this.shaderSource=[vertex,fragment];
+        if(this.world)this.world.shadowRevision++;
+        const noise=this.sky.cloudNoiseSource;
+        this.sky.dispose();this.sky=new StreetSky(gl);
+        if(noise)this.sky.setCloudNoise(noise);
+      }
+      if(this.shadowShader&&(this.shadowShader.source[0]!==vertex||this.shadowShader.source[1]!==shadowFragment)){
+        gl.deleteProgram(this.shadowShader.program);
+        this.shadowShader=undefined;
+        if(this.fixedDepthShadowShader)gl.deleteProgram(this.fixedDepthShadowShader);
+        this.fixedDepthShadowShader=undefined;
+        this.fixedDepthShadowLocations=undefined;
+        if(this.world)this.world.shadowRevision++;
+      }
     }
     this.bindSamplers();
     if(this.world)Object.setPrototypeOf(this.world,StreetWorld.prototype);
@@ -2242,6 +2280,7 @@ export class StreetView {
 
   private upload(mesh:StreetMesh){
     const {gl}=this,{vertices,indices}=mesh;
+    if(!gl)return;
     for(let i=0;i<mesh.indices.length;i+=3){
       const a=mesh.indices[i]*4,b=mesh.indices[i+1]*4,c=mesh.indices[i+2]*4;
       const [ax,ay,az]=vertices.slice(a,a+3),[bx,by,bz]=vertices.slice(b,b+3),[cx,cy,cz]=vertices.slice(c,c+3);
@@ -2355,14 +2394,14 @@ export class StreetView {
     }
     if(redraw||zBefore!==this.z)this.draw();
   }
-  installTexture(id:string,image:StreetTextureImage|null,ground:boolean,compressed?:StreetBlockTexture,cube?:StreetCubeTexture,roadHeight?:RoadHeightMip[]){
+  installTexture(id:string,image:StreetTextureImage|null,ground:boolean,compressed?:StreetBlockTexture,cube?:StreetCubeTexture,roadHeight?:RoadHeightMip[],nativeReload?:number,canopyShadowMips?:StreetCanopyShadowMip[]){
     if(!this.world)return;
     if(this.backgrounded||this.deferredTextures.length){
       // Leave these requests pending in StreetWorld until their replies can be
       // uploaded. The existing read slots bound the replies retained here.
-      this.deferredTextures.push([id,image,ground,compressed,cube,roadHeight]);
+      this.deferredTextures.push([id,image,ground,compressed,cube,roadHeight,nativeReload,canopyShadowMips]);
     }else{
-      this.world.installTexture(id,image,ground,compressed,cube,roadHeight);
+      this.world.installTexture(id,image,ground,compressed,cube,roadHeight,nativeReload,canopyShadowMips);
       this.world.refillTextureSlots();
     }
     this.draw();
@@ -2404,8 +2443,8 @@ export class StreetView {
       this.minimapPosition=null;
       return;
     }
-    if(this.world){
-      const {gl}=this;
+    const {gl}=this;
+    if(gl&&this.world&&this.aerial){
       gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D,this.aerial);
       gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,this.aerialCanvas);
@@ -2480,6 +2519,10 @@ export class StreetView {
       this.canvas.focus();
     }
   }
+  redraw(){
+    this.draw();
+  }
+
   private draw(sceneChanged=true){
     if(sceneChanged)this.sceneDirty=true;
     if(!this.paused&&!this.backgrounded&&!this.frame)this.frame=requestAnimationFrame(now=>this.render(now));
@@ -2517,18 +2560,22 @@ export class StreetView {
     this.draw();
   }
 
-  get supportsCloudNoise(){return this.sky.supportsCloudNoise;}
-  get supportsNativeClouds(){return this.nativeClouds.supported;}
-  get supportsHdrSky(){return this.sky.supportsHdr;}
+  get supportsCloudNoise(){return this.sky?.supportsCloudNoise||Boolean(this.world?.supportsNativeSky);}
+  get supportsNativeClouds(){return this.nativeClouds?.supported||Boolean(this.world?.supportsNativeSky);}
+  get supportsHdrSky(){return this.sky?.supportsHdr??Boolean(this.world?.supportsNativeSky);}
 
   setCloudNoise(noise:Uint8Array<ArrayBuffer>){
-    if(this.sky.setCloudNoise(noise))this.draw();
+    const updated=this.world?.usesNativeRenderer?this.world.setCloudNoise(noise):this.sky?.setCloudNoise(noise);
+    if(updated)this.draw();
   }
 
   setNativeClouds(assets:StreetCloudAssets){
-    if(!this.nativeClouds.upload(assets))return;
-    this.sky.invalidate();
-    this.draw();
+    if(this.world?.usesNativeRenderer){
+      if(this.world.setNativeClouds(assets))this.draw();
+    }else if(this.nativeClouds?.upload(assets)){
+      this.sky?.invalidate();
+      this.draw();
+    }
   }
 
   setWaterOptics(optics:StreetWaterOptics){
@@ -2624,17 +2671,22 @@ export class StreetView {
       if(waterAnimating)this.draw(false);
       return;
     }
+    if(this.world?.deferNativeFrame(()=>this.draw())){
+      this.sceneDirty||=sceneChanged;
+      return;
+    }
     const [cssWidth,cssHeight]=this.canvasSize;
     let ratio=Math.min(2,devicePixelRatio||1);
-    const movingScale=this.frameBudget.update(now,Boolean(this.world&&moving));
+    const legacy=gl;
+    const movingScale=legacy?this.frameBudget?.update(now,Boolean(this.world&&moving))??1:1;
     if(this.world&&moving)ratio=Math.min(ratio,Math.sqrt(movingPixelBudget/(cssWidth*cssHeight)))*movingScale;
     const w=Math.round(cssWidth*ratio),h=Math.round(cssHeight*ratio);
-    if(w&&h&&waterTick&&!sceneChanged&&!moving&&this.world&&canvas.width===w&&canvas.height===h){
+    if(legacy&&this.program&&w&&h&&waterTick&&!sceneChanged&&!moving&&this.world&&canvas.width===w&&canvas.height===h){
       gl.useProgram(this.program);
       gl.uniform1f(this.locations("waterTime"),this.reducedMotion.matches?0:now/1000*(this.lighting?.rippleSpeed??1));
       const replayed=this.world.replayWater(w,h,this.program);
       if(replayed!==null){
-        this.edgeAA.paint(this.program);
+        this.edgeAA?.paint(this.program);
         this.hud.fps.frame(now);
         this.animateWater(replayed,now,true);
         return;
@@ -2656,19 +2708,26 @@ export class StreetView {
       }
       this.world?.update(this.x,this.y,false,camera,moving);
       if(!this.world||this.hasFloor||this.flying||this.airborne)this.uploadImagery();
-      if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}
+      if(legacy&&(canvas.width!==w||canvas.height!==h)){canvas.width=w;canvas.height=h;}
       const cloudConfig=this.environment?.nativeClouds;
-      const nativeClouds=this.nativeClouds.prepare(cloudConfig,this.lighting?.cloudBlend);
-      const timed=Boolean(this.world&&moving&&this.frameBudget.begin(now));
-      gl.viewport(0,0,w,h);gl.clearColor(.54,.67,.75,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-      gl.useProgram(this.program);gl.bindVertexArray(this.vao);
-      gl.uniform3f(this.locations("eye"),this.x,this.y,this.z+1.62);
-      gl.uniform2f(this.locations("heading"),cos,sin);
-      gl.uniform2f(this.locations("pitch"),Math.cos(this.pitch),Math.sin(this.pitch));
-      gl.uniform1f(this.locations("aspect"),w/h);
-      gl.uniform1f(this.locations("projectionScale"),streetProjection(this.fov));
-      gl.uniform1i(this.locations("lightingEnabled"),Number(Boolean(this.lighting)));
-      const drawSky=this.lighting?()=>{
+      const nativeClouds=legacy&&this.nativeClouds?.prepare(cloudConfig,this.lighting?.cloudBlend);
+      this.world?.setSkyMotion({cloudConfig,now,moving});
+      const timed=Boolean(legacy&&this.world&&moving&&this.frameBudget?.begin(now));
+      if(legacy){
+        gl.viewport(0,0,w,h);
+        gl.clearColor(.54,.67,.75,1);
+        gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+      }
+      if(legacy){
+        gl.useProgram(this.program);gl.bindVertexArray(this.vao);
+        gl.uniform3f(this.locations("eye"),this.x,this.y,this.z+1.62);
+        gl.uniform2f(this.locations("heading"),cos,sin);
+        gl.uniform2f(this.locations("pitch"),Math.cos(this.pitch),Math.sin(this.pitch));
+        gl.uniform1f(this.locations("aspect"),w/h);
+        gl.uniform1f(this.locations("projectionScale"),streetProjection(this.fov));
+        gl.uniform1i(this.locations("lightingEnabled"),Number(Boolean(this.lighting)));
+      }
+      const drawSky=legacy&&this.lighting?()=>{
         gl.uniform1i(this.locations("skyPass"),1);
         gl.bindVertexArray(null);
         gl.depthFunc(gl.LEQUAL);
@@ -2678,7 +2737,8 @@ export class StreetView {
         gl.depthFunc(gl.LESS);
         gl.uniform1i(this.locations("skyPass"),0);
       }:undefined;
-      if(this.lighting){
+      const sky=this.sky;
+      if(legacy&&sky&&this.lighting){
         const {sunDirection,sunlight,skyLight,groundLight,ambientSkyGain,horizonColor,zenithColor,cloudCover,cloudLayer,cloudShape,
           shapeNoise,cloudShadowAlpha,fogProfile,atmosphere,skyScatter}=this.lighting;
         gl.uniform3f(this.locations("sunDirection"),...sunDirection);
@@ -2692,10 +2752,10 @@ export class StreetView {
         gl.uniform4fv(this.locations("cloudLayer"),cloudLayer);
         gl.uniform4fv(this.locations("cloudShape"),cloudShape);
         gl.uniform3fv(this.locations("cloudNoiseWeights"),shapeNoise);
-        this.sky.useCloudNoise(this.locations("hasCloudNoiseVolume"));
+        sky.useCloudNoise(this.locations("hasCloudNoiseVolume"));
         gl.uniform1i(this.locations("hasNativeClouds"),Number(nativeClouds));
         if(nativeClouds&&cloudConfig){
-          this.nativeClouds.bind();
+          this.nativeClouds?.bind();
           gl.uniform4fv(this.locations("nativeCloudShapes[0]"),cloudConfig.layers);
           gl.uniform3f(this.locations("nativeCloudFrequency"),...cloudConfig.frequency);
           gl.uniform3f(this.locations("nativeCloudWarp"),...cloudConfig.warp);
@@ -2715,7 +2775,7 @@ export class StreetView {
         gl.disable(gl.DEPTH_TEST);
         gl.bindVertexArray(null);
         const shadowAmount=cloudShadowAlpha*Math.min(1,cloudCover*5)*clamp((sunDirection[2]-.12)*5,0,1);
-        const region=shadowAmount>0?this.sky.updateCloudShadows(this.lighting,
+        const region=shadowAmount>0?sky.updateCloudShadows(this.lighting,
           (this.mesh.origin[0]+this.x)/1000,(this.mesh.origin[1]+this.y)/1000,area=>{
             gl.uniform3f(this.locations("cloudShadowRegion"),...area);
             gl.uniform1i(this.locations("cloudShadowBake"),1);
@@ -2724,7 +2784,7 @@ export class StreetView {
           }):undefined;
         gl.uniform1i(this.locations("hasCloudShadows"),Number(Boolean(region)));
         if(region)gl.uniform1f(this.locations("cloudShadowAlpha"),shadowAmount);
-        const skyReady=this.sky.update(this.lighting,(hdr,bakeObserver)=>{
+        const skyReady=sky.update(this.lighting,(hdr,bakeObserver)=>{
           gl.uniform1i(this.locations("skyHdr"),Number(hdr&&Boolean(skyScatter)));
           if(hdr&&skyScatter)gl.uniform3fv(this.locations("skyScatterSource[0]"),skyScatter);
           if(bakeObserver)gl.uniform3f(this.locations("cloudObserver"),...bakeObserver);
@@ -2733,52 +2793,61 @@ export class StreetView {
           gl.uniform1i(this.locations("skyBake"),0);
           if(bakeObserver)gl.uniform3f(this.locations("cloudObserver"),...observer);
         },nativeClouds&&cloudCover>0?{observer,now,moving}:undefined);
-        gl.uniform1f(this.locations("previousSkyAmount"),this.sky.previousAmount);
-        if(this.sky.needsFrame)this.draw();
-        gl.uniform1i(this.locations("skyHdr"),Number(skyReady&&this.sky.supportsHdr&&Boolean(skyScatter)));
+        gl.uniform1f(this.locations("previousSkyAmount"),sky.previousAmount);
+        if(sky.needsFrame)this.draw();
+        gl.uniform1i(this.locations("skyHdr"),Number(skyReady&&sky.supportsHdr&&Boolean(skyScatter)));
         gl.uniform1i(this.locations("hasSkyEnvironment"),Number(skyReady));
         gl.bindVertexArray(this.vao);
         gl.enable(gl.DEPTH_TEST);
         gl.uniform1i(this.locations("skyPass"),0);
       }
-      gl.uniform1f(this.locations("nearPlane"),this.world?streetNearPlane:.045);
-      gl.uniform1f(this.locations("inverseHalfFarPlane"),this.world?2/farPlane:1/240);
-      const octaTint=this.lighting?this.environment?.octaDiffuseTint:undefined;
-      gl.uniform3f(this.locations("octaDiffuseTint"),...(octaTint?.rgb??[1,1,1] as const));
-      gl.uniform2f(this.locations("octaDiffuseRamp"),octaTint?.start??0,octaTint?1/octaTint.range:0);
-      gl.uniform4f(this.locations("octaViewWeights"),...(this.environment?.octaViewWeights??[0,0,0,0] as const));
-      gl.uniform1f(this.locations("waterTime"),this.reducedMotion.matches?0:now/1000*(this.lighting?.rippleSpeed??1));
-      gl.uniform1f(this.locations("waveStrength"),this.lighting?.waveStrength??1);
-      gl.uniform2f(this.locations("waterOrigin"),this.mesh.origin[0],this.mesh.origin[1]);
-      gl.uniform1i(this.locations("useMaterial"),0);
-      gl.uniform1i(this.locations("hasDetailNormal"),0);
-      gl.uniform2f(this.locations("detailNormalBumpiness"),0,1);
-      gl.uniform1i(this.locations("roadEnabled"),0);
-      gl.uniform1i(this.locations("terrainEnabled"),0);
-      gl.uniform1i(this.locations("twoLayerDecal"),0);
-      gl.uniform1i(this.locations("alphaLayer"),0);
-      gl.uniform1i(this.locations("frontOnlyDecal"),0);
-      gl.uniform1i(this.locations("instanced"),0);
-      gl.uniform3f(this.locations("groundAtlas"),0,0,0);
-      if(this.world)gl.uniform4f(this.locations("aerialRect"),...this.aerialRect);
-      else gl.uniform4f(this.locations("aerialRect"),0,0,0,0);
-      gl.uniform1i(this.locations("aerialUsesOverview"),Number(this.aerialUsesOverview));
+      const waterTime=this.reducedMotion.matches?0:now/1000*(this.lighting?.rippleSpeed??1);
+      this.world?.setCanopyEnvironment(this.environment);
+      this.world?.setNativeWaterTime(waterTime);
+      if(legacy){
+        gl.uniform1f(this.locations("nearPlane"),this.world?streetNearPlane:.045);
+        gl.uniform1f(this.locations("inverseHalfFarPlane"),this.world?2/farPlane:1/240);
+        const octaTint=this.lighting?this.environment?.octaDiffuseTint:undefined;
+        gl.uniform3f(this.locations("octaDiffuseTint"),...(octaTint?.rgb??[1,1,1] as const));
+        gl.uniform2f(this.locations("octaDiffuseRamp"),octaTint?.start??0,octaTint?1/octaTint.range:0);
+        gl.uniform4f(this.locations("octaViewWeights"),...(this.environment?.octaViewWeights??[0,0,0,0] as const));
+        gl.uniform1f(this.locations("waterTime"),waterTime);
+        gl.uniform1f(this.locations("waveStrength"),this.lighting?.waveStrength??1);
+        gl.uniform2f(this.locations("waterOrigin"),this.mesh.origin[0],this.mesh.origin[1]);
+        gl.uniform1i(this.locations("useMaterial"),0);
+        gl.uniform1i(this.locations("hasDetailNormal"),0);
+        gl.uniform2f(this.locations("detailNormalBumpiness"),0,1);
+        gl.uniform1i(this.locations("roadEnabled"),0);
+        gl.uniform1i(this.locations("terrainEnabled"),0);
+        gl.uniform1i(this.locations("twoLayerDecal"),0);
+        gl.uniform1i(this.locations("alphaLayer"),0);
+        gl.uniform1i(this.locations("frontOnlyDecal"),0);
+        gl.uniform1i(this.locations("instanced"),0);
+        gl.uniform3f(this.locations("groundAtlas"),0,0,0);
+        if(this.world)gl.uniform4f(this.locations("aerialRect"),...this.aerialRect);
+        else gl.uniform4f(this.locations("aerialRect"),0,0,0,0);
+        gl.uniform1i(this.locations("aerialUsesOverview"),Number(this.aerialUsesOverview));
+      }
       if(this.world){
+        const scheduleShadows=legacy||this.world.presentsNativeShadows;
         const revision=this.world.shadowRevision;
-        gl.uniform1i(this.locations("sunShadows"),0);
-        gl.uniform1i(this.locations("sunDistantShadows"),0);
+        if(legacy){
+          gl.uniform1i(this.locations("sunShadows"),0);
+          gl.uniform1i(this.locations("sunDistantShadows"),0);
+        }
         const altitude=this.flying?this.mesh.origin[2]+this.z:0;
-        const distantDelay=this.lighting&&this.distantShadows?this.distantShadows.update(camera.eye,this.mesh.origin,
+        const distantDelay=scheduleShadows&&this.lighting&&this.distantShadows?this.distantShadows.update(camera.eye,this.mesh.origin,
           this.lighting.sunDirection,this.lighting.sunlight[0],revision,now,!moving&&!this.world.loading,this.yaw,altitude,
-          this.locations,(center,inside,axes)=>this.paintShadowCascade(center,inside,axes,false,true)):undefined;
-        const shadowDelay=this.lighting?this.shadows.update(camera.eye,this.mesh.origin,this.lighting.sunDirection,
-          this.lighting.sunlight[0],revision,now,!moving,this.yaw,altitude,this.locations,(center,inside,axes)=>
-            this.paintShadowCascade(center,inside,axes,!moving)):undefined;
+          this.locations,(center,inside,axes,target)=>this.paintShadowCascade(center,inside,axes,false,target,camera)):undefined;
+        const shadowDelay=scheduleShadows&&this.lighting?this.shadows.update(camera.eye,this.mesh.origin,this.lighting.sunDirection,
+          this.lighting.sunlight[0],revision,now,!moving,this.yaw,altitude,this.locations,(center,inside,axes,target)=>
+            this.paintShadowCascade(center,inside,axes,!moving,target,camera)):undefined;
+        this.world.setShadowSampling(this.lighting?this.shadows.sample:undefined,this.lighting?this.distantShadows?.sample:undefined);
         // Match the native eight-sample cycle on full rendered frames.
         const ditherEnabled=!this.reducedMotion.matches;
         if(ditherEnabled)this.parallaxSample=(this.parallaxSample+1)&7;
-        gl.uniform3f(this.locations("propParallaxTemporal"),this.parallaxSample,ditherEnabled?4:0,h);
-        const result=this.world.paint(camera,moving,this.lighting,
+        if(legacy)gl.uniform3f(this.locations("propParallaxTemporal"),this.parallaxSample,ditherEnabled?4:0,h);
+        const result=this.world.paint(camera,[w,h],moving,this.lighting,
           this.locations("useMaterial"),this.locations("alphaLayer"),this.locations("groundAtlas"),this.locations("instanced"),
           this.locations,this.program,!this.reducedMotion.matches&&!document.hidden,drawSky,
           rendererReview.occlusion?()=>this.draw():undefined);
@@ -2797,13 +2866,13 @@ export class StreetView {
         }else if(!this.texturePlanTimer)this.texturePlanTimer=window.setTimeout(()=>{
           this.texturePlanTimer=0;this.draw();
         },result.textureDelay);
-      }else if("indices" in this.mesh){
+      }else if(gl&&"indices" in this.mesh){
         if(drawSky){drawSky();gl.bindVertexArray(this.vao);}
         gl.drawElements(gl.TRIANGLES,this.count,
           this.mesh.indices.BYTES_PER_ELEMENT===2?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT,0);
       }
-      this.edgeAA.paint(this.program);
-      if(timed)this.frameBudget.end();
+      if(legacy&&this.program)this.edgeAA?.paint(this.program);
+      if(timed)this.frameBudget?.end();
       this.hud.fps.frame(now);
     }
     if(settling)this.draw();
@@ -2844,17 +2913,17 @@ export class StreetView {
     minimap.getContext("2d")?.clearRect(0,0,minimap.width,minimap.height);
     this.world?.dispose();
     this.shadows.dispose();
-    this.edgeAA.dispose();
+    this.edgeAA?.dispose();
     this.distantShadows?.dispose();
-    if(this.shadowShader)this.gl.deleteProgram(this.shadowShader.program);
-    if(this.fixedDepthShadowShader)this.gl.deleteProgram(this.fixedDepthShadowShader);
-    this.sky.dispose();
-    this.nativeClouds.dispose();
-    this.frameBudget.dispose();
-    this.gl.deleteTexture(this.aerial);
+    if(this.shadowShader)this.gl?.deleteProgram(this.shadowShader.program);
+    if(this.fixedDepthShadowShader)this.gl?.deleteProgram(this.fixedDepthShadowShader);
+    this.sky?.dispose();
+    this.nativeClouds?.dispose();
+    this.frameBudget?.dispose();
+    this.gl?.deleteTexture(this.aerial);
     cancelAnimationFrame(this.frame);
-    this.gl.deleteBuffer(this.geometry);this.gl.deleteBuffer(this.elements);
-    disposeOpaque(this.gl);
-    this.gl.deleteVertexArray(this.vao);this.gl.deleteProgram(this.program);
+    this.gl?.deleteBuffer(this.geometry);this.gl?.deleteBuffer(this.elements);
+    if(this.gl)disposeOpaque(this.gl);
+    this.gl?.deleteVertexArray(this.vao);this.gl?.deleteProgram(this.program);
   }
 }

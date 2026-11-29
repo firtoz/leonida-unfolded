@@ -13,10 +13,12 @@ import type { StreetAssetCache } from "../src/street-asset-cache";
 import type { StreetBlockTexture } from "../src/street-terrain-material";
 import { readStreetCube } from "../src/street-cube-texture";
 import { accept } from "../src/inputs";
-import { reconstructNativeCanopy } from "../src/street-canopy-atlas";
-import { readImposterTreeRegistry, readImposterTreeTags, readPackedSlodModels } from "../src/street-imposter-metadata";
+import { packCanopyShadowMips, reconstructNativeCanopy } from "../src/street-canopy-atlas";
+import { streetImposterExtentLayout } from "../src/street-imposter-constants";
+import { readImposterExtentPayload, readImposterTreeRegistry, readImposterTreeTags, readPackedSlodModels } from "../src/street-imposter-metadata";
 import { packedImpostorBatchInRange, packedImpostorBasis, packedImpostorCoverage, packedImpostorView } from "../src/street-packed-impostors";
 import { readDrawables, type Atlas } from "../src/recover";
+
 import { parseEdits, serialize } from "../src/edits";
 import { describe, score } from "../src/matching";
 import { groundHelipads, rangeBounds, type NativePart } from "../src/native-spatial";
@@ -52,6 +54,21 @@ import { readInteriorCollision } from "../src/street-interior-collision";
 import { poseRoller, readStreetRoller } from "../src/street-roller";
 import { composePlacement, placementMatrix, placementNormalMatrix, type Placement } from "../src/street-placement";
 
+test("canopy shadow mips retain only the right-half depth and coverage bytes",()=>{
+  const rgba=new Uint8ClampedArray([
+    201,202,203,204, 211,212,213,214, 1,2,3,4, 5,6,7,8,
+    221,222,223,224, 231,232,233,234, 9,10,11,12, 13,14,15,16,
+  ]);
+  const image={width:4,height:2,rgba,authoredMips:[
+    {width:2,height:1,rgba:new Uint8ClampedArray([250,251,252,253,17,18,19,20])},
+  ]};
+  expect(packCanopyShadowMips(image)).toEqual([
+    {width:2,height:2,channels:new Uint8Array([1,2,5,6,9,10,13,14])},
+    {width:1,height:1,channels:new Uint8Array([17,18])},
+  ]);
+  expect(packCanopyShadowMips({...image,authoredMips:[]})).toHaveLength(1);
+  expect(packCanopyShadowMips({...image,width:3})).toBeUndefined();
+});
 test("native canopy coverage and chroma use their own atlas resolutions",()=>{
   const base={width:16,height:16,rgba:new Uint8ClampedArray(16*16*4)};
   const chroma={width:8,height:8,rgba:new Uint8ClampedArray(8*8*4).fill(255)};
@@ -735,6 +752,17 @@ test("vegetation uses authored bounds and reads an instance crossing graphics pa
   await expect(readVegetationBatch(near.batch,missing,hash)).rejects.toThrow("Invalid vegetation batch");
 });
 
+test("impostor extent extraction isolates the view data for transfer",()=>{
+  const {rowBytes,payloadOffsetBytes,views,viewBytes}=streetImposterExtentLayout;
+  const archive=Uint8Array.from({length:rowBytes*2},(_,i)=>(i*73)&255);
+  const row=archive.subarray(rowBytes);
+  const payload=readImposterExtentPayload(row)!;
+  expect(payload).toEqual(row.subarray(payloadOffsetBytes));
+  expect(payload.buffer.byteLength).toBe(views*viewBytes);
+  expect(payload.buffer).not.toBe(archive.buffer);
+  expect(readImposterExtentPayload(row.subarray(1))).toBeUndefined();
+});
+
 test("packed tree tags resolve authored keys and coverage matches only the same plant nearby",()=>{
   const base=0x40,stride=0x68;
   const bytes=new Uint8Array(base+4*stride),data=view(bytes);
@@ -1328,6 +1356,7 @@ test("an opened roller keeps its walking clearance when streamed back into FPS",
 test("instance ranges reuse the pose binding until prop attributes switch buffers",()=>{
   const bound:WebGLBuffer[]=[],offsets:number[]=[],counts:number[]=[];
   const gl={
+    UNSIGNED_SHORT:0x1403,
     getExtension:()=>null,bindBuffer:(_target:number,buffer:WebGLBuffer)=>bound.push(buffer),
     vertexAttribPointer:(attribute:number,_size:number,_type:number,_norm:boolean,_stride:number,offset:number)=>{
       if(attribute===15)offsets.push(offset);
@@ -2166,4 +2195,28 @@ test("close material refinements reuse compressed blocks on a new loader",async(
   const changed=await makeLoader().read({...request,compression:compressedMaterialFormats.bc7});
   expect(changed.event.compressed?.format).toBe("bc7");
   expect(decodes).toBe(2);
+});
+
+test("native block reload prefers its GPU payload when decoded color is cached",async()=>{
+  const image={width:4,height:4,rgba:new Uint8Array(64),alphaCutout:true};
+  const blocks:StreetBlockTexture={format:"bc7",expandRgbaMips:true,
+    levels:[{width:4,height:4,blocks:new Uint8Array(16)}]};
+  let savedBlocks:StreetBlockTexture|undefined=blocks,reads=0;
+  const cache={
+    get:async(kind:string)=>kind==="texture"?image:savedBlocks,
+    put:()=>{},
+  } as Pick<StreetAssetCache,"get"|"put"> as StreetAssetCache;
+  const loader=Object.assign(new StreetMaterialLoader({},cache),{openTextures:()=>({
+    compressedBaseColor:async()=>null,
+    nativeBaseColor:async()=>{reads++;return blocks;},
+  })});
+  const request={kind:"streetTexture",epoch:0,id:"0x0000000000000001",ground:false,
+    compression:compressedMaterialFormats.bc7|compressedMaterialFormats.tiled} as const;
+  expect((await loader.read(request)).event.image).toBe(image);
+  const reload={...request,nativeReload:1};
+  expect((await loader.read(reload)).event.compressed).toBe(blocks);
+  expect(reads).toBe(0);
+  savedBlocks=undefined;
+  expect((await loader.read(reload)).event.compressed).toBe(blocks);
+  expect(reads).toBe(1);
 });

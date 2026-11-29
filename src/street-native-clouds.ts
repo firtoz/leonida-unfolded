@@ -1,10 +1,11 @@
 import type {StreetCloudAssets} from "./street-cloud-assets";
 import type {StreetCloudBlend,StreetCloudConfig} from "./street-cloud-config";
+import {streetCloudVolume} from "./street-sky-constants";
 import {makeProgram,uniforms} from "./view-gl";
 
 export const streetCloudDensityUnit=23;
 export const streetNativeCloudNoiseUnit=24;
-const mapSide=256,densitySlices=16,volumeSide=128;
+const {mapSide,densitySlices,noiseSide:volumeSide}=streetCloudVolume;
 
 const vertex=`#version 300 es
 void main(){
@@ -19,7 +20,7 @@ uniform vec3 transition;
 layout(location=0) out vec4 mapA;
 layout(location=1) out vec4 mapB;
 void main(){
-  vec2 uv=gl_FragCoord.xy/256.0;
+  vec2 uv=gl_FragCoord.xy/${mapSide}.0;
   vec2 g=texture(gradient,uv).rg;
   float d=mix(g.r,g.g,clamp(2.0*transition.z,0.0,1.0));
   float width=2.0*transition.y;
@@ -38,7 +39,7 @@ uniform float altitude;
 uniform vec2 heightShear;
 out vec4 density;
 void main(){
-  vec2 uv=gl_FragCoord.xy/256.0+altitude*heightShear;
+  vec2 uv=gl_FragCoord.xy/${mapSide}.0+altitude*heightShear;
   vec4 a=texture(weatherMap,vec3(uv,0.0));
   float b=texture(weatherMap,vec3(uv,1.0)).r;
   float r=a.r>0.0||a.g>0.0?
@@ -58,7 +59,7 @@ uniform vec3 nativeCloudFrequency;
 uniform vec3 nativeCloudWarp;
 
 float nativeCloudVolume(vec3 position,float altitude,bool screenCloud){
-  vec4 profiles=textureLod(nativeCloudDensity,vec3(position.xy/32.0+.5,(altitude*16.0+1.0)/18.0),0.0);
+  vec4 profiles=textureLod(nativeCloudDensity,vec3(position.xy/32.0+.5,(altitude*${densitySlices}.0+1.0)/${densitySlices+2}.0),0.0);
   if(all(lessThanEqual(profiles,vec4(0.0))))return 0.0;
   float distanceKm=screenCloud?length(position-cloudObserver):0.0;
   float gate=clamp((distanceKm-nativeCloudWarp.x)*nativeCloudWarp.y,0.0,1.0);

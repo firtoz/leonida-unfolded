@@ -11,8 +11,15 @@ export const roadControlPrefix="road-control:";
 export const roadSurfacePrefix="road-surface:";
 export const roadTintPrefix="road-tint:";
 export const roadSurfaceTintPrefix="road-surface-tint:";
+export const roadHeightMinimumContribution=0.01;
+export const roadWeightBaseline=0.001;
+export const roadWeightDenominatorMinimum=0.00001;
 export const roadDetailNearDepth=10;
 export const roadDetailFarDepth=15;
+export const roadParallaxSectorMeters=512;
+export const roadParallaxFadeStartMeters=3;
+export const roadParallaxFadeSpanMeters=15;
+export const roadParallaxRefineStep=0.014;
 export type RoadHeightMip={width:number;height:number;channels:Uint8Array<ArrayBuffer>};
 export function roadHeightBlueAlpha(rgba:Uint8ClampedArray){
   const channels=new Uint8Array(rgba.length/2);

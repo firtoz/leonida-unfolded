@@ -7,6 +7,33 @@ export const canopyAtlasPrefix="canopy-atlas:";
 export const nativeCanopyAtlasPrefix=canopyAtlasPrefix+`octa-v${streetTextureCacheVersions.nativeCanopyAtlas}:`;
 export const nativeCanopyMaterial=80;
 
+export type StreetCanopyShadowMip={width:number;height:number;channels:Uint8Array<ArrayBuffer>};
+
+export function packCanopyShadowMips(image:StreetTextureImage):StreetCanopyShadowMip[]|undefined{
+  const levels=[image,...image.authoredMips??[]];
+  if(levels.some(({width,height,rgba},mip)=>width<2||width%2!==0||height<1||
+    width!==(image.width>>mip)||height!==(image.height>>mip)||rgba.length!==width*height*4))return;
+  return levels.map(({width,height,rgba})=>{
+    const channels=new Uint8Array(width*height);
+    for(let y=0;y<height;y++){
+      let source=(y*width+width/2)*4;
+      const end=(y+1)*width;
+      for(let target=y*width;target<end;target+=2,source+=4){
+        channels[target]=rgba[source];
+        channels[target+1]=rgba[source+1];
+      }
+    }
+    return {width:width/2,height,channels};
+  });
+}
+export const streetCanopySampling={
+  reprojectionEpsilon:.00010001659,
+  samplingLodBias:4,
+  samplingLodWeight:3,
+  shadowCoverageGain:2,
+  shadowThresholds:[.4,.8,.6,.2],
+} as const;
+
 export function nativeCanopyModel({center,radius,axis}:ImposterAtlasRecord,key:string):StreetChunk|undefined{
   if(!(radius>.01&&Number.isFinite(radius)&&center.every(Number.isFinite)))return;
   const [x,y,z]=center,extent=radius*Math.SQRT2;

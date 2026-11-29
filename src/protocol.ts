@@ -14,6 +14,7 @@ import type {StreetPendingBox, StreetStreamView} from "./street-priority";
 import type {StreetEnvironment} from "./street-environment";
 import type {StreetWaterOptics} from "./street-water-optics";
 import type {StreetCloudAssets} from "./street-cloud-assets";
+import type {StreetCanopyShadowMip} from "./street-canopy-atlas";
 import type {StreetWaterMaterials} from "./street-water-materials";
 
 export type SketchPoint = { x:number;y:number;color?:[number,number,number] };
@@ -38,7 +39,7 @@ export type Request =
   | { kind:"streetPrepareEntry"; point:readonly [number,number]|null }
   | { kind:"streetStreamView"; view:StreetStreamView }
   | { kind:"cancelStreetRegion"; serial:number }
-  | { kind:"streetTexture"; epoch:number; id:string; ground:boolean; compression?:number }
+  | { kind:"streetTexture"; epoch:number; id:string; ground:boolean; compression?:number; nativeReload?:number; nativeSkyline?:true; nativeCanopyShadow?:true }
   | { kind:"streetNavigation"; serial:number; point:readonly [number,number]|null; known:string[] }
   | { kind:"streetVegetation"; serial:number; point:readonly [number,number]|null; known:string[]; lookOnly?:true }
   | { kind:"streetRegion"; serial:number; point:readonly [number,number]; known:string[]; karst?:true };
@@ -76,7 +77,7 @@ export type Event =
   | { kind:"streetWork"; task:"vegetation"; serial:number; done?:number; total?:number }
   | { kind:"streetFailure"; message:string }
   | { kind:"streetTexture"; epoch:number; id:string; ground:boolean; image:StreetTextureImage|null;
-      compressed?:StreetBlockTexture; cube?:StreetCubeTexture; roadHeight?:RoadHeightMip[]; cached?:true }
+      compressed?:StreetBlockTexture; cube?:StreetCubeTexture; roadHeight?:RoadHeightMip[]; cached?:true; nativeReload?:number; canopyShadowMips?:StreetCanopyShadowMip[] }
   | { kind:"streetRegion"; serial:number; wanted:string[]; meshes:StreetChunk[]; skipped:number; error?:string; placementProbe?:PlacementProbeStats; sentAt?:number; nativeRadius?:number; nativeHorizon?:number }
   | { kind:"streetRegionBatch"; serial:number; meshes:StreetChunk[]; sentAt?:number }
   | { kind:"streetInteriors"; serial:number; wanted:string[]|null; meshes:StreetChunk[]; complete?:boolean }

@@ -1,8 +1,13 @@
 import type { StreetOceanReply, StreetOceanRequest, StreetOceanSource } from "./street-ocean-worker";
 
+import { streetOceanSpectrum } from "./street-water-constants";
+
 export const streetOceanWaveUnits=[27,28] as const;
-const phaseStep=100;
-type Wave=Extract<StreetOceanReply,{pixels:unknown}>;
+const {phaseStepMs:phaseStep,side,bands}=streetOceanSpectrum;
+const mipCount=Math.log2(side)+1;
+export type StreetOceanWave=Extract<StreetOceanReply,{pixels:unknown}>;
+type Slot=0|1;
+export type StreetOceanPhase={slots:readonly [Slot,Slot];lengths:StreetOceanWave["lengths"];blend:number};
 
 export class StreetOceanWaves {
   readonly supported:boolean;
@@ -10,19 +15,19 @@ export class StreetOceanWaves {
   private ready=false;
   private pending=false;
   private failed=false;
-  private next?:Wave;
+  private next?:StreetOceanWave;
   private textures?:[WebGLTexture,WebGLTexture];
-  private phases:number[]=[];
-  private lengths?:Wave["lengths"];
+  private phases:{ticks:number;slot:Slot}[]=[];
+  private lengths?:StreetOceanWave["lengths"];
   private beaufort?:number;
   private clock?:number;
 
-  constructor(private readonly gl:WebGL2RenderingContext,private readonly source:StreetOceanSource,
-    private readonly wake:()=>void){
-    this.supported=gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS)>streetOceanWaveUnits[1];
+  constructor(private readonly gl:WebGL2RenderingContext|null,private readonly source:StreetOceanSource,
+    private readonly wake:()=>void,private readonly native?:{available:()=>boolean;upload:(slot:Slot,wave:StreetOceanWave)=>void}){
+    this.supported=Boolean(gl&&gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS)>streetOceanWaveUnits[1]);
   }
 
-  get available(){return this.supported&&!this.failed;}
+  get available(){return (this.native?this.native.available():this.supported)&&!this.failed;}
 
   private open(){
     if(this.worker||!this.available)return;
@@ -45,10 +50,10 @@ export class StreetOceanWaves {
     }catch{this.fail();}
   }
 
-  bind(now:number,beaufort:number,moving:boolean,uniform:(name:string)=>WebGLUniformLocation|null){
-    if(!this.available)return false;
+  update(now:number,beaufort:number,moving:boolean):StreetOceanPhase|undefined{
+    if(!this.available)return;
     this.open();
-    if(!this.ready)return false;
+    if(!this.ready)return;
     if(this.beaufort!==beaufort||(!moving&&this.clock!==undefined)){
       this.beaufort=beaufort;
       this.phases=[];
@@ -57,72 +62,77 @@ export class StreetOceanWaves {
     }
     if(moving)this.clock??=now;
     const time=moving?Math.max(0,now-this.clock!):0;
-    if(this.phases.length&&time-this.phases.at(-1)!>2*phaseStep){
+    if(this.phases.length&&time-this.phases.at(-1)!.ticks>2*phaseStep){
       // Resume near the new clock after an inactive view or a slow frame.
       this.phases=[];
       this.next=undefined;
     }
     if(this.next&&time-this.next.ticks>2*phaseStep)this.next=undefined;
-    if(this.next&&(!this.phases.length||moving&&(this.phases.length===1||time>=this.phases[1]))){
+    if(this.next&&(!this.phases.length||moving&&(this.phases.length===1||time>=this.phases[1].ticks))){
       const next=this.next;
       this.next=undefined;
       if(!moving&&next.ticks!==0){
         this.phases=[];
       }else{
-        if(!this.upload(next))return false;
+        const slot:Slot=this.phases.length===2?this.phases.shift()!.slot:this.phases.length===1?1:0;
+        if(this.native)this.native.upload(slot,next);
+        else if(!this.upload(slot,next)){
+          this.fail();return;
+        }
+        this.phases.push({ticks:next.ticks,slot});
         this.lengths=next.lengths;
       }
     }
     if(!this.next&&!this.pending&&(!this.phases.length||moving)){
-      const ticks=this.phases.length?this.phases.at(-1)!+phaseStep:Math.floor(time/phaseStep)*phaseStep;
+      const ticks=this.phases.length?this.phases.at(-1)!.ticks+phaseStep:Math.floor(time/phaseStep)*phaseStep;
       this.pending=true;
       this.worker?.postMessage({beaufort,ticks} satisfies StreetOceanRequest);
     }
-    if(!this.phases.length||!this.textures||!this.lengths)return false;
+    const [first,second]=this.phases;
+    if(!first||!this.lengths)return;
+    const blend=second?Math.min(1,Math.max(0,(time-first.ticks)/(second.ticks-first.ticks))):0;
+    return {slots:[first.slot,second?.slot??first.slot],lengths:this.lengths,blend};
+  }
+
+  bind(phase:StreetOceanPhase|undefined,uniform:(name:string)=>WebGLUniformLocation|null){
     const {gl}=this;
-    const [a,b]=this.phases;
-    gl.uniform3f(uniform("oceanBandLengths"),...this.lengths);
-    gl.uniform1f(uniform("oceanPhaseBlend"),b===undefined?0:Math.min(1,Math.max(0,(time-a)/(b-a))));
+    if(!gl||!phase||!this.textures)return false;
+    gl.uniform3f(uniform("oceanBandLengths"),...phase.lengths);
+    gl.uniform1f(uniform("oceanPhaseBlend"),phase.blend);
     for(const [i,unit] of streetOceanWaveUnits.entries()){
       gl.activeTexture(gl.TEXTURE0+unit);
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY,this.textures[b===undefined?0:i]);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY,this.textures[phase.slots[i]]);
     }
     gl.activeTexture(gl.TEXTURE1);
     return true;
   }
 
-  private upload({ticks,pixels}:Wave){
+  private upload(slot:Slot,{pixels}:StreetOceanWave){
     const {gl}=this;
+    if(!gl)return false;
     gl.activeTexture(gl.TEXTURE0+streetOceanWaveUnits[0]);
     if(!this.textures){
       const first=gl.createTexture(),second=gl.createTexture();
       if(!first||!second){
         gl.deleteTexture(first);gl.deleteTexture(second);
         gl.activeTexture(gl.TEXTURE1);
-        this.fail();return false;
+        return false;
       }
       this.textures=[first,second];
       for(const texture of this.textures){
         gl.bindTexture(gl.TEXTURE_2D_ARRAY,texture);
-        gl.texStorage3D(gl.TEXTURE_2D_ARRAY,9,gl.RGBA16F,256,256,3);
+        gl.texStorage3D(gl.TEXTURE_2D_ARRAY,mipCount,gl.RG16F,side,side,bands);
         gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_WRAP_S,gl.REPEAT);
         gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_WRAP_T,gl.REPEAT);
         gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
         gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
       }
     }
-    if(this.phases.length===2){
-      const first=this.textures[0];
-      this.textures[0]=this.textures[1];
-      this.textures[1]=first;
-      this.phases.shift();
-    }
-    gl.bindTexture(gl.TEXTURE_2D_ARRAY,this.textures[this.phases.length]);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY,this.textures[slot]);
     const type=pixels instanceof Uint16Array?gl.HALF_FLOAT:gl.FLOAT;
-    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY,0,0,0,0,256,256,3,gl.RGBA,type,pixels);
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY,0,0,0,0,side,side,bands,gl.RG,type,pixels);
     gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
     gl.activeTexture(gl.TEXTURE1);
-    this.phases.push(ticks);
     return true;
   }
 
@@ -134,7 +144,7 @@ export class StreetOceanWaves {
 
   dispose(){
     this.worker?.terminate();this.worker=undefined;
-    for(const texture of this.textures??[])this.gl.deleteTexture(texture);
+    for(const texture of this.textures??[])this.gl?.deleteTexture(texture);
     this.textures=undefined;
     this.next=undefined;
   }

@@ -9,6 +9,8 @@ export const streetShadowMap={
   groundExtentMeters:140,
   centerSnapMeters:8,
   transitionMs:180,
+  slopeBias:1.6,
+  depthBias:2,
 } as const;
 
 export const streetShadowReceiver={
@@ -20,6 +22,23 @@ export const streetShadowReceiver={
   distantNormalOffsetMeters:0.11,
   distantGrazingDepthBias:0.0015,
   distantFacingDepthBias:0.00065,
+  distantBlendInnerUv:0.02,
+  distantBlendOuterUv:0.14,
+  distantMaximumWeight:0.96,
+} as const;
+
+export const streetPackedCanopyShadowInputFlag=3;
+
+export const streetWebgpuShadowMasks={
+  nearInputs:24,
+  distantInputs:8,
+  nearCanopyAtlases:16,
+  distantCanopyAtlases:12,
+  sourceBudgetBytes:4*1024*1024,
+  textureBudgetBytes:4*1024*1024,
+  textureHeadroomBytes:2*1024*1024,
+  packedCanopyTextureBudgetBytes:4*1024*1024,
+  packedCanopyReceiverHeightMeters:12,
 } as const;
 
 export const streetAmbientOcclusion={
@@ -33,4 +52,19 @@ export const streetAmbientOcclusion={
   fadeStartMeters:18,
   fadeEndMeters:36,
   strength:0.3,
+} as const;
+
+export const streetContactShadow={
+  movingDivisor:3,
+  stillDivisor:2,
+  maximumWidth:960,
+  maximumHeight:540,
+  minimumSunElevation:0.06,
+  minimumSunlight:0.16,
+  sunlightOpacity:0.28,
+  cloudOpacityLoss:0.42,
+  ambientOpacity:0.32,
+  fadeStartMeters:40,
+  fadeEndMeters:88,
+  rayStepCount:6,
 } as const;

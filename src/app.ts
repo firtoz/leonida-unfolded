@@ -1,3 +1,6 @@
+import type { StreetWebgpuPreview } from "./street-webgpu-preview";
+import { isStreetWebgpuResidency, streetWebgpuDefaultResidency, streetWebgpuRendererParameter, streetWebgpuRendererValue, streetWebgpuResidencyParameter } from "./street-webgpu-constants";
+import { rendererReview } from "./street-renderer-review";
 import { sidebarStorageKey as sidebarKey, editsStorageKey as editsKey, layersStorageKey as layerKey,
   devSnapshotStorageKey as devSnapshotKey } from "./app-storage-constants";
 import { RoadNames } from "./road-names";
@@ -107,6 +110,8 @@ let reloadingStreet=false,streetBatches:StreetChunk[]=[];
 let deferredMapMode:"browse"|"match"|null=null;
 let mapBehindStreet=false;
 let pendingStreetPose:{pose:StreetPose;navigation:boolean}|null=null;
+let streetWebgpuAttempt=0;
+let streetWebgpuFailure:{destination?:StreetDestination;message:string}|undefined;
 let worldEntry:[number,number,number]|null=null,worldSerial=0,navigationSerial=0,vegetationSerial=0;
 let karstYaw:number|undefined;
 let terrainSource:TerrainSource|null=null,terrain:TerrainView|null=null;
@@ -195,6 +200,7 @@ for(const item of optionalSidebarItems)input(`pref-${item}`).onchange=event=>{
 };
 const loading=new LoadingOverlay(get("load-overlay"),get("load-jobs"));
 const pendingTextures=new Set<string>();
+const pendingNativeTextureReloads=new Map<number,Extract<Request,{kind:"streetTexture"}>>();
 let files:Record<string,File>=Object.create(null);
 let fpsInputReady=false;
 let worker:Worker|null=null,board:Board|null=null,atlas:Atlas|null=null;
@@ -233,6 +239,7 @@ function updateTextureLoading(){
 function nextStreetTextureEpoch(){
   streetTextureEpoch++;
   pendingTextures.clear();
+  pendingNativeTextureReloads.clear();
   updateTextureLoading();
 }
 const textureJob=(id:string,ground:boolean)=>`${ground}:${id}`;
@@ -253,6 +260,10 @@ const send=(message:Request)=>{
       else loading.clear("navigation");
       break;
     case "streetTexture":
+      if(message.nativeReload!==undefined){
+        pendingNativeTextureReloads.set(message.nativeReload,message);
+        break;
+      }
       pendingTextures.add(textureJob(message.id,message.ground));
       updateTextureLoading();
       break;
@@ -300,7 +311,7 @@ function changedInputs(){
   fpsInputReady=false;
   showFpsAvailability("Add the matching Xbox Series executable.");
   selectedIndex();
-  loading.reset();loading.attach(workspace);pendingTextures.clear();
+  loading.reset();loading.attach(workspace);pendingTextures.clear();pendingNativeTextureReloads.clear();
   importToken++;worker?.terminate();worker=null;
   streetWorker?.terminate();streetWorker=null;pendingStreetWorker?.terminate();pendingStreetWorker=null;
   streetEnvironment=undefined;streetCloudNoise=undefined;streetCloudAssets=undefined;
@@ -367,7 +378,7 @@ async function importFiles(list:File[]){
   source.onmessage=(message:MessageEvent<Event>)=>{if(importToken===token)handle(message.data);};
   source.onerror=(error)=>{
     if(importToken!==token)return;
-    loading.reset();pendingTextures.clear();
+    loading.reset();pendingTextures.clear();pendingNativeTextureReloads.clear();
     const message=error.message||"The browser could not start the terrain worker.";
     if(readyEvent)notice(message);else importFailure(message);
   };
@@ -618,9 +629,11 @@ function handle(event:Event){
       break;
     case "streetTexture":
       if(event.epoch===streetTextureEpoch){
-        pendingTextures.delete(textureJob(event.id,event.ground));
-        updateTextureLoading();
-        street?.installTexture(event.id,event.image,event.ground,event.compressed,event.cube,event.roadHeight);
+        if(event.nativeReload===undefined){
+          pendingTextures.delete(textureJob(event.id,event.ground));
+          updateTextureLoading();
+        }else pendingNativeTextureReloads.delete(event.nativeReload);
+        street?.installTexture(event.id,event.image,event.ground,event.compressed,event.cube,event.roadHeight,event.nativeReload,event.canopyShadowMips);
       }
       break;
     case "streetNavigation":
@@ -1495,19 +1508,19 @@ input("edits").onchange=async()=>{
   }catch(error){notice((error as Error).message);}
 };
 
-function mountStreet(initialDestination?:StreetDestination){
-  if(street||!worldEntry)return;
+function mountStreet(initialDestination?:StreetDestination,webgpuPreview?:StreetWebgpuPreview){
+  if(street||!worldEntry){webgpuPreview?.dispose();return;}
   nextStreetTextureEpoch();
   const exe=files[rpf9ExecutableName],common=files["common.rpf"],textures=files["textures.rpf"];
   const source={
-    origin:worldEntry,karstYaw,pickedSpawn,initialDestination,ocean:exe&&common&&textures?{exe,common,textures}:undefined,
+    origin:worldEntry,karstYaw,pickedSpawn,initialDestination,webgpuPreview,ocean:exe&&common&&textures?{exe,common,textures}:undefined,
     request:(point:readonly [number,number],known:string[])=>{
       if(reloadingStreet){streetBatches=[];known=[];}
       street?.installPending([]);
       send({kind:"streetRegion",serial:++worldSerial,point,known,karst:karstYaw!==undefined?true:undefined});
     },
     streamView:(view:StreetStreamView)=>send({kind:"streetStreamView",view}),
-    requestTexture:(id:string,ground:boolean,compression?:number)=>send({kind:"streetTexture",epoch:streetTextureEpoch,id,ground,compression}),
+    requestTexture:(id:string,ground:boolean,compression?:number,nativeReload?:number,nativeSkyline?:true,nativeCanopyShadow?:true)=>send({kind:"streetTexture",epoch:streetTextureEpoch,id,ground,compression,nativeReload,nativeSkyline,nativeCanopyShadow}),
     requestNavigation:(point:readonly [number,number],known:string[])=>
       send({kind:"streetNavigation",serial:++navigationSerial,point,known}),
     requestVegetation:(point:readonly [number,number],known:string[],lookOnly?:true)=>
@@ -1539,6 +1552,7 @@ function mountStreet(initialDestination?:StreetDestination){
       pendingStreetPose=null;
     }
   }catch(error){
+    webgpuPreview?.dispose();
     streetStatus.textContent=(error as Error).message;
   }
 }
@@ -1572,6 +1586,7 @@ function startMaterialWorker(){
       if(!id.startsWith(dynamicTerrainPrefix))
         streetWorker?.postMessage({kind:"streetTexture",id,ground:key.startsWith("true:"),epoch:streetTextureEpoch} satisfies Request);
     }
+    for(const request of pendingNativeTextureReloads.values())streetWorker?.postMessage(request);
   };
   source.postMessage({kind:"streetMaterialsImport",files,reloading:materialReload?true:undefined} satisfies Request);
   return source;
@@ -1659,8 +1674,16 @@ function openStreetWorld(entry:[number,number,number]|StreetDestination,yaw?:num
   if(pausedLocation)releaseStreet();
   if(placingWalk)setWalkPlacement(false);
   startStreetWorker();
+  const attempt=++streetWebgpuAttempt;
+  streetWebgpuFailure=undefined;
+  get("street-webgpu-failure").hidden=true;
+  get("street-canvas").inert=false;
+  get("street-sidebar").inert=false;
+  const useWebgpu=new URLSearchParams(location.search).get(streetWebgpuRendererParameter)===streetWebgpuRendererValue;
+  streetDialog.classList.toggle("street-native-selected",useWebgpu);
   worldEntry=Array.isArray(entry)?entry:entry.position;karstYaw=yaw;pickedSpawn=anchor;
   get("street-title").textContent=title;
+  get("street-source").removeAttribute("title");
   get("street-source").textContent=yaw===undefined?"Gameplay drawables · Original ground textures where available":
     "Gameplay drawables · Original collision where available";
   if(!streetDialog.open){
@@ -1669,9 +1692,82 @@ function openStreetWorld(entry:[number,number,number]|StreetDestination,yaw?:num
   }
   streetStatus.textContent="Reading gameplay terrain";
   resetStreetRoadName();
-  mountStreet(Array.isArray(entry)?undefined:entry);
+  const destination=Array.isArray(entry)?undefined:entry;
+  if(useWebgpu){
+    void openStreetWebgpuPreview(destination,attempt);
+  }else startStreetView(destination);
+}
+
+function startStreetView(destination?:StreetDestination,preview?:StreetWebgpuPreview){
+  mountStreet(destination,preview);
   if(street&&!skipExploreControls&&!streetControlsSeen&&!streetControls.open)showStreetControls();
 }
+
+async function openStreetWebgpuPreview(destination:StreetDestination|undefined,attempt:number){
+  const canvas=document.createElement("canvas");
+  canvas.className="street-webgpu-preview";canvas.hidden=true;
+  canvas.setAttribute("aria-hidden","true");
+  const source=get("street-source");
+  source.textContent="Starting WebGPU";
+  const current=()=>streetWebgpuAttempt===attempt&&streetDialog.open&&!streetWebgpuFailure;
+  const stopped=(message:string)=>{
+    if(streetWebgpuAttempt!==attempt||(!streetDialog.open&&!pausedLocation)||streetWebgpuFailure)return;
+    streetWebgpuFailure={destination:street?.destination()??destination,message};
+    if(streetDialog.open)showStreetWebgpuFailure();
+  };
+  if(karstYaw!==undefined){
+    stopped("This cave view requires WebGL.");
+    return;
+  }
+  if(rendererReview.opaque||rendererReview.shadows||rendererReview.occlusion||rendererReview.foliageOcclusion){
+    stopped("The selected renderer diagnostics require WebGL.");
+    return;
+  }
+  let preview:StreetWebgpuPreview;
+  try{
+    const {StreetWebgpuPreview}=await import("./street-webgpu-preview");
+    if(!current())return;
+    const requestedResidency=new URLSearchParams(location.search).get(streetWebgpuResidencyParameter);
+    const residency=isStreetWebgpuResidency(requestedResidency)?requestedResidency:streetWebgpuDefaultResidency;
+    preview=await StreetWebgpuPreview.create(canvas,stopped,residency);
+  }catch(error){
+    stopped((error as Error).message);
+    return;
+  }
+  if(!current()||street){preview.dispose();return;}
+  get("street-canvas").after(canvas);
+  source.textContent="WebGPU preview";
+  startStreetView(destination,preview);
+  if(!street)stopped(streetStatus.textContent||"Explore could not start.");
+}
+
+function showStreetWebgpuFailure(){
+  const failure=streetWebgpuFailure;
+  if(!failure)return;
+  if(streetControls.open)streetControls.close();
+  releaseStreet();
+  resetStreetRoadName();
+  loading.attach(get("street-loading-host"));
+  loading.clear("region","region-detail","vegetation","navigation","textures");
+  streetStatus.textContent="WebGPU unavailable";
+  const source=get("street-source");
+  source.textContent="WebGPU stopped";
+  source.removeAttribute("title");
+  get("street-webgpu-failure-detail").textContent=failure.message;
+  get("street-webgpu-failure").hidden=false;
+  get("street-canvas").inert=true;
+  get("street-sidebar").inert=true;
+  button("street-switch-webgl").focus();
+}
+
+button("street-switch-webgl").onclick=()=>{
+  if(!streetWebgpuFailure||!worldEntry||!streetDialog.open)return;
+  const {destination}=streetWebgpuFailure;
+  const url=new URL(location.href);
+  url.searchParams.delete(streetWebgpuRendererParameter);
+  window.history.replaceState(null,"",url);
+  openStreetWorld(destination??worldEntry,karstYaw,pickedSpawn,get("street-title").textContent??undefined);
+};
 
 function showStreetControls(){
   if(!streetDialog.open||streetControls.open)return;
@@ -1890,11 +1986,15 @@ function resumeStreet(){
   if(placingWalk)setWalkPlacement(false);
   clearPausedLocation();
   streetDialog.showModal();
+  if(streetWebgpuFailure){showStreetWebgpuFailure();return;}
   loading.attach(get("street-loading-host"));
   updateTextureLoading();
   street.setPaused(false);
 }
-button("street-close").onclick=()=>pauseStreet();
+button("street-close").onclick=()=>{
+  if(street)pauseStreet();
+  else streetDialog.close();
+};
 button("resume-street").onclick=resumeStreet;
 button("map-recenter").onclick=()=>centerOnExplorer();
 streetDialog.addEventListener("cancel",event=>{
@@ -1911,8 +2011,10 @@ workspace.addEventListener("keydown",event=>{
 });
 streetDialog.addEventListener("close",()=>{
   if(!pausedLocation&&!streetDialog.open&&street)releaseStreet();
+  else if(!street&&!streetDialog.open)loading.attach(workspace);
 });
 function releaseStreet(){
+  streetWebgpuAttempt++;
   controlsCollapse?.remove();
   controlsCollapse=undefined;
   clearPausedLocation();
