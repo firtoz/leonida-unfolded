@@ -21,6 +21,11 @@ export const streetWebgpuNearRoadDecalMaskGroups=2;
 export const streetWebgpuVisibleRoadDecalGroups=4;
 export const streetWebgpuTextureSourceBudgetBytes=96*1024*1024;
 export const streetWebgpuTextureUploadBytesPerFrame=8*1024*1024;
+export const streetWebgpuTextureAdmission={
+  texturesPerBatch:4,
+  concurrentBatches:2,
+  maximumDirectTextureBytes:512*1024,
+} as const;
 export const streetWebgpuTextureReloadSlots=2;
 export const streetWebgpuTextureReloadRetryMs=1200;
 export const streetWebgpuTextureReloadIntervalMs=100;

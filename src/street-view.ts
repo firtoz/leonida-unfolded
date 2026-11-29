@@ -1972,6 +1972,7 @@ export class StreetView {
     if(!preview&&!gl)throw new Error("WebGL 2 is required for Street view.");
     this.gl=gl;
     if(preview){
+      preview.setTextureAdmissionWake(()=>this.draw());
       this.shadows=new StreetShadows(null,false,preview.maxTextureDimension2D);
       if(preview.maxTextureDimension2D>=streetShadowMap.distantSize)this.distantShadows=new StreetShadows(null,true);
     }else{

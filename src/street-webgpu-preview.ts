@@ -2,6 +2,7 @@ import { streetImposterBandGeometry as canopyBand, streetImposterExtentLayout as
 import { rendererReview } from "./street-renderer-review";
 import type { StreetWaterHeightCoverage } from "./street-inland-water";
 import { StreetWebgpuVertexPacker } from "./street-webgpu-vertex-packing";
+import { StreetWebgpuTextureAdmission,StreetWebgpuTextureRecoveryLeases } from "./street-webgpu-texture-admission";
 import {StreetWebgpuBlockUntile,streetBlockUntileTransientBytes} from "./street-webgpu-block-untile";
 import { streetWebgpuInstancePaletteShader } from "./street-webgpu-instance-palette";
 import type { StreetTextureHandle } from "./street-texture-handle";
@@ -42,7 +43,7 @@ import { standardPaletteMaterial, type StreetBlockTexture, type StreetTextureIma
 import { nativePackedTintInstanceTag, nativePackedTintMaterial, nativePaletteMaterial } from "./street-vegetation";
 import {
   streetWebgpuDecalVertexLayout, streetWebgpuDepthFormat, streetWebgpuEarlyUncompressedSurfaceBytes, streetWebgpuGeometryUploadBytesPerFrame, streetWebgpuPlacedDecalGeometryHeadroomBytes, streetWebgpuMaxFramesInFlight, streetWebgpuMeshRecovery, streetWebgpuCanopyResidency, streetWebgpuSkylineAtlas, streetWebgpuRoomRecovery, streetWebgpuCompactMip, streetWebgpuCoarseProps, streetWebgpuResidency, type StreetWebgpuResidency,
-  streetWebgpuAtlasOriginFloats, streetWebgpuForegroundTextureHeadroomBytes, streetWebgpuFrameFloats, streetWebgpuOpacityByteScale, streetWebgpuOpacitySnormDecode, streetWebgpuTextureSourceBudgetBytes, streetWebgpuTextureUploadBytesPerFrame, streetWebgpuTextureReturnHeadroomBytes, streetWebgpuTextureReturnReclaimBytes,
+  streetWebgpuAtlasOriginFloats, streetWebgpuForegroundTextureHeadroomBytes, streetWebgpuFrameFloats, streetWebgpuOpacityByteScale, streetWebgpuOpacitySnormDecode, streetWebgpuTextureAdmission, streetWebgpuTextureSourceBudgetBytes, streetWebgpuTextureUploadBytesPerFrame, streetWebgpuTextureReturnHeadroomBytes, streetWebgpuTextureReturnReclaimBytes,
   streetWebgpuInstancePaletteLayout, streetWebgpuLayeredMaterialFloats, streetWebgpuLayeredPlacementAttributes, streetWebgpuStaticMaterialFloats, streetWebgpuTerrainMaterialFloats, streetWebgpuRoadDetailArrayBinding, streetWebgpuRoadSurfaceAnisotropy, streetWebgpuRoadSurfaceSamplerBinding, streetWebgpuRoadTextureBindings, streetWebgpuRoadTintSamplerBinding, streetWebgpuTerrainMaskSamplerBinding, streetWebgpuRoadVertexLayout, streetWebgpuSurfaceMaterialBytes, streetWebgpuPropNormalMode, streetWebgpuPropTangentStrideBytes, streetWebgpuVertexFlags, streetWebgpuVertexLayout,
   streetWebgpuPackedTintAttributes as packedTintAttributes,
   streetWebgpuVegetationColorAnisotropy,
@@ -520,7 +521,7 @@ type GpuGeometry={vertices:GPUBuffer;mutableVertices?:Float32Array<ArrayBuffer>;
 type GpuInstancePalette={table:GPUBuffer;mask:GPUTextureView;group:GPUBindGroup};
 type AlternateTint=readonly [number,number,number,number];
 type GpuDiffuse={texture:GPUTexture;view:GPUTextureView;group:GPUBindGroup;bytes:number;frame:number;sourceKey?:string;objectFrame?:number;surfaceFrame?:number;
-  coarseProp?:true;
+  coarseProp?:true;ordinaryDirect?:true;
   alternateGroups?:WeakMap<AlternateTint,GPUBindGroup>;
   propGroups?:WeakMap<GPUTextureView,Map<string,GPUBindGroup>>};
 type PropVertexMode="ordinary"|"rigid"|"normal"|"rigidNormal"|"rigidPalette"|"rigidPaletteNormal"|"affine"|"affineNormal"|"packedTint"|"packedTintNormal";
@@ -555,6 +556,11 @@ type GpuTextureSource={
   expandRgbaMips?:true;
 };
 
+function isDirectMaterialTexture(source:GpuTextureSource){
+  return source.sourceKey?.startsWith("0x")===true&&!source.cube&&!source.tileLayout&&!source.expandRgbaMips&&
+    source.levels.length===source.mipLevelCount&&source.bytes<=streetWebgpuTextureAdmission.maximumDirectTextureBytes;
+}
+
 function projection({eye,yaw,pitch,fov,aspect,farPlane}:StreetStreamView&{farPlane:number}){
   const headingX=Math.cos(yaw),headingY=Math.sin(yaw);
   const pitchX=Math.cos(pitch),pitchY=Math.sin(pitch);
@@ -586,6 +592,11 @@ export class StreetWebgpuPreview {
   private distantShadow?:StreetShadowSample;
   private readonly geometry=new Map<StreetChunk,GpuGeometry>();
   private readonly textures=new Map<NativeTextureInput,GpuDiffuse>();
+  private readonly textureAdmission?:StreetWebgpuTextureAdmission<NativeTextureInput,GpuDiffuse>;
+  private readonly textureRecoveryLeases=new StreetWebgpuTextureRecoveryLeases<StreetTextureHandle,GpuTextureSource>();
+  private readonly ordinaryTextureDraws=new WeakSet<StreetTextureHandle>();
+  private textureAdmissionWake?:()=>void;
+  private textureReloadRecipe?:(handle:StreetTextureHandle)=>object|undefined;
   private readonly detailArrays=new Map<string,GpuDetailArray>();
   private readonly detailIds=new WeakMap<StreetTextureHandle,number>();
   private nextDetailId=0;
@@ -691,6 +702,12 @@ export class StreetWebgpuPreview {
     private readonly portalPipeline:(base:GPURenderPipeline)=>GPURenderPipeline,
     private readonly residency:(typeof streetWebgpuResidency)[StreetWebgpuResidency],private readonly onError:(message:string)=>void){
     this.interiorClips=new StreetWebgpuInteriorClips(device);
+    // Finite presets retain their existing synchronous admission accounting.
+    if(!Number.isFinite(residency.textureBytes)){
+      this.textureAdmission=new StreetWebgpuTextureAdmission(device,bytes=>this.reclaimTextureAdmission(bytes),
+        ()=>this.textureAdmissionWake?.(),error=>this.fail(
+          error&&typeof error==="object"&&"message" in error?String(error.message):String(error)));
+    }
     device.addEventListener("uncapturederror",event=>{
       event.preventDefault();this.fail(event.error.message);
     });
@@ -1448,9 +1465,10 @@ export class StreetWebgpuPreview {
     if(!pass)return false;
     const base=skyline?this.skylinePipeline(skyline,singleSided,cutout):variants?.[Number(singleSided)+2*Number(cutout)];
     if(!base)return false;
+    const ordinaryColor=texture&&surface==="object"&&!skyline&&!surfaceLayer&&!terrain&&!road&&
+      (mesh.kind==="structure"&&!mesh.instances||mesh.kind==="prop")?texture:undefined;
     const diffuseReady=this.useTextureInput(texture);
-    if(!diffuseReady&&texture&&surface==="object"&&!skyline&&!surfaceLayer&&!terrain&&!road&&
-      (mesh.kind==="structure"&&!mesh.instances||mesh.kind==="prop"))this.missingVisibleColorInputs.add(texture);
+    if(!diffuseReady&&ordinaryColor)this.missingVisibleColorInputs.add(ordinaryColor);
     const normalReady=this.useTextureInput(prop?.normal);
     if(!normalReady||!diffuseReady&&!skyline)return false;
     const atlasIndex=projected?this.atlasIndex(mesh):0;
@@ -1499,6 +1517,7 @@ export class StreetWebgpuPreview {
       if(prop?.ranges)for(const range of prop.ranges)pass.drawIndexed(count,range.count,first,0,range.first);
       else pass.drawIndexed(count,poses.length/(instances.affine?streetAffineInstanceLayout:streetRigidInstanceLayout).strideFloats,first);
     }else pass.drawIndexed(count,1,first,0,atlasIndex);
+    if(ordinaryColor&&primary?.ordinaryDirect)this.ordinaryTextureDraws.add(ordinaryColor);
     this.ready=true;
     return true;
   }
@@ -2035,11 +2054,26 @@ export class StreetWebgpuPreview {
 
   present(){
     if(!this.pass||!this.encoder)return;
+    // Only recovery victims with accepted stock replies try the remaining
+    // allowance, after the regular scene selections.
+    for(const handle of this.textureRecoveryLeases.staged()){
+      if(this.textureRecoverySource(handle))this.textureForDraw(handle);
+    }
+    // Give the regular scene its existing first chance at the frame allowance.
+    this.textureAdmission?.upload(bytes=>{
+      if(this.textureUploadBytes&&this.textureUploadBytes+bytes>streetWebgpuTextureUploadBytesPerFrame){
+        this.deferredUpload=true;
+        return false;
+      }
+      this.textureUploadBytes+=bytes;
+      return true;
+    });
     this.pass.end();
     const scene=this.encoder.finish();
     if(this.atlasIndices.size)
       this.device.queue.writeBuffer(this.atlasOrigins!,0,this.atlasData,0,this.atlasIndices.size*streetWebgpuAtlasOriginFloats);
     this.device.queue.submit(this.mipEncoder?[this.mipEncoder.finish(),scene]:[scene]);
+    this.textureAdmission?.allocate();
     // Destroyed textures can still occupy device memory until their last
     // submitted frame finishes. Bound how far the CPU can enqueue work.
     this.framesInFlight++;
@@ -2068,9 +2102,19 @@ export class StreetWebgpuPreview {
   get requestedTextureInputs():ReadonlySet<StreetTextureHandle>{return this.missingTextureInputs;}
   wantsVisibleColorTexture(handle:StreetTextureHandle){return this.missingVisibleColorInputs.has(handle);}
 
+  setTextureAdmissionWake(wake:()=>void){
+    if(this.textureAdmission)this.textureAdmissionWake=wake;
+  }
+
+  setTextureReloadRecipe(find:(handle:StreetTextureHandle)=>object|undefined){
+    if(this.textureAdmission)this.textureReloadRecipe=find;
+  }
+
   markReloadedTexture(handle:StreetTextureHandle){
     const source=this.textureSources.get(handle);
     if(!source)return;
+    if(this.textureReloadRecipe&&isDirectMaterialTexture(source))
+      this.textureRecoveryLeases.stage(handle,this.textureReloadRecipe(handle),source,source.bytes);
     this.reloadedTextureInputs.add(handle);
     if(this.compactMeshSource(source.sourceKey,source.bytes))this.pendingPriorityTextures.add(handle);
   }
@@ -2082,7 +2126,8 @@ export class StreetWebgpuPreview {
   }
 
   hasTextureInput(handle:NativeTextureInput){
-    return this.textureSources.has(handle)||this.textures.has(handle);
+    return this.textureSources.has(handle)||this.textures.has(handle)||this.textureAdmission?.pending(handle)===true||
+      this.textureRecoverySource(handle)!==undefined;
   }
 
   setSurfaceSourceKeys(keys:ReadonlySet<string>,earlyKeys:ReadonlySet<string>,meshKeys:ReadonlySet<string>,foregroundKeys:ReadonlySet<string>,
@@ -2230,6 +2275,8 @@ export class StreetWebgpuPreview {
     const surface=!skyline&&!canopy&&sourceKey!==undefined&&this.surfaceSourceKeys.has(sourceKey);
     const shadow="shadowOf" in handle;
     const compactMesh=!skyline&&!shadow&&this.compactMeshSource(sourceKey,bytes);
+    this.textureAdmission?.cancel(handle);
+    if("webgl" in handle)this.textureRecoveryLeases.replaceSource(handle);
     this.forgetTextureSource(handle);
     const room=()=>this.textureSourceBytes+sourceBytes<=streetWebgpuTextureSourceBudgetBytes;
     if(canopy){
@@ -2322,12 +2369,12 @@ export class StreetWebgpuPreview {
   }
 
   private textureForDraw(handle:NativeTextureInput){
-    const resident=this.textures.get(handle),source=this.textureSources.get(handle);
+    const resident=this.textures.get(handle),staged=this.textureSources.get(handle);
     // Refresh each order once per frame even when many spans use a texture.
-    if(source&&source.frame!==this.frame){
-      source.frame=this.frame;
+    if(staged&&staged.frame!==this.frame){
+      staged.frame=this.frame;
       this.textureSources.delete(handle);
-      this.textureSources.set(handle,source);
+      this.textureSources.set(handle,staged);
     }
     if(resident){
       if(resident.frame!==this.frame){
@@ -2337,6 +2384,8 @@ export class StreetWebgpuPreview {
       }
       return resident;
     }
+    if(this.textureAdmission?.pending(handle))return;
+    const source=staged??this.textureRecoverySource(handle);
     if(!source)return;
     const {format,sourceKey}=source;
     let {levels,bytes,mipLevelCount}=source;
@@ -2430,8 +2479,33 @@ export class StreetWebgpuPreview {
     const size=[width,height,source.cube?streetCubeFaceCount:1];
     // Compressed subresources use complete blocks even past the logical mip bounds.
     const generateMips=compactFactor>1||mipLevelCount>levels.length;
-    const texture=this.device.createTexture({size,format,mipLevelCount,
-      usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.TEXTURE_BINDING|(generateMips?GPUTextureUsage.RENDER_ATTACHMENT:0)});
+    const descriptor={size,format,mipLevelCount,
+      usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.TEXTURE_BINDING|(generateMips?GPUTextureUsage.RENDER_ATTACHMENT:0)};
+    if(this.textureAdmission&&"webgl" in handle&&!coarseProp&&!generateMips&&levels===source.levels&&isDirectMaterialTexture(source)){
+      const recipe=this.textureReloadRecipe?.(handle);
+      const accepted=this.textureAdmission.enqueue({
+        key:handle,bytes:uploadBytes,valid:recipe?()=>this.textureReloadRecipe?.(handle)===recipe:undefined,
+        allocate:()=>this.device.createTexture(descriptor),
+        upload:texture=>{
+          this.writeTextureLevels(texture,source);
+          const view=texture.createView();
+          const group=this.device.createBindGroup({layout:this.textureLayout,entries:[
+            {binding:0,resource:view},{binding:1,resource:this.sampler},{binding:2,resource:{buffer:this.hasDiffuse}},
+          ]});
+          return {texture,view,group,bytes,frame:0,sourceKey,ordinaryDirect:true};
+        },
+        publish:diffuse=>{
+          this.textures.set(handle,diffuse);
+          this.textureBytes+=bytes;
+          this.reloadedTextureInputs.delete(handle);
+          if(early)this.residentEarlyTextures.add(handle);
+        },
+      });
+      if(accepted)this.textureRecoveryLeases.release(handle,source);
+      else this.deferredUpload=true;
+      return;
+    }
+    const texture=this.device.createTexture(descriptor);
     if(source.expandRgbaMips&&source.tileLayout){
       const encoder=this.mipEncoder??=this.device.createCommandEncoder({label:"Explore mip uploads"});
       this.blockUntile.expand(encoder,texture,base,source.tileLayout,compactFactor,0);
@@ -2458,7 +2532,49 @@ export class StreetWebgpuPreview {
     }
     this.textureBytes+=bytes;
     this.textureUploadBytes+=uploadBytes;
+    if("webgl" in handle)this.textureRecoveryLeases.release(handle,source);
     return diffuse;
+  }
+
+  private textureRecoverySource(handle:NativeTextureInput){
+    return this.textureReloadRecipe&&"webgl" in handle?this.textureRecoveryLeases.get(handle,this.textureReloadRecipe):undefined;
+  }
+
+  private async reclaimTextureAdmission(bytes:number){
+    const candidates:{handle:StreetTextureHandle;resident:GpuDiffuse;recipe:object;source?:GpuTextureSource}[]=[];
+    for(const [handle,resident] of this.textures){
+      if(!resident.ordinaryDirect||!("webgl" in handle)||resident.frame===this.frame||
+        this.selectedShadowMask(handle)||!this.ordinaryTextureDraws.has(handle))continue;
+      const recipe=this.textureReloadRecipe?.(handle);
+      if(!recipe)continue;
+      const staged=this.textureSources.get(handle);
+      const source=staged&&isDirectMaterialTexture(staged)&&staged.sourceKey===resident.sourceKey&&staged.bytes===resident.bytes?
+        staged:undefined;
+      candidates.push({handle,resident,recipe,source});
+    }
+    // Try eviction order first, then the largest inactive candidates. Reserve
+    // a full recovery set before destroying any of its resident textures.
+    const reserveVictims=()=>{
+      const reserved:typeof candidates=[];
+      let reclaimable=0;
+      for(const candidate of candidates){
+        const {handle,resident,recipe,source}=candidate;
+        if(!this.textureRecoveryLeases.reserve(handle,recipe,resident.bytes,source))continue;
+        reserved.push(candidate);
+        reclaimable+=resident.bytes;
+        if(reclaimable>=bytes)return reserved;
+        if(reserved.length===streetWebgpuTextureAdmission.texturesPerBatch)break;
+      }
+      for(const {handle} of reserved)this.textureRecoveryLeases.cancel(handle);
+    };
+    let selected=reserveVictims();
+    if(!selected){
+      candidates.sort((a,b)=>b.resident.bytes-a.resident.bytes);
+      selected=reserveVictims();
+    }
+    if(!selected)throw new GPUOutOfMemoryError("WebGPU ran out of memory. Insufficient inactive textures could be released.");
+    for(const {handle,resident} of selected)this.evictTexture(handle,resident);
+    await this.device.queue.onSubmittedWorkDone();
   }
 
   private writeTextureLevels(texture:GPUTexture,source:GpuTextureSource,layer=0){
@@ -2591,6 +2707,8 @@ export class StreetWebgpuPreview {
   }
 
   deleteTexture(handle:StreetTextureHandle){
+    this.textureAdmission?.cancel(handle);
+    this.textureRecoveryLeases.cancel(handle);
     const detailId=this.detailIds.get(handle);
     if(detailId!==undefined){
       for(const [key,entry] of this.detailArrays)
@@ -2652,6 +2770,10 @@ export class StreetWebgpuPreview {
     if(this.disposed)return;
     this.disposed=true;this.canvas.remove();
     this.wakeFrame=undefined;
+    this.textureAdmissionWake=undefined;
+    this.textureReloadRecipe=undefined;
+    this.textureAdmission?.dispose();
+    this.textureRecoveryLeases.clear();
     this.waterFrame=undefined;
     this.context.unconfigure();
     this.compactMip.releaseSubmitted();

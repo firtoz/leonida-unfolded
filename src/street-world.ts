@@ -286,6 +286,10 @@ export class StreetWorld {
     private requestVegetation?: (point:readonly [number,number],known:string[],lookOnly?:true)=>void,
     private reportView?: (view:StreetStreamView)=>void,
     private readonly oceanWaves?:StreetOceanWaves,private readonly webgpuPreview?:StreetWebgpuPreview){
+    webgpuPreview?.setTextureReloadRecipe(handle=>{
+      const recipe=this.nativeTextureRecipes.get(handle);
+      return recipe?.kind==="color"&&!recipe.ground?recipe:undefined;
+    });
     if(gl){
       this.waterReflection=new StreetWaterReflection(gl);
       this.sceneDepth=new StreetSceneDepth(gl);
