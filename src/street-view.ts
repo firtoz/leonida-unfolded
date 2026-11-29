@@ -1,5 +1,5 @@
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
-import { streetDecalControlSharpness, streetDecalPrimaryAlphaFloor, streetLayeredWeightFloor, streetDiffuseCutoutAlpha, streetFrontDecalNormalOffsetMeters, streetLeafBacklight, streetNavigationStyle, streetSkylineMaterial, streetVegetationDither, surfacePaletteMode } from "./street-material-constants";
+import { streetDecalControlSharpness, streetDecalPrimaryAlphaFloor, streetLayeredWeightFloor, streetDiffuseCutoutAlpha, streetFrontDecalNormalOffsetMeters, streetLeafBacklight, streetNavigationStyle, streetOverviewLandMaterial, streetOverviewSeabedMaterial, streetSkylineMaterial, streetVegetationDither, surfacePaletteMode } from "./street-material-constants";
 import { streetShadowMap, streetShadowReceiver, streetWebgpuShadowMasks } from "./street-shadow-constants";
 import {StreetEdgeAA} from "./street-edge-aa";
 import {install as installOpaque,disposeOpaque} from "./street-opaque-program";
@@ -1612,7 +1612,7 @@ void main(){
   else if(material==68.0)base=vec3(0.34,0.35,0.36);
   else if(material==${streetSkylineMaterial.distant}.0||material==${streetSkylineMaterial.aggregate}.0)base=vec3(0.49,0.53,0.55);
   else if(material==73.0)base=vec3(0.46,0.45,0.42);
-  else if(material==74.0){
+  else if(material==${streetOverviewLandMaterial}.0){
     if(overviewCoveredCells!=0u){
       const int side=${overviewTerrainTileSize/CELL};
       ivec2 cell=ivec2(floor((world.xy+waterOrigin)/${CELL}.0))&ivec2(side-1);
@@ -1623,7 +1623,7 @@ void main(){
   else if(material==77.0)base=vec3(.17,.22,.24);
   else if(material==78.0)base=vec3(.48,.46,.43);
   else if(material==${nativePaletteMaterial}.0)base=srgbColor(terrainVertexColor.rgb);
-  else if(material==76.0){
+  else if(material==${streetOverviewSeabedMaterial}.0){
     float grainWeight=1.0-smoothstep(8.0,65.0,length(world-eye));
     base=vec3(.53,.51,.39)+(grain(floor(world*5.0))-.5)*.12*grainWeight;
   }
@@ -1632,11 +1632,11 @@ void main(){
   else if(material>=16.0)base=vec3(0.53,0.56,0.57);
   else if(material==2.0||material==3.0||material==6.0||material==10.0)base=vec3(0.40,0.42,0.43);
   else if(material==7.0||material==9.0)base=vec3(0.68,0.49,0.31);
-  if(!useMaterial&&(material==65.0||material==68.0||material==74.0)&&aerialRect.z>0.0){
+  if(!useMaterial&&(material==65.0||material==68.0||material==${streetOverviewLandMaterial}.0)&&aerialRect.z>0.0){
     vec2 uv=(vec2(world.x,-world.y)-aerialRect.xy)/aerialRect.zw;
     vec4 ground=texture(aerial,uv);
     float alpha=ground.a;
-    if(aerialUsesOverview&&material!=74.0)alpha*=smoothstep(.57,.82,ground.a);
+    if(aerialUsesOverview&&material!=${streetOverviewLandMaterial}.0)alpha*=smoothstep(.57,.82,ground.a);
     if(all(greaterThanEqual(uv,vec2(0.0)))&&all(lessThanEqual(uv,vec2(1.0))))
       base=mix(base,ground.rgb,alpha*(material==68.0?0.75:1.0));
   }

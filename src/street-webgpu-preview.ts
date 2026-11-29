@@ -34,9 +34,9 @@ import { roadParallaxFadeStartMeters, roadParallaxFadeSpanMeters, type RoadHeigh
 import { CELL } from "./recover";
 import { groundReceiver, objectReceiver, surfaceReceiver, surfaceStencil, terrainCoverage, terrainReceiver, streetSkylineDepthBias, type StreetSkylineStencil } from "./street-stencil-constants";
 import { streetProjection } from "./street-destination";
-import { streetNearPlane } from "./street-grid";
+import { overviewTerrainTileSize, streetNearPlane } from "./street-grid";
 import type { StreetLighting } from "./street-lighting";
-import { streetDecalDepthBias, streetDiffuseCutoutAlpha, streetFrontDecalNormalOffsetMeters, streetLeafBacklight, streetNavigationStyle, streetStaticLayerPowerFloor, streetSkylineMaterial, streetVegetationDither } from "./street-material-constants";
+import { streetDecalDepthBias, streetDiffuseCutoutAlpha, streetFrontDecalNormalOffsetMeters, streetLeafBacklight, streetNavigationStyle, streetStaticLayerPowerFloor, streetSkylineMaterial, streetOverviewLandMaterial, streetOverviewSeabedMaterial, streetVegetationDither } from "./street-material-constants";
 import type { InstanceTile, StreetChunk,StreetRoomMaterial,SurfaceInstancePalette } from "./street-mesh";
 import { streetHorizon, type StreetStreamView } from "./street-priority";
 import { standardPaletteMaterial, type StreetBlockTexture, type StreetTextureImage } from "./street-terrain-material";
@@ -173,8 +173,8 @@ fn fallbackColor(v: Vertex, n: vec3<f32>, distance: f32) -> vec3<f32> {
     case 68: { return vec3(.34, .35, .36); }
     case ${streetSkylineMaterial.distant}, ${streetSkylineMaterial.aggregate}: { return vec3(.49, .53, .55); }
     case 73: { return vec3(.46, .45, .42); }
-    case 74: { return mix(vec3(.53, .49, .39), vec3(.43, .49, .34), abs(n.z)); }
-    case 76: {
+    case ${streetOverviewLandMaterial}: { return mix(vec3(.53, .49, .39), vec3(.43, .49, .34), abs(n.z)); }
+    case ${streetOverviewSeabedMaterial}: {
       let weight = 1.0 - smoothstep(8.0, 65.0, distance);
       return vec3(.53, .51, .39) + (grain(floor(v.world * 5.0)) - .5) * .12 * weight;
     }
@@ -433,6 +433,15 @@ fn rejectVegetation(v: Vertex) -> bool {
   if(interiorPortalEnabled&&!insideInteriorPortal(v.position.xy,frame.viewport.xy)){discard;}
   return vec4(${streetNavigationStyle.color.join(",")},1.0);
 }
+@fragment fn fragmentOverview(v: Vertex) -> @location(0) vec4<f32> {
+  // The overview uniform puts the surface mask and tile origin in the
+  // tint words, which this untextured entry point never reads as tint.
+  let relative = vec2<i32>(floor((v.world.xy - surfaceMaterial.alternate.xy) / ${CELL}.0));
+  let cell = relative & vec2(${overviewTerrainTileSize/CELL-1});
+  let slot = u32(cell.y * ${overviewTerrainTileSize/CELL} + cell.x);
+  if ((surfaceMaterial.flags.y & (1u << slot)) != 0u) { discard; }
+  return shadeSurface(v, vec4(1.0), false, false, vec3(0.0), false);
+}
 @fragment fn fragmentMain(v: Vertex) -> @location(0) vec4<f32> {
   let uv = select(v.uv, clamp(v.uv, vec2(0.0), vec2(1.0)), projectedVertex(v));
   let sampled = textureSample(diffuse, baseSampler, uv);
@@ -488,6 +497,7 @@ struct Vertex {
 }
 `;
 type SurfaceState={
+  overviewCoverage?:true;
   reference:number;writeMask:number;readMask?:number;compare?:GPUCompareFunction;passOp?:GPUStencilOperation;
   blend?:boolean;tint?:boolean;frontOnlyDecal?:boolean;topology?:GPUPrimitiveTopology;
 };
@@ -498,6 +508,7 @@ const surfacesByKind={
   terrain:{reference:terrainReceiver,writeMask:surfaceStencil},
   terrainFallback:{reference:terrainReceiver,readMask:terrainCoverage,writeMask:surfaceStencil,compare:"not-equal"},
   fill:{reference:0,readMask:surfaceStencil,writeMask:terrainReceiver,compare:"equal",passOp:"invert"},
+  overview:{reference:0,readMask:surfaceStencil,writeMask:terrainReceiver,compare:"equal",passOp:"invert",overviewCoverage:true},
   groundDecal:{reference:groundReceiver,readMask:groundReceiver,writeMask:0,compare:"equal",blend:true},
   decal:{reference:0,writeMask:0,blend:true},
   groundPaletteDecal:{reference:groundReceiver,readMask:groundReceiver,writeMask:0,compare:"equal",blend:true,tint:true},
@@ -516,6 +527,7 @@ type SurfacePipeline=GPURenderPipeline|(()=>GPURenderPipeline);
 type SurfacePipelines=ReadonlyMap<StreetWebgpuSurface,SurfacePipeline[]>;
 
 type GpuGeometry={vertices:GPUBuffer;mutableVertices?:Float32Array<ArrayBuffer>;
+  overview?:{mask:number;x:number;y:number;buffer:GPUBuffer;group:GPUBindGroup};
   palettePlacements?:GPUBuffer;paletteGroups?:Map<SurfaceInstancePalette,GpuInstancePalette>;
   packedVegetationTint?:GPUBuffer;
   road?:GPUBuffer;decal?:GPUBuffer;bands?:{points:GPUBuffer;shape:GPUBuffer};poses?:GPUBuffer;tangents?:GPUBuffer;indices:GPUBuffer;indexFormat:GPUIndexFormat;bytes:number;frame:number;placedDecalBytes?:number};
@@ -837,7 +849,7 @@ export class StreetWebgpuPreview {
           ]}]:[]),...(poseLayout?[poseLayout]:[]),
           ...(hasPropNormal?[propTangentBuffer]:[]),...(hasPackedTint?[packedTintVertexBuffer]:[])]},
           fragment:{module,entryPoint:layered?({terrain:"fragmentTerrain",road:"fragmentRoad",static:"fragmentStaticLayers",decal:"fragmentLayeredDecal",compactDecal:"fragmentLayeredDecal",room:"fragmentRoom"} as const)[layered]:
-            state.topology==="line-list"?"fragmentNavigation":hasPalette?(hasPropNormal?"fragmentInstancePaletteNormal":"fragmentInstancePalette"):hasPropNormal?"fragmentPropNormal":"fragmentMain",targets:[{format,blend:state.blend?decalBlend:undefined}],
+            state.overviewCoverage?"fragmentOverview":state.topology==="line-list"?"fragmentNavigation":hasPalette?(hasPropNormal?"fragmentInstancePaletteNormal":"fragmentInstancePalette"):hasPropNormal?"fragmentPropNormal":"fragmentMain",targets:[{format,blend:state.blend?decalBlend:undefined}],
             constants:{alphaCutout:Number(cutout),alphaBlend:Number(Boolean(state.blend)),fullDecalTint:Number(Boolean(state.tint)),
               ...(hasPackedTint?{packedVegetationTint:1}:undefined),
               ...((layered==="decal"||compactDecal)&&state.frontOnlyDecal?{frontOnlyDecal:1}:undefined)}},
@@ -918,6 +930,7 @@ export class StreetWebgpuPreview {
       const mipModule=device.createShaderModule({label:"Explore RGBA mip generation",code:mipShader});
       const surfaces=Object.keys(surfacesByKind) as StreetWebgpuSurface[];
       const surfacePromises=surfaces.map(async surface=>{
+        if(surface==="overview")return [surface,deferredVariants(surface,false)] as const;
         const variants=[pipeline(surface,false,false),pipeline(surface,true,false)];
         if(surface==="object"||surface==="road")variants.push(pipeline(surface,false,true),pipeline(surface,true,true));
         return [surface,await Promise.all(variants)] as const;
@@ -973,7 +986,7 @@ export class StreetWebgpuPreview {
         StreetWebgpuBlockUntile.create(device),
         StreetWebgpuVertexPacker.create(device),
       ]);
-      const pipelines=new Map(entries);
+      const pipelines=new Map<StreetWebgpuSurface,SurfacePipeline[]>(entries);
       const propPipelines=new Map<PropVertexMode,SurfacePipeline[]>([["ordinary",pipelines.get("object")!],...props]);
       const mipSampler=device.createSampler({minFilter:"linear",magFilter:"linear"});
       context.configure({device,format,alphaMode:"opaque",usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
@@ -1499,12 +1512,8 @@ export class StreetWebgpuPreview {
     const variants=decals??(prop?this.propPipelines.get(propMode):pipelines.get(surface));
     const pass=this.pass;
     if(!pass)return false;
-    const pipelineIndex=Number(singleSided)+2*Number(cutout);
-    let base=skyline?this.skylinePipeline(skyline,singleSided,cutout):variants?.[pipelineIndex];
-    if(typeof base==="function"){
-      base=base();
-      variants![pipelineIndex]=base;
-    }
+    const base=skyline?this.skylinePipeline(skyline,singleSided,cutout):
+      this.surfacePipeline(variants,singleSided,cutout);
     if(!base)return false;
     const ordinaryColor=texture&&surface==="object"&&!skyline&&!surfaceLayer&&!terrain&&!road&&
       (mesh.kind==="structure"&&!mesh.instances||mesh.kind==="prop")?texture:undefined;
@@ -1788,6 +1797,60 @@ export class StreetWebgpuPreview {
     const group=this.device.createBindGroup({layout:normal?this.propTextureLayout:this.textureLayout,entries});
     variants.set(key,group);
     return group;
+  }
+
+  private surfacePipeline(variants:SurfacePipeline[]|undefined,singleSided:boolean,cutout=false){
+    if(!variants)return;
+    const index=Number(singleSided)+2*Number(cutout);
+    const variant=variants[index];
+    return typeof variant==="function"?variants[index]=variant():variant;
+  }
+
+  drawOverview(mesh:StreetChunk,coveredCells:number){
+    const pass=this.pass;
+    if(!pass)return false;
+    const geometry=this.mesh(mesh,true);
+    if(!geometry)return false;
+    const land=mesh.id.startsWith("overview:");
+    const surface=coveredCells?"overview":"fill";
+    const base=this.surfacePipeline(this.pipelines.get(surface),land);
+    if(!base)return false;
+    const group=coveredCells?this.overviewGroup(mesh,geometry,coveredCells):this.fallback.group;
+    const pipeline=this.portalIndex?this.portalPipeline(base):base;
+    this.bindInteriorClip(pass,this.portalIndex);
+    if(pipeline!==this.pipeline){pass.setPipeline(pipeline);this.pipeline=pipeline;}
+    if(geometry!==this.boundGeometry){
+      pass.setVertexBuffer(0,geometry.vertices);pass.setIndexBuffer(geometry.indices,geometry.indexFormat);
+      this.boundGeometry=geometry;
+    }
+    if(group!==this.diffuse){pass.setBindGroup(1,group);this.diffuse=group;}
+    const reference=surfacesByKind[surface].reference;
+    if(reference!==this.stencilReference){pass.setStencilReference(reference);this.stencilReference=reference;}
+    pass.drawIndexed(mesh.indices.length);
+    this.ready=true;
+    return true;
+  }
+
+  private overviewGroup(mesh:StreetChunk,geometry:GpuGeometry,mask:number){
+    const x=mesh.origin[0]-this.worldOrigin[0],y=mesh.origin[1]-this.worldOrigin[1];
+    let coverage=geometry.overview;
+    if(!coverage){
+      const buffer=this.device.createBuffer({size:streetWebgpuSurfaceMaterialBytes,
+        usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+      const group=this.device.createBindGroup({layout:this.textureLayout,entries:[
+        {binding:0,resource:this.fallback.view},{binding:1,resource:this.sampler},{binding:2,resource:{buffer}},
+      ]});
+      geometry.overview=coverage={mask:0,x,y,buffer,group};
+      this.accountGeometryUpload(geometry,streetWebgpuSurfaceMaterialBytes);
+    }
+    if(coverage.mask!==mask||coverage.x!==x||coverage.y!==y){
+      const data=new ArrayBuffer(streetWebgpuSurfaceMaterialBytes);
+      new Uint32Array(data)[1]=mask;
+      new Float32Array(data).set([x,y],4);
+      this.device.queue.writeBuffer(coverage.buffer,0,data);
+      Object.assign(coverage,{mask,x,y});
+    }
+    return coverage.group;
   }
 
   private alternateGroup(material:GpuDiffuse,tint:AlternateTint){
@@ -2741,6 +2804,7 @@ export class StreetWebgpuPreview {
     geometry.packedVegetationTint?.destroy();
     this.canopyParameters.get(mesh)?.buffer.destroy();
     this.canopyParameters.delete(mesh);
+    geometry.overview?.buffer.destroy();
     geometry.palettePlacements?.destroy();
     for(const entry of geometry.paletteGroups?.values()??[])entry.table.destroy();
     this.geometry.delete(mesh);this.geometryBytes-=geometry.bytes;

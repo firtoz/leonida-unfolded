@@ -3503,6 +3503,9 @@ export class StreetWorld {
       const previewProp=previewOpaque&&nativeSurface==="object"&&
         (chunk.mesh.kind==="prop"||meshFoliage||chunk.mesh.kind==="structure"&&!gpu.instanceMode)?previewOpaque:undefined;
       const vegetationFade=(previewProp||nativeCanopy)&&to>0?[from,to,linear] as const:undefined;
+      const detailedCell=chunk.mesh.replaces&&chunk.mesh.id===`${chunk.mesh.replaces}:detail`;
+      const trackNativeDetail=Boolean(preview&&detailedCell);
+      let nativeDetailIndices=0;
       let drawnOpaque=false,missingCoverage=false,nativeSkylineDrawn=false,nativeSkylineIncomplete=false;
       const draw=(first:number,count:number,texture:StreetTextureHandle|null,projected=false,masked=false,singleSided=false,
         bump?:StreetTextureHandle|false,vertexPalette=false,bumpStrength?:number,previewEligible=false,fullPalette=false)=>{
@@ -3527,6 +3530,7 @@ export class StreetWorld {
             strength:bumpStrength,fullPalette,vegetationFade,foliageLighting}):
           previewEligible&&!detailNormal&&(!(ground||road)||texture)&&
           previewChunk?.draw(chunk.mesh,first,count,texture,singleSided,alphaMasked,nativeSurface,projected);
+        if(trackNativeDetail&&native)nativeDetailIndices+=count;
         if(drawNativeSkyline){
           nativeSkylineDrawn||=Boolean(native);
           nativeSkylineIncomplete||=!native;
@@ -3617,6 +3621,7 @@ export class StreetWorld {
                 atlas:atlas||undefined,details:readyDetails,normals:hasNormalMaps?normalMaps||undefined:undefined,
                 tint:tintTexture,vertexTint:Boolean(vertexTint&&chunk.mesh.terrainColors),
               })){
+                if(trackNativeDetail)nativeDetailIndices+=span.count;
                 drawnOpaque=true;
                 terrainDraws++;
                 if(atlas){
@@ -3749,6 +3754,7 @@ export class StreetWorld {
                   tint:tintMode?tintTexture||undefined:undefined,tintMode,tintClamp:tint?.texture.startsWith(roadTintPrefix),
                   control:control||undefined,
                 })){
+                if(trackNativeDetail)nativeDetailIndices+=span.count;
                 drawnOpaque=true;
                 textured++;roadDraws++;
                 continue;
@@ -3919,6 +3925,7 @@ export class StreetWorld {
                 noise:details.some(detail=>detail?.settings[3])?noise:undefined,
                 normals:readyNormals?surfaceNormals as StreetTextureHandle[]:undefined,parallax:Boolean(parallax),
               })){
+                if(trackNativeDetail)nativeDetailIndices+=span.count;
                 drawnOpaque=true;
                 if(primary){
                   if(ground)groundDraws++;
@@ -4049,6 +4056,7 @@ export class StreetWorld {
               instancePalette:{source:instancePalette,mask:paletteMask,maskScale:paletteMask?span.surfacePaletteMaskScale??1:0,
                 backBlend:span.surfacePaletteBackBlend??0},
             })){
+              if(trackNativeDetail)nativeDetailIndices+=span.count;
               drawnOpaque=true;
               textured++;
               continue;
@@ -4110,7 +4118,9 @@ export class StreetWorld {
       draws++;
       if(chunk.mesh.replaces){
         detailDraws++;
-        if(chunk.mesh.id===`${chunk.mesh.replaces}:detail`){
+        // Native geometry may be selected before its materials or buffers
+        // are ready. Keep the coarse fill until all detailed indices submit.
+        if(detailedCell&&(!trackNativeDetail||nativeDetailIndices===gpu.count)){
           const [x,y]=chunk.mesh.origin;
           const tileX=Math.floor(x/overviewTerrainTileSize),tileY=Math.floor(y/overviewTerrainTileSize);
           const col=x/chunkSize-tileX*overviewCellsPerSide,row=y/chunkSize-tileY*overviewCellsPerSide;
@@ -4138,6 +4148,7 @@ export class StreetWorld {
       let coveredCells=0;
       for(const {gpu,chunk,first,count,texture} of fills){
         useInteriorClip(visibility.interiorClips.get(chunk));
+        if(chunk.mesh.overview&&preview?.drawOverview(chunk.mesh,coveredOverviewCells.get(chunk.mesh.id)??0))continue;
         if(texture&&!chunk.mesh.overview&&!gpu.instanceMode&&
           preview?.draw(chunk.mesh,first,count,texture,false,false,"fill",true)){
           groundDraws++;

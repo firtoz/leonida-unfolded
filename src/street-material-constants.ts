@@ -124,3 +124,6 @@ export const streetDecalPrimaryAlphaFloor=0.025;
 export const streetStaticLayerPowerFloor=0.001;
 
 export const streetSkylineMaterial={distant:70,aggregate:75} as const;
+
+export const streetOverviewLandMaterial=74;
+export const streetOverviewSeabedMaterial=76;

@@ -1,3 +1,4 @@
+import { streetOverviewLandMaterial, streetOverviewSeabedMaterial } from "./street-material-constants";
 import { readOverviewElevation } from "./layers";
 import { CELL, loadWorld, type Rect } from "./recover";
 import type { Archive } from "./archive";
@@ -54,7 +55,7 @@ export function streetOceanFromElevation([left,top,columns,rows]:Rect,elevation:
     for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){
       const sample=y*width+x,z=(elevation[sample]-seaLevel)*elevationScale;
       distance[(y-y0)*stride+x-x0]=depth(sample);
-      vertices.push(worldLeft+x*xStep-origin[0],worldTop-y*yStep-origin[1],z,74);
+      vertices.push(worldLeft+x*xStep-origin[0],worldTop-y*yStep-origin[1],z,streetOverviewLandMaterial);
       // Sample both sides in the source raster so neighbouring tiles agree
       // on slope even along a clipped tile edge.
       const west=Math.max(0,x-1),east=Math.min(width-1,x+1);
@@ -76,7 +77,7 @@ export function streetOceanFromElevation([left,top,columns,rows]:Rect,elevation:
           ring.push(vertices.length/4);
           const p=previous*4,q=i*4;
           vertices.push(vertices[p]+t*(vertices[q]-vertices[p]),vertices[p+1]+t*(vertices[q+1]-vertices[p+1]),
-            vertices[p+2]+t*(vertices[q+2]-vertices[p+2]),74);
+            vertices[p+2]+t*(vertices[q+2]-vertices[p+2]),streetOverviewLandMaterial);
           for(let axis=0;axis<3;axis++){
             const from=normals[previous*3+axis],to=normals[i*3+axis];
             normals.push(Math.round(from+t*(to-from)));
@@ -182,7 +183,7 @@ export function streetOceanFromElevation([left,top,columns,rows]:Rect,elevation:
     for(let i=0;i<vertices.length;i+=4){
       const z=-appearance.uv[i/2]-minimumDepth;
       vertices[i+2]=z;
-      vertices[i+3]=76;
+      vertices[i+3]=streetOverviewSeabedMaterial;
       lowest=Math.min(lowest,z);
       highest=Math.max(highest,z);
     }
