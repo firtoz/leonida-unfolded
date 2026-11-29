@@ -381,9 +381,14 @@ export class TerrainView {
     cancelAnimationFrame(this.frame);
     this.frame=0;
   }
+  private suspended=false;
+  setSuspended(suspended:boolean){
+    this.suspended=suspended;
+    if(suspended)this.cancelDraw();
+  }
 
   draw(){
-    if(document.hidden)return;
+    if(this.suspended||document.hidden)return;
     if(!this.frame)this.frame=requestAnimationFrame(()=>{
       this.frame=0;
       this.paint();

@@ -1,5 +1,11 @@
 export const streetWebgpuRendererParameter="exploreRenderer";
 export const streetWebgpuRendererValue="webgpu";
+export const streetWebglRendererValue="webgl";
+export const streetAutoRendererValue="auto";
+export type StreetRendererPreference=typeof streetWebgpuRendererValue|typeof streetWebglRendererValue|typeof streetAutoRendererValue;
+export function isStreetRendererPreference(value:string|null):value is StreetRendererPreference{
+  return value===streetAutoRendererValue||value===streetWebgpuRendererValue||value===streetWebglRendererValue;
+}
 export const streetWebgpuResidencyParameter="webgpuResidency";
 export const streetWebgpuResidency={
   standard:{geometryBytes:128*1024*1024,textureBytes:192*1024*1024},

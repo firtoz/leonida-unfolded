@@ -1,4 +1,5 @@
 export type DetailCell=readonly [number,number];
+export const streetTerrainTileSize=128;
 export const detailCellSize=8;
 export const oceanRadius=3600;
 export const overviewTerrainRadius=3200;

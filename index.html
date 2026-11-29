@@ -183,6 +183,11 @@
   <dialog id="street-view" aria-labelledby="street-title">
     <header>
       <h2 id="street-title">Explore</h2>
+      <select id="street-renderer" aria-label="Explore renderer">
+        <option value="auto">Auto</option>
+        <option value="webgpu">WebGPU</option>
+        <option value="webgl">WebGL</option>
+      </select>
       <button id="street-controls-open" type="button" aria-haspopup="dialog" aria-controls="street-controls">Controls</button>
       <button id="toggle-street-sidebar" type="button" aria-controls="street-sidebar" aria-expanded="false">Sidebar</button>
       <button id="street-close" type="button">Map <kbd>Esc</kbd></button>
@@ -208,12 +213,26 @@
         </label>
         <button id="street-reset" type="button" disabled>Reset view</button>
         <label class="street-fps-option"><input id="street-show-fps" type="checkbox" checked> Show FPS chart</label>
+        <label class="street-fps-option"><input id="street-show-terrain-frustum" type="checkbox" aria-controls="street-terrain-debug"> Terrain frustum</label>
         <button id="street-navigation" type="button" aria-pressed="false" hidden>Navigation</button>
         <button id="street-go-to" type="button" aria-expanded="false" aria-controls="street-destination" disabled>Go to XYZ</button>
       </aside>
       <span id="street-road-name" class="location-chip" hidden></span>
       <aside id="street-fps" class="street-fps" aria-label="Frame rate">
         <span id="street-fps-idle" hidden>Idle</span>
+      </aside>
+      <aside id="street-terrain-debug" aria-label="Terrain frustum" hidden>
+        <figure class="terrain-debug-map">
+          <figcaption>Nearby terrain</figcaption>
+          <canvas id="street-terrain-debug-nearby" width="384" height="384" role="img" aria-label="Nearby terrain, terrain loading range, and the camera frustum clipped to the map"></canvas>
+        </figure>
+        <div class="terrain-debug-legend">
+          <span class="terrain-debug-rendered">Rendered</span>
+          <span class="terrain-debug-loaded">Loaded, not drawn</span>
+          <span class="terrain-debug-unloaded">Not loaded</span>
+          <span class="terrain-debug-visible">In frustum</span>
+          <span class="terrain-debug-range">Terrain loading range</span>
+        </div>
       </aside>
       <form id="street-destination" hidden>
         <label for="street-xyz">X, Y, Z, heading°, pitch°, vertical FOV°</label>

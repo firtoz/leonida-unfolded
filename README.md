@@ -22,7 +22,7 @@ Open **Sidebar → Customize** to show starting points, coordinate entry, tile i
 
 Enable **Road names** in **Layers** to label roads as you zoom in and show the nearest named road while exploring. This layer uses your local `data.rpf` and displays the available English names.
 
-Explore uses WebGL by default. To try the WebGPU preview, add `exploreRenderer=webgpu` to the viewer URL before entering Explore, using `?` for the first parameter or `&` after an existing parameter. The preview requires a hardware WebGPU adapter with BC texture compression. If Explore shows **WebGPU stopped**, choose **Switch to WebGL** to resume at the same view.
+Explore defaults to **Auto**, which uses WebGPU with a hardware adapter that supports BC texture compression and uses WebGL on other browsers. The renderer menu in the Explore toolbar shows which renderer is in use and remembers your selection. If Explore shows **WebGPU stopped**, choose **Switch to WebGL** to resume at the same view.
 
 If a supported version fails, open an issue with the game version, viewer version, browser version, reproduction steps, and sanitized error. If you have a different lawfully obtained version, you can request compatibility. Leave game files, keys and download links out of reports.
 

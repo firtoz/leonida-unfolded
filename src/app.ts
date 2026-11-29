@@ -1,8 +1,10 @@
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
-import { isStreetWebgpuResidency, streetWebgpuDefaultResidency, streetWebgpuRendererParameter, streetWebgpuRendererValue, streetWebgpuResidencyParameter } from "./street-webgpu-constants";
+import { isStreetRendererPreference, isStreetWebgpuResidency, streetAutoRendererValue, streetWebglRendererValue,
+  streetWebgpuDefaultResidency, streetWebgpuRendererParameter, streetWebgpuRendererValue, streetWebgpuResidencyParameter,
+  type StreetRendererPreference } from "./street-webgpu-constants";
 import { rendererReview } from "./street-renderer-review";
 import { sidebarStorageKey as sidebarKey, editsStorageKey as editsKey, layersStorageKey as layerKey,
-  devSnapshotStorageKey as devSnapshotKey } from "./app-storage-constants";
+  devSnapshotStorageKey as devSnapshotKey, streetRendererStorageKey } from "./app-storage-constants";
 import { RoadNames } from "./road-names";
 import { StreetFpsChart } from "./street-fps-chart";
 import { rememberDevFiles, reopenDevFiles } from "./dev-file-session";
@@ -109,13 +111,16 @@ let materialReload=false;
 let reloadingStreet=false,streetBatches:StreetChunk[]=[];
 let deferredMapMode:"browse"|"match"|null=null;
 let mapBehindStreet=false;
-let pendingStreetPose:{pose:StreetPose;navigation:boolean}|null=null;
+type StreetResumePose={pose:StreetPose;navigation:boolean};
+let pendingStreetPose:StreetResumePose|null=null;
 let streetWebgpuAttempt=0;
-let streetWebgpuFailure:{destination?:StreetDestination;message:string}|undefined;
+let streetOpeningDestination:StreetDestination|undefined;
+let streetWebgpuFailure:{destination?:StreetDestination;resumePose:StreetResumePose|null;message:string}|undefined;
+let selectedStreetRenderer:StreetRendererPreference|undefined;
 let worldEntry:[number,number,number]|null=null,worldSerial=0,navigationSerial=0,vegetationSerial=0;
 let karstYaw:number|undefined;
 let terrainSource:TerrainSource|null=null,terrain:TerrainView|null=null;
-let nativeLoading=false,nativeReady=false,raised=false,first3D=true;
+let nativeLoading=false,nativeReady=false,nativeMapComplete=false,raised=false,first3D=true;
 let nativeScene:NativeScene|null=null;
 const nativeImageryCache=new WeakMap<NativeScene,NativeStreetImagery>();
 let placingWalk=false,walkCursor:readonly [number,number]|null=null,walkFrame=0,walkTimer=0,walkSerial=0;
@@ -204,10 +209,12 @@ const pendingNativeTextureReloads=new Map<number,Extract<Request,{kind:"streetTe
 let files:Record<string,File>=Object.create(null);
 let fpsInputReady=false;
 let worker:Worker|null=null,board:Board|null=null,atlas:Atlas|null=null;
+let pauseMapWorker:Worker|null=null;
 let images:Images|null=null,readyEvent:Extract<Event,{kind:"ready"}>|null=null;
 let imageryRequest:Promise<boolean>|null=null,finishImagery:((ok:boolean)=>void)|null=null;
 let imageryFailure=false,imageryMilliseconds:number|undefined;
 const requestedLayers=new Set<LayerName>();
+const pendingPauseMapLayers=new Set<LayerName>();
 let roofRegion="",roofSerial=0,roofTimer=0;
 let issueRows:Issue[]=[];
 let selectedMode:"browse"|"match"|null=null,results:string[]=[],rendered=0;
@@ -244,14 +251,19 @@ function nextStreetTextureEpoch(){
 }
 const textureJob=(id:string,ground:boolean)=>`${ground}:${id}`;
 const send=(message:Request)=>{
-  const target=message.kind==="streetTexture"&&streetWorker&&separateMaterials&&
+  const mapOnly=message.kind==="nativeMap"||message.kind==="mapLayer"&&message.name!=="road-names";
+  if(mapOnly&&streetDialog.open)return;
+  const target=mapOnly?startPauseMapWorker():message.kind==="streetTexture"&&streetWorker&&separateMaterials&&
     !message.id.startsWith(dynamicTerrainPrefix)&&!message.id.startsWith(canopyAtlasPrefix)
     ?startMaterialWorker():message.kind.startsWith("street")||message.kind==="cancelStreetRegion"?streetWorker??worker:worker;
   if(!target)return;
   switch(message.kind){
-    case "nativeMap":loading.set("native","Pause-map geometry");break;
+    case "nativeMap":if(!message.entriesOnly)loading.set("native","Pause-map geometry");break;
     case "imagery":loading.set("imagery","Satellite tile index");break;
-    case "mapLayer":loading.set(`layer:${message.name}`,layerNames[message.name]);break;
+    case "mapLayer":
+      if(mapOnly)pendingPauseMapLayers.add(message.name);
+      loading.set(`layer:${message.name}`,layerNames[message.name]);
+      break;
     case "streetRegion":loading.clear("region-detail");break;
     case "cancelStreetRegion":loading.clear("region","region-detail","vegetation","navigation");break;
     case "streetVegetation":if(!message.point)loading.clear("vegetation");break;
@@ -271,6 +283,52 @@ const send=(message:Request)=>{
   target.postMessage(message);
 };
 function makeWorker(){return new Worker(new URL("./worker.js",import.meta.url),{type:"module"});}
+
+function startPauseMapWorker(){
+  if(pauseMapWorker||!atlas||!worker)return pauseMapWorker;
+  const source=pauseMapWorker=makeWorker();
+  source.onmessage=({data}:MessageEvent<Event>)=>{
+    if(pauseMapWorker!==source){
+      if(data.kind==="layer")data.image.close();
+      return;
+    }
+    if(data.kind==="layer"||data.kind==="layerFailure")pendingPauseMapLayers.delete(data.name);
+    if(data.kind==="districts"||data.kind==="places")pendingPauseMapLayers.delete(data.kind);
+    handle(data);
+  };
+  source.onerror=event=>{
+    if(pauseMapWorker!==source)return;
+    const nativeWasLoading=nativeLoading;
+    stopPauseMapWorker();
+    if(nativeWasLoading&&!nativeReady)nativeFailed(event.message);
+    else notice(event.message);
+  };
+  source.postMessage({kind:"pauseMapImport",files,world:atlas.world} satisfies Request);
+  return source;
+}
+
+function stopPauseMapWorker(){
+  pauseMapWorker?.terminate();
+  pauseMapWorker=null;
+  nativeLoading=false;
+  loading.clear("native");
+  for(const name of pendingPauseMapLayers){
+    requestedLayers.delete(name);
+    loading.clear(`layer:${name}`);
+  }
+  pendingPauseMapLayers.clear();
+}
+
+function setPauseMapHidden(hidden:boolean){
+  board?.setSuspended(hidden);
+  terrain?.setSuspended(hidden);
+  if(hidden){
+    images?.startFrame();
+    requestRoofs(null);
+    stopPauseMapWorker();
+    if(districtFrame){cancelAnimationFrame(districtFrame);districtFrame=0;}
+  }
+}
 
 const executableRequirement=document.createElement("li");
 executableRequirement.textContent=`${rpf9ExecutableName} (required for all game views)`;
@@ -312,6 +370,7 @@ function changedInputs(){
   showFpsAvailability("Add the matching Xbox Series executable.");
   selectedIndex();
   loading.reset();loading.attach(workspace);pendingTextures.clear();pendingNativeTextureReloads.clear();
+  stopPauseMapWorker();
   importToken++;worker?.terminate();worker=null;
   streetWorker?.terminate();streetWorker=null;pendingStreetWorker?.terminate();pendingStreetWorker=null;
   streetEnvironment=undefined;streetCloudNoise=undefined;streetCloudAssets=undefined;
@@ -326,7 +385,7 @@ function changedInputs(){
   if(streetDialog.open)streetDialog.close();
   if(street)releaseStreet();
   worldEntry=null;worldSerial++;
-  nativeLoading=false;nativeReady=false;raised=false;first3D=true;terrainTilt.value="0";
+  nativeLoading=false;nativeReady=false;nativeMapComplete=false;raised=false;first3D=true;terrainTilt.value="0";
   canvas.classList.remove("projected");terrainCanvas.hidden=true;
   terrainMessage("");
   districts.districts=[];districts.mapLabels=[];districts.places=[];districts.roads=null;districts.cursor=null;drawDistricts();
@@ -541,7 +600,6 @@ function handle(event:Event){
       break;
     case "nativeMap":
       loading.clear("native");
-      nativeLoading=false;
       nativeScene=event.scene;
       street?.refreshImagery();
       if(terrain){
@@ -550,6 +608,9 @@ function handle(event:Event){
           nativeReady=true;syncProjection();
         }catch(error){nativeFailed((error as Error).message);}
       }
+      break;
+    case "nativeMapDone":
+      nativeLoading=false;nativeMapComplete=nativeReady;
       break;
     case "nativeMapEntries":
       if(nativeScene){
@@ -568,7 +629,12 @@ function handle(event:Event){
         if(walkConfirmed)confirmWalk();
       }
       break;
-    case "nativeFailure":loading.clear("native");nativeFailed(event.message);break;
+    case "nativeFailure":
+      loading.clear("native");
+      nativeLoading=false;
+      if(nativeReady)notice(event.message);
+      else nativeFailed(event.message);
+      break;
     case "streetFailure":
       loading.clear("region","region-detail","vegetation","navigation");
       if(streetDialog.open)streetStatus.textContent=event.message;
@@ -623,6 +689,9 @@ function handle(event:Event){
       break;
     case "streetPending":
       if(worldEntry&&event.serial===worldSerial)street?.installPending(event.boxes);
+      break;
+    case "streetTerrainPlan":
+      if(worldEntry&&event.serial===worldSerial)street?.installTerrainPlan(event.tiles);
       break;
     case "streetBridgeLods":
       if(worldEntry&&event.serial===worldSerial)street?.installBridgeLods(event.links);
@@ -936,7 +1005,7 @@ function terrainMessage(message:string){
   terrainStatus.hidden=!message;
 }
 function syncProjection(force=false){
-  if(!board)return;
+  if(!board||streetDialog.open)return;
   const tilt=Number(terrainTilt.value),native=Boolean(board.opacity.native);
   pauseMapBuildingLegend.hidden=!(native&&nativeReady&&nativeScene?.entryBuildings);
   const projected=force||raised||tilt>0||Boolean(terrain?.angle)||native;
@@ -982,8 +1051,9 @@ function syncProjection(force=false){
   if(mapBehindStreet||pendingSnapshot?.street)return;
   if(native){
     if(nativeReady)terrainMessage("Native geometry · viewer colors");
-    else if(!nativeLoading){
-      nativeLoading=true;terrainMessage("Reading pause-map geometry");send({kind:"nativeMap"});
+    else terrainMessage("Reading pause-map geometry");
+    if(!nativeMapComplete&&!nativeLoading){
+      nativeLoading=true;send({kind:"nativeMap",entriesOnly:nativeReady?true:undefined});
     }
   }else terrainMessage("");
   loadVisibleLayers();board.draw();updateScale();
@@ -1149,7 +1219,7 @@ function mapMotion(){
 }
 function drawDistricts(){
   if(districtFrame){cancelAnimationFrame(districtFrame);districtFrame=0;}
-  if(document.hidden)return;
+  if(document.hidden||streetDialog.open)return;
   const current=board;
   const perspective=current?.projected?terrain:null;
   const anchor=perspective?.anchorProjection();
@@ -1540,6 +1610,7 @@ function mountStreet(initialDestination?:StreetDestination,webgpuPreview?:Street
         current.streetImagery(canvas,rect,overview);return true;
       }:undefined);
     updateStreetLighting();
+    updateStreetTerrainDebug();
     if(worldEntry&&separateMaterials)startMaterialWorker();
     button("street-reset").disabled=false;
     button("street-flight").disabled=false;
@@ -1668,6 +1739,32 @@ exploreButton.onclick=event=>{
 button("walk-karst").onclick=()=>{
   if(board)openStreetWorld([-4467.083333333333,2793.625,1.8156414487554382],-Math.PI/8);
 };
+const streetRendererSelect=get<HTMLSelectElement>("street-renderer");
+const streetRendererLabels={
+  [streetAutoRendererValue]:"Auto",[streetWebgpuRendererValue]:"WebGPU",[streetWebglRendererValue]:"WebGL",
+};
+function streetRendererPreference(){
+  if(selectedStreetRenderer)return selectedStreetRenderer;
+  const parameter=new URLSearchParams(location.search).get(streetWebgpuRendererParameter);
+  if(isStreetRendererPreference(parameter))return parameter;
+  try{
+    const saved=localStorage.getItem(streetRendererStorageKey);
+    if(isStreetRendererPreference(saved))return saved;
+  }catch{}
+  return streetAutoRendererValue;
+}
+function showStreetRenderer(status:string){
+  const preference=streetRendererPreference();
+  for(const option of streetRendererSelect.options){
+    if(!isStreetRendererPreference(option.value))continue;
+    option.text=option.value!==preference?streetRendererLabels[option.value]:
+      preference===streetAutoRendererValue?`Auto (${status})`:status;
+  }
+  streetRendererSelect.value=preference;
+}
+function streetResumePose(){
+  return street?{pose:street.savePose(),navigation:button("street-navigation").getAttribute("aria-pressed")==="true"}:pendingStreetPose;
+}
 function openStreetWorld(entry:[number,number,number]|StreetDestination,yaw?:number,anchor?:StreetSpawn,
   title=yaw===undefined?"Explore":"Selkie Hole caves"){
   if(!fpsInputReady)return;
@@ -1679,7 +1776,9 @@ function openStreetWorld(entry:[number,number,number]|StreetDestination,yaw?:num
   get("street-webgpu-failure").hidden=true;
   get("street-canvas").inert=false;
   get("street-sidebar").inert=false;
-  const useWebgpu=new URLSearchParams(location.search).get(streetWebgpuRendererParameter)===streetWebgpuRendererValue;
+  const preference=streetRendererPreference();
+  const webglOnly=yaw!==undefined||rendererReview.opaque||rendererReview.shadows||rendererReview.occlusion||rendererReview.foliageOcclusion;
+  const useWebgpu=preference===streetWebgpuRendererValue||preference===streetAutoRendererValue&&!webglOnly&&Boolean(navigator.gpu);
   streetDialog.classList.toggle("street-native-selected",useWebgpu);
   worldEntry=Array.isArray(entry)?entry:entry.position;karstYaw=yaw;pickedSpawn=anchor;
   get("street-title").textContent=title;
@@ -1687,15 +1786,23 @@ function openStreetWorld(entry:[number,number,number]|StreetDestination,yaw?:num
   get("street-source").textContent=yaw===undefined?"Gameplay drawables · Original ground textures where available":
     "Gameplay drawables · Original collision where available";
   if(!streetDialog.open){
-    loading.attach(get("street-loading-host"));
+    setPauseMapHidden(true);
     streetDialog.showModal();
   }
+  loading.attach(get("street-loading-host"));
   streetStatus.textContent="Reading gameplay terrain";
   resetStreetRoadName();
-  const destination=Array.isArray(entry)?undefined:entry;
+  const destination=streetOpeningDestination=Array.isArray(entry)?undefined:entry;
   if(useWebgpu){
-    void openStreetWebgpuPreview(destination,attempt);
-  }else startStreetView(destination);
+    void openStreetWebgpuPreview(destination,attempt,preference===streetAutoRendererValue);
+  }else startStreetWebgl(destination);
+}
+
+function startStreetWebgl(destination?:StreetDestination){
+  streetDialog.classList.remove("street-native-selected");
+  get("street-source").textContent="WebGL";
+  showStreetRenderer("WebGL");
+  startStreetView(destination);
 }
 
 function startStreetView(destination?:StreetDestination,preview?:StreetWebgpuPreview){
@@ -1703,16 +1810,17 @@ function startStreetView(destination?:StreetDestination,preview?:StreetWebgpuPre
   if(street&&!skipExploreControls&&!streetControlsSeen&&!streetControls.open)showStreetControls();
 }
 
-async function openStreetWebgpuPreview(destination:StreetDestination|undefined,attempt:number){
+async function openStreetWebgpuPreview(destination:StreetDestination|undefined,attempt:number,automatic:boolean){
   const canvas=document.createElement("canvas");
   canvas.className="street-webgpu-preview";canvas.hidden=true;
   canvas.setAttribute("aria-hidden","true");
   const source=get("street-source");
   source.textContent="Starting WebGPU";
+  showStreetRenderer("Starting WebGPU");
   const current=()=>streetWebgpuAttempt===attempt&&streetDialog.open&&!streetWebgpuFailure;
   const stopped=(message:string)=>{
     if(streetWebgpuAttempt!==attempt||(!streetDialog.open&&!pausedLocation)||streetWebgpuFailure)return;
-    streetWebgpuFailure={destination:street?.destination()??destination,message};
+    streetWebgpuFailure={destination:street?.destination()??destination,resumePose:streetResumePose(),message};
     if(streetDialog.open)showStreetWebgpuFailure();
   };
   if(karstYaw!==undefined){
@@ -1727,16 +1835,26 @@ async function openStreetWebgpuPreview(destination:StreetDestination|undefined,a
   try{
     const {StreetWebgpuPreview}=await import("./street-webgpu-preview");
     if(!current())return;
+    let adapter:GPUAdapter;
+    try{adapter=await StreetWebgpuPreview.requestCompatibleAdapter();}
+    catch(error){
+      if(!current())return;
+      if(automatic)startStreetWebgl(destination);
+      else stopped((error as Error).message);
+      return;
+    }
+    if(!current())return;
     const requestedResidency=new URLSearchParams(location.search).get(streetWebgpuResidencyParameter);
     const residency=isStreetWebgpuResidency(requestedResidency)?requestedResidency:streetWebgpuDefaultResidency;
-    preview=await StreetWebgpuPreview.create(canvas,stopped,residency);
+    preview=await StreetWebgpuPreview.create(canvas,stopped,residency,adapter);
   }catch(error){
     stopped((error as Error).message);
     return;
   }
   if(!current()||street){preview.dispose();return;}
   get("street-canvas").after(canvas);
-  source.textContent="WebGPU preview";
+  source.textContent="WebGPU";
+  showStreetRenderer("WebGPU");
   startStreetView(destination,preview);
   if(!street)stopped(streetStatus.textContent||"Explore could not start.");
 }
@@ -1752,6 +1870,7 @@ function showStreetWebgpuFailure(){
   streetStatus.textContent="WebGPU unavailable";
   const source=get("street-source");
   source.textContent="WebGPU stopped";
+  showStreetRenderer("WebGPU stopped");
   source.removeAttribute("title");
   get("street-webgpu-failure-detail").textContent=failure.message;
   get("street-webgpu-failure").hidden=false;
@@ -1760,14 +1879,27 @@ function showStreetWebgpuFailure(){
   button("street-switch-webgl").focus();
 }
 
-button("street-switch-webgl").onclick=()=>{
-  if(!streetWebgpuFailure||!worldEntry||!streetDialog.open)return;
-  const {destination}=streetWebgpuFailure;
+function switchStreetRenderer(preference:StreetRendererPreference){
+  if(!worldEntry||!streetDialog.open)return;
+  const destination=street?.destination()??streetWebgpuFailure?.destination??streetOpeningDestination;
+  const resumePose=streetResumePose()??streetWebgpuFailure?.resumePose??null;
+  const entry=resumePose?worldEntry:destination??worldEntry;
+  const title=get("street-title").textContent??undefined;
+  selectedStreetRenderer=preference;
+  try{localStorage.setItem(streetRendererStorageKey,preference);}catch{}
   const url=new URL(location.href);
-  url.searchParams.delete(streetWebgpuRendererParameter);
-  window.history.replaceState(null,"",url);
-  openStreetWorld(destination??worldEntry,karstYaw,pickedSpawn,get("street-title").textContent??undefined);
+  if(url.searchParams.has(streetWebgpuRendererParameter)){
+    url.searchParams.set(streetWebgpuRendererParameter,preference);
+    window.history.replaceState(null,"",url);
+  }
+  releaseStreet();
+  pendingStreetPose=resumePose;
+  openStreetWorld(entry,karstYaw,pickedSpawn,title);
+}
+streetRendererSelect.onchange=()=>{
+  if(isStreetRendererPreference(streetRendererSelect.value))switchStreetRenderer(streetRendererSelect.value);
 };
+button("street-switch-webgl").onclick=()=>switchStreetRenderer(streetWebglRendererValue);
 
 function showStreetControls(){
   if(!streetDialog.open||streetControls.open)return;
@@ -1897,6 +2029,14 @@ streetDestination.onsubmit=event=>{
 };
 const fpsChart=new StreetFpsChart(get("street-fps"),get("street-fps-idle"));
 const showFps=input("street-show-fps"),sidebarFps=input("pref-fps");
+const showTerrainDebug=input("street-show-terrain-frustum");
+const terrainDebugPanel=get("street-terrain-debug");
+const terrainDebugCanvas=get<HTMLCanvasElement>("street-terrain-debug-nearby");
+function updateStreetTerrainDebug(){
+  terrainDebugPanel.hidden=!showTerrainDebug.checked;
+  street?.setTerrainDebug(showTerrainDebug.checked?terrainDebugCanvas:undefined);
+}
+showTerrainDebug.onchange=updateStreetTerrainDebug;
 try{showFps.checked=localStorage.getItem("terrain-atlas.show-fps")!=="false";}catch{}
 sidebarFps.checked=showFps.checked;
 fpsChart.setEnabled(showFps.checked);
@@ -1972,11 +2112,12 @@ function pauseStreet(center=true){
   loading.attach(workspace);
   loading.clear("region","region-detail","vegetation","navigation","textures");
   mapBehindStreet=false;
+  setPauseMapHidden(false);
   button("resume-street").hidden=false;
   button("map-recenter").hidden=false;
   button("walk-here").classList.remove("primary");
   updateMapRoadName();
-  loadVisibleLayers();
+  syncProjection(board.projected);
   if(center)centerOnExplorer(56);
   drawDistricts();
   canvas.focus({preventScroll:true});
@@ -1985,6 +2126,7 @@ function resumeStreet(){
   if(!street||!pausedLocation)return;
   if(placingWalk)setWalkPlacement(false);
   clearPausedLocation();
+  setPauseMapHidden(true);
   streetDialog.showModal();
   if(streetWebgpuFailure){showStreetWebgpuFailure();return;}
   loading.attach(get("street-loading-host"));
@@ -2011,7 +2153,11 @@ workspace.addEventListener("keydown",event=>{
 });
 streetDialog.addEventListener("close",()=>{
   if(!pausedLocation&&!streetDialog.open&&street)releaseStreet();
-  else if(!street&&!streetDialog.open)loading.attach(workspace);
+  else if(!street&&!streetDialog.open){
+    loading.attach(workspace);
+    setPauseMapHidden(false);
+    syncProjection();
+  }
 });
 function releaseStreet(){
   streetWebgpuAttempt++;
@@ -2037,6 +2183,7 @@ function releaseStreet(){
   showStreetDestination(false);
   const mapMode=deferredMapMode;
   deferredMapMode=null;mapBehindStreet=false;
+  if(!streetDialog.open)setPauseMapHidden(false);
   if(board){
     syncProjection(board.projected);
     if(mapMode)void ensureImagery().then(ok=>{if(ok)button(mapMode).click();});

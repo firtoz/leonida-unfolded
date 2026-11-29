@@ -2,6 +2,7 @@ import { inflate, readResources, view, type Archive } from "./archive";
 import { emptyBounds, type Bounds } from "./native-spatial";
 import type { InstanceTile, StreetChunk } from "./street-mesh";
 import {streetBudgets} from "./street-capacity";
+import {nativeWoodyInstanceLayout} from "./street-instance-layout";
 
 export type VegetationRange = [offset:number, stored:number, decoded:number, raw?:1];
 export type VegetationModel = {name:string;hash:number;system:number;streams:number[][];geometryDescriptor?:number;bounds?:Bounds;drawable?:number;verified?:true;keyedOnly?:true;assetType?:1|2;
@@ -463,7 +464,7 @@ export function vegetationInstanceLayout(batch:VegetationBatch,table:DataView,id
     throw new Error("Invalid vegetation batch.");
   const reference=table.getBigUint64(at+refOffset,true),block=Number(reference&0xfffffn)-1;
   const blockCount=table.getUint16(0x4c,true),blockBase=Number(table.getBigUint64(0x38,true))-0x50000000;
-  const entry=blockBase+16*block,stride=grass?16:64,skip=Number(reference>>20n),size=count*stride;
+  const entry=blockBase+16*block,stride=grass?16:nativeWoodyInstanceLayout.strideBytes,skip=Number(reference>>20n),size=count*stride;
   if(block<0||block>=blockCount||blockBase<0||blockBase+16*blockCount>table.byteLength||
       table.getUint16(at+refOffset+8,true)!==count||table.getUint32(entry,true)!==(grass?0xed86f522:0xea6b3a96)||
       skip+size>table.getUint32(entry+4,true)||Number(table.getBigUint64(entry+8,true))-0x60000000+skip!==start)
@@ -500,7 +501,7 @@ export async function placeVegetation(mesh:StreetChunk,model:VegetationModel,bat
   for(let sample=0;sample<samples;sample++){
     const i=Math.floor((sample+.5)*count/samples),offset=i*stride;
     const position=grass?low.map((v,axis)=>v+(high[axis]-v)*data.getUint16(offset+axis*2,true)/65535):
-      [12,28,44].map(delta=>data.getFloat32(offset+delta,true));
+      nativeWoodyInstanceLayout.positionOffsetsBytes.map(delta=>data.getFloat32(offset+delta,true));
     // The authored geometry box can exclude the pivot of a keyed affine model.
     if(!position.every((value,axis)=>keyedAffine?Math.abs(value)<50000:
       value>=low[axis]-.02&&value<=high[axis]+.02))continue;
@@ -517,7 +518,7 @@ export async function placeVegetation(mesh:StreetChunk,model:VegetationModel,bat
       const c=Math.cos(heading),s=Math.sin(heading);
       matrix=[xx*c+xy*s,xy*c-xx*s,x,xy*c+yy*s,yy*c-xy*s,y,-x*c-y*s,x*s-y*c,z].map(v=>v*scale);
     }else{
-      matrix=[0,4,8,16,20,24,32,36,40].map(delta=>data.getFloat32(offset+delta,true));
+      matrix=nativeWoodyInstanceLayout.basisRowOffsetsBytes.map(delta=>data.getFloat32(offset+delta,true));
       const [a,b,c,d,e,f,g,h,k]=matrix,det=Math.abs(a*(e*k-f*h)-b*(d*k-f*g)+c*(d*h-e*g));
       if(!(det>.0001&&det<1000))continue;
     }

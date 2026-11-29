@@ -7,7 +7,7 @@ import {
   diffuseBindingHash, materialBBindingHash, tintPaletteBindingHash, layerOneDiffuseBindingHash,
   layerTwoDiffuseBindingHash, layerOneMaterialBBindingHash, layerTwoMaterialBBindingHash, layerControlBindingHash,
   opaqueMaterialBTexture, decalBlendEffect, propDecalBlendEffect, layeredPropDecalEffect,
-  layeredObjectDecalEffect, retroDecalEffect, immersedDecalEffect, layeredSurfaceDecals,
+  layeredObjectDecalEffect, controlledLayeredDecalEffect, retroDecalEffect, immersedDecalEffect, layeredSurfaceDecals,
   standardAlphaEffect, exteriorGlassEffects, luminousSurfaceEffects, dirtEffect,
   pxmGroundDirtEffect, standardGroundEffect, twoSidedDirtEffect, clothDirtEffect,
   batchDirtEffect, windClothEffect, dualLayerPropEffect, retroreflectionDirtEffect,
@@ -27,8 +27,9 @@ import type { StreetAssetCache } from "./street-asset-cache";
 import { inflate, readResources, text, view, type Archive, type Range } from "./archive";
 import { emptyBounds, type Bounds } from "./native-spatial";
 import type { DetailProfile } from "./street-detail";
-import { bridgeDeckProxy, bridgeHorizon, districtAggregate, roadBridgeDrawable, sameStreetLodPlacement, streetLodVariant } from "./street-lod";
-import { readableRoadMasks, retroDecalControls, roadDecalControl, roadWeightPrefix, elevatedRoadWeightPrefix, projectedRoadWeightPrefix, roadHeightPrefix, roadControlPrefix, roadSurfacePrefix, roadTintPrefix, roadSurfaceTintPrefix, type DecalLayers, type RoadLayers, type RoadVertices } from "./street-road-material";
+import { bridgeDeckProxy, bridgeHorizon, districtAggregate, roadBridgeDrawable, sameStreetLodPlacement,
+  singleStreetLodReplacement, streetLodInRange, streetLodVariant } from "./street-lod";
+import { readableRoadMasks, retroDecalControls, roadDecalControl, roadWeightPrefix, elevatedRoadWeightPrefix, projectedRoadWeightPrefix, roadHeightPrefix, roadControlPrefix, roadSurfacePrefix, roadTintPrefix, roadSurfaceTintPrefix, elevatedRoadUv3TintProjection, type DecalLayers, type RoadLayers, type RoadVertices } from "./street-road-material";
 import { detailAtlasSlicePrefix, materialMaskChainPrefix, signGlyphPrefix, standardPaletteMaterial, terrainTexturePrefix, waterScumTexturePrefix, type TerrainLayers } from "./street-terrain-material";
 import {dynamicTerrainControl,sectorTerrainPage,type ComposedTerrainSource,type DynamicTerrainSource} from "./street-dynamic-terrain";
 import { placementMatrix, placementNormalMatrix, readPlacement, type Placement } from "./street-placement";
@@ -40,8 +41,8 @@ import { nativePackedTintMaterial, nativePaletteMaterial, readVegetationBatch, r
 import { readIndexedBounds } from "./street-index-scan";
 import { indexedTerrainTile } from "./street-index-placement";
 import { streetGraphicsPages } from "./street-graphics";
-import {streetFrustum,streetHorizon,streetLoadPriority,streetRegionSize,type StreetPendingBox,type StreetStreamView} from "./street-priority";
-import {flightTerrainRadius,skylineRadius,type DetailCell} from "./street-grid";
+import {streetFrustum,streetHorizon,streetLoadPriority,streetRegionSize,streetTerrainFrustum,type StreetPendingBox,type StreetStreamView} from "./street-priority";
+import {flightTerrainRadius,skylineRadius,streetTerrainTileSize,type DetailCell} from "./street-grid";
 import {streetBudgets} from "./street-capacity";
 import {nativeTerrainCells,type NativeTerrainCell} from "./street-native-terrain";
 
@@ -249,7 +250,8 @@ export async function loadStreetRegion(archive:Archive,[x,y]:readonly [number,nu
   readForeground?:(point:readonly [number,number],radius:number)=>Promise<StreetAsset[]>,
   readTerrain?:(point:readonly [number,number],reach:number,detailReach:number,cells?:readonly DetailCell[])=>Promise<StreetAsset[]>,
   onStructurePlan?:(planned:ReadonlySet<string>,conditional:ReadonlySet<string>)=>void,
-  readSignFont?:()=>Promise<StreetSignFont|undefined>){
+  readSignFont?:()=>Promise<StreetSignFont|undefined>,
+  terrainObserver?:{plan:(tiles:StreetPendingBox[])=>void;watch:(refresh:()=>void)=>()=>void}){
   const cached=new Set(known),wanted:string[]=[],meshes:StreetChunk[]=[];
   const tables=new Map<number,Promise<DataView>>();
   const streamKey=(streams:number[][])=>streams.map(range=>range.join(",")).join(":");
@@ -262,8 +264,8 @@ export async function loadStreetRegion(archive:Archive,[x,y]:readonly [number,nu
     }
     return table;
   }
-  const cx=Math.floor(x/128),cy=Math.floor(y/128);
-  const cells: [number,number][]=[];
+  const cx=Math.floor(x/streetTerrainTileSize),cy=Math.floor(y/streetTerrainTileSize);
+  const cells:DetailCell[]=[];
   let lastBatch=performance.now();
   function flush(size:number){
     if(!progress||!meshes.length)return;
@@ -290,36 +292,10 @@ export async function loadStreetRegion(archive:Archive,[x,y]:readonly [number,nu
   for(let dy=-reach;dy<=reach;dy++)for(let dx=-reach;dx<=reach;dx++)cells.push([cx+dx,cy+dy]);
   const distanceToCell=([col,row]:DetailCell)=>{
     const left=col*128,bottom=row*128;
-    return Math.max(0,left-x,x-left-128)**2+Math.max(0,bottom-y,y-bottom-128)**2;
+    return Math.max(0,left-x,x-left-streetTerrainTileSize)**2+Math.max(0,bottom-y,y-bottom-streetTerrainTileSize)**2;
   };
   cells.sort((a,b)=>distanceToCell(a)-distanceToCell(b));
   const near=cells.filter(([col,row])=>Math.max(Math.abs(col-cx),Math.abs(row-cy))<=1);
-  const distant=cells.filter(cell=>!near.includes(cell));
-  if(!surfaceOnly&&readForeground&&!known.length){
-    void Promise.all([readForeground([x,y],48),assetCache?.hasCachedMeshes()]).then(([assets,hasMeshes])=>{
-      if(!active()||hasMeshes)return;
-      const camera=getCamera?.();
-      const rank=camera&&streetLoadPriority(camera);
-      const nearby=assets.flatMap(asset=>{
-        if(!asset.indexed||asset.kind==="skyline"||asset.kind==="foliage"||asset.batchStreams)return [];
-        const [px,py,pz]=asset.placement?.position??[asset.center[0],asset.center[1],camera?.eye[2]??0];
-        const distance=rank?.(structureBounds(asset)??[px,py,pz,px,py,pz]);
-        return [{asset,distance:distance??((asset.center[0]-x)**2+(asset.center[1]-y)**2)}];
-      }).sort((a,b)=>a.distance-b.distance);
-      const resources=new Set<number>();
-      for(const {asset} of nearby){
-        if(resources.size>=streetBudgets.geometryReads)break;
-        const offset=asset.streams[0][0];
-        if(resources.has(offset))continue;
-        resources.add(offset);
-        void indexedDrawableBlocks(archive,asset).catch(()=>{});
-      }
-    }).catch(()=>{});
-  }
-  const additional=readStructures?.([x,y],structureRadius,(offset,table)=>{
-    if(!tables.has(offset))tables.set(offset,Promise.resolve(table));
-  });
-  void additional?.catch(()=>{});
   let terrainError:unknown;
   function terrainFallback<T>(fallback:T){
     return (error:unknown)=>{terrainError??=error;return fallback;};
@@ -411,12 +387,26 @@ export async function loadStreetRegion(archive:Archive,[x,y]:readonly [number,nu
       complete();
     }
   }
+  function terrainBounds(source:RegionCell){
+    const result=emptyBounds();
+    // A tile with incomplete bounds stays eligible, so metadata gaps cannot starve terrain.
+    for(const entry of source.assets){
+      const bounds=structureBounds(entry);
+      if(!bounds)return;
+      for(let axis=0;axis<3;axis++){
+        result[axis]=Math.min(result[axis],bounds[axis]);
+        result[axis+3]=Math.max(result[axis+3],bounds[axis+3]);
+      }
+    }
+    if(source.assets.length)return result;
+  }
   const cameraCell=cellId([cx,cy]);
   if(progress&&readTerrain&&!surfaceOnly&&!cached.has(cameraCell)){
     const assets=await readTerrain([x,y],0,-1).catch(()=>[]);
     if(!active())return {wanted,meshes,skipped};
     const source=nativeTerrainCells(assets).cells.get(cameraCell);
-    if(source){
+    const view=getCamera?.(),bounds=source&&terrainBounds(source);
+    if(source&&(!view||!bounds||streetTerrainFrustum(view)(bounds))){
       const priorSkips=skipped;
       const mesh=await loadTerrainCell(cx,cy,source,false);
       if(!active())return {wanted,meshes,skipped};
@@ -442,23 +432,66 @@ export async function loadStreetRegion(archive:Archive,[x,y]:readonly [number,nu
     }
     return selected;
   };
-  const distantSources=readBaseCells(distant).catch(terrainFallback(emptyTerrain));
   const detailSources=(async()=>{
     const terrain=await native;
     if(active())return terrain?.detail;
   })().catch(terrainFallback(undefined));
-  const nearSources=await readBaseCells(near).catch(terrainFallback(emptyTerrain));
-  const baseDone=startWork("base",near.filter(cell=>pendingBase(cell,nearSources)).length);
-  // Deliver the camera cell first, then overlap reads for its neighbors.
-  for(let start=0;start<near.length&&active();){
-    const end=start===0?1:start+streetBudgets.terrainReads;
-    await Promise.all(near.slice(start,end).map(async cell=>{
-      await loadBaseCell(cell,nearSources,baseDone);
-      if(active())flush(1);
-    }));
-    start=end;
-  }
+  const sources=await readBaseCells(cells).catch(terrainFallback(emptyTerrain));
   if(!active())return {wanted,meshes,skipped};
+  const nearSources=new Map(near.flatMap(cell=>{
+    const id=cellId(cell),source=sources.get(id);
+    return source?[[id,source] as const]:[];
+  }));
+  const tileBounds=new Map<string,Bounds>();
+  for(const [id,source] of sources){
+    const bounds=terrainBounds(source);
+    if(bounds)tileBounds.set(id,bounds);
+    if(cached.has(id))wanted.push(id);
+  }
+  terrainObserver?.plan([...tileBounds].map(([id,bounds])=>({id,bounds})));
+  const queuedBase=new Set(cells.filter(cell=>pendingBase(cell,sources)));
+  const baseDone=startWork("base",queuedBase.size);
+  let baseView:StreetStreamView|undefined,baseFrustum:ReturnType<typeof streetTerrainFrustum>|undefined;
+  function baseVisible(cell:DetailCell){
+    const bounds=tileBounds.get(cellId(cell));
+    return !bounds||!baseFrustum||baseFrustum(bounds);
+  }
+  async function loadQueuedBase(visibleOnly:boolean){
+    while(queuedBase.size&&active()){
+      const view=getCamera?.();
+      if(view!==baseView){baseView=view;baseFrustum=view&&streetTerrainFrustum(view);}
+      const batch:DetailCell[]=[];
+      for(const cell of queuedBase){
+        if(!baseVisible(cell))continue;
+        batch.push(cell);
+        if(batch.length===streetBudgets.terrainReads)break;
+      }
+      if(!batch.length&&!visibleOnly){
+        for(const cell of queuedBase){
+          batch.push(cell);
+          if(batch.length===streetBudgets.terrainReads)break;
+        }
+      }
+      if(!batch.length)return;
+      for(const cell of batch)queuedBase.delete(cell);
+      await Promise.all(batch.map(async cell=>{
+        await loadBaseCell(cell,sources,baseDone);
+        if(active())flush(1);
+      }));
+    }
+  }
+  let visibleBase:Promise<void>|undefined;
+  function loadVisibleBase(){
+    return visibleBase??=loadQueuedBase(true).finally(()=>{visibleBase=undefined;});
+  }
+  await loadVisibleBase();
+  if(!active())return {wanted,meshes,skipped};
+  const floorCell=near.find(cell=>cellId(cell)===cameraCell);
+  if(floorCell&&queuedBase.delete(floorCell)){
+    await loadBaseCell(floorCell,sources,baseDone);
+    if(!active())return {wanted,meshes,skipped};
+    flush(1);
+  }
   nearReady?.();
   // Native detail shares the terrain directory already used for nearby base cells.
   // Its geometry can arrive while the separate structure catalog is still resolving.
@@ -473,7 +506,8 @@ export async function loadStreetRegion(archive:Archive,[x,y]:readonly [number,nu
       const source=nearSources.get(cellId(cell));
       return source&&source.assets.some(entry=>Object.hasOwn(available,entry.name));
     })
-      .sort((a,b)=>distanceToCell(a)-distanceToCell(b)).slice(0,streetBudgets.detailCells);
+      .sort((a,b)=>Number(baseVisible(b))-Number(baseVisible(a))||distanceToCell(a)-distanceToCell(b))
+      .slice(0,streetBudgets.detailCells);
     for(const cell of detailedCells)wanted.push(`${cellId(cell)}:detail`);
     const missing=detailedCells.filter(cell=>!cached.has(`${cellId(cell)}:detail`));
     for(let start=0;start<missing.length&&active();start+=streetBudgets.terrainReads){
@@ -565,8 +599,84 @@ export async function loadStreetRegion(archive:Archive,[x,y]:readonly [number,nu
     }
   }
   if(surfaceOnly){await loadNearbyDetail();return {wanted,meshes,skipped};}
+  let earlyFlight:{view:StreetStreamView;plan:ReturnType<typeof planFlightTerrain>}|undefined;
+  async function planFlightTerrain(view:StreetStreamView){
+    const visible=streetTerrainFrustum(view),farReach=Math.ceil(flightTerrainRadius/streetTerrainTileSize);
+    const flightCells:DetailCell[]=[];
+    for(let row=cy-farReach;row<=cy+farReach;row++)for(let col=cx-farReach;col<=cx+farReach;col++){
+      if(Math.max(Math.abs(row-cy),Math.abs(col-cx))<=reach)continue;
+      const left=col*streetTerrainTileSize,bottom=row*streetTerrainTileSize;
+      if(visible([left,bottom,-20,left+streetTerrainTileSize,bottom+streetTerrainTileSize,80])&&
+        distanceToCell([col,row])<=flightTerrainRadius**2)flightCells.push([col,row]);
+    }
+    flightCells.sort((a,b)=>distanceToCell(a)-distanceToCell(b));
+    const assets=flightCells.length&&readTerrain?await readTerrain([x,y],farReach,-1,flightCells).catch(()=>[]):[];
+    if(!active())return;
+    const sources=nativeTerrainCells(assets).cells;
+    if(!sources.size)return;
+    return {sources,cells:flightCells.filter(cell=>sources.has(cellId(cell))).slice(0,24)};
+  }
+  function startEarlyFlightTerrain(){
+    const view=getCamera?.();
+    if(!progress||!readTerrain||!view?.flightTerrain)return;
+    const plan=planFlightTerrain(view).then(async result=>{
+      if(!active()||!result)return;
+      const cells=result.cells.filter(cell=>pendingBase(cell,result.sources));
+      const tiles=[...tileBounds].map(([id,bounds])=>({id,bounds}));
+      for(const cell of result.cells){
+        const id=cellId(cell),bounds=terrainBounds(result.sources.get(id)!);
+        if(bounds)tiles.push({id,bounds});
+      }
+      terrainObserver?.plan(tiles);
+      for(let start=0;start<cells.length&&active();start+=streetBudgets.terrainReads){
+        await Promise.all(cells.slice(start,start+streetBudgets.terrainReads).map(async cell=>{
+          await loadBaseCell(cell,result.sources,()=>{},true);
+          if(active())flush(1);
+        }));
+      }
+      return result;
+    });
+    earlyFlight={view,plan};
+    return plan;
+  }
+  await startEarlyFlightTerrain();
+  if(!active())return {wanted,meshes,skipped};
   reportWork?.("planning");
-  const [extras,sources]=await Promise.all([additional??[],distantSources]);
+  if(!surfaceOnly&&readForeground&&!known.length){
+    void Promise.all([readForeground([x,y],48),assetCache?.hasCachedMeshes()]).then(([assets,hasMeshes])=>{
+      if(!active()||hasMeshes)return;
+      const camera=getCamera?.();
+      const rank=camera&&streetLoadPriority(camera);
+      const inView=camera&&streetFrustum(camera);
+      const nearby=assets.flatMap(asset=>{
+        if(!asset.indexed||asset.kind==="skyline"||asset.kind==="foliage"||asset.batchStreams)return [];
+        const [px,py,pz]=asset.placement?.position??[asset.center[0],asset.center[1],camera?.eye[2]??0];
+        const bounds=structureBounds(asset);
+        if(inView&&bounds&&!inView(bounds,Infinity))return [];
+        const distance=rank?.(bounds??[px,py,pz,px,py,pz]);
+        return [{asset,distance:distance??((asset.center[0]-x)**2+(asset.center[1]-y)**2)}];
+      }).sort((a,b)=>a.distance-b.distance);
+      const resources=new Set<number>();
+      for(const {asset} of nearby){
+        if(resources.size>=streetBudgets.geometryReads)break;
+        const offset=asset.streams[0][0];
+        if(resources.has(offset))continue;
+        resources.add(offset);
+        void indexedDrawableBlocks(archive,asset).catch(()=>{});
+      }
+    }).catch(()=>{});
+  }
+  const additional=readStructures?.([x,y],structureRadius,(offset,table)=>{
+    if(!tables.has(offset))tables.set(offset,Promise.resolve(table));
+  });
+  void additional?.catch(()=>{});
+  const stopTerrainWatch=terrainObserver?.watch(()=>{
+    void loadVisibleBase().catch(error=>{terrainError??=error;});
+  });
+  let extras:StreetAsset[];
+  try{extras=await (additional??[]);}
+  finally{stopTerrainWatch?.();}
+  await loadVisibleBase();
   if(!active())return {wanted,meshes,skipped};
   indexedTerrain=extras.filter(asset=>asset.kind==="terrain");
   outerTerrain=sources;
@@ -604,14 +714,48 @@ export async function loadStreetRegion(archive:Archive,[x,y]:readonly [number,nu
     const finer=group.filter(row=>row.rank<variant.rank&&sameStreetLodPlacement(row.position,variant.position,row.bounds,variant.bounds));
     if(finer.length)preferred.set(variant.job[0],finer.map(row=>row.job));
   }
-  if(onStructurePlan)onStructurePlan(new Set([...wanted,...structures.map(([id])=>id)]),new Set(preferred.keys()));
+  const linked=new Map<string,typeof structures[number]|null>();
+  for(const job of structures){
+    const [,[asset]]=job;
+    const link=asset.placementLod;
+    if(!link)continue;
+    const key=`${link.map}:${link.ordinal}`;
+    const regular=job[1].length===1&&(!asset.kind||asset.kind==="structure")&&
+      !asset.interior&&!asset.aggregate&&!asset.batchStreams&&!roadBridgeDrawable(asset.name);
+    linked.set(key,linked.has(key)||!regular?null:job);
+  }
+  const authoredPreferred=new Map<string,{job:typeof structures[number];bounds:Bounds;distance:number}|null>();
+  for(const job of linked.values()){
+    if(!job)continue;
+    const [,[asset]]=job;
+    const child=asset.placementLod!;
+    if(!child.parent||!child.distance||child.distance<=0)continue;
+    const parent=linked.get(child.parent.join(":"));
+    if(!parent||!singleStreetLodReplacement(parent[1][0].placementLod!,child))continue;
+    const bounds=structureBounds(asset),coverage=structureBounds(parent[1][0]);
+    // A shared reference alone does not prove that the fine mesh covers the
+    // fallback at a frustum edge. Leave differing extents to the renderer.
+    if(!bounds||!coverage||!bounds.every((value,i)=>value===coverage[i]))continue;
+    authoredPreferred.set(parent[0],authoredPreferred.has(parent[0])?null:{job,bounds,distance:child.distance});
+  }
+  const wantedAuthoredDetail=(id:string,view:StreetStreamView|undefined)=>{
+    const detail=authoredPreferred.get(id);
+    return detail&&view&&streetLodInRange(detail.bounds,view.eye,detail.distance)?detail.job:undefined;
+  };
+  if(onStructurePlan){
+    const conditional=new Set(preferred.keys());
+    for(const [id,detail] of authoredPreferred)if(detail)conditional.add(id);
+    onStructurePlan(new Set([...wanted,...structures.map(([id])=>id)]),conditional);
+  }
   const signFont=withMaterials&&readSignFont&&structures.some(([,batch])=>batch[0].placement?.signLabel?.font===streetSignFontId)
     ?await readSignFont():undefined;
   if(!active())return {wanted,meshes,skipped};
   const resolved=new Set(cached);
-  const hasPreferred=(id:string)=>preferred.get(id)?.some(([better])=>resolved.has(better));
-  const remainingDone=startWork("remaining",distant.filter(cell=>pendingBase(cell,sources)).length+
-    structures.filter(([id])=>!cached.has(id)).length);
+  const hasPreferred=(id:string)=>{
+    const authored=wantedAuthoredDetail(id,priorityCamera);
+    return (authored&&resolved.has(authored[0]))||preferred.get(id)?.some(([better])=>resolved.has(better));
+  };
+  const remainingDone=startWork("remaining",structures.filter(([id])=>!cached.has(id)).length);
   const structuresByResource=new Map<string,{remaining:number;blocks?:ReturnType<typeof drawableBlocks>}>();
   const placementBatches=new Map<string,ReturnType<typeof drawableBlocks>>();
   const resourceKey=(asset:StreetAsset)=>`${asset.system}:${streamKey(asset.streams)}`;
@@ -679,22 +823,36 @@ export async function loadStreetRegion(archive:Archive,[x,y]:readonly [number,nu
     const [ax,ay]=asset.center,az=asset.centerZ??priorityCamera?.eye[2]??0;
     return priority(boxes.get(id)??[ax,ay,az,ax,ay,az],asset.kind==="skyline");
   };
-  const terrainPriority=([col,row]:DetailCell)=>{
-    const [left,bottom]=[col*128,row*128],z=priorityCamera?.eye[2]??0;
-    return priority([left,bottom,z-20,left+128,bottom+128,z]);
-  };
+  const offscreenStructures=new Set<string>();
+  const streamBounds=new WeakMap<StreetAsset,Bounds|null>();
   function orderWork(){
     priorityCamera=getCamera?.();
     priority=priorityCamera?streetLoadPriority(priorityCamera):bounds=>
       Math.max(0,bounds[0]-x,x-bounds[3])**2+Math.max(0,bounds[1]-y,y-bounds[4])**2;
+    offscreenStructures.clear();
+    if(priorityCamera){
+      const inView=streetFrustum(priorityCamera);
+      for(const [id,batch] of structures){
+        if(batch.every(asset=>{
+          let bounds=streamBounds.get(asset);
+          if(bounds===undefined){
+            bounds=structureBounds(asset)??null;
+            streamBounds.set(asset,bounds);
+          }
+          return bounds!==null&&!inView(bounds,Infinity);
+        }))offscreenStructures.add(id);
+      }
+    }
     const priorities=new Map(structures.map(job=>[job[0],objectPriority(job)]));
     const rank=([id]:typeof structures[number])=>{
       const base=priorities.get(id)!;
       const finer=preferred.get(id);
-      return finer?Math.max(base,...finer.map(job=>priorities.has(job[0])?priorities.get(job[0])!+1:base)):base;
+      const authored=wantedAuthoredDetail(id,priorityCamera);
+      const authoredPriority=authored?priorities.get(authored[0]):undefined;
+      const initial=authoredPriority===undefined?base:Math.max(base,authoredPriority+1);
+      return finer?Math.max(initial,...finer.map(job=>priorities.has(job[0])?priorities.get(job[0])!+1:base)):initial;
     };
-    structures.sort((a,b)=>rank(a)-rank(b));
-    distant.sort((a,b)=>terrainPriority(a)-terrainPriority(b));
+    structures.sort((a,b)=>Number(offscreenStructures.has(a[0]))-Number(offscreenStructures.has(b[0]))||rank(a)-rank(b));
     notifyPending();
   }
   orderWork();
@@ -728,52 +886,23 @@ export async function loadStreetRegion(archive:Archive,[x,y]:readonly [number,nu
   }
   const detailDeadline=performance.now()+300;
   let detailWork:Promise<void>|undefined;
-  let earlyFlight:{view:StreetStreamView;plan:ReturnType<typeof planFlightTerrain>}|undefined;
-  async function planFlightTerrain(view:StreetStreamView){
-    const visible=streetFrustum(view,1.32),farReach=Math.ceil(flightTerrainRadius/128);
-    const flightCells:DetailCell[]=[];
-    for(let row=cy-farReach;row<=cy+farReach;row++)for(let col=cx-farReach;col<=cx+farReach;col++){
-      if(Math.max(Math.abs(row-cy),Math.abs(col-cx))<=reach)continue;
-      const left=col*128,bottom=row*128;
-      if(visible([left,bottom,-20,left+128,bottom+128,80],flightTerrainRadius)&&
-        distanceToCell([col,row])<=flightTerrainRadius**2)flightCells.push([col,row]);
-    }
-    flightCells.sort((a,b)=>distanceToCell(a)-distanceToCell(b));
-    const assets=flightCells.length&&readTerrain?await readTerrain([x,y],farReach,-1,flightCells).catch(()=>[]):[];
-    if(!active())return;
-    const sources=nativeTerrainCells(assets).cells;
-    if(!sources.size)return;
-    return {sources,cells:flightCells.filter(cell=>sources.has(cellId(cell))).slice(0,24)};
-  }
-  function startEarlyFlightTerrain(){
-    const view=getCamera?.();
-    if(!progress||!readTerrain||!view?.flightTerrain)return;
-    const plan=planFlightTerrain(view).then(async result=>{
-      if(!active()||!result)return;
-      // Give visible distant ground a small head start while the object
-      // queue continues. The final view alone decides which cells to keep.
-      const cells=result.cells.filter(cell=>pendingBase(cell,result.sources)).slice(0,4);
-      await Promise.all(cells.map(async cell=>{
-        await loadBaseCell(cell,result.sources,()=>{},true);
-        if(active())flush(1);
-      }));
-      return result;
-    });
-    earlyFlight={view,plan};
-    void plan.catch(()=>{});
-  }
   let foregroundObjects=0;
   while(structures.length){
     if(!active())return {wanted,meshes,skipped};
     if(!detailWork&&(foregroundObjects>=5||performance.now()>detailDeadline)){
       detailWork=loadDetail();
       void detailWork.catch(()=>{});
-      startEarlyFlightTerrain();
     }
-    if(getCamera?.()!==priorityCamera)orderWork();
+    if(getCamera?.()!==priorityCamera){
+      await loadVisibleBase();
+      if(!active())return {wanted,meshes,skipped};
+      orderWork();
+    }
+    const visibleQueued=!offscreenStructures.has(structures[0][0]);
     for(const [id,batch] of structures){
       if(prefetching.size>=streetBudgets.geometryReads)break;
-      if(cached.has(id)||preferred.has(id))continue;
+      if(visibleQueued&&offscreenStructures.has(id))break;
+      if(cached.has(id)||preferred.has(id)||wantedAuthoredDetail(id,priorityCamera))continue;
       const shapeKey=batchShapes.get(id);
       if(shapeKey&&placedShapes.has(shapeKey))continue;
       const asset=batch[0];
@@ -794,12 +923,6 @@ export async function loadStreetRegion(archive:Archive,[x,y]:readonly [number,nu
       boxes.delete(id);
       remainingDone();
       continue;
-    }
-    const rank=objectPriority(job);
-    while(distant.length&&terrainPriority(distant[0])<rank){
-      await loadBaseCell(distant.shift()!,sources,remainingDone);
-      if(!active())return {wanted,meshes,skipped};
-      flush(4);
     }
     wanted.push(id);
     if(!cached.has(id)){
@@ -872,11 +995,7 @@ export async function loadStreetRegion(archive:Archive,[x,y]:readonly [number,nu
   }
   detailWork??=loadDetail();
   void detailWork.catch(()=>{});
-  for(const cell of distant){
-    if(!active())return {wanted,meshes,skipped};
-    await loadBaseCell(cell,sources,remainingDone);
-    flush(4);
-  }
+  await loadQueuedBase(false);
   await detailWork;
   const prepared=await earlyFlight?.plan;
   if(!active())return {wanted,meshes,skipped};
@@ -1495,7 +1614,7 @@ function twoLayerDecal(data:DataView,material:number,packed:string|null,ground:b
       return {primary,layers:[secondary,control],retroBlend:1/(sharpness*sharpness)};
     return;
   }
-  if(material<0||packed!=="0x793537a81856c06a"||data.getUint32(material,true)!==0x4f0b809b)return;
+  if(effect!==controlledLayeredDecalEffect||packed!=="0x793537a81856c06a")return;
   const reflection=systemReference(data,material+0x20,72);
   if(reflection<0||data.getUint32(reflection+8+2*8,true)!==layerTwoDiffuseBindingHash||
     data.getUint32(reflection+8+7*8,true)!==layerOneDiffuseBindingHash)return;
@@ -1545,6 +1664,8 @@ function roadLayers(data:DataView,material:number,ground=false,opaqueWeights=fal
   const vec=(offset:number)=>[0,4,8,12].map(i=>data.getFloat32(constants+offset+i,true)) as RoadLayers["primary"];
   const projection=vec(0x70).join();
   const sampling=vec(0x90).join();
+  // Opaque vertex weights with no auxiliary layer can supply the base color.
+  const elevatedVertexBlend=elevated&&opaqueWeights&&projection===elevatedRoadUv3TintProjection&&zeroAuxiliary?.()===true;
   // The inset sector tint is already baked into the projected color. Use the
   // authored tiled layers for close-up detail and retain that sector color.
   const projectedUV3=ground&&(effect===projectedRoadEffect&&projection==="3,0,1,1"&&sampling==="1,1,0,0"||
@@ -1578,7 +1699,7 @@ function roadLayers(data:DataView,material:number,ground=false,opaqueWeights=fal
     const key=colorBinding(data,material,16),scale=vec(0x140),amount=vec(0x150);
     if(!key||scale.some(value=>!(value>=0&&value<=4))||amount.some(value=>!(value>=0&&value<=1)))return;
     tint={texture:roadTintPrefix+key,scale,amount};
-  }else if(!projectedColor&&!authoredMaskUV3&&!authoredMaskUV1&&projection!=="1,0,1,0")return;
+  }else if(!projectedColor&&!authoredMaskUV3&&!authoredMaskUV1&&!elevatedVertexBlend&&projection!=="1,0,1,0")return;
   if(authoredHeight&&!localVertexColor&&systemReference(data,buffers+8,0x19c)===constants&&
     [0x120,0x130,0x150,0x160].every(offset=>vec(offset).every(value=>value===1))&&
     data.getFloat32(constants+0x180,true)===1&&data.getFloat32(constants+0x184,true)===0&&
@@ -2315,7 +2436,10 @@ function appendDrawable({metadata,gpu}:Awaited<ReturnType<typeof drawableBlocks>
       // roughness and cavity data must never cover the receiver as color.
       const layeredSurface=ground===undefined&&bucket===2&&layeredSurfaceDecals.has(effect)&&
         texture!==null&&reflectedColorBinding(data,binding,layerTwoMaterialABindingHash)===texture;
-      const reflectedDecal=bucket===2&&(reflectedGroundDecals.has(effect)||effect===retroDecalEffect||layeredSurface);
+      // Controlled decals need their diffuse blend before they can contribute color.
+      const controlledSurfaceDecal=ground===undefined&&bucket===2&&effect===controlledLayeredDecalEffect&&
+        texture!==null&&reflectedColorBinding(data,binding,layerTwoMaterialABindingHash)===texture;
+      const reflectedDecal=bucket===2&&(reflectedGroundDecals.has(effect)||effect===retroDecalEffect||layeredSurface||controlledSurfaceDecal);
       const layered=bucket===2&&texture&&primaryUV&&(reflectedDecal||appearance.decalBlend&&!layeredSurfaceDecals.has(effect))
         ?twoLayerDecal(data,binding,texture,ground===false):undefined;
       const retroChannels=layered?.retroBlend&&(hasRoadMaterials||ground===false)
@@ -2376,7 +2500,8 @@ function appendDrawable({metadata,gpu}:Awaited<ReturnType<typeof drawableBlocks>
       const decalLayers=two&&blend&&decal?two.layers:undefined;
       const decalTintMasks=ground===false&&two?.retroBlend&&decalLayers&&retroChannels
         ?terrainDecalTint(data,gpu,model,binding,v,vertexCount,base,retroChannels.weights,appearance):undefined;
-      if(two&&(decalLayers||reflectedDecal)){
+      const unsupportedControlledDecal=controlledSurfaceDecal&&!decalLayers;
+      if(two&&!unsupportedControlledDecal&&(decalLayers||reflectedDecal)){
         texture=two.primary;
         uv=primaryUV;
       }else if(reflectedDecal)texture=null;
@@ -2387,7 +2512,7 @@ function appendDrawable({metadata,gpu}:Awaited<ReturnType<typeof drawableBlocks>
       const vertexOpacity=Boolean(decal);
       const overlay=causticsOnly||(ground===false&&(bucket===2||bucket===3))||
         objectDecal||vertexOpacity||(ground===undefined&&bucket===2&&texture!==null&&structureDecals.has(texture));
-      const noDecalColor=overlay&&bucket===2&&effect===decalBlendEffect&&hasZeroDecalColorOpacity(data,binding)
+      const noDecalColor=unsupportedControlledDecal||overlay&&bucket===2&&effect===decalBlendEffect&&hasZeroDecalColorOpacity(data,binding)
         ?true:undefined;
       const cutout=withColors&&ground===undefined&&!overlay&&binding>=0&&(data.getUint8(binding+0x3c)&8)!==0;
       // These effects explicitly blend into the ground. Their surface is

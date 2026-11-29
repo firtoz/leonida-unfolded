@@ -20,6 +20,7 @@ export const roadParallaxSectorMeters=512;
 export const roadParallaxFadeStartMeters=3;
 export const roadParallaxFadeSpanMeters=15;
 export const roadParallaxRefineStep=0.014;
+export const elevatedRoadUv3TintProjection="1,0,3,0";
 export type RoadHeightMip={width:number;height:number;channels:Uint8Array<ArrayBuffer>};
 export function roadHeightBlueAlpha(rgba:Uint8ClampedArray){
   const channels=new Uint8Array(rgba.length/2);

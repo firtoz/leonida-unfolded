@@ -6,6 +6,7 @@ import {mkdir, mkdtemp, rename, rm, writeFile} from "node:fs/promises";
 import {homedir} from "node:os";
 import {join, resolve} from "node:path";
 import type {Writable} from "node:stream";
+import {streetWebglRendererValue,streetWebgpuRendererParameter} from "../src/street-webgpu-constants";
 
 const scenes={
   swamp:[-4350,-7240,60,55,-21,70],
@@ -165,6 +166,7 @@ class Browser {
       `(${observePage.toString()})(${Boolean(profileMode)},${onePixelRaster},${lockRenderScale},${profileGeometry})`});
     const url=new URL(server.url);
     url.searchParams.set("skipExploreControls","1");
+    url.searchParams.set(streetWebgpuRendererParameter,streetWebglRendererValue);
     await this.call("Page.navigate",{url:url.href});
     await this.wait("document.readyState==='complete'");
     if(Bun.env.FPS_VERIFY_CHART==="1"){

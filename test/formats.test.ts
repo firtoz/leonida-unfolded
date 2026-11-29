@@ -24,7 +24,9 @@ import { describe, score } from "../src/matching";
 import { groundHelipads, rangeBounds, type NativePart } from "../src/native-spatial";
 import { StreetWorld } from "../src/street-world";
 import { closeMaterialPrefix,compressedMaterialFormats,streetBudgets,streetCapacity } from "../src/street-capacity";
-import { streetFrustum } from "../src/street-priority";
+import { streetFrustum, streetTerrainFrustum } from "../src/street-priority";
+import { streetCameraFrustumCorners, streetWebgpuProjection } from "../src/street-camera-projection";
+import { terrainDebugRaster } from "../src/street-terrain-thumbnail";
 import { keepStreetStructureAcrossPartialRegion } from "../src/street-worker";
 import { loadStreetRegion } from "../src/street-mesh";
 import { loadCollisionRegions } from "../src/street-collision";
@@ -39,7 +41,7 @@ import { indexBundleMagic, StreetIndexBundle, streetArchiveFingerprint, type Ind
 import { LocalStreetIndex } from "../src/street-index";
 import { decodeIndexedPlacements, indexStreetPropLod, PlacementDrawables, streetAsset, type IndexedPlacement } from "../src/street-index-placement";
 import { joaat } from "../src/places";
-import { authoredLodParent, bridgeDeckProxy, streetLodInRange, clonedPrefabName, roadBridgeDrawable, sameStreetLodPlacement,
+import { authoredLodParent, bridgeDeckProxy, streetLodInRange, clonedPrefabName, roadBridgeDrawable, sameStreetLodPlacement, singleStreetLodReplacement,
   sameStreetPropBatch, streetLodVariant, streetPropLodVariant } from "../src/street-lod";
 import { bridgeNavigationGaps } from "../src/street-nav-floor";
 import { pickWalkSurface, walkFloor } from "../src/walk-surface";
@@ -513,6 +515,16 @@ test("matching drawable variants share a name and prefer the finest level",()=>{
   expect(sameStreetLodPlacement([0,0,0],[13,5,2],[-35,-39,-13,35,39,13],[-23,-39,-13,48,39,13])).toBeFalse();
 });
 
+test("an authored placement replaces only its linked single-child LOD",()=>{
+  const parent={map:7,ordinal:12,level:3,children:1};
+  const child={map:8,ordinal:4,level:1,children:0,parent:[7,12] as [number,number]};
+  expect(singleStreetLodReplacement(parent,child)).toBeTrue();
+  expect(singleStreetLodReplacement({...parent,children:2},child)).toBeFalse();
+  expect(singleStreetLodReplacement({...parent,ordinal:13},child)).toBeFalse();
+  expect(singleStreetLodReplacement(parent,{...child,level:3})).toBeFalse();
+  expect(singleStreetLodReplacement({...parent,level:6},{...child,level:5})).toBeFalse();
+});
+
 test("bridge LOD distance uses the three-dimensional bounds center and readiness margin",()=>{
   const bounds:[number,number,number,number,number,number]=[-20,-10,-2,20,10,2];
   expect(streetLodInRange(bounds,[359,0,0],339)).toBeTrue();
@@ -751,6 +763,23 @@ test("vegetation uses authored bounds and reads an instance crossing graphics pa
   expect(archive.bytesRead-before).toBe(0);
   const missing=readVegetationGraphics(archive,locator,new Map());
   await expect(readVegetationBatch(near.batch,missing,hash)).rejects.toThrow("Invalid vegetation batch");
+});
+
+test("woody vegetation converts native basis columns to world rows before computing bounds",async()=>{
+  const at=0x60,hash=0x10203040;
+  const record=new Uint8Array(64),data=view(record);
+  const columns=[0,2,0,4,-3,0,0,8,0,0,4,12];
+  columns.forEach((value,i)=>data.setFloat32(i*4,value,true));
+  const source:VegetationLocator={system:[0,64,64,1],graphics:[[0,64,64,1]]};
+  const archive=new Archive("fixture",new Blob([record]));
+  const batch:VegetationBatch=[0,at,0,1,0,30,4,8,4,8];
+  const storage=readVegetationGraphics(archive,source,new Map([[at,{
+    low:[4,8,12],high:[4,8,12],scaleMin:1,scaleMax:1,stride:64,
+  }]]));
+  const mesh=await placeVegetation({id:"fixture",kind:"foliage",origin:[0,0,0],bounds:[0,0,0,2,1,1],
+    vertices:new Float32Array(),indices:new Uint32Array()}, {name:"fixture",hash,system:1,streams:[]},batch,storage,"foliage",30);
+  expect([...mesh.instances!.poses.slice(0,12)]).toEqual([4,8,12,0,-3,0,2,0,0,0,0,4]);
+  expect(mesh.bounds).toEqual([1,8,12,4,12,16]);
 });
 
 test("impostor extent extraction isolates the view data for transfer",()=>{
@@ -1523,6 +1552,66 @@ test("settled terrain requests retain every available authored layer group",()=>
     ...Array.from({length:5},(_,i)=>`tint-${i}`),
     ...Array.from({length:5},(_,i)=>`normal-${i}`),
   ]);
+});
+
+test("terrain previews preserve ground texture orientation and the mesh silhouette",()=>{
+  const bounds:Bounds=[0,0,0,128,128,0];
+  const span={first:0,count:3,texture:null,fallback:"atlas"};
+  const mesh:StreetChunk={id:"terrain",kind:"terrain",bounds,origin:[10,20,0],
+    vertices:Float32Array.of(0,0,0,1,128,0,0,1,0,128,0,1),indices:Uint32Array.of(0,1,2),
+    appearance:{uv:Float32Array.of(0,1,1,1,0,0),spans:[span]}};
+  const atlas={width:2,height:2,rgba:Uint8ClampedArray.of(
+    255,0,0,255, 0,0,255,255, 0,255,0,255, 255,255,255,255,
+  )};
+  for(const texture of [{projected:atlas},{direct:atlas}]){
+    const {width,rgba}=terrainDebugRaster({mesh,bounds,origin:[10,20,0],textures:new Map([[span,texture]])});
+    const pixel=(x:number,y:number)=>[...rgba.subarray((y*width+x)*4,(y*width+x)*4+4)];
+    expect(pixel(5,15)).toEqual([255,0,0,255]);
+    expect(pixel(5,55)).toEqual([0,255,0,255]);
+    expect(pixel(55,55)).toEqual([255,255,255,255]);
+    expect(pixel(55,15)).toEqual([0,0,0,0]);
+  }
+});
+
+test("all eight debug frustum corners reproject to the renderer's clip corners",()=>{
+  const views=[
+    {eye:[2,-3,1] as const,yaw:.7,pitch:-.38,aspect:21/9,fov:74,farPlane:10000},
+    {eye:[0,0,0] as const,yaw:-1.5,pitch:-1.35,aspect:9/16,fov:42,farPlane:1800},
+  ];
+  for(const camera of views){
+    const projection=streetWebgpuProjection(camera);
+    const corners=streetCameraFrustumCorners(camera);
+    expect(corners.length).toBe(8);
+    for(const [index,corner] of corners.entries()){
+      const xyz=corner.map((value,axis)=>value+camera.eye[axis]);
+      const clip=[0,1,2,3].map(row=>
+        projection[row]*xyz[0]+projection[row+4]*xyz[1]+projection[row+8]*xyz[2]+projection[row+12]);
+      expect(clip[0]/clip[3]).toBeCloseTo(index&1?1:-1,4);
+      expect(clip[1]/clip[3]).toBeCloseTo(index&2?1:-1,4);
+      expect(clip[2]/clip[3]).toBeCloseTo(index<4?0:1,4);
+    }
+  }
+});
+
+test("terrain leaves the draw plan immediately on a turn and stays resident",()=>{
+  const gl={getExtension:()=>null} as unknown as WebGL2RenderingContext;
+  const world=new StreetWorld(gl,[0,0,0],()=>{},()=>{});
+  const camera={eye:[0,0,10] as const,yaw:0,pitch:0,aspect:1,fov:60,farPlane:120};
+  const terrain=(id:string,bounds:Bounds):StreetChunk=>({id,kind:"terrain",origin:[0,0,0],bounds,
+    vertices:new Float32Array(),indices:new Uint32Array()});
+  const front=terrain("front",[50,-8,0,65,8,4]),behind=terrain("behind",[-65,-8,0,-50,8,4]);
+  const beyond=terrain("beyond",[180,-8,0,200,8,4]);
+  const queued:Bounds=[85,-8,0,100,8,4];
+  world.install(null,[front,behind,beyond]);
+  world.installTerrainPlan([{id:"queued",bounds:queued}]);
+  const selected=(view:typeof camera)=>world["visibleChunks"](view,streetFrustum(view),true)
+    .visible.map(chunk=>chunk.mesh.id);
+  expect(selected(camera)).toEqual(["front"]);
+  expect(streetTerrainFrustum(camera)(queued)).toBeTrue();
+  expect(world.terrainDebugView()?.tiles.find(tile=>!tile.resident)?.visible).toBeTrue();
+  expect(selected({...camera,yaw:Math.PI})).toEqual(["behind"]);
+  expect(world.terrainDebugView()?.tiles.find(tile=>!tile.resident)?.visible).toBeFalse();
+  expect(world["chunks"].has("front")).toBeTrue();
 });
 
 test("an authored skyline needs all sibling identities and every selected child",()=>{

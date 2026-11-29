@@ -33,8 +33,8 @@ import { streetWebgpuRoadShader, type StreetWebgpuRoadInputs } from "./street-we
 import { roadParallaxFadeStartMeters, roadParallaxFadeSpanMeters, type RoadHeightMip } from "./street-road-material";
 import { CELL } from "./recover";
 import { groundReceiver, objectReceiver, surfaceReceiver, surfaceStencil, terrainCoverage, terrainReceiver, streetSkylineDepthBias, type StreetSkylineStencil } from "./street-stencil-constants";
-import { streetProjection } from "./street-destination";
-import { overviewTerrainTileSize, streetNearPlane } from "./street-grid";
+import { streetWebgpuProjection } from "./street-camera-projection";
+import { overviewTerrainTileSize } from "./street-grid";
 import type { StreetLighting } from "./street-lighting";
 import { streetDecalDepthBias, streetDiffuseCutoutAlpha, streetFrontDecalNormalOffsetMeters, streetLeafBacklight, streetNavigationStyle, streetStaticLayerPowerFloor, streetSkylineMaterial, streetOverviewLandMaterial, streetOverviewSeabedMaterial, streetVegetationDither } from "./street-material-constants";
 import type { InstanceTile, StreetChunk,StreetRoomMaterial,SurfaceInstancePalette } from "./street-mesh";
@@ -575,21 +575,6 @@ function isDirectMaterialTexture(source:GpuTextureSource){
     source.levels.length===source.mipLevelCount&&source.bytes<=streetWebgpuTextureAdmission.maximumDirectTextureBytes;
 }
 
-function projection({eye,yaw,pitch,fov,aspect,farPlane}:StreetStreamView&{farPlane:number}){
-  const headingX=Math.cos(yaw),headingY=Math.sin(yaw);
-  const pitchX=Math.cos(pitch),pitchY=Math.sin(pitch);
-  const scale=streetProjection(fov);
-  const right=[headingY*scale/aspect,-headingX*scale/aspect,0];
-  const up=[-headingX*pitchY*scale,-headingY*pitchY*scale,pitchX*scale];
-  const depth=[headingX*pitchX,headingY*pitchX,pitchY];
-  const z=depth.map(value=>value*(1+streetNearPlane/farPlane));
-  const dot=(a:readonly number[])=>a[0]*eye[0]+a[1]*eye[1]+a[2]*eye[2];
-  return new Float32Array([
-    right[0],up[0],z[0],depth[0],right[1],up[1],z[1],depth[1],
-    right[2],up[2],z[2],depth[2],-dot(right),-dot(up),-dot(z)-streetNearPlane,-dot(depth),
-  ]);
-}
-
 export class StreetWebgpuPreview {
   private canopyAtlasKeys:ReadonlySet<string>=new Set();
   private visibleCanopyAtlasRank=new Map<string,number>();
@@ -668,6 +653,7 @@ export class StreetWebgpuPreview {
   private textureUploadBytes=0;
   private deferredUpload=false;
   private reclaimGeometryBytes=0;
+  private terrainDebugDraws?:{encoding:Set<StreetChunk>;submitted:Set<StreetChunk>};
   private reclaimTextureBytes=0;
   private reclaimReloadedTextureBytes=0;
   private pendingPriorityTextures=new Set<NativeTextureInput>();
@@ -729,10 +715,14 @@ export class StreetWebgpuPreview {
     void device.lost.then(info=>this.fail(info.message||"The WebGPU device was lost."));
   }
 
-  static async create(canvas:HTMLCanvasElement,onError:(message:string)=>void,residency:StreetWebgpuResidency){
+  static async requestCompatibleAdapter(){
     const adapter=await navigator.gpu?.requestAdapter({powerPreference:"high-performance"});
     if(!adapter||adapter.info.isFallbackAdapter)throw Error("A hardware WebGPU adapter is unavailable.");
     if(!adapter.features.has("texture-compression-bc"))throw Error("The WebGPU adapter lacks BC texture compression.");
+    return adapter;
+  }
+
+  static async create(canvas:HTMLCanvasElement,onError:(message:string)=>void,residency:StreetWebgpuResidency,adapter:GPUAdapter){
     const context=canvas.getContext("webgpu");
     if(!context)throw Error("The WebGPU canvas is unavailable.");
     const shadowTextureSlots=streetWebgpuRoadTextureBindings+1+streetWebgpuShadowMapTextureCount;
@@ -955,7 +945,7 @@ export class StreetWebgpuPreview {
       const [entries,roadEntries,terrainEntries,staticEntries,decalEntries,compactDecalEntries,mipEntries,
         water,waterReflection,canopyPipeline,contactShadows,compactMip,blockUntile,vertexPacker]=await Promise.all([
         Promise.all(surfacePromises),
-        layeredPipelines(roadSurfaces,"road"),
+        layeredPipelines([...roadSurfaces,"object"],"road"),
         layeredPipelines(roadSurfaces,"terrain"),
         layeredPipelines([...roadSurfaces,"object"],"static"),
         layeredPipelines(["groundDecal","decal","frontDecal"],"decal"),
@@ -1049,7 +1039,7 @@ export class StreetWebgpuPreview {
       this.depthView=this.depth.createView();
     }
     const uniform=this.frameUniform;
-    uniform.set(projection({...camera,farPlane:camera.farPlane}));
+    uniform.set(streetWebgpuProjection(camera));
     uniform.set(camera.eye,16);
     uniform[19]=Number(Boolean(lighting));
     if(lighting){
@@ -1082,6 +1072,7 @@ export class StreetWebgpuPreview {
     pass.setBindGroup(0,this.cameraGroup!);
     if(shadowGroup)pass.setBindGroup(streetWebgpuShadowBindGroup,shadowGroup);
     this.encoder=encoder;this.pass=pass;
+    this.terrainDebugDraws?.encoding.clear();
     this.pipeline=undefined;this.boundGeometry=undefined;this.diffuse=undefined;this.roadGroup=undefined;this.stencilReference=undefined;
     // Keep the compact inputs of a planned close surface until its other maps arrive.
     for(const handle of this.residentEarlyTextures){
@@ -1170,7 +1161,7 @@ export class StreetWebgpuPreview {
     this.pass.end();
     const encoder=this.encoder,cameraGroup=this.cameraGroup!;
     const reflection=reflectionRequest&&frame.lighting?this.waterReflection.draw(encoder,reflectionRequest,frame.camera,frame.lighting,cameraGroup,
-      ()=>projection({...frame.camera,farPlane:frame.camera.farPlane!}),packet=>{
+      ()=>streetWebgpuProjection(frame.camera),packet=>{
         const geometry=this.mesh(packet.mesh,true);
         if(!geometry)return;
         const primary=packet.texture&&this.useTextureInput(packet.texture)?this.textureForDraw(packet.texture):undefined;
@@ -1572,6 +1563,7 @@ export class StreetWebgpuPreview {
       if(prop?.ranges)for(const range of prop.ranges)pass.drawIndexed(count,range.count,first,0,range.first);
       else pass.drawIndexed(count,poses.length/(instances.affine?streetAffineInstanceLayout:streetRigidInstanceLayout).strideFloats,first);
     }else pass.drawIndexed(count,1,first,0,atlasIndex);
+    if(mesh.kind==="terrain"&&count)this.terrainDebugDraws?.encoding.add(mesh);
     if(ordinaryColor&&primary?.ordinaryDirect)this.ordinaryTextureDraws.add(ordinaryColor);
     this.ready=true;
     return true;
@@ -1832,6 +1824,7 @@ export class StreetWebgpuPreview {
     const reference=surfacesByKind[surface].reference;
     if(reference!==this.stencilReference){pass.setStencilReference(reference);this.stencilReference=reference;}
     pass.drawIndexed(mesh.indices.length);
+    if(mesh.kind==="terrain"&&mesh.indices.length)this.terrainDebugDraws?.encoding.add(mesh);
     this.ready=true;
     return true;
   }
@@ -1910,10 +1903,13 @@ export class StreetWebgpuPreview {
     singleSided:boolean,surface:StreetWebgpuSurface,inputs:StreetWebgpuTerrainInputs){
     const {material,colors,heights,mask,maskClamp,atlas,details,normals,tint,vertexTint}=inputs;
     if(!this.pass||!this.terrainPipelines.has(surface)||colors.length!==4)return false;
-    const bound=this.layeredViews([mask,...colors,...Array.from({length:4},(_,i)=>heights?.[i]),
-      ...Array.from({length:4},(_,i)=>normals?.[i]),tint],details);
+    const bound=this.layeredViews([
+      mask,colors[0],colors[1],colors[2],colors[3],
+      heights?.[0],heights?.[1],heights?.[2],heights?.[3],
+      normals?.[0],normals?.[1],normals?.[2],normals?.[3],tint,
+    ],details);
     if(!bound)return false;
-    const mode=[Number(Boolean(heights)),Number(Boolean(atlas)),Number(Boolean(tint)),Number(vertexTint),...bound.detailLayers].join(":");
+    const mode=`${Number(Boolean(heights))}:${Number(Boolean(atlas))}:${Number(Boolean(tint))}:${Number(vertexTint)}:${bound.detailLayers.join(":")}`;
     const group=this.layeredGroup(material,mode,bound.views,true,maskClamp,()=>{
       const vertex=vertexTint?material.vertexTint:undefined,sector=tint?material.tint:undefined;
       return [
@@ -2009,18 +2005,20 @@ export class StreetWebgpuPreview {
 
   private layeredViews(handles:readonly (StreetTextureHandle|undefined)[],details:readonly StreetTextureHandle[]|undefined){
     let ready=true;
-    for(const handle of handles)if(!this.useTextureInput(handle))ready=false;
+    for(const handle of handles)if(handle&&!this.useTextureInput(handle))ready=false;
     if(!ready)return;
-    const views:GPUTextureView[]=[];
-    for(const handle of handles){
+    const detailIndex=Math.min(streetWebgpuRoadDetailArrayBinding-1,handles.length);
+    const views=new Array<GPUTextureView>(handles.length+1);
+    for(let i=0;i<handles.length;i++){
+      const handle=handles[i];
       const texture=handle?this.textureForDraw(handle):this.fallback;
       if(!texture)return;
       if(handle)texture.surfaceFrame=this.frame;
-      views.push(texture.view);
+      views[i<detailIndex?i:i+1]=texture.view;
     }
     const detailArray=details?this.roadDetailArray(details):undefined;
     if(details&&!detailArray)return;
-    views.splice(streetWebgpuRoadDetailArrayBinding-1,0,detailArray?.entry.view??this.emptyDetailArray);
+    views[detailIndex]=detailArray?.entry.view??this.emptyDetailArray;
     return {views,detailLayers:detailArray?.layers??[0,0,0,0]};
   }
 
@@ -2182,6 +2180,8 @@ export class StreetWebgpuPreview {
     if(this.atlasIndices.size)
       this.device.queue.writeBuffer(this.atlasOrigins!,0,this.atlasData,0,this.atlasIndices.size*streetWebgpuAtlasOriginFloats);
     this.device.queue.submit(this.mipEncoder?[this.mipEncoder.finish(),scene]:[scene]);
+    const terrain=this.terrainDebugDraws;
+    if(terrain)[terrain.encoding,terrain.submitted]=[terrain.submitted,terrain.encoding];
     this.textureAdmission?.allocate();
     // Destroyed textures can still occupy device memory until their last
     // submitted frame finishes. Bound how far the CPU can enqueue work.
@@ -2207,6 +2207,12 @@ export class StreetWebgpuPreview {
 
   get acceptsStreamingSources(){return !this.disposed;}
   get isPresenting(){return !this.disposed&&!this.canvas.hidden;}
+
+  setTerrainDebug(enabled:boolean){
+    if(enabled)this.terrainDebugDraws??={encoding:new Set(),submitted:new Set()};
+    else this.terrainDebugDraws=undefined;
+  }
+  get submittedTerrain(){return this.terrainDebugDraws?.submitted;}
 
   get requestedTextureInputs():ReadonlySet<StreetTextureHandle>{return this.missingTextureInputs;}
   wantsVisibleColorTexture(handle:StreetTextureHandle){return this.missingVisibleColorInputs.has(handle);}

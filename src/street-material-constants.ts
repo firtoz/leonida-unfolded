@@ -34,6 +34,7 @@ export const decalBlendEffect=0xd41ddcc3;
 export const propDecalBlendEffect=0xc8fd534c;
 export const layeredPropDecalEffect=0x990e2a3c;
 export const layeredObjectDecalEffect=0x274d56ce; // standard_2lyr_decal
+export const controlledLayeredDecalEffect=0x4f0b809b;
 export const retroDecalEffect=0x0b3ca885; // standard_2lyr_retroreflection_decal_blend
 export const immersedDecalEffect=0x4431c5c3;
 export const layeredSurfaceDecals=new Set([immersedDecalEffect,0xb637d50d]);

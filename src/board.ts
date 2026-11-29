@@ -194,8 +194,13 @@ export class Board {
     cancelAnimationFrame(this.animation);
     this.animation=0;
   }
+  private suspended=false;
+  setSuspended(suspended:boolean){
+    this.suspended=suspended;
+    if(suspended)this.cancelDraw();
+  }
   draw(){
-    if(this.disposed||document.hidden)return;
+    if(this.disposed||this.suspended||document.hidden)return;
     if(this.projected){this.projectDraw();return;}
     if(this.animation)return;
     this.animation=requestAnimationFrame(()=>{this.animation=0;if(!this.projected)this.paint();});

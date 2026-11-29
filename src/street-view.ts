@@ -19,6 +19,7 @@ import {streetRoomShader} from "./street-room-material";
 import {interiorClipEdgeCapacity,interiorClipEdgeTolerance} from "./street-interior";
 import {streetPropParallaxStartMeters,streetPropParallaxFadeMeters,streetPropParallaxSteps,streetPropParallaxShader} from "./street-prop-parallax";
 import type {StreetPendingBox,StreetStreamView} from "./street-priority";
+import {paintStreetTerrainDebug} from "./street-terrain-debug";
 import {streetLighting,streetProjectionFarPlane} from "./street-lighting";
 import type { StreetEnvironment } from "./street-environment";
 import { streetOceanSpectrum,streetWaterMaterial,streetWaterWave,streetWaterReflection as reflectionSettings } from "./street-water-constants";
@@ -1954,6 +1955,8 @@ export class StreetView {
   private aerialRect:Rect=[0,0,0,0];
   private aerialUsesOverview=false;
   private minimapPosition:[number,number]|null=null;
+  private terrainDebugCanvas?:HTMLCanvasElement;
+  private terrainDebugFrame=0;
   private displayedBearing=-1;
   private imageryDirty=true;
   private imageryTimer=0;
@@ -2156,6 +2159,27 @@ export class StreetView {
 
   installPending(boxes:StreetPendingBox[]){
     if(this.world?.installPending(boxes))this.draw();
+  }
+  installTerrainPlan(tiles:StreetPendingBox[]){
+    this.world?.installTerrainPlan(tiles);
+    if(this.terrainDebugCanvas)this.draw();
+  }
+  setTerrainDebug(canvas?:HTMLCanvasElement){
+    this.terrainDebugCanvas=canvas;
+    this.world?.setTerrainDebug(Boolean(canvas));
+    cancelAnimationFrame(this.terrainDebugFrame);
+    this.terrainDebugFrame=0;
+    if(canvas)this.draw();
+  }
+  private paintTerrainDebug(){
+    if(!this.terrainDebugCanvas)return;
+    const debug=this.world?.terrainDebugView();
+    if(!debug)return;
+    paintStreetTerrainDebug(this.terrainDebugCanvas,debug.camera,debug.tiles);
+    if(debug.pendingImagery&&!this.terrainDebugFrame)this.terrainDebugFrame=requestAnimationFrame(()=>{
+      this.terrainDebugFrame=0;
+      this.paintTerrainDebug();
+    });
   }
   installBridgeLods(links:[string,NonNullable<StreetChunk["placementLod"]>][]){
     if(this.world?.installBridgeLods(links))this.draw();
@@ -2882,6 +2906,7 @@ export class StreetView {
     if(moving&&now<this.nextHud)return;
     this.nextHud=now+100;
     this.drawHud();
+    this.paintTerrainDebug();
     const [ox,oy,oz]=this.mesh.origin;
     const status=this.world&&!this.hasFloor&&!this.flying&&!this.airborne
       ?this.world.error||(this.world.loading?"Reading gameplay terrain":"No recovered gameplay ground here. Try another map location.") :
@@ -2901,6 +2926,7 @@ export class StreetView {
     if(this.status.textContent!==status)this.status.textContent=status;
   }
   dispose(){
+    cancelAnimationFrame(this.terrainDebugFrame);
     this.deferredTextures.length=0;
     this.hud.fps.reset();
     this.events.abort();

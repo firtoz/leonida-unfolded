@@ -15,3 +15,10 @@ export const streetAffineInstanceLayout={
   rowOffsetBytes:[3,6,9].map(offset=>offset*Float32Array.BYTES_PER_ELEMENT),
   extrasOffsetBytes:12*Float32Array.BYTES_PER_ELEMENT,
 } as const;
+
+// The native woody vegetation record stores basis columns in three 16-byte lanes.
+export const nativeWoodyInstanceLayout={
+  strideBytes:64,
+  positionOffsetsBytes:[12,28,44],
+  basisRowOffsetsBytes:[0,16,32,4,20,36,8,24,40],
+} as const;

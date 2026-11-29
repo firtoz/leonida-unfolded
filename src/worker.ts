@@ -1,4 +1,5 @@
 import { indexFileName } from "./street-index-bundle";
+import { Archive } from "./archive";
 import { rpf9ExecutableName, verifyRpf9Executable } from "./rpf9-prepare";
 import { openArchives, recover, cellKey, ImportFailure, loadWorld, pauseArchive, imageryArchive, buildName, optionalArchives, CELL, type ImportState, type Sector } from "./recover";
 import { overviewLayers } from "./layers";
@@ -16,6 +17,7 @@ const send=(event:Event,transfer:Transferable[]=[])=>worker.postMessage(event,tr
 const yieldTask=()=>new Promise<void>(done=>setTimeout(done,0));
 const stamp=()=>performance.now();
 let state:ImportState|undefined;
+let pauseMap:Pick<ImportState,"archives">&{world:ImportState["atlas"]["world"]}|undefined;
 let importedAt=0, ranking=0;
 let folder:Record<string,File>;
 let imagery:Promise<void>|undefined;
@@ -222,12 +224,13 @@ async function start(files:Record<string,File>) {
 function fileAvailable(path:string){return Boolean(folder?.[path]);}
 
 async function openLayerArchive(path:string){
-  const prior=state?.archives.get(path);
+  const archives=state?.archives??pauseMap?.archives;
+  const prior=archives?.get(path);
   if(prior)return prior;
   const opened=await openArchives(folder,p=>p===path,false);
   const archive=opened.archives.get(path);
   if(!archive)throw new Error(opened.issues[0]?.detail??`${path} is unavailable.`);
-  state?.archives.set(path,archive);
+  archives?.set(path,archive);
   return archive;
 }
 
@@ -297,9 +300,11 @@ async function loadRoofs({serial,rect,known}:Extract<Request,{kind:"roofRegion"}
 }
 
 async function requestLayer(name:LayerName){
-  if(!state||layers.has(name))return;
+  const world=state?.atlas.world??pauseMap?.world;
+  const archives=state?.archives??pauseMap?.archives;
+  if(!world||!archives||layers.has(name))return;
   layers.add(name);
-  const common=state.archives.get("common.rpf")!,levels=state.archives.get("levels.rpf")!;
+  const common=archives.get("common.rpf")!,levels=archives.get("levels.rpf")!;
   try{
     if(name==="districts"||name==="places"||name==="road-names"){
       let opened=openedLayers.get("data.rpf");
@@ -321,7 +326,6 @@ async function requestLayer(name:LayerName){
       return;
     }
     if(name==="height"||name==="surface"||name==="roads"||name==="cartography"||name==="lights"){
-      const world=state.atlas.world;
       const read=await (overview??=openLayerArchive("textures.rpf").then(archive=>overviewLayers(archive,world)));
       const layer=await read(name);
       send({kind:"layer",...layer},"elevation" in layer?[layer.image,layer.elevation.buffer]:[layer.image]);
@@ -342,6 +346,13 @@ async function prepareStreet(files:Record<string,File>,reloading=false){
 
 worker.onmessage=(event:MessageEvent<Request>)=>{
   const request=event.data;
+  if(request.kind==="pauseMapImport"){
+    folder=request.files;
+    const archives=new Map<string,Archive>();
+    for(const path of ["common.rpf","levels.rpf"])if(folder[path])archives.set(path,new Archive(path,folder[path]));
+    pauseMap={world:request.world,archives};
+    return;
+  }
   if(request.kind==="streetMaterialsImport"){
     materials=Promise.all([import("./street-material-loader"),import("./street-asset-cache")])
       .then(([{StreetMaterialLoader},{StreetAssetCache}])=>new StreetMaterialLoader(request.files,
@@ -390,19 +401,20 @@ worker.onmessage=(event:MessageEvent<Request>)=>{
   }
   if(request.kind==="cancelRank"){ranking++;return;}
   if(request.kind==="nativeMap"){
-    const archive=state?.archives.get("levels.rpf");
+    const archives=state?.archives??pauseMap?.archives;
+    const archive=archives?.get("levels.rpf");
     if(!archive){send({kind:"nativeFailure",message:"levels.rpf is unavailable."});return;}
-    const executable=folder?.[rpf9ExecutableName],common=state?.archives.get("common.rpf")?.file;
-    const active=()=>state?.archives.get("levels.rpf")===archive;
+    const executable=folder?.[rpf9ExecutableName],common=archives?.get("common.rpf")?.file;
+    const active=()=>(state?.archives??pauseMap?.archives)?.get("levels.rpf")===archive;
     const entries=executable&&common?import("./street-native-catalog").then(({StreetNativeCatalog})=>
       new StreetNativeCatalog(archive.file,executable,common).queryPauseMapEntries(active)).catch(()=>undefined):undefined;
     const buildingParts=new Map<NativePart,number>();
     void loadNativeMap(archive,(done,total)=>{
-      if(active())send({kind:"nativeProgress",done,total});
-    },entries?(part,first)=>buildingParts.set(part,first):undefined).then(scene=>{
+      if(!request.entriesOnly&&active())send({kind:"nativeProgress",done,total});
+    },entries?(part,first)=>buildingParts.set(part,first):undefined).then(async scene=>{
       if(!active())return;
-      send({kind:"nativeMap",scene},[scene.vertices,scene.indices.buffer]);
-      if(entries)void entries.then(async mapped=>{
+      if(!request.entriesOnly)send({kind:"nativeMap",scene},[scene.vertices,scene.indices.buffer]);
+      if(entries)await entries.then(async mapped=>{
         if(!mapped?.length||!active())return;
         const {shadePauseMapEntries}=await import("./pause-map-buildings");
         if(!active())return;
@@ -414,7 +426,8 @@ worker.onmessage=(event:MessageEvent<Request>)=>{
         const vertices=Uint32Array.from(matched);
         send({kind:"nativeMapEntries",buildings,vertices},[vertices.buffer]);
       }).catch(()=>{});
-    }).catch(error=>{if(active())send({kind:"nativeFailure",message:(error as Error).message});});
+    }).then(()=>{if(active())send({kind:"nativeMapDone"});})
+      .catch(error=>{if(active())send({kind:"nativeFailure",message:(error as Error).message});});
     return;
   }
   const job=request.kind==="import"?start(request.files):request.kind==="rank"?rank(request):

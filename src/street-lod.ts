@@ -1,6 +1,13 @@
 import type { Bounds } from "./native-spatial";
+import type { PlacementLodLink } from "./street-placement-probe";
 
 type LodVariant={name:string;rank:number};
+const streetNonReplacingPlacementLodLevel=5;
+
+export function singleStreetLodReplacement(parent:PlacementLodLink,child:PlacementLodLink){
+  return parent.children===1&&child.level!==streetNonReplacingPlacementLodLevel&&child.level<parent.level&&
+    child.parent?.[0]===parent.map&&child.parent[1]===parent.ordinal;
+}
 
 export function sameStreetLodPlacement(a:readonly number[],b:readonly number[],first?:Bounds,second?:Bounds){
   if(Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])<=3)return true;

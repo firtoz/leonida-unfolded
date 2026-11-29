@@ -97,6 +97,7 @@ export function createStreetWorker(send:(event:Event,transfer?:Transferable[])=>
   let streetNavigationSerial=0;
   let vegetationSerial=0;
   let streamView:StreetStreamView|undefined;
+  const terrainViewListeners=new Set<()=>void>();
   let refreshOuterSkyline:((view:StreetStreamView,settled?:boolean)=>void)|undefined;
   let outerSkylineView:StreetStreamView|undefined;
   let skylineSettleTimer:ReturnType<typeof setTimeout>|undefined;
@@ -643,6 +644,7 @@ export function createStreetWorker(send:(event:Event,transfer?:Transferable[])=>
       }
       if(request.kind==="streetStreamView"){
         streamView=request.view;
+        for(const refresh of terrainViewListeners)refresh();
         requestInteriors();
         clearTimeout(skylineSettleTimer);
         if(!regionBusy&&refreshOuterSkyline){
@@ -770,6 +772,7 @@ export function createStreetWorker(send:(event:Event,transfer?:Transferable[])=>
       }
       if(request.kind==="cancelStreetRegion"){
         streetRegionSerial=Math.max(streetRegionSerial,request.serial);
+        terrainViewListeners.clear();
         lastRegion=undefined;
         streamView=undefined;
         residentInteriors.clear();
@@ -1228,6 +1231,7 @@ export function createStreetWorker(send:(event:Event,transfer?:Transferable[])=>
       if(request.kind==="streetRegion"){
         const archive=state?.archives.get("levels.rpf"),serial=request.serial;
         if(!archive)return true;
+        terrainViewListeners.clear();
         if(lastRegion?.serial!==serial)outerSkylineView=undefined;
         streetRegionSerial=serial;
         lastRegion=request;
@@ -1587,6 +1591,12 @@ export function createStreetWorker(send:(event:Event,transfer?:Transferable[])=>
               const data=files["data.rpf"],exe=files[rpf9ExecutableName];
               return data&&exe&&files[streetSignFontPack]
                 ?signFont??=openStreetSignFont(data,exe).catch(()=>undefined):Promise.resolve(undefined);
+            },{
+              plan:tiles=>{if(active())send({kind:"streetTerrainPlan",serial,tiles});},
+              watch:refresh=>{
+                terrainViewListeners.add(refresh);
+                return ()=>{terrainViewListeners.delete(refresh);};
+              },
             });
           function nativePlan(planned:ReadonlySet<string>,conditional:ReadonlySet<string>){
             if(!nativeHorizon||index||!streetStructureMaterials)return;

@@ -21,13 +21,14 @@ import { authoredControlPrefix, authoredDiffusePrefix, detailAtlasSlicePrefix, d
 import { roadDetailFarDepth, roadControlPrefix, roadHeightPrefix, roadSurfacePrefix, roadTintPrefix, roadSurfaceTintPrefix, roadWeightPrefix, roadHeightBlueAlpha, type RoadHeightMip, type RoadLayers } from "./street-road-material";
 import { sameVegetationAffinesByOrdinal, uncoveredVegetationRanges, vegetationDistance, vegetationUpdateSize } from "./street-vegetation";
 import { aerialSkylineRadius, flightTerrainAltitude, flightTerrainRadius, oceanRadius,
-  overviewTerrainRadius, overviewTerrainTileSize, streetNearPlane } from "./street-grid";
+  overviewTerrainRadius, overviewTerrainTileSize, streetNearPlane, streetTerrainTileSize } from "./street-grid";
 import { maximumWalkSlope } from "./walk-surface";
-import {streetDistance,streetFrustum,streetHorizon,streetRegionSize,streetScreenBounds,streetViewChanged,type StreetPendingBox,type StreetStreamView} from "./street-priority";
+import {streetDistance,streetFrustum,streetHorizon,streetRegionSize,streetScreenBounds,streetTerrainFrustum,streetViewChanged,type StreetPendingBox,type StreetStreamView} from "./street-priority";
+import {StreetTerrainThumbnails} from "./street-terrain-thumbnail";
 import { interiorApertureIntersects, isInsideAuthoredInterior, packInteriorClip, trackInteriorCamera, visibleInteriorRooms, type InteriorCamera } from "./street-interior";
 import { poseRoller } from "./street-roller";
 import {closeMaterialPrefix,compressedMaterialFormats,compressedRoadColorFormats,streetBudgets} from "./street-capacity";
-import {authoredLodParent,streetLodInRange,clonedPrefabName,districtAggregate,lowSkylineHorizon,roadBridgeDrawable,sameStreetLodPlacement,
+import {authoredLodParent,streetLodInRange,clonedPrefabName,districtAggregate,lowSkylineHorizon,roadBridgeDrawable,sameStreetLodPlacement,singleStreetLodReplacement,
   sameStreetPropBatch,streetLodVariant,streetPropLodVariant,terrainSectorLod} from "./street-lod";
 import {defaultStreetFov,streetProjection} from "./street-destination";
 import {StreetWaterReflection} from "./street-water-reflection";
@@ -86,7 +87,7 @@ type Resident = { mesh:StreetChunk; vao:WebGLVertexArrayObject|null; vertices:We
   indexType?:number;indexBytes:2|4;shared?:SharedGeometry;instanceExtras?:true;
   propInstances?:WebGLBuffer;propPalettes?:Map<string,WebGLTexture>;propDirtControls?:true };
 export {streetHorizon} from "./street-priority";
-const chunkSize=128;
+const chunkSize=streetTerrainTileSize;
 const overviewCellsPerSide=overviewTerrainTileSize/chunkSize;
 const meshHorizon=(mesh:StreetChunk)=>mesh.vegetation??mesh.drawDistance??(mesh.kind==="skyline"?skylineRadius:
   mesh.overview?overviewTerrainRadius:mesh.id.startsWith("ocean:")?oceanRadius:mesh.kind==="terrain"?flightTerrainRadius:streetHorizon);
@@ -279,6 +280,10 @@ export class StreetWorld {
   private occlusionLighting?:StreetLighting;
   private visibilityCells?:Map<string,VisibilityCell>;
   private pendingBoxes=new Map<string,Bounds>();
+  private terrainPlan:StreetPendingBox[]=[];
+  private readonly terrainThumbnails=new StreetTerrainThumbnails();
+  private legacyTerrainDraws?:Set<StreetChunk>;
+  private collectingLegacyTerrainDraws=false;
   private boxBuffers?:{vao:WebGLVertexArrayObject;vertices:WebGLBuffer};
   loading=true;
   error="";
@@ -353,6 +358,7 @@ export class StreetWorld {
     }
     if(refresh||key!==this.region){
       this.region=key;this.loading=true;this.error="";
+      this.terrainPlan=[];
       this.request(point,refresh?[]:[...this.chunks].filter(([,chunk])=>!chunk.mesh.interior&&chunk.mesh.vegetation===undefined).map(([id])=>id));
     }
     const lookOnly=!refresh&&vegetationKey===this.vegetationRegion&&canopyViewChanged;
@@ -367,6 +373,47 @@ export class StreetWorld {
         refresh?[]:[...this.chunks].filter(([,chunk])=>chunk.mesh.vegetation!==undefined).map(([id])=>id),
         lookOnly?true:undefined);
     }
+  }
+
+  installTerrainPlan(tiles:StreetPendingBox[]){
+    this.terrainPlan=tiles;
+  }
+
+  setTerrainDebug(enabled:boolean){
+    this.webgpuPreview?.setTerrainDebug(enabled);
+    this.legacyTerrainDraws=enabled&&!this.webgpuPreview?new Set():undefined;
+    this.terrainThumbnails.setEnabled(enabled);
+  }
+
+  terrainDebugView(){
+    const plan=this.visibilityPlan;
+    if(!plan)return;
+    const camera={...plan.camera,flightTerrain:plan.flightTerrain};
+    const [x,y,z]=this.origin;
+    const debugCamera={...camera,eye:[camera.eye[0]+x,camera.eye[1]+y,camera.eye[2]+z] as const};
+    const visibleTerrain=new Set(plan.visible.filter(chunk=>chunk.mesh.kind==="terrain"));
+    const rendered=this.webgpuPreview?.submittedTerrain??this.legacyTerrainDraws;
+    const intersects=streetTerrainFrustum(debugCamera);
+    this.terrainThumbnails.begin();
+    const tiles=[...this.chunks.values()].filter(chunk=>chunk.mesh.kind==="terrain")
+      .sort((a,b)=>streetDistance(a.bounds,camera.eye)-streetDistance(b.bounds,camera.eye))
+      .map(chunk=>{
+        const {mesh}=chunk,[left,bottom,low,right,top,high]=chunk.bounds;
+        return {id:mesh.id,bounds:[left+x,bottom+y,low+z,right+x,top+y,high+z] as Bounds,
+          visible:visibleTerrain.has(chunk),resident:true,rendered:rendered?.has(mesh)??false,
+          overview:Boolean(mesh.overview),detail:Boolean(mesh.replaces||mesh.indexedTerrain),
+          image:this.terrainThumbnails.preview(mesh,chunk.bounds,this.origin,this.groundTextures)};
+      });
+    return {
+      camera:debugCamera,
+      pendingImagery:this.terrainThumbnails.pending,
+      tiles:[
+        ...this.terrainPlan.flatMap(({id,bounds})=>this.chunks.has(id)?[]:[{
+          id,bounds,visible:intersects(bounds),resident:false,rendered:false,
+        }]),
+        ...tiles,
+      ],
+    };
   }
 
   installPending(boxes:StreetPendingBox[]){
@@ -1321,6 +1368,7 @@ export class StreetWorld {
     }
     if(image.alphaCutout)this.alphaTextures.add(texture);
     textures.set(key,texture);
+    if(textures===this.groundTextures)this.terrainThumbnails.install(texture,image,image.authoredMips);
     if((!canopy||id.startsWith(nativeCanopyAtlasPrefix))&&!roadHeight&&!id.startsWith(roadControlPrefix))
       this.stageNativeColor(texture,id,ground,image,undefined,false,srgb,authoredMips===image.authoredMips);
     if(!close&&!canopy&&!ground&&image.detailNormal?.length===image.width*image.height*2){
@@ -1349,7 +1397,8 @@ export class StreetWorld {
     const distance=([left,bottom,,right,top]:Bounds)=>
       Math.max(0,left-x,x-right)**2+Math.max(0,bottom-y,y-top)**2;
     const ordered=visible.map(chunk=>({chunk,range:distance(chunk.bounds)}))
-      .sort((a,b)=>Number(a.chunk.mesh.kind==="skyline")-Number(b.chunk.mesh.kind==="skyline")||
+      .sort((a,b)=>Number(b.chunk.mesh.kind==="terrain")-Number(a.chunk.mesh.kind==="terrain")||
+        Number(a.chunk.mesh.kind==="skyline")-Number(b.chunk.mesh.kind==="skyline")||
         comparePriority(a.range,b.range)||compareKeys(a.chunk.mesh.id,b.chunk.mesh.id))
       .map(({chunk})=>chunk);
     this.canopyWanted=new Set();
@@ -2237,8 +2286,8 @@ export class StreetWorld {
 
   private requestPlannedTextures(){
     if(this.groundPlan)this.requestTextureSet(true,this.groundPlan);
-    if(this.materialPlan)this.requestTextureSet(false,this.materialPlan);
     this.requestTerrainTextures();
+    if(this.materialPlan)this.requestTextureSet(false,this.materialPlan);
     this.requestCanopyTextures();
   }
 
@@ -2440,6 +2489,8 @@ export class StreetWorld {
       ranges=selected;
     }
     if(rendererReview.opaque)chooseOpaque(gl,gpu.vao);
+    if(this.collectingLegacyTerrainDraws&&gpu.mesh.kind==="terrain"&&count&&ranges?.length!==0)
+      this.legacyTerrainDraws?.add(gpu.mesh);
     const start=first*gpu.indexBytes;
     if(!gpu.instances){
       gl.drawElements(gl.TRIANGLES,count,gpu.indexType,start);
@@ -2752,6 +2803,7 @@ export class StreetWorld {
       prior.camera.eye[0]===x&&prior.camera.eye[1]===y&&prior.camera.eye[2]===z)return prior;
     const visible:Chunk[]=[],fallbackTerrain=new Set<Chunk>(),aggregateFallback=new Set<Chunk>();
     const indexedDetailCells=new Set<string>();
+    const terrainInView=streetTerrainFrustum({...camera,flightTerrain:this.flightTerrain});
     const instanceRanges=new Map<Chunk,InstanceRange[]>();
     const packedInView=streetFrustum(camera,1,camera.farPlane);
     const interiorRooms=new Map<string,ReturnType<typeof visibleInteriorRooms>>();
@@ -2769,7 +2821,7 @@ export class StreetWorld {
       if(scene&&!interiorCamera.has(scene.id))
         interiorCamera.set(scene.id,trackInteriorCamera(scene,worldCamera.eye,this.interiorCamera.get(scene.id)));
       const cell=chunk.visibilityCell;
-      if(chunk.mesh.kind==="collision"||cell&&!cell.visible)continue;
+      if(mesh.kind==="collision"||mesh.kind!=="terrain"&&cell&&!cell.visible)continue;
       const [left,bottom,,right,top]=chunk.bounds;
       const lodDistance=mesh.placementLod?.distance;
       if(mesh.kind==="skyline"&&mesh.drawDistance===aerialSkylineRadius&&lodDistance&&
@@ -2785,8 +2837,10 @@ export class StreetWorld {
         mesh.placementLod.level>=2&&mesh.placementLod.children>1&&
         streetDistance(chunk.bounds,camera.eye)<streetHorizon**2;
       const radius=mesh.vegetation??mesh.drawDistance;
-      const horizon=mesh.kind==="terrain"&&!mesh.overview&&!this.flightTerrain?streetHorizon:meshHorizon(mesh);
-      if(cell?.contained){
+      const horizon=meshHorizon(mesh);
+      if(mesh.kind==="terrain"){
+        if(!terrainInView(chunk.bounds,mesh.overview))continue;
+      }else if(cell?.contained){
         if(left>x+horizon||right<x-horizon||bottom>y+horizon||top<y-horizon)continue;
       }else if(!inView(chunk.bounds,horizon))continue;
       if(mesh.interior){
@@ -2891,12 +2945,12 @@ export class StreetWorld {
     }
     for(const child of placementIds.values()){
       const link=child?.mesh.placementLod;
-      if(!link?.parent||link.level===5)continue;
+      if(!link?.parent)continue;
       const parent=placementIds.get(link.parent.join(":"));
       const parentLink=parent?.mesh.placementLod;
       // A multi-child parent may still cover unresolved pieces. Suppress only
       // an unambiguous single-child replacement in the same draw category.
-      if(child&&parent&&parentLink?.children===1&&link.level<parentLink.level&&child.mesh.kind===parent.mesh.kind)
+      if(child&&parent&&parentLink&&singleStreetLodReplacement(parentLink,link)&&child.mesh.kind===parent.mesh.kind)
         replacements.set(parent,[child]);
     }
     const skylineChildren=new Map<Chunk,Chunk[]>();
@@ -3030,6 +3084,8 @@ export class StreetWorld {
     instanced:WebGLUniformLocation|null,uniform:(name:string)=>WebGLUniformLocation|null,program:WebGLProgram|null,
     allowWaterReplay:boolean,drawSky?:()=>void,redraw?:()=>void){
     this.waterFrame=undefined;
+    this.legacyTerrainDraws?.clear();
+    this.collectingLegacyTerrainDraws=Boolean(this.legacyTerrainDraws);
     this.frame++;
     const {eye,aspect,yaw,pitch,fov=defaultStreetFov}=camera,[x,y,z]=eye,inView=streetFrustum(camera);
     const {gl}=this;
@@ -3317,7 +3373,8 @@ export class StreetWorld {
         chunk.drawOrder=2*pass+Number(!mesh.replaces);
         chunk.drawRank=replaced||lateSkyline?(mesh.vegetationLod?.level??mesh.placementLod?.level??chunk.lod?.rank??0):0;
       }
-      visible.sort((a,b)=>a.drawOrder-b.drawOrder||a.drawRank-b.drawRank||a.drawDistance-b.drawDistance);
+      visible.sort((a,b)=>a.drawOrder-b.drawOrder||Number(b.mesh.kind==="terrain")-Number(a.mesh.kind==="terrain")||
+        a.drawRank-b.drawRank||a.drawDistance-b.drawDistance);
       if(selected)visibility.drawOrder={selected,sorted:visible,ready:readyParents};
     }
     const stencil=hasStencil&&(aggregateFallback.size>0||fallbackTerrain.size>0||visible.some(({mesh})=>
@@ -4482,6 +4539,7 @@ export class StreetWorld {
     const planDelay=this.textureSelectionDirty?Math.max(1,100-(time-(this.textureView?.time??time))):Infinity;
     const nextTextureDelay=Math.min(nativeUploadPending?1:Infinity,planDelay,nativeReloadDelay??Infinity);
     const textureDelay=Number.isFinite(nextTextureDelay)?nextTextureDelay:undefined;
+    this.collectingLegacyTerrainDraws=false;
     return {draws,textured,groundDraws,detailDraws,navigationDraws,roadDraws,roadDecals,terrainDraws,vegetationDraws,settling,textureDelay,animateWater:animated};
   }
 

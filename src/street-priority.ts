@@ -1,6 +1,7 @@
 import type { Bounds } from "./native-spatial";
-import { skylineRadius, streetNearPlane } from "./street-grid";
+import { flightTerrainRadius, overviewTerrainRadius, skylineRadius, streetNearPlane } from "./street-grid";
 import { defaultStreetFov, streetProjection } from "./street-destination";
+import { streetCameraClipDepths } from "./street-camera-projection";
 
 export type StreetStreamView={eye:readonly [number,number,number];yaw:number;pitch:number;aspect:number;fov?:number;
   farPlane?:number;flightTerrain?:boolean;distantCanopy?:boolean};
@@ -15,7 +16,7 @@ export function streetViewChanged(view:StreetStreamView,previous:StreetStreamVie
     Math.abs(view.aspect/previous.aspect-1)>=.12;
 }
 
-export function streetFrustum({eye:[x,y,z],yaw,pitch,aspect,fov}:StreetStreamView,margin=1,farDepth=Infinity){
+export function streetFrustum({eye:[x,y,z],yaw,pitch,aspect,fov}:StreetStreamView,margin=1,farDepth=Infinity,nearDepth=0){
   const cos=Math.cos(yaw),sin=Math.sin(yaw),ct=Math.cos(pitch),st=Math.sin(pitch);
   const vertical=streetProjection(fov)/margin,horizontal=vertical/aspect;
   const forward=[cos*ct,sin*ct,st],right=[sin*horizontal,-cos*horizontal,0];
@@ -23,7 +24,9 @@ export function streetFrustum({eye:[x,y,z],yaw,pitch,aspect,fov}:StreetStreamVie
   const plane=(axis:number[],sign:number)=>forward.map((v,i)=>v+axis[i]*sign);
   const makePlane=([a,b,c]:number[],offset=0)=>
     [a,b,c,a*x+b*y+c*z+offset,a<0?0:3,b<0?1:4,c<0?2:5,a<0?3:0,b<0?4:1,c<0?5:2] as const;
-  const planes=[forward,plane(right,1),plane(right,-1),plane(up,1),plane(up,-1)].map(axis=>makePlane(axis));
+  const planes=[makePlane(forward,nearDepth),...[
+    plane(right,1),plane(right,-1),plane(up,1),plane(up,-1),
+  ].map(axis=>makePlane(axis))];
   if(Number.isFinite(farDepth))planes.push(makePlane(forward.map(value=>-value),-farDepth));
   const visible=(bounds:Bounds,horizon=streetHorizon)=>{
     if(x+horizon<bounds[0]||x-horizon>bounds[3]||y+horizon<bounds[1]||y-horizon>bounds[4])return false;
@@ -45,6 +48,17 @@ export function streetFrustum({eye:[x,y,z],yaw,pitch,aspect,fov}:StreetStreamVie
 export function streetDistance(bounds:Bounds,[x,y,z]:StreetStreamView["eye"]){
   return Math.max(0,bounds[0]-x,x-bounds[3])**2+
     Math.max(0,bounds[1]-y,y-bounds[4])**2+Math.max(0,bounds[2]-z,z-bounds[5])**2;
+}
+
+export function streetTerrainRange(view:StreetStreamView){
+  return view.flightTerrain?flightTerrainRadius:streetHorizon;
+}
+
+export function streetTerrainFrustum(view:StreetStreamView){
+  const {far,near}=streetCameraClipDepths(view);
+  const intersects=streetFrustum(view,1,far,near);
+  const detailRange=streetTerrainRange(view);
+  return (bounds:Bounds,overview=false)=>intersects(bounds,overview?overviewTerrainRadius:detailRange);
 }
 
 // Undefined means the bounds can cross the near plane, so a caller

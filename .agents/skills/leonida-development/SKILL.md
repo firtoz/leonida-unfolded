@@ -9,9 +9,16 @@ description: Validate Leonida Unfolded viewer changes with local browser preview
 - The flag suppresses the automatic first-visit popup for that page load. Keep the flag off when testing onboarding. In a fresh profile, confirm that the popup opens, dismiss it, then reload and enter Explore again to check that the dismissal persists. The Controls button can reopen it.
 ## GPU rendering
 
-Use the NVIDIA GPU for Explore tests, captures, and benchmarks on the hybrid Linux development host. Launch the test browser or its harness under `prime-run`. Before opening game files, create a tiny WebGL 2 context and read `WEBGL_debug_renderer_info.UNMASKED_RENDERER_WEBGL`. On this host it should report the NVIDIA GeForce RTX 4070. If it reports the integrated GPU, a software renderer, or no identifiable renderer, stop before loading the scene and fix GPU selection. Never switch to SwiftShader, llvmpipe, or another CPU renderer. Type checks and geometry or texture decoding tests can run without a browser.
+Use a hardware GPU for Explore tests, captures, and benchmarks. On a hybrid Linux workstation configured for NVIDIA PRIME offload, launch the test browser or harness under `prime-run`. On other systems, use the launcher or OS graphics preference that selects the intended hardware GPU.
 
-Run the FPS benchmark with the usual game-folder and output settings plus `FPS_EXPECT_GPU=NVIDIA prime-run bun run bench:fps`. `FPS_EXPECT_GPU` verifies the actual renderer, and `prime-run` selects the GPU. The benchmark rejects software WebGL even when no GPU name is specified. It creates temporary profiles under `~/.cache` by default. Set `FPS_PROFILE_ROOT` to a disk-backed directory if a different location is needed.
+Before opening game files, check the selected adapter. A tiny WebGL 2 context can report `WEBGL_debug_renderer_info.UNMASKED_RENDERER_WEBGL`. For a WebGPU run, verify the WebGPU adapter as well. Fix GPU selection if either check selects software or the wrong hardware. Type checks and decoding tests can run without a browser.
+
+Run the FPS benchmark with your local game folder and a private output directory. Set `FPS_EXPECT_GPU` to a substring of the intended adapter’s renderer name. The benchmark rejects software WebGL, including SwiftShader and llvmpipe. Set `FPS_PROFILE_ROOT` when you need to put its temporary browser profiles on a different disk.
+
+```sh
+TERRAIN_TEST_GAME_FOLDER="$GAME_FOLDER" FPS_RESULTS="$RESULTS_DIR" \
+  FPS_EXPECT_GPU="$EXPECTED_GPU" bun run bench:fps
+```
 
 Use one capture browser at a time. For a rendering check, load the supplied Explore bookmark and wait for the affected geometry and materials to stream before capturing.
 

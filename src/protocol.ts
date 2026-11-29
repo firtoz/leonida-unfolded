@@ -23,6 +23,7 @@ export type MatchSide = { id:string; direction:0|1|2|3 };
 export type TileInfo = { width:number; stream:number; offset:number };
 export type Request =
   | { kind:"import"; files:Record<string,File> }
+  | { kind:"pauseMapImport"; files:Record<string,File>; world:Rect }
   | { kind:"streetImport"; files:Record<string,File>; reloading?:true }
   | { kind:"streetMaterialsImport"; files:Record<string,File>; reloading?:true }
   | { kind:"streetIndexFile"; file:File }
@@ -34,7 +35,7 @@ export type Request =
   | { kind:"sector"; key:string; id:string; side:number }
   | { kind:"rank"; serial:number; neighbors:MatchSide[]; points:SketchPoint[] }
   | { kind:"cancelRank" }
-  | { kind:"nativeMap" }
+  | { kind:"nativeMap"; entriesOnly?:true }
   | { kind:"streetPrepareWorld"; collision?:true }
   | { kind:"streetSpawnProbe"; serial:number; point:readonly [number,number]; hint?:number }
   | { kind:"streetPrepareEntry"; point:readonly [number,number]|null }
@@ -62,6 +63,7 @@ export type Event =
   | { kind:"nativeProgress"; done:number; total:number }
   | { kind:"nativeMap"; scene:NativeScene }
   | { kind:"nativeMapEntries"; buildings:number; vertices:Uint32Array<ArrayBuffer> }
+  | { kind:"nativeMapDone" }
   | { kind:"nativeFailure"; message:string }
   | { kind:"streetSpawnProbe"; serial:number; height:number|null }
   | { kind:"streetImported" }
@@ -85,6 +87,7 @@ export type Event =
   | { kind:"streetInteriors"; serial:number; wanted:string[]|null; meshes:StreetChunk[]; complete?:boolean }
   | { kind:"streetBridgeLods"; serial:number; links:[string,NonNullable<StreetChunk["placementLod"]>][] }
   | { kind:"streetPending"; serial:number; boxes:StreetPendingBox[] }
+  | { kind:"streetTerrainPlan"; serial:number; tiles:StreetPendingBox[] }
   | { kind:"streetNavigation"; serial:number; wanted:string[]; meshes:StreetChunk[]; skipped:number }
   | { kind:"streetVegetation"; serial:number; wanted:string[]|null; meshes:StreetChunk[]; skipped:number; nativeGrass?:number; nativeWoody?:number }
   | { kind:"rank"; serial:number; ids:string[]; done:number; total:number };
