@@ -2,10 +2,13 @@ import { streetContactShadowFrame } from "./street-contact-shadow-frame";
 import { streetNearPlane } from "./street-grid";
 import type { StreetLighting } from "./street-lighting";
 import type { StreetStreamView } from "./street-priority";
-import { streetAmbientOcclusion as ao,streetContactShadow as contact } from "./street-shadow-constants";
+import {
+  streetAmbientOcclusion as ao,
+  streetContactShadow as contact,
+} from "./street-shadow-constants";
 import { streetWebgpuContactMask as mask } from "./street-webgpu-constants";
 
-const shader=`
+const shader = `
 struct Parameters {
   screen: vec2<f32>,
   maskSize: vec2<f32>,
@@ -146,74 +149,179 @@ fn ambientAtSurface(uv:vec2<f32>) -> f32 {
 `;
 
 export class StreetWebgpuContactShadows {
-  private maskTexture?:GPUTexture;
-  private bindings?:{depth:GPUTexture;trace:GPUBindGroup;composite:GPUBindGroup};
-  private lastTrace?:string;
+  private maskTexture?: GPUTexture;
+  private bindings?: { depth: GPUTexture; trace: GPUBindGroup; composite: GPUBindGroup };
+  private lastTrace?: string;
 
-  private constructor(private readonly device:GPUDevice,private readonly trace:GPUComputePipeline,
-    private readonly composite:GPURenderPipeline,private readonly uniform:GPUBuffer,private readonly sampler:GPUSampler){}
+  private constructor(
+    private readonly device: GPUDevice,
+    private readonly trace: GPUComputePipeline,
+    private readonly composite: GPURenderPipeline,
+    private readonly uniform: GPUBuffer,
+    private readonly sampler: GPUSampler,
+  ) {}
 
-  static async create(device:GPUDevice,format:GPUTextureFormat){
-    const module=device.createShaderModule({label:"Explore contact shadows",code:shader});
-    const [trace,composite]=await Promise.all([
-      device.createComputePipelineAsync({label:"Explore contact shadow trace",layout:"auto",compute:{module,entryPoint:"trace"}}),
-      device.createRenderPipelineAsync({label:"Explore contact shadow composite",layout:"auto",vertex:{module,entryPoint:"fullscreen"},
-        fragment:{module,entryPoint:"composite",targets:[{format,blend:{
-          color:{srcFactor:"src-alpha",dstFactor:"one-minus-src-alpha"},alpha:{srcFactor:"zero",dstFactor:"one"},
-        }}]}}),
+  static async create(device: GPUDevice, format: GPUTextureFormat) {
+    const module = device.createShaderModule({ label: "Explore contact shadows", code: shader });
+    const [trace, composite] = await Promise.all([
+      device.createComputePipelineAsync({
+        label: "Explore contact shadow trace",
+        layout: "auto",
+        compute: { module, entryPoint: "trace" },
+      }),
+      device.createRenderPipelineAsync({
+        label: "Explore contact shadow composite",
+        layout: "auto",
+        vertex: { module, entryPoint: "fullscreen" },
+        fragment: {
+          module,
+          entryPoint: "composite",
+          targets: [
+            {
+              format,
+              blend: {
+                color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
+                alpha: { srcFactor: "zero", dstFactor: "one" },
+              },
+            },
+          ],
+        },
+      }),
     ]);
-    const uniform=device.createBuffer({label:"Explore contact shadow parameters",size:mask.uniformFloats*Float32Array.BYTES_PER_ELEMENT,
-      usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
-    return new StreetWebgpuContactShadows(device,trace,composite,uniform,device.createSampler({minFilter:"linear",magFilter:"linear"}));
+    const uniform = device.createBuffer({
+      label: "Explore contact shadow parameters",
+      size: mask.uniformFloats * Float32Array.BYTES_PER_ELEMENT,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    return new StreetWebgpuContactShadows(
+      device,
+      trace,
+      composite,
+      uniform,
+      device.createSampler({ minFilter: "linear", magFilter: "linear" }),
+    );
   }
 
-  invalidate(){this.lastTrace=undefined;}
-
-  prepare(depth:GPUTexture,camera:StreetStreamView,lighting:StreetLighting,revision:number,moving:boolean,depthChanged:boolean){
-    const {width,height}=depth;
-    const settings=streetContactShadowFrame(camera,lighting,width,height,moving);
-    if(!settings)return;
-    const {maskWidth,maskHeight,projection,inverseFar,ambientStrength,sun,strength,contact:ray}=settings;
-    const bindings=this.prepareBindings(depth,maskWidth,maskHeight);
-    const key=[...camera.eye,camera.yaw,camera.pitch,...projection,inverseFar,...sun,...ray,ambientStrength,revision].join(",");
-    const redraw=depthChanged||key!==this.lastTrace;
-    this.lastTrace=key;
-    this.device.queue.writeBuffer(this.uniform,0,new Float32Array([width,height,maskWidth,maskHeight,...projection,inverseFar,ambientStrength,
-      ...sun,strength,...ray,0,0]));
-    return {bindings,maskWidth,maskHeight,redraw};
+  invalidate() {
+    this.lastTrace = undefined;
   }
 
-  paint(encoder:GPUCommandEncoder,color:GPUTexture,frame:NonNullable<ReturnType<StreetWebgpuContactShadows["prepare"]>>){
-    const {bindings,maskWidth,maskHeight,redraw}=frame;
-    if(redraw){
-      const trace=encoder.beginComputePass({label:"Explore contact shadow trace"});
-      trace.setPipeline(this.trace);trace.setBindGroup(0,bindings.trace);
-      trace.dispatchWorkgroups(Math.ceil(maskWidth/mask.workgroupSide),Math.ceil(maskHeight/mask.workgroupSide));
+  prepare(
+    depth: GPUTexture,
+    camera: StreetStreamView,
+    lighting: StreetLighting,
+    revision: number,
+    moving: boolean,
+    depthChanged: boolean,
+  ) {
+    const { width, height } = depth;
+    const settings = streetContactShadowFrame(camera, lighting, width, height, moving);
+    if (!settings) return;
+    const {
+      maskWidth,
+      maskHeight,
+      projection,
+      inverseFar,
+      ambientStrength,
+      sun,
+      strength,
+      contact: ray,
+    } = settings;
+    const bindings = this.prepareBindings(depth, maskWidth, maskHeight);
+    const key = [
+      ...camera.eye,
+      camera.yaw,
+      camera.pitch,
+      ...projection,
+      inverseFar,
+      ...sun,
+      ...ray,
+      ambientStrength,
+      revision,
+    ].join(",");
+    const redraw = depthChanged || key !== this.lastTrace;
+    this.lastTrace = key;
+    this.device.queue.writeBuffer(
+      this.uniform,
+      0,
+      new Float32Array([
+        width,
+        height,
+        maskWidth,
+        maskHeight,
+        ...projection,
+        inverseFar,
+        ambientStrength,
+        ...sun,
+        strength,
+        ...ray,
+        0,
+        0,
+      ]),
+    );
+    return { bindings, maskWidth, maskHeight, redraw };
+  }
+
+  paint(
+    encoder: GPUCommandEncoder,
+    color: GPUTexture,
+    frame: NonNullable<ReturnType<StreetWebgpuContactShadows["prepare"]>>,
+  ) {
+    const { bindings, maskWidth, maskHeight, redraw } = frame;
+    if (redraw) {
+      const trace = encoder.beginComputePass({ label: "Explore contact shadow trace" });
+      trace.setPipeline(this.trace);
+      trace.setBindGroup(0, bindings.trace);
+      trace.dispatchWorkgroups(
+        Math.ceil(maskWidth / mask.workgroupSide),
+        Math.ceil(maskHeight / mask.workgroupSide),
+      );
       trace.end();
     }
-    const composite=encoder.beginRenderPass({label:"Explore contact shadow composite",
-      colorAttachments:[{view:color.createView(),loadOp:"load",storeOp:"store"}]});
-    composite.setPipeline(this.composite);composite.setBindGroup(0,bindings.composite);
+    const composite = encoder.beginRenderPass({
+      label: "Explore contact shadow composite",
+      colorAttachments: [{ view: color.createView(), loadOp: "load", storeOp: "store" }],
+    });
+    composite.setPipeline(this.composite);
+    composite.setBindGroup(0, bindings.composite);
     composite.draw(3);
     return composite;
   }
 
-  private prepareBindings(depth:GPUTexture,width:number,height:number){
-    const {device}=this;
-    if(this.maskTexture?.width!==width||this.maskTexture.height!==height){
+  private prepareBindings(depth: GPUTexture, width: number, height: number) {
+    const { device } = this;
+    if (this.maskTexture?.width !== width || this.maskTexture.height !== height) {
       this.maskTexture?.destroy();
-      this.maskTexture=device.createTexture({label:"Explore contact shadow mask",size:[width,height],format:mask.format,
-        usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING});
-      this.bindings=undefined;
+      this.maskTexture = device.createTexture({
+        label: "Explore contact shadow mask",
+        size: [width, height],
+        format: mask.format,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+      });
+      this.bindings = undefined;
     }
-    if(this.bindings?.depth===depth)return this.bindings;
-    this.lastTrace=undefined;
-    const maskView=this.maskTexture.createView(),sceneDepth=depth.createView({aspect:"depth-only"});
-    const common=[{binding:0,resource:{buffer:this.uniform}},{binding:1,resource:sceneDepth}];
-    return this.bindings={depth,
-      trace:device.createBindGroup({layout:this.trace.getBindGroupLayout(0),entries:[...common,{binding:2,resource:maskView}]}),
-      composite:device.createBindGroup({layout:this.composite.getBindGroupLayout(0),entries:[...common,
-        {binding:3,resource:maskView},{binding:4,resource:this.sampler}]}),
-    };
+    if (this.bindings?.depth === depth) return this.bindings;
+    this.lastTrace = undefined;
+    const maskView = this.maskTexture.createView(),
+      sceneDepth = depth.createView({ aspect: "depth-only" });
+    const common = [
+      { binding: 0, resource: { buffer: this.uniform } },
+      { binding: 1, resource: sceneDepth },
+    ];
+    return (this.bindings = {
+      depth,
+      trace: device.createBindGroup({
+        layout: this.trace.getBindGroupLayout(0),
+        entries: [...common, { binding: 2, resource: maskView }],
+      }),
+      composite: device.createBindGroup({
+        layout: this.composite.getBindGroupLayout(0),
+        entries: [
+          ...common,
+          { binding: 3, resource: maskView },
+          { binding: 4, resource: this.sampler },
+        ],
+      }),
+    });
   }
 }

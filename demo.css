@@ -4,7 +4,8 @@
   min-height: 100vh;
   padding: 1.25rem;
 }
-.demo h1, .demo p {
+.demo h1,
+.demo p {
   margin: 0;
 }
 .demo canvas {

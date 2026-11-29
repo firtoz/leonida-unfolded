@@ -1,14 +1,14 @@
 import { streetSkyScatteringAltitudes } from "./street-sky-scattering";
-import { streetSkyEnvironment,streetCloudVolume,streetCloudShadow } from "./street-sky-constants";
+import { streetSkyEnvironment, streetCloudVolume, streetCloudShadow } from "./street-sky-constants";
 
-const fullscreen=`
+const fullscreen = `
 struct Screen { @builtin(position) position: vec4<f32>, @location(0) point: vec2<f32> }
 fn fullscreenVertex(index: u32, depth: f32) -> Screen {
   let point=vec2(f32((index<<1u)&2u),f32(index&2u))*2.0-1.0;
   return Screen(vec4(point,depth,1.0),point);
 }
 `;
-const tonemap=`
+const tonemap = `
 fn linearColor(c: vec3<f32>) -> vec3<f32> {
   return select(c/12.92,pow((c+.055)/1.055,vec3(2.4)),c>=vec3(.04045));
 }
@@ -24,10 +24,10 @@ fn displaySkyRadiance(radiance: vec3<f32>) -> vec3<f32> {
 }
 `;
 
-const lastScatter=streetSkyScatteringAltitudes-1;
-const {densitySlices,profiles,controlsPerProfile}=streetCloudVolume;
-export const streetWebgpuCloudShadowWorkgroupSide=8;
-const skyBake=`
+const lastScatter = streetSkyScatteringAltitudes - 1;
+const { densitySlices, profiles, controlsPerProfile } = streetCloudVolume;
+export const streetWebgpuCloudShadowWorkgroupSide = 8;
+const skyBake = `
 ${fullscreen}
 ${tonemap}
 struct Atmosphere {
@@ -47,7 +47,7 @@ struct Atmosphere {
   cloudFrequency: vec4<f32>,
   cloudWarp: vec4<f32>,
   scatter: array<vec4<f32>,${streetSkyScatteringAltitudes}>,
-  nativeShapes: array<vec4<f32>,${profiles*controlsPerProfile}>,
+  nativeShapes: array<vec4<f32>,${profiles * controlsPerProfile}>,
 }
 @group(0) @binding(0) var<uniform> sky: Atmosphere;
 @group(0) @binding(1) var cloudNoise: texture_3d<f32>;
@@ -163,7 +163,7 @@ fn cloudBillow(p: vec3<f32>) -> f32 {
 fn nativeCloudVolume(point: vec3<f32>, altitude: f32,screenCloud: bool) -> f32 {
   var position=point;
   let profiles=textureSampleLevel(nativeDensity,densitySampler,vec3(position.xy/32.0+.5,
-    (altitude*${densitySlices}.0+1.0)/${densitySlices+2}.0),0.0);
+    (altitude*${densitySlices}.0+1.0)/${densitySlices + 2}.0),0.0);
   if (all(profiles<=vec4(0.0))) { return 0.0; }
   let distance=select(0.0,length(position-sky.observer.xyz),screenCloud);
   let gate=clamp((distance-sky.cloudWarp.x)*sky.cloudWarp.y,0.0,1.0);
@@ -299,7 +299,7 @@ fn cloudShadow(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 `;
 
-const skyScreen=`
+const skyScreen = `
 ${fullscreen}
 ${tonemap}
 struct SkyView { orientation: vec4<f32>, scale: vec4<f32>, sun: vec4<f32>, sunlight: vec4<f32> }
@@ -323,7 +323,7 @@ struct SkyView { orientation: vec4<f32>, scale: vec4<f32>, sun: vec4<f32>, sunli
 }
 `;
 
-const skyMip=`
+const skyMip = `
 ${fullscreen}
 @group(0) @binding(0) var source: texture_2d<f32>;
 @group(0) @binding(1) var linearSky: sampler;
@@ -334,4 +334,4 @@ ${fullscreen}
 }
 `;
 
-export const streetWebgpuSkyShaders={bake:skyBake,screen:skyScreen,mip:skyMip};
+export const streetWebgpuSkyShaders = { bake: skyBake, screen: skyScreen, mip: skyMip };

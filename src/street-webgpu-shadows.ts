@@ -6,17 +6,20 @@ import type { InstanceTile, StreetChunk } from "./street-mesh";
 import { streetShadowMap, streetShadowReceiver as receiver } from "./street-shadow-constants";
 import type { StreetShadowSample, StreetShadowTarget } from "./street-shadows";
 import type { StreetStreamView } from "./street-priority";
-import { streetWebgpuPropTangentStrideBytes,streetWebgpuVertexLayout } from "./street-webgpu-constants";
+import {
+  streetWebgpuPropTangentStrideBytes,
+  streetWebgpuVertexLayout,
+} from "./street-webgpu-constants";
 
-const shadowFormat="depth24plus";
-export const streetWebgpuShadowBindGroup=3;
-export const streetWebgpuShadowMapTextureCount=2;
-const depthBindings={uniform:0,near:1,distant:2,sampler:3} as const;
-const projectionFloats=20;
-const samplingFloats=40;
-export const streetWebgpuRedShadowMaskFlag=2;
+const shadowFormat = "depth24plus";
+export const streetWebgpuShadowBindGroup = 3;
+export const streetWebgpuShadowMapTextureCount = 2;
+const depthBindings = { uniform: 0, near: 1, distant: 2, sampler: 3 } as const;
+const projectionFloats = 20;
+const samplingFloats = 40;
+export const streetWebgpuRedShadowMaskFlag = 2;
 
-export const streetWebgpuShadowSamplingShader=`
+export const streetWebgpuShadowSamplingShader = `
 struct ShadowSampling {
   nearX: vec4<f32>, nearY: vec4<f32>, nearZ: vec4<f32>,
   previousX: vec4<f32>, previousY: vec4<f32>, previousZ: vec4<f32>,
@@ -75,14 +78,14 @@ fn shadowVisibility(position: vec3<f32>, normal: vec3<f32>, light: vec3<f32>) ->
 }
 `;
 
-export const streetWebgpuInstanceTransformShader=`
+export const streetWebgpuInstanceTransformShader = `
 fn rotateRigid(value: vec3<f32>, rotation: vec4<f32>) -> vec3<f32> {
   let crossTerm=2.0*cross(rotation.xyz,value);
   return value+rotation.w*crossTerm+cross(rotation.xyz,crossTerm);
 }
 `;
 
-const depthShader=`
+const depthShader = `
 ${streetWebgpuInstanceTransformShader}
 struct ShadowProjection { x: vec4<f32>, y: vec4<f32>, z: vec4<f32>, eyeAndRange: vec4<f32>, viewport:vec4<f32> }
 @group(0) @binding(0) var<uniform> shadow: ShadowProjection;
@@ -118,186 +121,408 @@ fn projectInstance(point: vec3<f32>, uv: vec2<f32>, pivot: vec3<f32>) -> Vertex 
 ${streetWebgpuCanopyShadowShader}
 `;
 
-export const streetWebgpuRigidVertexBuffer:GPUVertexBufferLayout={arrayStride:streetRigidInstanceLayout.strideBytes,stepMode:"instance",attributes:[
-  {shaderLocation:4,format:"float32x3",offset:streetRigidInstanceLayout.positionOffsetBytes},
-  {shaderLocation:5,format:"float32x4",offset:streetRigidInstanceLayout.rotationOffsetBytes},
-  {shaderLocation:6,format:"float32x2",offset:streetRigidInstanceLayout.scaleOffsetBytes},
-]};
-export const streetWebgpuAffineVertexBuffer:GPUVertexBufferLayout={arrayStride:streetAffineInstanceLayout.strideBytes,stepMode:"instance",attributes:[
-  {shaderLocation:4,format:"float32x3",offset:streetAffineInstanceLayout.positionOffsetBytes},
-  ...streetAffineInstanceLayout.rowOffsetBytes.map((offset,row)=>({shaderLocation:5+row,format:"float32x3" as const,offset})),
-]};
+export const streetWebgpuRigidVertexBuffer: GPUVertexBufferLayout = {
+  arrayStride: streetRigidInstanceLayout.strideBytes,
+  stepMode: "instance",
+  attributes: [
+    {
+      shaderLocation: 4,
+      format: "float32x3",
+      offset: streetRigidInstanceLayout.positionOffsetBytes,
+    },
+    {
+      shaderLocation: 5,
+      format: "float32x4",
+      offset: streetRigidInstanceLayout.rotationOffsetBytes,
+    },
+    { shaderLocation: 6, format: "float32x2", offset: streetRigidInstanceLayout.scaleOffsetBytes },
+  ],
+};
+export const streetWebgpuAffineVertexBuffer: GPUVertexBufferLayout = {
+  arrayStride: streetAffineInstanceLayout.strideBytes,
+  stepMode: "instance",
+  attributes: [
+    {
+      shaderLocation: 4,
+      format: "float32x3",
+      offset: streetAffineInstanceLayout.positionOffsetBytes,
+    },
+    ...streetAffineInstanceLayout.rowOffsetBytes.map((offset, row) => ({
+      shaderLocation: 5 + row,
+      format: "float32x3" as const,
+      offset,
+    })),
+  ],
+};
 
-export const streetWebgpuCanopyShapeBuffer:GPUVertexBufferLayout={arrayStride:streetWebgpuPropTangentStrideBytes,
-  attributes:[{shaderLocation:8,format:"snorm16x4",offset:0}]};
+export const streetWebgpuCanopyShapeBuffer: GPUVertexBufferLayout = {
+  arrayStride: streetWebgpuPropTangentStrideBytes,
+  attributes: [{ shaderLocation: 8, format: "snorm16x4", offset: 0 }],
+};
 
-type ShadowInstanceMode="ordinary"|"rigid"|"affine";
-type ShadowGeometry={vertices:GPUBuffer;indices:GPUBuffer;indexFormat:GPUIndexFormat;poses?:GPUBuffer;tangents?:GPUBuffer};
-export type StreetWebgpuShadowCaster={mesh:StreetChunk;first:number;count:number;mask:StreetTextureHandle|null;
-  ranges?:readonly Pick<InstanceTile,"first"|"count">[];range:number;maskDistance?:number;canopy?:true;
-  shadowFootprint?:number};
-type ShadowCast={target:StreetShadowTarget;axes:number[][];eye:StreetStreamView["eye"];casters:StreetWebgpuShadowCaster[]};
-type DepthTarget={texture:GPUTexture;size:number;sample:GPUTextureView;layers:GPUTextureView[];axes:(number[][]|undefined)[];
-  projection?:{buffer:GPUBuffer;group:GPUBindGroup;capacity:number}};
+type ShadowInstanceMode = "ordinary" | "rigid" | "affine";
+type ShadowGeometry = {
+  vertices: GPUBuffer;
+  indices: GPUBuffer;
+  indexFormat: GPUIndexFormat;
+  poses?: GPUBuffer;
+  tangents?: GPUBuffer;
+};
+export type StreetWebgpuShadowCaster = {
+  mesh: StreetChunk;
+  first: number;
+  count: number;
+  mask: StreetTextureHandle | null;
+  ranges?: readonly Pick<InstanceTile, "first" | "count">[];
+  range: number;
+  maskDistance?: number;
+  canopy?: true;
+  shadowFootprint?: number;
+};
+type ShadowCast = {
+  target: StreetShadowTarget;
+  axes: number[][];
+  eye: StreetStreamView["eye"];
+  casters: StreetWebgpuShadowCaster[];
+};
+type DepthTarget = {
+  texture: GPUTexture;
+  size: number;
+  sample: GPUTextureView;
+  layers: GPUTextureView[];
+  axes: (number[][] | undefined)[];
+  projection?: { buffer: GPUBuffer; group: GPUBindGroup; capacity: number };
+};
 
 export class StreetWebgpuShadows {
-  private near:DepthTarget;
-  private distant:DepthTarget;
-  private sampleGroup?:GPUBindGroup;
-  private readonly pending=new Map<boolean,ShadowCast>();
-  private readonly sampling:GPUBuffer;
-  private readonly values=new Float32Array(samplingFloats);
-  private readonly projectionStride:number;
-  private readonly comparison:GPUSampler;
+  private near: DepthTarget;
+  private distant: DepthTarget;
+  private sampleGroup?: GPUBindGroup;
+  private readonly pending = new Map<boolean, ShadowCast>();
+  private readonly sampling: GPUBuffer;
+  private readonly values = new Float32Array(samplingFloats);
+  private readonly projectionStride: number;
+  private readonly comparison: GPUSampler;
 
-  private constructor(private readonly device:GPUDevice,readonly samplingLayout:GPUBindGroupLayout,
-    private readonly projectionLayout:GPUBindGroupLayout,private readonly pipelines:ReadonlyMap<ShadowInstanceMode,GPURenderPipeline[]>,
-    private readonly canopyPipeline:GPURenderPipeline){
-    const alignment=device.limits.minUniformBufferOffsetAlignment;
-    this.projectionStride=Math.ceil(projectionFloats*Float32Array.BYTES_PER_ELEMENT/alignment)*alignment;
-    this.near=this.makeDepth(1,false);
-    this.distant=this.makeDepth(1,true);
-    this.sampling=device.createBuffer({label:"Explore shadow receiver uniforms",size:this.values.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
-    this.comparison=device.createSampler({compare:"less-equal",minFilter:"linear",magFilter:"linear"});
+  private constructor(
+    private readonly device: GPUDevice,
+    readonly samplingLayout: GPUBindGroupLayout,
+    private readonly projectionLayout: GPUBindGroupLayout,
+    private readonly pipelines: ReadonlyMap<ShadowInstanceMode, GPURenderPipeline[]>,
+    private readonly canopyPipeline: GPURenderPipeline,
+  ) {
+    const alignment = device.limits.minUniformBufferOffsetAlignment;
+    this.projectionStride =
+      Math.ceil((projectionFloats * Float32Array.BYTES_PER_ELEMENT) / alignment) * alignment;
+    this.near = this.makeDepth(1, false);
+    this.distant = this.makeDepth(1, true);
+    this.sampling = device.createBuffer({
+      label: "Explore shadow receiver uniforms",
+      size: this.values.byteLength,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.comparison = device.createSampler({
+      compare: "less-equal",
+      minFilter: "linear",
+      magFilter: "linear",
+    });
   }
 
-  static async create(device:GPUDevice,maskLayout:GPUBindGroupLayout){
-    const projectionLayout=device.createBindGroupLayout({entries:[{
-      binding:0,visibility:GPUShaderStage.VERTEX,
-      buffer:{type:"uniform",hasDynamicOffset:true,minBindingSize:projectionFloats*Float32Array.BYTES_PER_ELEMENT},
-    }]});
-    const samplingLayout=device.createBindGroupLayout({entries:[
-      {binding:depthBindings.uniform,visibility:GPUShaderStage.FRAGMENT,buffer:{type:"uniform"}},
-      {binding:depthBindings.near,visibility:GPUShaderStage.FRAGMENT,texture:{sampleType:"depth",viewDimension:"2d-array"}},
-      {binding:depthBindings.distant,visibility:GPUShaderStage.FRAGMENT,texture:{sampleType:"depth",viewDimension:"2d"}},
-      {binding:depthBindings.sampler,visibility:GPUShaderStage.FRAGMENT,sampler:{type:"comparison"}},
-    ]});
-    const module=device.createShaderModule({label:"Explore sun shadow caster",code:depthShader});
-    const castLayout=device.createPipelineLayout({bindGroupLayouts:[projectionLayout,maskLayout]});
-    const opaqueLayout=device.createPipelineLayout({bindGroupLayouts:[projectionLayout]});
-    const vertexData:GPUVertexBufferLayout={arrayStride:streetWebgpuVertexLayout.strideBytes,attributes:[
-      {shaderLocation:0,format:"float32x4",offset:streetWebgpuVertexLayout.pointOffsetBytes},
-      {shaderLocation:1,format:"float32x2",offset:streetWebgpuVertexLayout.uvOffsetBytes},
-    ]};
-    const depthStencil:GPUDepthStencilState={format:shadowFormat,depthWriteEnabled:true,depthCompare:"less",
-      depthBias:streetShadowMap.depthBias,depthBiasSlopeScale:streetShadowMap.slopeBias};
-    const canopy=device.createRenderPipelineAsync({label:"Explore canopy reprojected shadow depth",layout:castLayout,
-      vertex:{module,entryPoint:"canopyShadow",buffers:[vertexData,streetWebgpuAffineVertexBuffer,streetWebgpuCanopyShapeBuffer]},
-      fragment:{module,entryPoint:"canopyShadowDepth",targets:[]},primitive:{topology:"triangle-list"},depthStencil});
-    const variants=Promise.all((["ordinary","rigid","affine"] as const).map(async mode=>{
-      const instances=mode==="affine"?streetWebgpuAffineVertexBuffer:mode==="rigid"?streetWebgpuRigidVertexBuffer:undefined;
-      const buffers:GPUVertexBufferLayout[]=[vertexData];
-      if(instances)buffers.push(instances);
-      const pipelines=await Promise.all([false,true].map(cutout=>device.createRenderPipelineAsync({
-        label:`Explore ${mode} shadow ${cutout?"cutout":"depth"}`,
-        layout:cutout?castLayout:opaqueLayout,vertex:{module,entryPoint:mode,buffers},
-        fragment:cutout?{module,entryPoint:"cutout",targets:[]}:undefined,
-        primitive:{topology:"triangle-list"},
-        depthStencil,
-      })));
-      return [mode,pipelines] as const;
-    }));
-    const [resolved,canopyPipeline]=await Promise.all([variants,canopy]);
-    return new StreetWebgpuShadows(device,samplingLayout,projectionLayout,new Map(resolved),canopyPipeline);
+  static async create(device: GPUDevice, maskLayout: GPUBindGroupLayout) {
+    const projectionLayout = device.createBindGroupLayout({
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX,
+          buffer: {
+            type: "uniform",
+            hasDynamicOffset: true,
+            minBindingSize: projectionFloats * Float32Array.BYTES_PER_ELEMENT,
+          },
+        },
+      ],
+    });
+    const samplingLayout = device.createBindGroupLayout({
+      entries: [
+        {
+          binding: depthBindings.uniform,
+          visibility: GPUShaderStage.FRAGMENT,
+          buffer: { type: "uniform" },
+        },
+        {
+          binding: depthBindings.near,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: "depth", viewDimension: "2d-array" },
+        },
+        {
+          binding: depthBindings.distant,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: "depth", viewDimension: "2d" },
+        },
+        {
+          binding: depthBindings.sampler,
+          visibility: GPUShaderStage.FRAGMENT,
+          sampler: { type: "comparison" },
+        },
+      ],
+    });
+    const module = device.createShaderModule({
+      label: "Explore sun shadow caster",
+      code: depthShader,
+    });
+    const castLayout = device.createPipelineLayout({
+      bindGroupLayouts: [projectionLayout, maskLayout],
+    });
+    const opaqueLayout = device.createPipelineLayout({ bindGroupLayouts: [projectionLayout] });
+    const vertexData: GPUVertexBufferLayout = {
+      arrayStride: streetWebgpuVertexLayout.strideBytes,
+      attributes: [
+        {
+          shaderLocation: 0,
+          format: "float32x4",
+          offset: streetWebgpuVertexLayout.pointOffsetBytes,
+        },
+        { shaderLocation: 1, format: "float32x2", offset: streetWebgpuVertexLayout.uvOffsetBytes },
+      ],
+    };
+    const depthStencil: GPUDepthStencilState = {
+      format: shadowFormat,
+      depthWriteEnabled: true,
+      depthCompare: "less",
+      depthBias: streetShadowMap.depthBias,
+      depthBiasSlopeScale: streetShadowMap.slopeBias,
+    };
+    const canopy = device.createRenderPipelineAsync({
+      label: "Explore canopy reprojected shadow depth",
+      layout: castLayout,
+      vertex: {
+        module,
+        entryPoint: "canopyShadow",
+        buffers: [vertexData, streetWebgpuAffineVertexBuffer, streetWebgpuCanopyShapeBuffer],
+      },
+      fragment: { module, entryPoint: "canopyShadowDepth", targets: [] },
+      primitive: { topology: "triangle-list" },
+      depthStencil,
+    });
+    const variants = Promise.all(
+      (["ordinary", "rigid", "affine"] as const).map(async (mode) => {
+        const instances =
+          mode === "affine"
+            ? streetWebgpuAffineVertexBuffer
+            : mode === "rigid"
+              ? streetWebgpuRigidVertexBuffer
+              : undefined;
+        const buffers: GPUVertexBufferLayout[] = [vertexData];
+        if (instances) buffers.push(instances);
+        const pipelines = await Promise.all(
+          [false, true].map((cutout) =>
+            device.createRenderPipelineAsync({
+              label: `Explore ${mode} shadow ${cutout ? "cutout" : "depth"}`,
+              layout: cutout ? castLayout : opaqueLayout,
+              vertex: { module, entryPoint: mode, buffers },
+              fragment: cutout ? { module, entryPoint: "cutout", targets: [] } : undefined,
+              primitive: { topology: "triangle-list" },
+              depthStencil,
+            }),
+          ),
+        );
+        return [mode, pipelines] as const;
+      }),
+    );
+    const [resolved, canopyPipeline] = await Promise.all([variants, canopy]);
+    return new StreetWebgpuShadows(
+      device,
+      samplingLayout,
+      projectionLayout,
+      new Map(resolved),
+      canopyPipeline,
+    );
   }
 
-  queue(cast:ShadowCast){this.pending.set(cast.target.distant,cast);}
-
-  private makeDepth(size:number,distant:boolean):DepthTarget{
-    const count=distant?1:2;
-    const texture=this.device.createTexture({label:distant?"Explore distant sun shadow":"Explore near sun shadow",
-      size:[size,size,count],format:shadowFormat,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING});
-    return {texture,size,sample:texture.createView({dimension:distant?"2d":"2d-array"}),axes:new Array(count),
-      layers:Array.from({length:count},(_,layer)=>texture.createView({dimension:"2d",baseArrayLayer:layer,arrayLayerCount:1}))};
+  queue(cast: ShadowCast) {
+    this.pending.set(cast.target.distant, cast);
   }
 
-  private projection(target:DepthTarget,count:number){
-    if(target.projection&&target.projection.capacity>=count)return target.projection;
+  private makeDepth(size: number, distant: boolean): DepthTarget {
+    const count = distant ? 1 : 2;
+    const texture = this.device.createTexture({
+      label: distant ? "Explore distant sun shadow" : "Explore near sun shadow",
+      size: [size, size, count],
+      format: shadowFormat,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    return {
+      texture,
+      size,
+      sample: texture.createView({ dimension: distant ? "2d" : "2d-array" }),
+      axes: new Array(count),
+      layers: Array.from({ length: count }, (_, layer) =>
+        texture.createView({ dimension: "2d", baseArrayLayer: layer, arrayLayerCount: 1 }),
+      ),
+    };
+  }
+
+  private projection(target: DepthTarget, count: number) {
+    if (target.projection && target.projection.capacity >= count) return target.projection;
     target.projection?.buffer.destroy();
-    const capacity=2**Math.ceil(Math.log2(count));
-    const buffer=this.device.createBuffer({label:"Explore shadow caster uniforms",size:capacity*this.projectionStride,
-      usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
-    const group=this.device.createBindGroup({layout:this.projectionLayout,entries:[
-      {binding:0,resource:{buffer,size:projectionFloats*Float32Array.BYTES_PER_ELEMENT}},
-    ]});
-    return target.projection={capacity,buffer,group};
+    const capacity = 2 ** Math.ceil(Math.log2(count));
+    const buffer = this.device.createBuffer({
+      label: "Explore shadow caster uniforms",
+      size: capacity * this.projectionStride,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const group = this.device.createBindGroup({
+      layout: this.projectionLayout,
+      entries: [
+        {
+          binding: 0,
+          resource: { buffer, size: projectionFloats * Float32Array.BYTES_PER_ELEMENT },
+        },
+      ],
+    });
+    return (target.projection = { capacity, buffer, group });
   }
 
-  paint(encoder:GPUCommandEncoder,resolve:(caster:StreetWebgpuShadowCaster)=>{geometry:ShadowGeometry;mask?:GPUBindGroup}|undefined){
-    for(const {target,axes,casters,eye} of this.pending.values()){
-      this.paintCascade(encoder,target,axes,casters,eye,resolve);
+  paint(
+    encoder: GPUCommandEncoder,
+    resolve: (
+      caster: StreetWebgpuShadowCaster,
+    ) => { geometry: ShadowGeometry; mask?: GPUBindGroup } | undefined,
+  ) {
+    for (const { target, axes, casters, eye } of this.pending.values()) {
+      this.paintCascade(encoder, target, axes, casters, eye, resolve);
     }
     this.pending.clear();
   }
 
-  private paintCascade(encoder:GPUCommandEncoder,target:StreetShadowTarget,axes:number[][],casters:StreetWebgpuShadowCaster[],
-    eye:StreetStreamView["eye"],resolve:(caster:StreetWebgpuShadowCaster)=>{geometry:ShadowGeometry;mask?:GPUBindGroup}|undefined){
-    let depth=target.distant?this.distant:this.near;
-    if(depth.size!==target.size){
-      depth.texture.destroy();depth.projection?.buffer.destroy();
-      depth=this.makeDepth(target.size,target.distant);
-      if(target.distant)this.distant=depth;else this.near=depth;
-      this.sampleGroup=undefined;
+  private paintCascade(
+    encoder: GPUCommandEncoder,
+    target: StreetShadowTarget,
+    axes: number[][],
+    casters: StreetWebgpuShadowCaster[],
+    eye: StreetStreamView["eye"],
+    resolve: (
+      caster: StreetWebgpuShadowCaster,
+    ) => { geometry: ShadowGeometry; mask?: GPUBindGroup } | undefined,
+  ) {
+    let depth = target.distant ? this.distant : this.near;
+    if (depth.size !== target.size) {
+      depth.texture.destroy();
+      depth.projection?.buffer.destroy();
+      depth = this.makeDepth(target.size, target.distant);
+      if (target.distant) this.distant = depth;
+      else this.near = depth;
+      this.sampleGroup = undefined;
     }
-    const ranges=new Map<number,number>([[0,0]]);
-    for(const {range} of casters)if(!ranges.has(range))ranges.set(range,ranges.size*this.projectionStride);
-    const uniforms=this.projection(depth,ranges.size);
-    const data=new Float32Array(ranges.size*this.projectionStride/Float32Array.BYTES_PER_ELEMENT);
-    for(const [range,offset] of ranges){
-      const index=offset/Float32Array.BYTES_PER_ELEMENT;
-      for(const [row,axis] of axes.entries())data.set(axis,index+row*4);
-      data.set(eye,index+12);data[index+15]=range;data[index+16]=target.size;
+    const ranges = new Map<number, number>([[0, 0]]);
+    for (const { range } of casters)
+      if (!ranges.has(range)) ranges.set(range, ranges.size * this.projectionStride);
+    const uniforms = this.projection(depth, ranges.size);
+    const data = new Float32Array(
+      (ranges.size * this.projectionStride) / Float32Array.BYTES_PER_ELEMENT,
+    );
+    for (const [range, offset] of ranges) {
+      const index = offset / Float32Array.BYTES_PER_ELEMENT;
+      for (const [row, axis] of axes.entries()) data.set(axis, index + row * 4);
+      data.set(eye, index + 12);
+      data[index + 15] = range;
+      data[index + 16] = target.size;
     }
-    this.device.queue.writeBuffer(uniforms.buffer,0,data);
-    const pass=encoder.beginRenderPass({label:target.distant?"Explore distant sun shadow":"Explore near sun shadow",colorAttachments:[],
-      depthStencilAttachment:{view:depth.layers[target.layer],depthClearValue:1,depthLoadOp:"clear",depthStoreOp:"store"}});
-    let pipeline:GPURenderPipeline|undefined,geometry:ShadowGeometry|undefined,mask:GPUBindGroup|undefined,offset=-1,draws=0;
-    for(const caster of casters){
-      const resolved=resolve(caster);
-      if(!resolved)continue;
-      const {first,count,mesh}=caster,instances=mesh.instances;
-      const mode=instances?.affine?"affine":instances?"rigid":"ordinary";
-      const next=caster.canopy?this.canopyPipeline:this.pipelines.get(mode)![Number(Boolean(caster.mask))];
-      if(next!==pipeline){pass.setPipeline(next);pipeline=next;mask=undefined;}
-      if(caster.canopy)pass.setVertexBuffer(2,resolved.geometry.tangents!);
-      if(resolved.geometry!==geometry){
-        geometry=resolved.geometry;
-        pass.setVertexBuffer(0,geometry.vertices);
-        if(geometry.poses)pass.setVertexBuffer(1,geometry.poses);
-        pass.setIndexBuffer(geometry.indices,geometry.indexFormat);
+    this.device.queue.writeBuffer(uniforms.buffer, 0, data);
+    const pass = encoder.beginRenderPass({
+      label: target.distant ? "Explore distant sun shadow" : "Explore near sun shadow",
+      colorAttachments: [],
+      depthStencilAttachment: {
+        view: depth.layers[target.layer],
+        depthClearValue: 1,
+        depthLoadOp: "clear",
+        depthStoreOp: "store",
+      },
+    });
+    let pipeline: GPURenderPipeline | undefined,
+      geometry: ShadowGeometry | undefined,
+      mask: GPUBindGroup | undefined,
+      offset = -1,
+      draws = 0;
+    for (const caster of casters) {
+      const resolved = resolve(caster);
+      if (!resolved) continue;
+      const { first, count, mesh } = caster,
+        instances = mesh.instances;
+      const mode = instances?.affine ? "affine" : instances ? "rigid" : "ordinary";
+      const next = caster.canopy
+        ? this.canopyPipeline
+        : this.pipelines.get(mode)![Number(Boolean(caster.mask))];
+      if (next !== pipeline) {
+        pass.setPipeline(next);
+        pipeline = next;
+        mask = undefined;
       }
-      const nextOffset=ranges.get(caster.range)!;
-      if(nextOffset!==offset){offset=nextOffset;pass.setBindGroup(0,uniforms.group,[offset]);}
-      if(resolved.mask&&resolved.mask!==mask){mask=resolved.mask;pass.setBindGroup(1,mask);}
-      if(instances&&caster.ranges){
-        for(const range of caster.ranges){pass.drawIndexed(count,range.count,first,0,range.first);draws++;}
-      }else{
-        const stride=instances?.affine?streetAffineInstanceLayout.strideFloats:streetRigidInstanceLayout.strideFloats;
-        pass.drawIndexed(count,instances?instances.poses.length/stride:1,first);draws++;
+      if (caster.canopy) pass.setVertexBuffer(2, resolved.geometry.tangents!);
+      if (resolved.geometry !== geometry) {
+        geometry = resolved.geometry;
+        pass.setVertexBuffer(0, geometry.vertices);
+        if (geometry.poses) pass.setVertexBuffer(1, geometry.poses);
+        pass.setIndexBuffer(geometry.indices, geometry.indexFormat);
+      }
+      const nextOffset = ranges.get(caster.range)!;
+      if (nextOffset !== offset) {
+        offset = nextOffset;
+        pass.setBindGroup(0, uniforms.group, [offset]);
+      }
+      if (resolved.mask && resolved.mask !== mask) {
+        mask = resolved.mask;
+        pass.setBindGroup(1, mask);
+      }
+      if (instances && caster.ranges) {
+        for (const range of caster.ranges) {
+          pass.drawIndexed(count, range.count, first, 0, range.first);
+          draws++;
+        }
+      } else {
+        const stride = instances?.affine
+          ? streetAffineInstanceLayout.strideFloats
+          : streetRigidInstanceLayout.strideFloats;
+        pass.drawIndexed(count, instances ? instances.poses.length / stride : 1, first);
+        draws++;
       }
     }
     pass.end();
-    depth.axes[target.layer]=draws?axes:undefined;
+    depth.axes[target.layer] = draws ? axes : undefined;
   }
 
-  bindings(near:StreetShadowSample|undefined,distant:StreetShadowSample|undefined){
-    const values=this.values;
+  bindings(near: StreetShadowSample | undefined, distant: StreetShadowSample | undefined) {
+    const values = this.values;
     values.fill(0);
-    const writeAxes=(axes:number[][],offset:number)=>{for(const [i,axis] of axes.entries())values.set(axis,offset+i*4);};
-    if(near&&this.near.axes[near.layer]===near.axes){
-      writeAxes(near.axes,0);
-      values[36]=1;values[37]=near.layer;
-      if(near.previousAxes&&near.previousWeight>0&&this.near.axes[1-near.layer]===near.previousAxes){
-        writeAxes(near.previousAxes,12);values[38]=near.previousWeight;
+    const writeAxes = (axes: number[][], offset: number) => {
+      for (const [i, axis] of axes.entries()) values.set(axis, offset + i * 4);
+    };
+    if (near && this.near.axes[near.layer] === near.axes) {
+      writeAxes(near.axes, 0);
+      values[36] = 1;
+      values[37] = near.layer;
+      if (
+        near.previousAxes &&
+        near.previousWeight > 0 &&
+        this.near.axes[1 - near.layer] === near.previousAxes
+      ) {
+        writeAxes(near.previousAxes, 12);
+        values[38] = near.previousWeight;
       }
     }
-    if(distant&&this.distant.axes[0]===distant.axes){writeAxes(distant.axes,24);values[39]=1;}
-    this.device.queue.writeBuffer(this.sampling,0,values);
-    return this.sampleGroup??=this.device.createBindGroup({layout:this.samplingLayout,entries:[
-      {binding:depthBindings.uniform,resource:{buffer:this.sampling}},
-      {binding:depthBindings.near,resource:this.near.sample},
-      {binding:depthBindings.distant,resource:this.distant.sample},
-      {binding:depthBindings.sampler,resource:this.comparison},
-    ]});
+    if (distant && this.distant.axes[0] === distant.axes) {
+      writeAxes(distant.axes, 24);
+      values[39] = 1;
+    }
+    this.device.queue.writeBuffer(this.sampling, 0, values);
+    return (this.sampleGroup ??= this.device.createBindGroup({
+      layout: this.samplingLayout,
+      entries: [
+        { binding: depthBindings.uniform, resource: { buffer: this.sampling } },
+        { binding: depthBindings.near, resource: this.near.sample },
+        { binding: depthBindings.distant, resource: this.distant.sample },
+        { binding: depthBindings.sampler, resource: this.comparison },
+      ],
+    }));
   }
 }

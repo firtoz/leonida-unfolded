@@ -1,12 +1,12 @@
-import {makeProgram, uniforms} from "./view-gl";
+import { makeProgram, uniforms } from "./view-gl";
 
-const vertex=`#version 300 es
+const vertex = `#version 300 es
 void main(){
   vec2 uv=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));
   gl_Position=vec4(uv*2.0-1.0,0.0,1.0);
 }`;
 
-const fragment=`#version 300 es
+const fragment = `#version 300 es
 precision highp float;
 uniform sampler2D sceneColor;
 out vec4 color;
@@ -37,63 +37,65 @@ void main(){
   color=vec4(filtered<low||filtered>high?taps:wide,1.0);
 }`;
 
-export class StreetEdgeAA{
-  private program?:WebGLProgram;
-  private texture?:WebGLTexture;
-  private width=0;
-  private height=0;
-  private failed=false;
+export class StreetEdgeAA {
+  private program?: WebGLProgram;
+  private texture?: WebGLTexture;
+  private width = 0;
+  private height = 0;
+  private failed = false;
 
-  constructor(private readonly gl:WebGL2RenderingContext){}
+  constructor(private readonly gl: WebGL2RenderingContext) {}
 
-  paint(main:WebGLProgram){
-    const {gl}=this,width=gl.drawingBufferWidth,height=gl.drawingBufferHeight;
-    if(this.failed||!width||!height)return;
+  paint(main: WebGLProgram) {
+    const { gl } = this,
+      width = gl.drawingBufferWidth,
+      height = gl.drawingBufferHeight;
+    if (this.failed || !width || !height) return;
     gl.activeTexture(gl.TEXTURE2);
-    try{
-      if(!this.program){
-        this.program=makeProgram(gl,vertex,fragment);
+    try {
+      if (!this.program) {
+        this.program = makeProgram(gl, vertex, fragment);
         gl.useProgram(this.program);
-        gl.uniform1i(uniforms(gl,this.program)("sceneColor"),2);
+        gl.uniform1i(uniforms(gl, this.program)("sceneColor"), 2);
       }
-      const allocate=!this.texture||this.width!==width||this.height!==height;
-      if(allocate){
-        gl.deleteTexture(this.texture??null);
-        this.texture=gl.createTexture()??undefined;
-        if(!this.texture)return;
-        gl.bindTexture(gl.TEXTURE_2D,this.texture);
-        gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGB8,width,height);
-        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-        this.width=width;
-        this.height=height;
-      }else gl.bindTexture(gl.TEXTURE_2D,this.texture??null);
-      gl.copyTexSubImage2D(gl.TEXTURE_2D,0,0,0,0,0,width,height);
-      if(allocate&&gl.getError()!==gl.NO_ERROR){
-        this.failed=true;
+      const allocate = !this.texture || this.width !== width || this.height !== height;
+      if (allocate) {
+        gl.deleteTexture(this.texture ?? null);
+        this.texture = gl.createTexture() ?? undefined;
+        if (!this.texture) return;
+        gl.bindTexture(gl.TEXTURE_2D, this.texture);
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGB8, width, height);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        this.width = width;
+        this.height = height;
+      } else gl.bindTexture(gl.TEXTURE_2D, this.texture ?? null);
+      gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, width, height);
+      if (allocate && gl.getError() !== gl.NO_ERROR) {
+        this.failed = true;
         this.dispose();
         return;
       }
       gl.useProgram(this.program);
       gl.bindVertexArray(null);
       gl.disable(gl.DEPTH_TEST);
-      gl.drawArrays(gl.TRIANGLES,0,3);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.enable(gl.DEPTH_TEST);
-    }catch{
-      this.failed=true;
+    } catch {
+      this.failed = true;
       this.dispose();
-    }finally{
+    } finally {
       gl.activeTexture(gl.TEXTURE1);
       gl.useProgram(main);
     }
   }
 
-  dispose(){
-    this.gl.deleteTexture(this.texture??null);
-    this.gl.deleteProgram(this.program??null);
-    this.texture=undefined;
-    this.program=undefined;
+  dispose() {
+    this.gl.deleteTexture(this.texture ?? null);
+    this.gl.deleteProgram(this.program ?? null);
+    this.texture = undefined;
+    this.program = undefined;
   }
 }

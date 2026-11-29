@@ -1,42 +1,46 @@
 import type { StreetWebgpuReflectionSample } from "./street-webgpu-water-reflection";
-import type { StreetOceanPhase,StreetOceanWave } from "./street-ocean-waves";
-import { streetInlandWater,streetOceanSpectrum } from "./street-water-constants";
+import type { StreetOceanPhase, StreetOceanWave } from "./street-ocean-waves";
+import { streetInlandWater, streetOceanSpectrum } from "./street-water-constants";
 import type { StreetTextureHandle } from "./street-texture-handle";
 import type { StreetLighting } from "./street-lighting";
-import type { InstanceTile,StreetChunk } from "./street-mesh";
+import type { InstanceTile, StreetChunk } from "./street-mesh";
 import type { StreetStreamView } from "./street-priority";
-import { streetAffineInstanceLayout,streetRigidInstanceLayout } from "./street-instance-layout";
+import { streetAffineInstanceLayout, streetRigidInstanceLayout } from "./street-instance-layout";
 import { waterStencil } from "./street-stencil-constants";
 import type { StreetWaterMaterials } from "./street-water-materials";
 import type { StreetWaterOptics } from "./street-water-optics";
-import { streetWaveFieldSide,waveSlopes } from "./street-water-spectrum";
-import { streetWebgpuDepthFormat,streetWebgpuVertexLayout } from "./street-webgpu-constants";
-import { streetWebgpuAffineVertexBuffer,streetWebgpuRigidVertexBuffer,streetWebgpuShadowBindGroup } from "./street-webgpu-shadows";
+import { streetWaveFieldSide, waveSlopes } from "./street-water-spectrum";
+import { streetWebgpuDepthFormat, streetWebgpuVertexLayout } from "./street-webgpu-constants";
+import {
+  streetWebgpuAffineVertexBuffer,
+  streetWebgpuRigidVertexBuffer,
+  streetWebgpuShadowBindGroup,
+} from "./street-webgpu-shadows";
 
-const parameterFloats=56;
-const emptyReflectionMatrix=new Float32Array(16);
-const oceanMipCount=Math.log2(streetOceanSpectrum.side)+1;
-type WaterMipEncoder=(texture:GPUTexture,count:number,layer:number)=>void;
+const parameterFloats = 56;
+const emptyReflectionMatrix = new Float32Array(16);
+const oceanMipCount = Math.log2(streetOceanSpectrum.side) + 1;
+type WaterMipEncoder = (texture: GPUTexture, count: number, layer: number) => void;
 
-function halfFloatSlopes(source:StreetOceanWave["pixels"]){
-  if(source instanceof Uint16Array)return source;
-  const bits=new Uint32Array(source.buffer,source.byteOffset,source.length);
-  return Uint16Array.from(bits,word=>{
-    const sign=(word>>>16)&0x8000;
-    const exponent=(word>>>23)&0xff;
-    const mantissa=word&0x7fffff;
-    if(exponent===0xff)return sign|0x7c00|(mantissa?0x0200:0);
-    if(exponent>142)return sign|0x7c00;
-    if(exponent<102)return sign;
-    const shift=exponent<113?126-exponent:13;
-    const significand=exponent<113?mantissa|0x800000:mantissa;
-    const halfway=1<<(shift-1);
-    const rounded=(significand+halfway-1+((significand>>>shift)&1))>>>shift;
-    return sign|((Math.max(exponent-112,0)<<10)+rounded);
+function halfFloatSlopes(source: StreetOceanWave["pixels"]) {
+  if (source instanceof Uint16Array) return source;
+  const bits = new Uint32Array(source.buffer, source.byteOffset, source.length);
+  return Uint16Array.from(bits, (word) => {
+    const sign = (word >>> 16) & 0x8000;
+    const exponent = (word >>> 23) & 0xff;
+    const mantissa = word & 0x7fffff;
+    if (exponent === 0xff) return sign | 0x7c00 | (mantissa ? 0x0200 : 0);
+    if (exponent > 142) return sign | 0x7c00;
+    if (exponent < 102) return sign;
+    const shift = exponent < 113 ? 126 - exponent : 13;
+    const significand = exponent < 113 ? mantissa | 0x800000 : mantissa;
+    const halfway = 1 << (shift - 1);
+    const rounded = (significand + halfway - 1 + ((significand >>> shift) & 1)) >>> shift;
+    return sign | ((Math.max(exponent - 112, 0) << 10) + rounded);
   });
 }
-const depthGroupSize=8;
-const depthCopyShader=`
+const depthGroupSize = 8;
+const depthCopyShader = `
 @group(0) @binding(0) var sceneDepth: texture_depth_2d;
 @group(0) @binding(1) var opaqueDepth: texture_storage_2d<r32float,write>;
 @compute @workgroup_size(${depthGroupSize},${depthGroupSize})
@@ -46,276 +50,605 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>){
   textureStore(opaqueDepth,p,vec4(textureLoad(sceneDepth,p,0)));
 }`;
 
-export type StreetWebgpuWaterPacket={mesh:StreetChunk;first:number;count:number;
-  ranges?:readonly Pick<InstanceTile,"first"|"count">[];ocean:boolean;clip?:Float32Array;coverage?:StreetTextureHandle};
-type Geometry={vertices:GPUBuffer;indices:GPUBuffer;indexFormat:GPUIndexFormat;poses?:GPUBuffer};
-type Draw={packet:StreetWebgpuWaterPacket;geometry:Geometry;cameraGroup?:GPUBindGroup;coverage?:GPUTextureView};
-type InstanceMode="ordinary"|"rigid"|"affine";
-type SampledTexture={texture:GPUTexture;view:GPUTextureView};
-type Spectrum={source:StreetWaterMaterials;bump:SampledTexture;foam:SampledTexture};
-type Optics={source:StreetWaterOptics;scattering:SampledTexture;extinction:SampledTexture};
-type Snapshot={color:GPUTexture;depth:GPUTexture;opaqueDepth:GPUTextureView;opaqueColor:GPUTextureView;
-  sourceDepth:GPUTexture;depthGroup:GPUBindGroup};
-export type StreetWebgpuWaterSky={current:GPUTextureView;previous:GPUTextureView;hdr:boolean;previousAmount:number;sampler:GPUSampler};
-type WaterFrame={
-  camera:StreetStreamView;lighting?:StreetLighting;origin:readonly [number,number,number];time:number;
-  color:GPUTexture;depth:GPUTexture;depthView:GPUTextureView;cameraGroup:GPUBindGroup;shadowGroup?:GPUBindGroup;
-  sky?:StreetWebgpuWaterSky;refraction:boolean;requireBottom:boolean;oceanPhase?:StreetOceanPhase;reflection?:StreetWebgpuReflectionSample;
+export type StreetWebgpuWaterPacket = {
+  mesh: StreetChunk;
+  first: number;
+  count: number;
+  ranges?: readonly Pick<InstanceTile, "first" | "count">[];
+  ocean: boolean;
+  clip?: Float32Array;
+  coverage?: StreetTextureHandle;
+};
+type Geometry = {
+  vertices: GPUBuffer;
+  indices: GPUBuffer;
+  indexFormat: GPUIndexFormat;
+  poses?: GPUBuffer;
+};
+type Draw = {
+  packet: StreetWebgpuWaterPacket;
+  geometry: Geometry;
+  cameraGroup?: GPUBindGroup;
+  coverage?: GPUTextureView;
+};
+type InstanceMode = "ordinary" | "rigid" | "affine";
+type SampledTexture = { texture: GPUTexture; view: GPUTextureView };
+type Spectrum = { source: StreetWaterMaterials; bump: SampledTexture; foam: SampledTexture };
+type Optics = { source: StreetWaterOptics; scattering: SampledTexture; extinction: SampledTexture };
+type Snapshot = {
+  color: GPUTexture;
+  depth: GPUTexture;
+  opaqueDepth: GPUTextureView;
+  opaqueColor: GPUTextureView;
+  sourceDepth: GPUTexture;
+  depthGroup: GPUBindGroup;
+};
+export type StreetWebgpuWaterSky = {
+  current: GPUTextureView;
+  previous: GPUTextureView;
+  hdr: boolean;
+  previousAmount: number;
+  sampler: GPUSampler;
+};
+type WaterFrame = {
+  camera: StreetStreamView;
+  lighting?: StreetLighting;
+  origin: readonly [number, number, number];
+  time: number;
+  color: GPUTexture;
+  depth: GPUTexture;
+  depthView: GPUTextureView;
+  cameraGroup: GPUBindGroup;
+  shadowGroup?: GPUBindGroup;
+  sky?: StreetWebgpuWaterSky;
+  refraction: boolean;
+  requireBottom: boolean;
+  oceanPhase?: StreetOceanPhase;
+  reflection?: StreetWebgpuReflectionSample;
 };
 export class StreetWebgpuWater {
-  private materials?:Spectrum;
-  private optics?:Optics;
-  private tile?:Optics;
-  private snapshot?:Snapshot;
-  private fallbackWave?:GPUTextureView;
-  private readonly empty:GPUTextureView;
-  private readonly emptyDepth:GPUTextureView;
-  private readonly emptyArray:GPUTextureView;
-  private readonly emptyCoverage?:GPUBindGroup;
-  private readonly coverageBindings=new WeakMap<GPUTextureView,GPUBindGroup>();
-  private readonly oceanTextures:[SampledTexture?,SampledTexture?]=[];
-  private readonly oceanMipUploads=new Set<GPUTexture>();
-  private readonly repeat:GPUSampler;
-  private readonly clamp:GPUSampler;
-  private readonly uniform:GPUBuffer;
-  private frameGroup?:{group:GPUBindGroup;views:readonly GPUTextureView[]};
+  private materials?: Spectrum;
+  private optics?: Optics;
+  private tile?: Optics;
+  private snapshot?: Snapshot;
+  private fallbackWave?: GPUTextureView;
+  private readonly empty: GPUTextureView;
+  private readonly emptyDepth: GPUTextureView;
+  private readonly emptyArray: GPUTextureView;
+  private readonly emptyCoverage?: GPUBindGroup;
+  private readonly coverageBindings = new WeakMap<GPUTextureView, GPUBindGroup>();
+  private readonly oceanTextures: [SampledTexture?, SampledTexture?] = [];
+  private readonly oceanMipUploads = new Set<GPUTexture>();
+  private readonly repeat: GPUSampler;
+  private readonly clamp: GPUSampler;
+  private readonly uniform: GPUBuffer;
+  private frameGroup?: { group: GPUBindGroup; views: readonly GPUTextureView[] };
 
-  private constructor(private readonly device:GPUDevice,private readonly format:GPUTextureFormat,private readonly layout:GPUBindGroupLayout,
-    private readonly coverageLayout:GPUBindGroupLayout|undefined,private readonly depthCopy:GPUComputePipeline,
-    private readonly pipeline:(mode:InstanceMode,shade:boolean,clipped:boolean,covered:boolean)=>GPURenderPipeline){
-    const linear={minFilter:"linear",magFilter:"linear"} as const;
-    this.clamp=device.createSampler({...linear,mipmapFilter:"linear"});
-    this.repeat=device.createSampler({...linear,mipmapFilter:"linear",addressModeU:"repeat",addressModeV:"repeat"});
-    this.empty=device.createTexture({size:[1,1],format:"rgba8unorm",usage:GPUTextureUsage.TEXTURE_BINDING}).createView();
-    if(coverageLayout)this.emptyCoverage=this.coverageGroup(this.empty);
-    this.emptyArray=device.createTexture({size:[1,1],format:"rg16float",usage:GPUTextureUsage.TEXTURE_BINDING}).createView({dimension:"2d-array"});
-    this.emptyDepth=device.createTexture({size:[1,1],format:"r32float",usage:GPUTextureUsage.TEXTURE_BINDING}).createView();
-    this.uniform=device.createBuffer({size:parameterFloats*Float32Array.BYTES_PER_ELEMENT,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+  private constructor(
+    private readonly device: GPUDevice,
+    private readonly format: GPUTextureFormat,
+    private readonly layout: GPUBindGroupLayout,
+    private readonly coverageLayout: GPUBindGroupLayout | undefined,
+    private readonly depthCopy: GPUComputePipeline,
+    private readonly pipeline: (
+      mode: InstanceMode,
+      shade: boolean,
+      clipped: boolean,
+      covered: boolean,
+    ) => GPURenderPipeline,
+  ) {
+    const linear = { minFilter: "linear", magFilter: "linear" } as const;
+    this.clamp = device.createSampler({ ...linear, mipmapFilter: "linear" });
+    this.repeat = device.createSampler({
+      ...linear,
+      mipmapFilter: "linear",
+      addressModeU: "repeat",
+      addressModeV: "repeat",
+    });
+    this.empty = device
+      .createTexture({ size: [1, 1], format: "rgba8unorm", usage: GPUTextureUsage.TEXTURE_BINDING })
+      .createView();
+    if (coverageLayout) this.emptyCoverage = this.coverageGroup(this.empty);
+    this.emptyArray = device
+      .createTexture({ size: [1, 1], format: "rg16float", usage: GPUTextureUsage.TEXTURE_BINDING })
+      .createView({ dimension: "2d-array" });
+    this.emptyDepth = device
+      .createTexture({ size: [1, 1], format: "r32float", usage: GPUTextureUsage.TEXTURE_BINDING })
+      .createView();
+    this.uniform = device.createBuffer({
+      size: parameterFloats * Float32Array.BYTES_PER_ELEMENT,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
   }
 
-  static async create(device:GPUDevice,format:GPUTextureFormat,module:GPUShaderModule,cameraLayout:GPUBindGroupLayout,
-    shadowLayout:GPUBindGroupLayout|undefined,coverageEnabled:boolean){
-    const layout=device.createBindGroupLayout({entries:[
-      {binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:"uniform"}},
-      ...Array.from({length:10},(_,index)=>({binding:1+index,visibility:GPUShaderStage.FRAGMENT,
-        texture:{sampleType:index===9?"unfilterable-float" as const:"float" as const}})),
-      ...Array.from({length:3},(_,index)=>({binding:11+index,visibility:GPUShaderStage.FRAGMENT,sampler:{type:"filtering" as const}})),
-      ...[14,15].map(binding=>({binding,visibility:GPUShaderStage.FRAGMENT,texture:{viewDimension:"2d-array" as const}})),
-      {binding:16,visibility:GPUShaderStage.FRAGMENT,texture:{}},
-    ]});
-    const coverageLayout=coverageEnabled?device.createBindGroupLayout({entries:[
-      {binding:streetInlandWater.coverageBinding.texture,visibility:GPUShaderStage.FRAGMENT,texture:{}},
-    ]}):undefined;
-    const bindings=[cameraLayout,coverageLayout??device.createBindGroupLayout({entries:[]}),layout];
-    const depthLayout=device.createPipelineLayout({bindGroupLayouts:bindings});
-    const colorLayout=shadowLayout?device.createPipelineLayout({bindGroupLayouts:[...bindings,shadowLayout]}):depthLayout;
-    const modes={ordinary:"vertexWater",rigid:"vertexWaterRigid",affine:"vertexWaterAffine"} as const;
-    const faces={compare:"equal",passOp:"invert"} as const;
-    const blend:GPUBlendState={
-      color:{srcFactor:"src-alpha",dstFactor:"one-minus-src-alpha"},alpha:{srcFactor:"src-alpha",dstFactor:"one-minus-src-alpha"},
+  static async create(
+    device: GPUDevice,
+    format: GPUTextureFormat,
+    module: GPUShaderModule,
+    cameraLayout: GPUBindGroupLayout,
+    shadowLayout: GPUBindGroupLayout | undefined,
+    coverageEnabled: boolean,
+  ) {
+    const layout = device.createBindGroupLayout({
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: "uniform" },
+        },
+        ...Array.from({ length: 10 }, (_, index) => ({
+          binding: 1 + index,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: {
+            sampleType: index === 9 ? ("unfilterable-float" as const) : ("float" as const),
+          },
+        })),
+        ...Array.from({ length: 3 }, (_, index) => ({
+          binding: 11 + index,
+          visibility: GPUShaderStage.FRAGMENT,
+          sampler: { type: "filtering" as const },
+        })),
+        ...[14, 15].map((binding) => ({
+          binding,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { viewDimension: "2d-array" as const },
+        })),
+        { binding: 16, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+      ],
+    });
+    const coverageLayout = coverageEnabled
+      ? device.createBindGroupLayout({
+          entries: [
+            {
+              binding: streetInlandWater.coverageBinding.texture,
+              visibility: GPUShaderStage.FRAGMENT,
+              texture: {},
+            },
+          ],
+        })
+      : undefined;
+    const bindings = [
+      cameraLayout,
+      coverageLayout ?? device.createBindGroupLayout({ entries: [] }),
+      layout,
+    ];
+    const depthLayout = device.createPipelineLayout({ bindGroupLayouts: bindings });
+    const colorLayout = shadowLayout
+      ? device.createPipelineLayout({ bindGroupLayouts: [...bindings, shadowLayout] })
+      : depthLayout;
+    const modes = {
+      ordinary: "vertexWater",
+      rigid: "vertexWaterRigid",
+      affine: "vertexWaterAffine",
+    } as const;
+    const faces = { compare: "equal", passOp: "invert" } as const;
+    const blend: GPUBlendState = {
+      color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
+      alpha: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
     };
-    const descriptor=(mode:InstanceMode,shade:boolean,clipped=false,covered=false):GPURenderPipelineDescriptor=>{
-      const buffers:GPUVertexBufferLayout[]=[{arrayStride:streetWebgpuVertexLayout.strideBytes,attributes:[
-        {shaderLocation:0,format:"float32x4",offset:streetWebgpuVertexLayout.pointOffsetBytes},
-        {shaderLocation:1,format:"float32x2",offset:streetWebgpuVertexLayout.uvOffsetBytes},
-      ]}];
-      if(mode!=="ordinary")buffers.push(mode==="affine"?streetWebgpuAffineVertexBuffer:streetWebgpuRigidVertexBuffer);
-      const constants:Record<string,number>={interiorPortalEnabled:Number(clipped)};
-      if(coverageEnabled)constants.inlandWaterCoverageEnabled=Number(covered);
-      return {label:shade?"Explore water surface":"Explore water depth",
-        layout:shade?colorLayout:depthLayout,vertex:{module,entryPoint:modes[mode],buffers},
-        fragment:shade?{module,entryPoint:"fragmentWater",targets:[{format,blend}],constants}:
-          (clipped||covered)?{module,entryPoint:"fragmentWaterDepth",targets:[],constants}:undefined,
-        primitive:{topology:"triangle-list"},
-        depthStencil:{format:streetWebgpuDepthFormat,depthWriteEnabled:!shade,depthCompare:shade?"equal":"less",
-          stencilFront:shade?faces:undefined,stencilBack:shade?faces:undefined,
-          stencilReadMask:shade?waterStencil:0,stencilWriteMask:shade?waterStencil:0},
+    const descriptor = (
+      mode: InstanceMode,
+      shade: boolean,
+      clipped = false,
+      covered = false,
+    ): GPURenderPipelineDescriptor => {
+      const buffers: GPUVertexBufferLayout[] = [
+        {
+          arrayStride: streetWebgpuVertexLayout.strideBytes,
+          attributes: [
+            {
+              shaderLocation: 0,
+              format: "float32x4",
+              offset: streetWebgpuVertexLayout.pointOffsetBytes,
+            },
+            {
+              shaderLocation: 1,
+              format: "float32x2",
+              offset: streetWebgpuVertexLayout.uvOffsetBytes,
+            },
+          ],
+        },
+      ];
+      if (mode !== "ordinary")
+        buffers.push(
+          mode === "affine" ? streetWebgpuAffineVertexBuffer : streetWebgpuRigidVertexBuffer,
+        );
+      const constants: Record<string, number> = { interiorPortalEnabled: Number(clipped) };
+      if (coverageEnabled) constants.inlandWaterCoverageEnabled = Number(covered);
+      return {
+        label: shade ? "Explore water surface" : "Explore water depth",
+        layout: shade ? colorLayout : depthLayout,
+        vertex: { module, entryPoint: modes[mode], buffers },
+        fragment: shade
+          ? { module, entryPoint: "fragmentWater", targets: [{ format, blend }], constants }
+          : clipped || covered
+            ? { module, entryPoint: "fragmentWaterDepth", targets: [], constants }
+            : undefined,
+        primitive: { topology: "triangle-list" },
+        depthStencil: {
+          format: streetWebgpuDepthFormat,
+          depthWriteEnabled: !shade,
+          depthCompare: shade ? "equal" : "less",
+          stencilFront: shade ? faces : undefined,
+          stencilBack: shade ? faces : undefined,
+          stencilReadMask: shade ? waterStencil : 0,
+          stencilWriteMask: shade ? waterStencil : 0,
+        },
       };
     };
-    const depthCopy=device.createComputePipelineAsync({label:"Explore opaque depth copy",layout:"auto",
-      compute:{module:device.createShaderModule({code:depthCopyShader}),entryPoint:"main"}});
-    const [pipelines,copy]=await Promise.all([
-      Promise.all((["ordinary","rigid","affine"] as const).map(async mode=>[mode,await Promise.all([false,true].map(shade=>
-        device.createRenderPipelineAsync(descriptor(mode,shade))))] as const)),
+    const depthCopy = device.createComputePipelineAsync({
+      label: "Explore opaque depth copy",
+      layout: "auto",
+      compute: { module: device.createShaderModule({ code: depthCopyShader }), entryPoint: "main" },
+    });
+    const [pipelines, copy] = await Promise.all([
+      Promise.all(
+        (["ordinary", "rigid", "affine"] as const).map(
+          async (mode) =>
+            [
+              mode,
+              await Promise.all(
+                [false, true].map((shade) =>
+                  device.createRenderPipelineAsync(descriptor(mode, shade)),
+                ),
+              ),
+            ] as const,
+        ),
+      ),
       depthCopy,
     ]);
-    const ordinary=new Map(pipelines),variants=new Map<string,GPURenderPipeline>();
-    const pipeline=(mode:InstanceMode,shade:boolean,clipped:boolean,covered:boolean)=>{
-      if(!clipped&&!covered)return ordinary.get(mode)![Number(shade)];
-      const key=`${mode}:${shade}:${clipped}:${covered}`;
-      let result=variants.get(key);
-      if(!result){
-        result=device.createRenderPipeline(descriptor(mode,shade,clipped,covered));
-        variants.set(key,result);
+    const ordinary = new Map(pipelines),
+      variants = new Map<string, GPURenderPipeline>();
+    const pipeline = (mode: InstanceMode, shade: boolean, clipped: boolean, covered: boolean) => {
+      if (!clipped && !covered) return ordinary.get(mode)![Number(shade)];
+      const key = `${mode}:${shade}:${clipped}:${covered}`;
+      let result = variants.get(key);
+      if (!result) {
+        result = device.createRenderPipeline(descriptor(mode, shade, clipped, covered));
+        variants.set(key, result);
       }
       return result;
     };
-    return new StreetWebgpuWater(device,format,layout,coverageLayout,copy,pipeline);
+    return new StreetWebgpuWater(device, format, layout, coverageLayout, copy, pipeline);
   }
 
-  private coverageGroup(view:GPUTextureView){
-    let group=this.coverageBindings.get(view);
-    if(!group){
-      group=this.device.createBindGroup({layout:this.coverageLayout!,
-        entries:[{binding:streetInlandWater.coverageBinding.texture,resource:view}]});
-      this.coverageBindings.set(view,group);
+  private coverageGroup(view: GPUTextureView) {
+    let group = this.coverageBindings.get(view);
+    if (!group) {
+      group = this.device.createBindGroup({
+        layout: this.coverageLayout!,
+        entries: [{ binding: streetInlandWater.coverageBinding.texture, resource: view }],
+      });
+      this.coverageBindings.set(view, group);
     }
     return group;
   }
 
-  setMaterials(source:StreetWaterMaterials){
-    if(this.materials?.source===source||!source.bump.length||!source.foam.length)return;
-    const {device}=this;
-    const upload=(levels:StreetWaterMaterials["bump"],format:GPUTextureFormat)=>{
-      const texture=device.createTexture({label:"Explore water material",size:[levels[0].side,levels[0].side],format,mipLevelCount:levels.length,
-        usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
-      for(const [mipLevel,{side,bytes}] of levels.entries())
-        device.queue.writeTexture({texture,mipLevel},bytes,{bytesPerRow:side/4*16},[side,side]);
-      return {texture,view:texture.createView()};
+  setMaterials(source: StreetWaterMaterials) {
+    if (this.materials?.source === source || !source.bump.length || !source.foam.length) return;
+    const { device } = this;
+    const upload = (levels: StreetWaterMaterials["bump"], format: GPUTextureFormat) => {
+      const texture = device.createTexture({
+        label: "Explore water material",
+        size: [levels[0].side, levels[0].side],
+        format,
+        mipLevelCount: levels.length,
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      for (const [mipLevel, { side, bytes }] of levels.entries())
+        device.queue.writeTexture({ texture, mipLevel }, bytes, { bytesPerRow: (side / 4) * 16 }, [
+          side,
+          side,
+        ]);
+      return { texture, view: texture.createView() };
     };
-    this.materials?.bump.texture.destroy();this.materials?.foam.texture.destroy();
-    this.materials={source,bump:upload(source.bump,"bc3-rgba-unorm"),foam:upload(source.foam,"bc7-rgba-unorm")};
-    this.frameGroup=undefined;
+    this.materials?.bump.texture.destroy();
+    this.materials?.foam.texture.destroy();
+    this.materials = {
+      source,
+      bump: upload(source.bump, "bc3-rgba-unorm"),
+      foam: upload(source.foam, "bc7-rgba-unorm"),
+    };
+    this.frameGroup = undefined;
     return true;
   }
 
-  setOptics(source:StreetWaterOptics|undefined,tile=false){
-    const old=tile?this.tile:this.optics;
-    if(old?.source===source)return;
-    old?.scattering.texture.destroy();old?.extinction.texture.destroy();
-    const upload=({width,height,bytes}:StreetWaterOptics["scattering"])=>{
-      const texture=this.device.createTexture({label:"Explore water optics",size:[width,height],format:"bc6h-rgb-ufloat",
-        usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
-      this.device.queue.writeTexture({texture},bytes,{bytesPerRow:width/4*16},[width,height]);
-      return {texture,view:texture.createView()};
+  setOptics(source: StreetWaterOptics | undefined, tile = false) {
+    const old = tile ? this.tile : this.optics;
+    if (old?.source === source) return;
+    old?.scattering.texture.destroy();
+    old?.extinction.texture.destroy();
+    const upload = ({ width, height, bytes }: StreetWaterOptics["scattering"]) => {
+      const texture = this.device.createTexture({
+        label: "Explore water optics",
+        size: [width, height],
+        format: "bc6h-rgb-ufloat",
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      this.device.queue.writeTexture({ texture }, bytes, { bytesPerRow: (width / 4) * 16 }, [
+        width,
+        height,
+      ]);
+      return { texture, view: texture.createView() };
     };
-    const optics=source?{source,scattering:upload(source.scattering),extinction:upload(source.extinction)}:undefined;
-    if(tile)this.tile=optics;else this.optics=optics;
-    this.frameGroup=undefined;
+    const optics = source
+      ? { source, scattering: upload(source.scattering), extinction: upload(source.extinction) }
+      : undefined;
+    if (tile) this.tile = optics;
+    else this.optics = optics;
+    this.frameGroup = undefined;
     return true;
   }
 
-  uploadOceanPhase(slot:0|1,{pixels}:StreetOceanWave){
-    const {device}=this,{side,bands,slopeChannels,bytesPerSlope}=streetOceanSpectrum;
-    let entry=this.oceanTextures[slot];
-    if(!entry){
-      const texture=device.createTexture({label:"Explore ocean phase slopes",size:[side,side,bands],format:"rg16float",mipLevelCount:oceanMipCount,
-        usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.RENDER_ATTACHMENT});
-      entry=this.oceanTextures[slot]={texture,view:texture.createView({dimension:"2d-array"})};
+  uploadOceanPhase(slot: 0 | 1, { pixels }: StreetOceanWave) {
+    const { device } = this,
+      { side, bands, slopeChannels, bytesPerSlope } = streetOceanSpectrum;
+    let entry = this.oceanTextures[slot];
+    if (!entry) {
+      const texture = device.createTexture({
+        label: "Explore ocean phase slopes",
+        size: [side, side, bands],
+        format: "rg16float",
+        mipLevelCount: oceanMipCount,
+        usage:
+          GPUTextureUsage.COPY_DST |
+          GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      entry = this.oceanTextures[slot] = {
+        texture,
+        view: texture.createView({ dimension: "2d-array" }),
+      };
     }
-    device.queue.writeTexture({texture:entry.texture},halfFloatSlopes(pixels),{bytesPerRow:side*slopeChannels*bytesPerSlope,rowsPerImage:side},[side,side,bands]);
+    device.queue.writeTexture(
+      { texture: entry.texture },
+      halfFloatSlopes(pixels),
+      { bytesPerRow: side * slopeChannels * bytesPerSlope, rowsPerImage: side },
+      [side, side, bands],
+    );
     this.oceanMipUploads.add(entry.texture);
   }
 
-  private opaqueSnapshot(encoder:GPUCommandEncoder,frame:WaterFrame){
-    const {device}=this;
-    const dimensions=[frame.color.width,frame.color.height] as const;
-    if(this.snapshot?.sourceDepth!==frame.depth){
-      this.snapshot?.color.destroy();this.snapshot?.depth.destroy();
-      const color=device.createTexture({label:"Explore water backdrop",size:dimensions,format:this.format,
-        usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.TEXTURE_BINDING});
-      const depth=device.createTexture({label:"Explore water opaque depth",size:dimensions,format:"r32float",
-        usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.STORAGE_BINDING});
-      const opaqueDepth=depth.createView();
-      const depthGroup=device.createBindGroup({layout:this.depthCopy.getBindGroupLayout(0),entries:[
-        {binding:0,resource:frame.depth.createView({aspect:"depth-only"})},{binding:1,resource:opaqueDepth},
-      ]});
-      this.snapshot={color,depth,opaqueColor:color.createView(),opaqueDepth,sourceDepth:frame.depth,depthGroup};
-      this.frameGroup=undefined;
+  private opaqueSnapshot(encoder: GPUCommandEncoder, frame: WaterFrame) {
+    const { device } = this;
+    const dimensions = [frame.color.width, frame.color.height] as const;
+    if (this.snapshot?.sourceDepth !== frame.depth) {
+      this.snapshot?.color.destroy();
+      this.snapshot?.depth.destroy();
+      const color = device.createTexture({
+        label: "Explore water backdrop",
+        size: dimensions,
+        format: this.format,
+        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      const depth = device.createTexture({
+        label: "Explore water opaque depth",
+        size: dimensions,
+        format: "r32float",
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING,
+      });
+      const opaqueDepth = depth.createView();
+      const depthGroup = device.createBindGroup({
+        layout: this.depthCopy.getBindGroupLayout(0),
+        entries: [
+          { binding: 0, resource: frame.depth.createView({ aspect: "depth-only" }) },
+          { binding: 1, resource: opaqueDepth },
+        ],
+      });
+      this.snapshot = {
+        color,
+        depth,
+        opaqueColor: color.createView(),
+        opaqueDepth,
+        sourceDepth: frame.depth,
+        depthGroup,
+      };
+      this.frameGroup = undefined;
     }
-    const {color,depthGroup}=this.snapshot;
-    encoder.copyTextureToTexture({texture:frame.color},{texture:color},dimensions);
-    const copy=encoder.beginComputePass({label:"Explore opaque depth copy"});
-    copy.setPipeline(this.depthCopy);copy.setBindGroup(0,depthGroup);
-    copy.dispatchWorkgroups(Math.ceil(dimensions[0]/depthGroupSize),Math.ceil(dimensions[1]/depthGroupSize));copy.end();
+    const { color, depthGroup } = this.snapshot;
+    encoder.copyTextureToTexture({ texture: frame.color }, { texture: color }, dimensions);
+    const copy = encoder.beginComputePass({ label: "Explore opaque depth copy" });
+    copy.setPipeline(this.depthCopy);
+    copy.setBindGroup(0, depthGroup);
+    copy.dispatchWorkgroups(
+      Math.ceil(dimensions[0] / depthGroupSize),
+      Math.ceil(dimensions[1] / depthGroupSize),
+    );
+    copy.end();
     return this.snapshot;
   }
 
-  private bindings(frame:WaterFrame,snapshot:Snapshot|undefined,generateMips:WaterMipEncoder){
-    const {device,optics,tile,materials,empty}=this,sky=frame.sky;
-    if(frame.lighting&&!materials&&!this.fallbackWave){
-      const size=streetWaveFieldSide,mips=Math.log2(size)+1;
-      const generated=device.createTexture({label:"Explore water fallback waves",size:[size,size],format:"rg8unorm",mipLevelCount:mips,
-        usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.RENDER_ATTACHMENT});
-      device.queue.writeTexture({texture:generated},waveSlopes(),{bytesPerRow:size*2},[size,size]);
-      generateMips(generated,mips,0);
-      this.fallbackWave=generated.createView();
+  private bindings(
+    frame: WaterFrame,
+    snapshot: Snapshot | undefined,
+    generateMips: WaterMipEncoder,
+  ) {
+    const { device, optics, tile, materials, empty } = this,
+      sky = frame.sky;
+    if (frame.lighting && !materials && !this.fallbackWave) {
+      const size = streetWaveFieldSide,
+        mips = Math.log2(size) + 1;
+      const generated = device.createTexture({
+        label: "Explore water fallback waves",
+        size: [size, size],
+        format: "rg8unorm",
+        mipLevelCount: mips,
+        usage:
+          GPUTextureUsage.COPY_DST |
+          GPUTextureUsage.TEXTURE_BINDING |
+          GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      device.queue.writeTexture({ texture: generated }, waveSlopes(), { bytesPerRow: size * 2 }, [
+        size,
+        size,
+      ]);
+      generateMips(generated, mips, 0);
+      this.fallbackWave = generated.createView();
     }
-    const bump=materials?.bump,foam=materials?.foam;
-    const views=[sky?.current??empty,sky?.previous??empty,bump?.view??this.fallbackWave??empty,foam?.view??empty,
-      optics?.scattering.view??empty,optics?.extinction.view??empty,tile?.scattering.view??empty,tile?.extinction.view??empty,
-      snapshot?.opaqueColor??empty,snapshot?.opaqueDepth??this.emptyDepth];
-    const phase=frame.oceanPhase;
-    const first=phase&&this.oceanTextures[phase.slots[0]]?.view,second=phase&&this.oceanTextures[phase.slots[1]]?.view;
-    const reflection=frame.reflection;
-    views.push(first??this.emptyArray,second??this.emptyArray,reflection?.view??empty);
-    device.queue.writeBuffer(this.uniform,0,new Float32Array([
-      frame.origin[0],frame.origin[1],frame.time,frame.lighting?.waveStrength??1,
-      Math.cos(frame.camera.yaw),Math.sin(frame.camera.yaw),frame.camera.farPlane!,0,
-      frame.color.width,frame.color.height,Number(Boolean(snapshot)),Number(frame.requireBottom),
-      Number(sky?.hdr??false),sky?.previousAmount??0,Number(Boolean(bump)),Number(Boolean(foam)),
-      ...(optics?.source.bounds??[0,0,0,0]),...(tile?.source.bounds??[0,0,0,0]),
-      Number(Boolean(optics)),Number(Boolean(tile)),Number(Boolean(bump||this.fallbackWave)),Number(Boolean(first&&second)),
-      ...(frame.lighting?.skyLight??[0,0,0]),0,
-      ...(phase?.lengths??[1,1,1]),phase?.blend??0,
-      ...(reflection?.matrix??emptyReflectionMatrix),
-      reflection?.plane??0,Number(Boolean(reflection)),...(reflection?.heading??[1,0]),
-    ]));
-    if(!this.frameGroup||!views.every((view,i)=>view===this.frameGroup!.views[i])){
-      const group=device.createBindGroup({layout:this.layout,entries:[
-        {binding:0,resource:{buffer:this.uniform}},...views.slice(0,10).map((resource,i)=>({binding:i+1,resource})),
-        {binding:11,resource:this.repeat},{binding:12,resource:this.clamp},{binding:13,resource:sky?.sampler??this.clamp},
-        {binding:14,resource:views[10]},{binding:15,resource:views[11]},{binding:16,resource:views[12]},
-      ]});
-      this.frameGroup={views,group};
+    const bump = materials?.bump,
+      foam = materials?.foam;
+    const views = [
+      sky?.current ?? empty,
+      sky?.previous ?? empty,
+      bump?.view ?? this.fallbackWave ?? empty,
+      foam?.view ?? empty,
+      optics?.scattering.view ?? empty,
+      optics?.extinction.view ?? empty,
+      tile?.scattering.view ?? empty,
+      tile?.extinction.view ?? empty,
+      snapshot?.opaqueColor ?? empty,
+      snapshot?.opaqueDepth ?? this.emptyDepth,
+    ];
+    const phase = frame.oceanPhase;
+    const first = phase && this.oceanTextures[phase.slots[0]]?.view,
+      second = phase && this.oceanTextures[phase.slots[1]]?.view;
+    const reflection = frame.reflection;
+    views.push(first ?? this.emptyArray, second ?? this.emptyArray, reflection?.view ?? empty);
+    device.queue.writeBuffer(
+      this.uniform,
+      0,
+      new Float32Array([
+        frame.origin[0],
+        frame.origin[1],
+        frame.time,
+        frame.lighting?.waveStrength ?? 1,
+        Math.cos(frame.camera.yaw),
+        Math.sin(frame.camera.yaw),
+        frame.camera.farPlane!,
+        0,
+        frame.color.width,
+        frame.color.height,
+        Number(Boolean(snapshot)),
+        Number(frame.requireBottom),
+        Number(sky?.hdr ?? false),
+        sky?.previousAmount ?? 0,
+        Number(Boolean(bump)),
+        Number(Boolean(foam)),
+        ...(optics?.source.bounds ?? [0, 0, 0, 0]),
+        ...(tile?.source.bounds ?? [0, 0, 0, 0]),
+        Number(Boolean(optics)),
+        Number(Boolean(tile)),
+        Number(Boolean(bump || this.fallbackWave)),
+        Number(Boolean(first && second)),
+        ...(frame.lighting?.skyLight ?? [0, 0, 0]),
+        0,
+        ...(phase?.lengths ?? [1, 1, 1]),
+        phase?.blend ?? 0,
+        ...(reflection?.matrix ?? emptyReflectionMatrix),
+        reflection?.plane ?? 0,
+        Number(Boolean(reflection)),
+        ...(reflection?.heading ?? [1, 0]),
+      ]),
+    );
+    if (!this.frameGroup || !views.every((view, i) => view === this.frameGroup!.views[i])) {
+      const group = device.createBindGroup({
+        layout: this.layout,
+        entries: [
+          { binding: 0, resource: { buffer: this.uniform } },
+          ...views.slice(0, 10).map((resource, i) => ({ binding: i + 1, resource })),
+          { binding: 11, resource: this.repeat },
+          { binding: 12, resource: this.clamp },
+          { binding: 13, resource: sky?.sampler ?? this.clamp },
+          { binding: 14, resource: views[10] },
+          { binding: 15, resource: views[11] },
+          { binding: 16, resource: views[12] },
+        ],
+      });
+      this.frameGroup = { views, group };
     }
     return this.frameGroup.group;
   }
 
-  draw(encoder:GPUCommandEncoder,frame:WaterFrame,draws:readonly Draw[],generateMips:WaterMipEncoder){
-    for(const texture of this.oceanMipUploads){
-      for(let layer=0;layer<streetOceanSpectrum.bands;layer++)generateMips(texture,oceanMipCount,layer);
+  draw(
+    encoder: GPUCommandEncoder,
+    frame: WaterFrame,
+    draws: readonly Draw[],
+    generateMips: WaterMipEncoder,
+  ) {
+    for (const texture of this.oceanMipUploads) {
+      for (let layer = 0; layer < streetOceanSpectrum.bands; layer++)
+        generateMips(texture, oceanMipCount, layer);
     }
     this.oceanMipUploads.clear();
-    const snapshot=frame.refraction?this.opaqueSnapshot(encoder,frame):undefined;
-    const group=this.bindings(frame,snapshot,generateMips);
-    const attach={view:frame.depthView,stencilLoadOp:"load",stencilStoreOp:"store"} as const;
-    const depth=encoder.beginRenderPass({label:"Explore water depth",colorAttachments:[],
-      depthStencilAttachment:{...attach,depthLoadOp:"load",depthStoreOp:"store"}});
-    this.encode(depth,frame,group,draws,false);
+    const snapshot = frame.refraction ? this.opaqueSnapshot(encoder, frame) : undefined;
+    const group = this.bindings(frame, snapshot, generateMips);
+    const attach = {
+      view: frame.depthView,
+      stencilLoadOp: "load",
+      stencilStoreOp: "store",
+    } as const;
+    const depth = encoder.beginRenderPass({
+      label: "Explore water depth",
+      colorAttachments: [],
+      depthStencilAttachment: { ...attach, depthLoadOp: "load", depthStoreOp: "store" },
+    });
+    this.encode(depth, frame, group, draws, false);
     depth.end();
-    const color=encoder.beginRenderPass({label:"Explore water surface",colorAttachments:[
-      {view:frame.color.createView(),loadOp:"load",storeOp:"store"},
-    ],depthStencilAttachment:{...attach,depthReadOnly:true}});
-    this.encode(color,frame,group,draws,true);
+    const color = encoder.beginRenderPass({
+      label: "Explore water surface",
+      colorAttachments: [{ view: frame.color.createView(), loadOp: "load", storeOp: "store" }],
+      depthStencilAttachment: { ...attach, depthReadOnly: true },
+    });
+    this.encode(color, frame, group, draws, true);
     return color;
   }
 
-  private encode(pass:GPURenderPassEncoder,frame:WaterFrame,group:GPUBindGroup,draws:readonly Draw[],shade:boolean){
-    pass.setBindGroup(0,frame.cameraGroup);pass.setBindGroup(2,group);
-    if(shade&&frame.shadowGroup)pass.setBindGroup(streetWebgpuShadowBindGroup,frame.shadowGroup);
-    if(shade)pass.setStencilReference(0);
-    let pipeline:GPURenderPipeline|undefined,last:Geometry|undefined,cameraGroup=frame.cameraGroup,coverageGroup:GPUBindGroup|undefined;
-    for(const {geometry,cameraGroup:clip,coverage,packet:{mesh,first,count,ranges}} of draws){
-      const instances=mesh.instances;
-      const next=this.pipeline(instances?.affine?"affine":instances?"rigid":"ordinary",shade,Boolean(clip),Boolean(coverage));
-      if(next!==pipeline){pass.setPipeline(next);pipeline=next;}
-      const coverageBinding=coverage&&this.coverageLayout?this.coverageGroup(coverage):this.emptyCoverage;
-      if(coverageBinding&&coverageBinding!==coverageGroup){
-        pass.setBindGroup(streetInlandWater.coverageBinding.group,coverageBinding);
-        coverageGroup=coverageBinding;
+  private encode(
+    pass: GPURenderPassEncoder,
+    frame: WaterFrame,
+    group: GPUBindGroup,
+    draws: readonly Draw[],
+    shade: boolean,
+  ) {
+    pass.setBindGroup(0, frame.cameraGroup);
+    pass.setBindGroup(2, group);
+    if (shade && frame.shadowGroup)
+      pass.setBindGroup(streetWebgpuShadowBindGroup, frame.shadowGroup);
+    if (shade) pass.setStencilReference(0);
+    let pipeline: GPURenderPipeline | undefined,
+      last: Geometry | undefined,
+      cameraGroup = frame.cameraGroup,
+      coverageGroup: GPUBindGroup | undefined;
+    for (const {
+      geometry,
+      cameraGroup: clip,
+      coverage,
+      packet: { mesh, first, count, ranges },
+    } of draws) {
+      const instances = mesh.instances;
+      const next = this.pipeline(
+        instances?.affine ? "affine" : instances ? "rigid" : "ordinary",
+        shade,
+        Boolean(clip),
+        Boolean(coverage),
+      );
+      if (next !== pipeline) {
+        pass.setPipeline(next);
+        pipeline = next;
       }
-      const camera=clip??frame.cameraGroup;
-      if(camera!==cameraGroup){pass.setBindGroup(0,camera);cameraGroup=camera;}
-      if(last!==geometry){
-        pass.setVertexBuffer(0,geometry.vertices);pass.setIndexBuffer(geometry.indices,geometry.indexFormat);
-        if(geometry.poses)pass.setVertexBuffer(1,geometry.poses);
-        last=geometry;
+      const coverageBinding =
+        coverage && this.coverageLayout ? this.coverageGroup(coverage) : this.emptyCoverage;
+      if (coverageBinding && coverageBinding !== coverageGroup) {
+        pass.setBindGroup(streetInlandWater.coverageBinding.group, coverageBinding);
+        coverageGroup = coverageBinding;
       }
-      if(instances&&ranges){for(const range of ranges)pass.drawIndexed(count,range.count,first,0,range.first);}
-      else{
-        const stride=(instances?.affine?streetAffineInstanceLayout:streetRigidInstanceLayout).strideFloats;
-        pass.drawIndexed(count,instances?instances.poses.length/stride:1,first);
+      const camera = clip ?? frame.cameraGroup;
+      if (camera !== cameraGroup) {
+        pass.setBindGroup(0, camera);
+        cameraGroup = camera;
+      }
+      if (last !== geometry) {
+        pass.setVertexBuffer(0, geometry.vertices);
+        pass.setIndexBuffer(geometry.indices, geometry.indexFormat);
+        if (geometry.poses) pass.setVertexBuffer(1, geometry.poses);
+        last = geometry;
+      }
+      if (instances && ranges) {
+        for (const range of ranges) pass.drawIndexed(count, range.count, first, 0, range.first);
+      } else {
+        const stride = (instances?.affine ? streetAffineInstanceLayout : streetRigidInstanceLayout)
+          .strideFloats;
+        pass.drawIndexed(count, instances ? instances.poses.length / stride : 1, first);
       }
     }
   }

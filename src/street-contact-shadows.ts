@@ -6,13 +6,13 @@ import type { StreetStreamView } from "./street-priority";
 import { rendererReview } from "./street-renderer-review";
 import { makeProgram, uniforms } from "./view-gl";
 
-const vertex=`#version 300 es
+const vertex = `#version 300 es
 out vec2 uv;
 void main(){
   uv=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));
   gl_Position=vec4(uv*2.0-1.0,0.0,1.0);
 }`;
-const depthLookup=`
+const depthLookup = `
 uniform highp sampler2D sceneDepth;
 uniform vec2 screenSize;
 uniform float inverseFarPlane;
@@ -26,7 +26,7 @@ float depthAtPixel(ivec2 pixel){
 float depthAt(vec2 p){
   return depthAtPixel(depthPixel(p));
 }`;
-const trace=`#version 300 es
+const trace = `#version 300 es
 precision highp float;
 in vec2 uv;
 out vec4 color;
@@ -104,7 +104,7 @@ void main(){
   float edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
   color.r=occlusion*smoothstep(.08,.45,facing)*(1.0-smoothstep(${streetContactShadow.fadeStartMeters}.0,${streetContactShadow.fadeEndMeters}.0,depth))*smoothstep(0.0,.03,edge);
 }`;
-const composite=`#version 300 es
+const composite = `#version 300 es
 precision highp float;
 in vec2 uv;
 out vec4 color;
@@ -138,131 +138,186 @@ void main(){
 }`;
 
 export class StreetContactShadows {
-  private programs?:{trace:WebGLProgram;composite:WebGLProgram;traceUniform:ReturnType<typeof uniforms>;mixUniform:ReturnType<typeof uniforms>};
-  private target?:{framebuffer:WebGLFramebuffer;texture:WebGLTexture;width:number;height:number};
-  private lastKey?:string;
-  private failed=false;
+  private programs?: {
+    trace: WebGLProgram;
+    composite: WebGLProgram;
+    traceUniform: ReturnType<typeof uniforms>;
+    mixUniform: ReturnType<typeof uniforms>;
+  };
+  private target?: {
+    framebuffer: WebGLFramebuffer;
+    texture: WebGLTexture;
+    width: number;
+    height: number;
+  };
+  private lastKey?: string;
+  private failed = false;
 
-  constructor(private readonly gl:WebGL2RenderingContext){}
+  constructor(private readonly gl: WebGL2RenderingContext) {}
 
-  paint(camera:StreetStreamView,lighting:StreetLighting,revision:number,moving:boolean,
-    main:WebGLProgram,depth:()=>WebGLTexture|undefined){
-    if(this.failed)return;
-    const {gl}=this,screenWidth=gl.drawingBufferWidth,screenHeight=gl.drawingBufferHeight;
-    const frame=streetContactShadowFrame(camera,lighting,screenWidth,screenHeight,moving);
-    if(!frame)return;
-    const {ambient,contact,maskWidth:width,maskHeight:height,sun,projection,inverseFar,strength,ambientStrength}=frame;
-    const key=[...camera.eye,...projection,inverseFar,screenWidth,screenHeight,width,height,camera.yaw,camera.pitch,revision,ambient,...sun,...contact].join(",");
-    const target=this.allocate(width,height);
-    if(!target)return;
-    const programs=this.programs??=this.createPrograms();
-    if(!programs)return;
-    const redraw=key!==this.lastKey;
-    const sceneDepth=ambient||redraw?depth():undefined;
-    if((ambient||redraw)&&!sceneDepth)return;
+  paint(
+    camera: StreetStreamView,
+    lighting: StreetLighting,
+    revision: number,
+    moving: boolean,
+    main: WebGLProgram,
+    depth: () => WebGLTexture | undefined,
+  ) {
+    if (this.failed) return;
+    const { gl } = this,
+      screenWidth = gl.drawingBufferWidth,
+      screenHeight = gl.drawingBufferHeight;
+    const frame = streetContactShadowFrame(camera, lighting, screenWidth, screenHeight, moving);
+    if (!frame) return;
+    const {
+      ambient,
+      contact,
+      maskWidth: width,
+      maskHeight: height,
+      sun,
+      projection,
+      inverseFar,
+      strength,
+      ambientStrength,
+    } = frame;
+    const key = [
+      ...camera.eye,
+      ...projection,
+      inverseFar,
+      screenWidth,
+      screenHeight,
+      width,
+      height,
+      camera.yaw,
+      camera.pitch,
+      revision,
+      ambient,
+      ...sun,
+      ...contact,
+    ].join(",");
+    const target = this.allocate(width, height);
+    if (!target) return;
+    const programs = (this.programs ??= this.createPrograms());
+    if (!programs) return;
+    const redraw = key !== this.lastKey;
+    const sceneDepth = ambient || redraw ? depth() : undefined;
+    if ((ambient || redraw) && !sceneDepth) return;
     gl.activeTexture(gl.TEXTURE5);
-    if(redraw&&sceneDepth){
-      const location=programs.traceUniform;
+    if (redraw && sceneDepth) {
+      const location = programs.traceUniform;
       gl.useProgram(programs.trace);
-      gl.bindFramebuffer(gl.FRAMEBUFFER,target.framebuffer);
-      gl.viewport(0,0,width,height);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
+      gl.viewport(0, 0, width, height);
       gl.disable(gl.DEPTH_TEST);
       gl.bindVertexArray(null);
       gl.activeTexture(gl.TEXTURE5);
-      gl.bindTexture(gl.TEXTURE_2D,sceneDepth);
-      gl.uniform1i(location("sceneDepth"),5);
-      gl.uniform2f(location("screenSize"),screenWidth,screenHeight);
-      gl.uniform2f(location("projection"),...projection);
-      gl.uniform3f(location("sun"),...sun);
-      gl.uniform2f(location("contact"),...contact);
-      gl.uniform1i(location("ambientEnabled"),Number(ambient));
-      gl.uniform1f(location("inverseFarPlane"),inverseFar);
-      gl.drawArrays(gl.TRIANGLES,0,3);
-      gl.bindFramebuffer(gl.FRAMEBUFFER,null);
-      gl.viewport(0,0,screenWidth,screenHeight);
-      this.lastKey=key;
+      gl.bindTexture(gl.TEXTURE_2D, sceneDepth);
+      gl.uniform1i(location("sceneDepth"), 5);
+      gl.uniform2f(location("screenSize"), screenWidth, screenHeight);
+      gl.uniform2f(location("projection"), ...projection);
+      gl.uniform3f(location("sun"), ...sun);
+      gl.uniform2f(location("contact"), ...contact);
+      gl.uniform1i(location("ambientEnabled"), Number(ambient));
+      gl.uniform1f(location("inverseFarPlane"), inverseFar);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, screenWidth, screenHeight);
+      this.lastKey = key;
     }
     gl.disable(gl.DEPTH_TEST);
     gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(programs.composite);
     gl.bindVertexArray(null);
-    gl.bindTexture(gl.TEXTURE_2D,target.texture);
-    const mix=programs.mixUniform;
-    gl.uniform1i(mix("mask"),5);
-    gl.uniform2f(mix("maskScale"),width/target.width,height/target.height);
-    gl.uniform1f(mix("strength"),strength);
-    gl.uniform1f(mix("ambientStrength"),ambientStrength);
-    gl.uniform1i(mix("sceneDepth"),ambient ? 6 : 5);
-    if(ambient&&sceneDepth){
+    gl.bindTexture(gl.TEXTURE_2D, target.texture);
+    const mix = programs.mixUniform;
+    gl.uniform1i(mix("mask"), 5);
+    gl.uniform2f(mix("maskScale"), width / target.width, height / target.height);
+    gl.uniform1f(mix("strength"), strength);
+    gl.uniform1f(mix("ambientStrength"), ambientStrength);
+    gl.uniform1i(mix("sceneDepth"), ambient ? 6 : 5);
+    if (ambient && sceneDepth) {
       gl.activeTexture(gl.TEXTURE6);
-      gl.bindTexture(gl.TEXTURE_2D,sceneDepth);
-      gl.uniform2f(mix("screenSize"),screenWidth,screenHeight);
-      gl.uniform2f(mix("maskSize"),width,height);
-      gl.uniform1f(mix("inverseFarPlane"),inverseFar);
+      gl.bindTexture(gl.TEXTURE_2D, sceneDepth);
+      gl.uniform2f(mix("screenSize"), screenWidth, screenHeight);
+      gl.uniform2f(mix("maskSize"), width, height);
+      gl.uniform1f(mix("inverseFarPlane"), inverseFar);
     }
-    gl.drawArrays(gl.TRIANGLES,0,3);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.disable(gl.BLEND);
     gl.enable(gl.DEPTH_TEST);
     gl.activeTexture(gl.TEXTURE1);
     gl.useProgram(main);
   }
 
-  private createPrograms(){
-    const {gl}=this;
-    let traceProgram:WebGLProgram|undefined;
-    try{
-      traceProgram=makeProgram(gl,vertex,trace);
-      const compositeProgram=makeProgram(gl,vertex,composite);
-      return {trace:traceProgram,composite:compositeProgram,
-        traceUniform:uniforms(gl,traceProgram),mixUniform:uniforms(gl,compositeProgram)};
-    }catch{
-      gl.deleteProgram(traceProgram??null);
-      this.failed=true;
+  private createPrograms() {
+    const { gl } = this;
+    let traceProgram: WebGLProgram | undefined;
+    try {
+      traceProgram = makeProgram(gl, vertex, trace);
+      const compositeProgram = makeProgram(gl, vertex, composite);
+      return {
+        trace: traceProgram,
+        composite: compositeProgram,
+        traceUniform: uniforms(gl, traceProgram),
+        mixUniform: uniforms(gl, compositeProgram),
+      };
+    } catch {
+      gl.deleteProgram(traceProgram ?? null);
+      this.failed = true;
     }
   }
 
-  private allocate(width:number,height:number){
-    const {gl}=this,previous=this.target;
-    if(previous&&previous.width>=width&&previous.height>=height)return previous;
-    width=Math.max(width,previous?.width??0);
-    height=Math.max(height,previous?.height??0);
-    const texture=gl.createTexture(),framebuffer=gl.createFramebuffer();
-    if(texture&&framebuffer){
+  private allocate(width: number, height: number) {
+    const { gl } = this,
+      previous = this.target;
+    if (previous && previous.width >= width && previous.height >= height) return previous;
+    width = Math.max(width, previous?.width ?? 0);
+    height = Math.max(height, previous?.height ?? 0);
+    const texture = gl.createTexture(),
+      framebuffer = gl.createFramebuffer();
+    if (texture && framebuffer) {
       gl.activeTexture(gl.TEXTURE5);
-      gl.bindTexture(gl.TEXTURE_2D,texture);
-      gl.texStorage2D(gl.TEXTURE_2D,1,rendererReview.ambientOcclusion?gl.RG8:gl.R8,width,height);
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-      gl.bindFramebuffer(gl.FRAMEBUFFER,framebuffer);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,texture,0);
-      const complete=gl.checkFramebufferStatus(gl.FRAMEBUFFER)===gl.FRAMEBUFFER_COMPLETE;
-      gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texStorage2D(
+        gl.TEXTURE_2D,
+        1,
+        rendererReview.ambientOcclusion ? gl.RG8 : gl.R8,
+        width,
+        height,
+      );
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+      const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.activeTexture(gl.TEXTURE1);
-      if(complete){
+      if (complete) {
         this.releaseTarget();
-        return this.target={texture,framebuffer,width,height};
+        return (this.target = { texture, framebuffer, width, height });
       }
     }
-    gl.deleteFramebuffer(framebuffer);gl.deleteTexture(texture);
-    this.failed=true;
+    gl.deleteFramebuffer(framebuffer);
+    gl.deleteTexture(texture);
+    this.failed = true;
   }
 
-  private releaseTarget(){
-    if(!this.target)return;
+  private releaseTarget() {
+    if (!this.target) return;
     this.gl.deleteFramebuffer(this.target.framebuffer);
     this.gl.deleteTexture(this.target.texture);
-    this.target=undefined;
-    this.lastKey=undefined;
+    this.target = undefined;
+    this.lastKey = undefined;
   }
 
-  dispose(){
+  dispose() {
     this.releaseTarget();
-    if(!this.programs)return;
+    if (!this.programs) return;
     this.gl.deleteProgram(this.programs.trace);
     this.gl.deleteProgram(this.programs.composite);
-    this.programs=undefined;
+    this.programs = undefined;
   }
 }

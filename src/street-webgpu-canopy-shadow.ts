@@ -1,8 +1,8 @@
-import {streetCanopySampling as sampling} from "./street-canopy-atlas";
-import {streetWebgpuCanopyBasis} from "./street-webgpu-canopy";
-import {streetPackedCanopyShadowInputFlag} from "./street-shadow-constants";
+import { streetCanopySampling as sampling } from "./street-canopy-atlas";
+import { streetWebgpuCanopyBasis } from "./street-webgpu-canopy";
+import { streetPackedCanopyShadowInputFlag } from "./street-shadow-constants";
 
-export const streetWebgpuCanopyShadowShader=`
+export const streetWebgpuCanopyShadowShader = `
 ${streetWebgpuCanopyBasis}
 struct CanopyCaster {
   @builtin(position) position:vec4<f32>,

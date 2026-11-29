@@ -1,11 +1,11 @@
-import { interiorClipEdgeCapacity,interiorClipEdgeTolerance } from "./street-interior";
+import { interiorClipEdgeCapacity, interiorClipEdgeTolerance } from "./street-interior";
 
-const vectorFloats=4;
-const parameterFloats=vectorFloats*(1+interiorClipEdgeCapacity);
-const parameterBytes=parameterFloats*Float32Array.BYTES_PER_ELEMENT;
-export const streetWebgpuInteriorBinding=3;
+const vectorFloats = 4;
+const parameterFloats = vectorFloats * (1 + interiorClipEdgeCapacity);
+const parameterBytes = parameterFloats * Float32Array.BYTES_PER_ELEMENT;
+export const streetWebgpuInteriorBinding = 3;
 
-export const streetWebgpuInteriorShader=`
+export const streetWebgpuInteriorShader = `
 struct PortalClip {
   header: vec4<f32>,
   edges: array<vec4<f32>, ${interiorClipEdgeCapacity}>,
@@ -28,43 +28,59 @@ fn insideInteriorPortal(pixel: vec2<f32>, viewport: vec2<f32>) -> bool {
 `;
 
 export class StreetWebgpuInteriorClips {
-  private readonly indices=new Map<Float32Array,number>();
-  private readonly strideBytes:number;
-  private data=new Float32Array(0);
-  private uniform?:GPUBuffer;
+  private readonly indices = new Map<Float32Array, number>();
+  private readonly strideBytes: number;
+  private data = new Float32Array(0);
+  private uniform?: GPUBuffer;
 
-  constructor(private readonly device:GPUDevice){
-    const alignment=device.limits.minUniformBufferOffsetAlignment;
-    this.strideBytes=Math.ceil(parameterBytes/alignment)*alignment;
+  constructor(private readonly device: GPUDevice) {
+    const alignment = device.limits.minUniformBufferOffsetAlignment;
+    this.strideBytes = Math.ceil(parameterBytes / alignment) * alignment;
   }
 
-  prepare(clips:Iterable<Float32Array>|undefined){
+  prepare(clips: Iterable<Float32Array> | undefined) {
     this.indices.clear();
-    if(clips)for(const edges of clips)if(!this.indices.has(edges))this.indices.set(edges,this.indices.size+1);
-    const size=(1+this.indices.size)*this.strideBytes;
-    const resized=!this.uniform||this.uniform.size<size;
-    if(resized){
+    if (clips)
+      for (const edges of clips)
+        if (!this.indices.has(edges)) this.indices.set(edges, this.indices.size + 1);
+    const size = (1 + this.indices.size) * this.strideBytes;
+    const resized = !this.uniform || this.uniform.size < size;
+    if (resized) {
       this.uniform?.destroy();
-      const capacity=2**Math.ceil(Math.log2(1+this.indices.size))*this.strideBytes;
-      this.uniform=this.device.createBuffer({label:"Explore interior portal clips",size:capacity,
-        usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
-      this.data=new Float32Array(capacity/Float32Array.BYTES_PER_ELEMENT);
+      const capacity = 2 ** Math.ceil(Math.log2(1 + this.indices.size)) * this.strideBytes;
+      this.uniform = this.device.createBuffer({
+        label: "Explore interior portal clips",
+        size: capacity,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      this.data = new Float32Array(capacity / Float32Array.BYTES_PER_ELEMENT);
     }
-    if(this.indices.size){
-      const stride=this.strideBytes/Float32Array.BYTES_PER_ELEMENT;
-      for(const [edges,index] of this.indices){
-        const offset=index*stride;
-        this.data[offset]=edges.length/vectorFloats;
-        this.data.set(edges,offset+vectorFloats);
+    if (this.indices.size) {
+      const stride = this.strideBytes / Float32Array.BYTES_PER_ELEMENT;
+      for (const [edges, index] of this.indices) {
+        const offset = index * stride;
+        this.data[offset] = edges.length / vectorFloats;
+        this.data.set(edges, offset + vectorFloats);
       }
-      this.device.queue.writeBuffer(this.uniform!,this.strideBytes,this.data,stride,this.indices.size*stride);
+      this.device.queue.writeBuffer(
+        this.uniform!,
+        this.strideBytes,
+        this.data,
+        stride,
+        this.indices.size * stride,
+      );
     }
     return resized;
   }
 
-  index(edges:Float32Array|undefined){return edges?this.indices.get(edges)??0:0;}
+  index(edges: Float32Array | undefined) {
+    return edges ? (this.indices.get(edges) ?? 0) : 0;
+  }
 
-  binding(index:number):GPUBindGroupEntry{
-    return {binding:streetWebgpuInteriorBinding,resource:{buffer:this.uniform!,offset:index*this.strideBytes,size:parameterBytes}};
+  binding(index: number): GPUBindGroupEntry {
+    return {
+      binding: streetWebgpuInteriorBinding,
+      resource: { buffer: this.uniform!, offset: index * this.strideBytes, size: parameterBytes },
+    };
   }
 }

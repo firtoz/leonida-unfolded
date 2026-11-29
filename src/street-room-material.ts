@@ -1,4 +1,4 @@
-export const streetRoomShader=`
+export const streetRoomShader = `
 #if STREET_ROOMS
 flat in vec4 roomDimensions;
 flat in vec2 roomSizeUV;

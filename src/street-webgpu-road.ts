@@ -1,28 +1,41 @@
 import type { StreetTextureHandle } from "./street-texture-handle";
-import { roadDetailFarDepth, roadDetailNearDepth, roadHeightMinimumContribution, roadParallaxSectorMeters, roadParallaxRefineStep, roadWeightBaseline, roadWeightDenominatorMinimum, type RoadLayers } from "./street-road-material";
+import {
+  roadDetailFarDepth,
+  roadDetailNearDepth,
+  roadHeightMinimumContribution,
+  roadParallaxSectorMeters,
+  roadParallaxRefineStep,
+  roadWeightBaseline,
+  roadWeightDenominatorMinimum,
+  type RoadLayers,
+} from "./street-road-material";
 
-import { streetWebgpuRoadDetailArrayBinding, streetWebgpuRoadSurfaceSamplerBinding, streetWebgpuRoadTintSamplerBinding } from "./street-webgpu-constants";
+import {
+  streetWebgpuRoadDetailArrayBinding,
+  streetWebgpuRoadSurfaceSamplerBinding,
+  streetWebgpuRoadTintSamplerBinding,
+} from "./street-webgpu-constants";
 
-type Layers<T> = readonly [T,T,T,T];
+type Layers<T> = readonly [T, T, T, T];
 export type StreetWebgpuRoadInputs = {
-  material:RoadLayers;
-  colors:readonly StreetTextureHandle[];
-  heights?:readonly (StreetTextureHandle|null|undefined)[];
-  mask?:StreetTextureHandle;
-  atlas?:StreetTextureHandle;
-  references:Layers<number>;
-  packedHeight:Layers<number>;
-  heightMode:0|1|2;
-  localColor:boolean;
-  details?:readonly StreetTextureHandle[];
-  normals?:readonly StreetTextureHandle[];
-  tint?:StreetTextureHandle;
-  tintMode?:1|2|3;
-  tintClamp?:boolean;
-  control?:StreetTextureHandle;
+  material: RoadLayers;
+  colors: readonly StreetTextureHandle[];
+  heights?: readonly (StreetTextureHandle | null | undefined)[];
+  mask?: StreetTextureHandle;
+  atlas?: StreetTextureHandle;
+  references: Layers<number>;
+  packedHeight: Layers<number>;
+  heightMode: 0 | 1 | 2;
+  localColor: boolean;
+  details?: readonly StreetTextureHandle[];
+  normals?: readonly StreetTextureHandle[];
+  tint?: StreetTextureHandle;
+  tintMode?: 1 | 2 | 3;
+  tintClamp?: boolean;
+  control?: StreetTextureHandle;
 };
 
-export const streetWebgpuRoadShader=`
+export const streetWebgpuRoadShader = `
 struct RoadMaterial {
   primary: vec4<f32>,
   secondary: vec4<f32>,

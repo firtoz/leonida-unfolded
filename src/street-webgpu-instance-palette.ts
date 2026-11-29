@@ -1,7 +1,7 @@
-import {streetDiffuseCutoutAlpha} from "./street-material-constants";
-import {streetWebgpuInstancePaletteLayout as layout} from "./street-webgpu-constants";
+import { streetDiffuseCutoutAlpha } from "./street-material-constants";
+import { streetWebgpuInstancePaletteLayout as layout } from "./street-webgpu-constants";
 
-export const streetWebgpuInstancePaletteShader=`
+export const streetWebgpuInstancePaletteShader = `
 @group(2) @binding(${layout.paletteBinding}) var<storage,read> instancePalette: array<u32>;
 @group(2) @binding(${layout.placementBinding}) var<storage,read> instancePalettePlacements: array<u32>;
 @group(2) @binding(${layout.maskBinding}) var instancePaletteMask: texture_2d<f32>;

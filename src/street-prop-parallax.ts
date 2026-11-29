@@ -1,15 +1,15 @@
-export const streetPropParallaxStartMeters=3;
-export const streetPropParallaxFadeMeters=15;
-export const streetPropParallaxSteps=15;
-export const streetPropDetailNoiseSide=64;
-export const streetPropDetailNoiseScale=0.02;
-export const streetPropDetailPhases=8;
-export const streetPropDetailPhaseBits=0x3ef47644;
-export const streetPropDetailBlendCompensation=0.1;
+export const streetPropParallaxStartMeters = 3;
+export const streetPropParallaxFadeMeters = 15;
+export const streetPropParallaxSteps = 15;
+export const streetPropDetailNoiseSide = 64;
+export const streetPropDetailNoiseScale = 0.02;
+export const streetPropDetailPhases = 8;
+export const streetPropDetailPhaseBits = 0x3ef47644;
+export const streetPropDetailBlendCompensation = 0.1;
 
 // The verified prop_batch_standard_2lyr_pxm permutation. It reuses the
 // ordinary layered prop bindings and the terrain units for its extra maps.
-export const streetPropParallaxShader=`
+export const streetPropParallaxShader = `
 uniform highp vec4 propParallaxMarch;
 uniform highp vec3 propParallaxTemporal;
 
@@ -43,7 +43,7 @@ vec2 marchPropHeight(highp sampler2D mask,vec2 uv,vec2 dx,vec2 dy,vec2 direction
 }
 
 float propNoiseRank(ivec2 p){
-  vec2 bytes=texelFetch(terrainTint,p&ivec2(${streetPropDetailNoiseSide-1}),0).rg;
+  vec2 bytes=texelFetch(terrainTint,p&ivec2(${streetPropDetailNoiseSide - 1}),0).rg;
   return dot(bytes,vec2(256.0,1.0))/257.0;
 }
 
@@ -79,7 +79,7 @@ vec3 propParallaxColor(vec3 normal,vec3 view,float distance,vec3 palette){
   vec2 dx=dFdx(materialUV),dy=dFdy(materialUV);
   float nv=dot(normal,view),incidence=abs(nv);
   float fade=clamp((distance-${streetPropParallaxStartMeters}.0)/${streetPropParallaxFadeMeters}.0,0.0,1.0);
-  float steps=floor(${streetPropParallaxSteps}.0-${streetPropParallaxSteps-1}.0*clamp(.2*incidence+.8*fade,0.0,1.0));
+  float steps=floor(${streetPropParallaxSteps}.0-${streetPropParallaxSteps - 1}.0*clamp(.2*incidence+.8*fade,0.0,1.0));
   float gate=clamp(4.0*(1.0-incidence),0.0,1.0)*(1.0-fade)*
     (1.0-propParallaxVertex.x)*clamp(steps-1.0,0.0,1.0);
   vec3 axis=terrainTangent.xyz-dot(terrainTangent.xyz,normal)*normal;

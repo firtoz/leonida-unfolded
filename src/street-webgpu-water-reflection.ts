@@ -6,25 +6,43 @@ import { streetWaterReflection as settings } from "./street-water-constants";
 import { streetReflectionSize, StreetWaterReflectionView } from "./street-water-reflection-view";
 import { streetWebgpuVertexLayout } from "./street-webgpu-constants";
 
-const reflectionFormat="rgba8unorm";
-const reflectionDepth="depth16unorm";
-const reflectionParameterFloats=20;
+const reflectionFormat = "rgba8unorm";
+const reflectionDepth = "depth16unorm";
+const reflectionParameterFloats = 20;
 
-export type StreetWebgpuReflectionPacket={
-  mesh:StreetChunk;first:number;count:number;texture:StreetTextureHandle|null;cutout:boolean;
+export type StreetWebgpuReflectionPacket = {
+  mesh: StreetChunk;
+  first: number;
+  count: number;
+  texture: StreetTextureHandle | null;
+  cutout: boolean;
 };
-export type StreetWebgpuReflectionRequest={
-  plane:number;revision:string;now:number;moving:boolean;packets:()=>Iterable<StreetWebgpuReflectionPacket>;
+export type StreetWebgpuReflectionRequest = {
+  plane: number;
+  revision: string;
+  now: number;
+  moving: boolean;
+  packets: () => Iterable<StreetWebgpuReflectionPacket>;
 };
-type ReflectionDraw=Pick<StreetWebgpuReflectionPacket,"first"|"count"|"cutout">&{
-  geometry:{vertices:GPUBuffer;indices:GPUBuffer;indexFormat:GPUIndexFormat};material:GPUBindGroup;
+type ReflectionDraw = Pick<StreetWebgpuReflectionPacket, "first" | "count" | "cutout"> & {
+  geometry: { vertices: GPUBuffer; indices: GPUBuffer; indexFormat: GPUIndexFormat };
+  material: GPUBindGroup;
 };
-export type StreetWebgpuReflectionSample={
-  view:GPUTextureView;matrix:Float32Array;plane:number;heading:readonly [number,number];
+export type StreetWebgpuReflectionSample = {
+  view: GPUTextureView;
+  matrix: Float32Array;
+  plane: number;
+  heading: readonly [number, number];
 };
-type Target={color:GPUTexture;colorView:GPUTextureView;surface:GPUTextureView;depth:GPUTexture;depthView:GPUTextureView};
+type Target = {
+  color: GPUTexture;
+  colorView: GPUTextureView;
+  surface: GPUTextureView;
+  depth: GPUTexture;
+  depthView: GPUTextureView;
+};
 
-export const streetWebgpuReflectionShader=`
+export const streetWebgpuReflectionShader = `
 struct ReflectionView {
   camera: mat4x4<f32>,
   plane: vec4<f32>,
@@ -61,77 +79,170 @@ override reflectionCutout:bool=false;
 `;
 
 export class StreetWebgpuWaterReflection {
-  private readonly view=new StreetWaterReflectionView();
-  private target?:Target;
-  private sample?:StreetWebgpuReflectionSample;
-  private readonly parameters=new Float32Array(reflectionParameterFloats);
-  private readonly uniform:GPUBuffer;
-  private readonly group:GPUBindGroup;
+  private readonly view = new StreetWaterReflectionView();
+  private target?: Target;
+  private sample?: StreetWebgpuReflectionSample;
+  private readonly parameters = new Float32Array(reflectionParameterFloats);
+  private readonly uniform: GPUBuffer;
+  private readonly group: GPUBindGroup;
 
-  private constructor(private readonly device:GPUDevice,layout:GPUBindGroupLayout,
-    private readonly pipelines:readonly GPURenderPipeline[]){
-    this.uniform=device.createBuffer({size:this.parameters.byteLength,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
-    this.group=device.createBindGroup({layout,entries:[{binding:0,resource:{buffer:this.uniform}}]});
+  private constructor(
+    private readonly device: GPUDevice,
+    layout: GPUBindGroupLayout,
+    private readonly pipelines: readonly GPURenderPipeline[],
+  ) {
+    this.uniform = device.createBuffer({
+      size: this.parameters.byteLength,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    this.group = device.createBindGroup({
+      layout,
+      entries: [{ binding: 0, resource: { buffer: this.uniform } }],
+    });
   }
 
-  static async create(device:GPUDevice,module:GPUShaderModule,cameraLayout:GPUBindGroupLayout,diffuseLayout:GPUBindGroupLayout){
-    const parameters=device.createBindGroupLayout({entries:[{binding:0,
-      visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:"uniform"}}]});
-    const layout=device.createPipelineLayout({bindGroupLayouts:[cameraLayout,diffuseLayout,parameters]});
-    const pipelines=await Promise.all([false,true].map(cutout=>device.createRenderPipelineAsync({
-      label:"Explore near-shore reflection",
-      layout,vertex:{module,entryPoint:"vertexReflection",buffers:[
-        {arrayStride:streetWebgpuVertexLayout.strideBytes,attributes:[
-          {shaderLocation:0,format:"float32x4",offset:streetWebgpuVertexLayout.pointOffsetBytes},
-          {shaderLocation:1,format:"float32x2",offset:streetWebgpuVertexLayout.uvOffsetBytes},
-          {shaderLocation:2,format:"snorm16x4",offset:streetWebgpuVertexLayout.normalOffsetBytes},
-        ]},
-      ]},
-      fragment:{module,entryPoint:"fragmentReflection",constants:{reflectionCutout:Number(cutout)},targets:[{format:reflectionFormat}]},
-      primitive:{topology:"triangle-list"},
-      depthStencil:{format:reflectionDepth,depthWriteEnabled:true,depthCompare:"less"},
-    })));
-    return new StreetWebgpuWaterReflection(device,parameters,pipelines);
+  static async create(
+    device: GPUDevice,
+    module: GPUShaderModule,
+    cameraLayout: GPUBindGroupLayout,
+    diffuseLayout: GPUBindGroupLayout,
+  ) {
+    const parameters = device.createBindGroupLayout({
+      entries: [
+        {
+          binding: 0,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: "uniform" },
+        },
+      ],
+    });
+    const layout = device.createPipelineLayout({
+      bindGroupLayouts: [cameraLayout, diffuseLayout, parameters],
+    });
+    const pipelines = await Promise.all(
+      [false, true].map((cutout) =>
+        device.createRenderPipelineAsync({
+          label: "Explore near-shore reflection",
+          layout,
+          vertex: {
+            module,
+            entryPoint: "vertexReflection",
+            buffers: [
+              {
+                arrayStride: streetWebgpuVertexLayout.strideBytes,
+                attributes: [
+                  {
+                    shaderLocation: 0,
+                    format: "float32x4",
+                    offset: streetWebgpuVertexLayout.pointOffsetBytes,
+                  },
+                  {
+                    shaderLocation: 1,
+                    format: "float32x2",
+                    offset: streetWebgpuVertexLayout.uvOffsetBytes,
+                  },
+                  {
+                    shaderLocation: 2,
+                    format: "snorm16x4",
+                    offset: streetWebgpuVertexLayout.normalOffsetBytes,
+                  },
+                ],
+              },
+            ],
+          },
+          fragment: {
+            module,
+            entryPoint: "fragmentReflection",
+            constants: { reflectionCutout: Number(cutout) },
+            targets: [{ format: reflectionFormat }],
+          },
+          primitive: { topology: "triangle-list" },
+          depthStencil: { format: reflectionDepth, depthWriteEnabled: true, depthCompare: "less" },
+        }),
+      ),
+    );
+    return new StreetWebgpuWaterReflection(device, parameters, pipelines);
   }
 
-  draw(encoder:GPUCommandEncoder,request:StreetWebgpuReflectionRequest,camera:StreetStreamView,
-    lighting:StreetLighting,cameraGroup:GPUBindGroup,project:()=>Float32Array,
-    resolve:(packet:StreetWebgpuReflectionPacket)=>ReflectionDraw|undefined,generateMips:(texture:GPUTexture,count:number)=>void){
-    const [width,height]=streetReflectionSize(camera.aspect),{device}=this;
-    if(this.target?.color.width!==width||this.target.color.height!==height){
-      this.target?.color.destroy();this.target?.depth.destroy();
-      const color=device.createTexture({label:"Explore reflection color",size:[width,height],format:reflectionFormat,
-        mipLevelCount:Math.floor(Math.log2(Math.max(width,height)))+1,usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.TEXTURE_BINDING});
-      const depth=device.createTexture({label:"Explore reflection depth",size:[width,height],format:reflectionDepth,usage:GPUTextureUsage.RENDER_ATTACHMENT});
-      this.target={color,colorView:color.createView(),surface:color.createView({mipLevelCount:1}),depth,depthView:depth.createView()};
+  draw(
+    encoder: GPUCommandEncoder,
+    request: StreetWebgpuReflectionRequest,
+    camera: StreetStreamView,
+    lighting: StreetLighting,
+    cameraGroup: GPUBindGroup,
+    project: () => Float32Array,
+    resolve: (packet: StreetWebgpuReflectionPacket) => ReflectionDraw | undefined,
+    generateMips: (texture: GPUTexture, count: number) => void,
+  ) {
+    const [width, height] = streetReflectionSize(camera.aspect),
+      { device } = this;
+    if (this.target?.color.width !== width || this.target.color.height !== height) {
+      this.target?.color.destroy();
+      this.target?.depth.destroy();
+      const color = device.createTexture({
+        label: "Explore reflection color",
+        size: [width, height],
+        format: reflectionFormat,
+        mipLevelCount: Math.floor(Math.log2(Math.max(width, height))) + 1,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+      });
+      const depth = device.createTexture({
+        label: "Explore reflection depth",
+        size: [width, height],
+        format: reflectionDepth,
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      this.target = {
+        color,
+        colorView: color.createView(),
+        surface: color.createView({ mipLevelCount: 1 }),
+        depth,
+        depthView: depth.createView(),
+      };
       this.view.reset();
     }
-    const {plane,revision,now,moving}=request,{color,colorView,surface,depthView}=this.target;
-    if(!this.view.needsRefresh(camera,revision,lighting,now,moving))return this.sample;
-    const matrix=project();
+    const { plane, revision, now, moving } = request,
+      { color, colorView, surface, depthView } = this.target;
+    if (!this.view.needsRefresh(camera, revision, lighting, now, moving)) return this.sample;
+    const matrix = project();
     this.parameters.set(matrix);
-    this.parameters[16]=plane;
-    device.queue.writeBuffer(this.uniform,0,this.parameters);
-    const pass=encoder.beginRenderPass({label:"Explore near-shore reflection",
-      colorAttachments:[{view:surface,clearValue:[0,0,0,0],loadOp:"clear",storeOp:"store"}],
-      depthStencilAttachment:{view:depthView,depthLoadOp:"clear",depthStoreOp:"discard",depthClearValue:1}});
-    pass.setBindGroup(0,cameraGroup);pass.setBindGroup(2,this.group);
-    let prior:ReflectionDraw|undefined;
-    for(const packet of request.packets()){
-      const draw=resolve(packet);
-      if(!draw)continue;
-      if(prior?.cutout!==draw.cutout)pass.setPipeline(this.pipelines[Number(draw.cutout)]);
-      if(prior?.material!==draw.material)pass.setBindGroup(1,draw.material);
-      if(prior?.geometry!==draw.geometry){
-        pass.setVertexBuffer(0,draw.geometry.vertices);
-        pass.setIndexBuffer(draw.geometry.indices,draw.geometry.indexFormat);
+    this.parameters[16] = plane;
+    device.queue.writeBuffer(this.uniform, 0, this.parameters);
+    const pass = encoder.beginRenderPass({
+      label: "Explore near-shore reflection",
+      colorAttachments: [
+        { view: surface, clearValue: [0, 0, 0, 0], loadOp: "clear", storeOp: "store" },
+      ],
+      depthStencilAttachment: {
+        view: depthView,
+        depthLoadOp: "clear",
+        depthStoreOp: "discard",
+        depthClearValue: 1,
+      },
+    });
+    pass.setBindGroup(0, cameraGroup);
+    pass.setBindGroup(2, this.group);
+    let prior: ReflectionDraw | undefined;
+    for (const packet of request.packets()) {
+      const draw = resolve(packet);
+      if (!draw) continue;
+      if (prior?.cutout !== draw.cutout) pass.setPipeline(this.pipelines[Number(draw.cutout)]);
+      if (prior?.material !== draw.material) pass.setBindGroup(1, draw.material);
+      if (prior?.geometry !== draw.geometry) {
+        pass.setVertexBuffer(0, draw.geometry.vertices);
+        pass.setIndexBuffer(draw.geometry.indices, draw.geometry.indexFormat);
       }
-      pass.drawIndexed(draw.count,1,draw.first);
-      prior=draw;
+      pass.drawIndexed(draw.count, 1, draw.first);
+      prior = draw;
     }
     pass.end();
-    generateMips(color,color.mipLevelCount);
-    this.view.store(camera,revision,lighting,now);
-    return this.sample={view:colorView,matrix,plane,heading:[Math.cos(camera.yaw),Math.sin(camera.yaw)]};
+    generateMips(color, color.mipLevelCount);
+    this.view.store(camera, revision, lighting, now);
+    return (this.sample = {
+      view: colorView,
+      matrix,
+      plane,
+      heading: [Math.cos(camera.yaw), Math.sin(camera.yaw)],
+    });
   }
 }

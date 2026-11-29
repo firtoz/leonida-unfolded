@@ -1,22 +1,32 @@
 import type { StreetTextureHandle } from "./street-texture-handle";
-import { roadDetailFarDepth, roadHeightMinimumContribution, roadWeightBaseline, roadWeightDenominatorMinimum } from "./street-road-material";
-import { terrainProjectedDetailFloor, terrainProjectedDetailGain, terrainProjectedDetailMipBias, type TerrainLayers } from "./street-terrain-material";
+import {
+  roadDetailFarDepth,
+  roadHeightMinimumContribution,
+  roadWeightBaseline,
+  roadWeightDenominatorMinimum,
+} from "./street-road-material";
+import {
+  terrainProjectedDetailFloor,
+  terrainProjectedDetailGain,
+  terrainProjectedDetailMipBias,
+  type TerrainLayers,
+} from "./street-terrain-material";
 import { streetWebgpuTerrainMaskSamplerBinding } from "./street-webgpu-constants";
 
-export type StreetWebgpuTerrainInputs={
-  material:TerrainLayers;
-  colors:readonly StreetTextureHandle[];
-  heights?:readonly StreetTextureHandle[];
-  mask?:StreetTextureHandle;
-  maskClamp:boolean;
-  atlas?:StreetTextureHandle;
-  details?:readonly StreetTextureHandle[];
-  normals?:readonly (StreetTextureHandle|undefined)[];
-  tint?:StreetTextureHandle;
-  vertexTint:boolean;
+export type StreetWebgpuTerrainInputs = {
+  material: TerrainLayers;
+  colors: readonly StreetTextureHandle[];
+  heights?: readonly StreetTextureHandle[];
+  mask?: StreetTextureHandle;
+  maskClamp: boolean;
+  atlas?: StreetTextureHandle;
+  details?: readonly StreetTextureHandle[];
+  normals?: readonly (StreetTextureHandle | undefined)[];
+  tint?: StreetTextureHandle;
+  vertexTint: boolean;
 };
 
-export const streetWebgpuTerrainShader=`
+export const streetWebgpuTerrainShader = `
 @group(2) @binding(${streetWebgpuTerrainMaskSamplerBinding}) var terrainMaskSampler: sampler;
 
 fn terrainLayerDetail(source: texture_2d<f32>, uv: vec2<f32>) -> f32 {

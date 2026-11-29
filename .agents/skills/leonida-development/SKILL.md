@@ -7,6 +7,7 @@ description: Validate Leonida Unfolded viewer changes with local browser preview
 
 - Add `?skipExploreControls=1` to the viewer URL for automated Explore runs. Use `URL.searchParams.set("skipExploreControls", "1")` if the URL already has query parameters. The FPS benchmark supplies this flag automatically.
 - The flag suppresses the automatic first-visit popup for that page load. Keep the flag off when testing onboarding. In a fresh profile, confirm that the popup opens, dismiss it, then reload and enter Explore again to check that the dismissal persists. The Controls button can reopen it.
+
 ## GPU rendering
 
 Use a hardware GPU for Explore tests, captures, and benchmarks. On a hybrid Linux workstation configured for NVIDIA PRIME offload, launch the test browser or harness under `prime-run`. On other systems, use the launcher or OS graphics preference that selects the intended hardware GPU.

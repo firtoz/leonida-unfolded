@@ -1,305 +1,412 @@
-import { expect,test } from "bun:test";
+import { expect, test } from "bun:test";
 import { StreetWebgpuPreview } from "../src/street-webgpu-preview";
-import { StreetWebgpuTextureAdmission,StreetWebgpuTextureRecoveryLeases } from "../src/street-webgpu-texture-admission";
-import { streetWebgpuTextureAdmission,streetWebgpuTextureUploadBytesPerFrame } from "../src/street-webgpu-constants";
+import {
+  StreetWebgpuTextureAdmission,
+  StreetWebgpuTextureRecoveryLeases,
+} from "../src/street-webgpu-texture-admission";
+import {
+  streetWebgpuTextureAdmission,
+  streetWebgpuTextureUploadBytesPerFrame,
+} from "../src/street-webgpu-constants";
 
 class OutOfMemory extends Error {}
-Object.assign(globalThis,{GPUOutOfMemoryError:OutOfMemory});
-const settle=()=>new Promise<void>(resolve=>setTimeout(resolve,0));
+Object.assign(globalThis, { GPUOutOfMemoryError: OutOfMemory });
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-function deferred(){
-  let resolve!:()=>void;
-  const promise=new Promise<void>(done=>resolve=done);
-  return {resolve,promise};
+function deferred() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((done) => (resolve = done));
+  return { resolve, promise };
 }
 
-function fixture(reclaim:(bytes:number)=>Promise<void>=async()=>{}){
-  const calls:string[]=[],errors:unknown[]=[];
-  const scopes:string[]=[];
-  const pendingErrors:GPUError[]=[];
-  let gate:Promise<void>|undefined;
-  const device={
-    pushErrorScope(kind:string){scopes.push(kind);},
-    popErrorScope(){
-      const kind=scopes.pop();
-      if(!kind)throw Error("Unpaired error scope");
-      const result=kind==="out-of-memory"?pendingErrors.shift()??null:null;
-      return gate?gate.then(()=>result):Promise.resolve(result);
+function fixture(reclaim: (bytes: number) => Promise<void> = async () => {}) {
+  const calls: string[] = [],
+    errors: unknown[] = [];
+  const scopes: string[] = [];
+  const pendingErrors: GPUError[] = [];
+  let gate: Promise<void> | undefined;
+  const device = {
+    pushErrorScope(kind: string) {
+      scopes.push(kind);
+    },
+    popErrorScope() {
+      const kind = scopes.pop();
+      if (!kind) throw Error("Unpaired error scope");
+      const result = kind === "out-of-memory" ? (pendingErrors.shift() ?? null) : null;
+      return gate ? gate.then(() => result) : Promise.resolve(result);
     },
   } as unknown as GPUDevice;
-  const admission=new StreetWebgpuTextureAdmission<object,string>(device,reclaim,()=>{},cause=>errors.push(cause));
-  function enqueue(name:string,key={},bytes=16,valid?:()=>boolean){
-    return {key,accepted:admission.enqueue({
-      key,bytes,valid,
-      allocate:()=>{
-        calls.push("allocate:"+name);
-        return {destroy:()=>calls.push("discard:"+name)} as unknown as GPUTexture;
-      },
-      upload:()=>{calls.push("upload:"+name);return name;},
-      publish:value=>calls.push("publish:"+value),
-    })};
+  const admission = new StreetWebgpuTextureAdmission<object, string>(
+    device,
+    reclaim,
+    () => {},
+    (cause) => errors.push(cause),
+  );
+  function enqueue(name: string, key = {}, bytes = 16, valid?: () => boolean) {
+    return {
+      key,
+      accepted: admission.enqueue({
+        key,
+        bytes,
+        valid,
+        allocate: () => {
+          calls.push("allocate:" + name);
+          return { destroy: () => calls.push("discard:" + name) } as unknown as GPUTexture;
+        },
+        upload: () => {
+          calls.push("upload:" + name);
+          return name;
+        },
+        publish: (value) => calls.push("publish:" + value),
+      }),
+    };
   }
-  return {admission,calls,errors,scopes,enqueue,
-    nextError(value:GPUError){pendingErrors.push(value);},waitScopes(value:Promise<void>){gate=value;}};
+  return {
+    admission,
+    calls,
+    errors,
+    scopes,
+    enqueue,
+    nextError(value: GPUError) {
+      pendingErrors.push(value);
+    },
+    waitScopes(value: Promise<void>) {
+      gate = value;
+    },
+  };
 }
 
-test("confirmed texture writes use the remaining allowance after oversized scene uploads",()=>{
-  const limit=streetWebgpuTextureUploadBytesPerFrame;
-  const accepted:boolean[]=[];
-  const cleanup={releaseSubmitted(){}};
-  const frame={
-    pass:{end(){}},encoder:{finish(){}},atlasIndices:new Map(),canvas:{},
-    textureRecoveryLeases:{staged:()=>[]},
-    device:{queue:{submit(){},onSubmittedWorkDone:()=>Promise.resolve()}},
-    textureUploadBytes:limit+16,deferredUpload:false,framesInFlight:0,
-    textureAdmission:{upload:(reserve:(bytes:number)=>boolean)=>accepted.push(reserve(16)),allocate(){}},
-    compactMip:cleanup,blockUntile:cleanup,vertexPacker:cleanup,
-    reclaimGeometrySpace:()=>false,reclaimTextureSpace:()=>false,sky:{needsFrame:false},
+test("confirmed texture writes use the remaining allowance after oversized scene uploads", () => {
+  const limit = streetWebgpuTextureUploadBytesPerFrame;
+  const accepted: boolean[] = [];
+  const cleanup = { releaseSubmitted() {} };
+  const frame = {
+    pass: { end() {} },
+    encoder: { finish() {} },
+    atlasIndices: new Map(),
+    canvas: {},
+    textureRecoveryLeases: { staged: () => [] },
+    device: { queue: { submit() {}, onSubmittedWorkDone: () => Promise.resolve() } },
+    textureUploadBytes: limit + 16,
+    deferredUpload: false,
+    framesInFlight: 0,
+    textureAdmission: {
+      upload: (reserve: (bytes: number) => boolean) => accepted.push(reserve(16)),
+      allocate() {},
+    },
+    compactMip: cleanup,
+    blockUntile: cleanup,
+    vertexPacker: cleanup,
+    reclaimGeometrySpace: () => false,
+    reclaimTextureSpace: () => false,
+    sky: { needsFrame: false },
   };
-  expect(StreetWebgpuPreview.prototype.present.call(frame as unknown as StreetWebgpuPreview)).toBe(true);
+  expect(StreetWebgpuPreview.prototype.present.call(frame as unknown as StreetWebgpuPreview)).toBe(
+    true,
+  );
   expect(accepted).toEqual([false]);
-  expect(frame.textureUploadBytes).toBe(limit+16);
+  expect(frame.textureUploadBytes).toBe(limit + 16);
 });
 
-function recoveryFixture(count:number){
-  const handles=Array.from({length:count},()=>({webgl:{}})),recipe={};
-  const source={bytes:16,sourceKey:"0x1",mipLevelCount:1,levels:[{}]};
-  const textures=new Map(handles.map(handle=>[handle,{ordinaryDirect:true,frame:0,bytes:16,sourceKey:source.sourceKey}]));
-  const textureRecoveryLeases=new StreetWebgpuTextureRecoveryLeases<object,object>();
-  const evicted:object[]=[],fences:ReturnType<typeof deferred>[]=[];
-  const preview={
-    frame:1,textures,textureRecoveryLeases,textureReloadRecipe:()=>recipe,
-    textureSources:new Map(handles.map(handle=>[handle,source])),
-    ordinaryTextureDraws:new WeakSet(handles),selectedShadowMask:()=>false,
-    evictTexture(handle:typeof handles[number]){textures.delete(handle);evicted.push(handle);},
-    device:{queue:{onSubmittedWorkDone:()=>{
-      const fence=deferred();
-      fences.push(fence);
-      return fence.promise;
-    }}},
+function recoveryFixture(count: number) {
+  const handles = Array.from({ length: count }, () => ({ webgl: {} })),
+    recipe = {};
+  const source = { bytes: 16, sourceKey: "0x1", mipLevelCount: 1, levels: [{}] };
+  const textures = new Map(
+    handles.map((handle) => [
+      handle,
+      { ordinaryDirect: true, frame: 0, bytes: 16, sourceKey: source.sourceKey },
+    ]),
+  );
+  const textureRecoveryLeases = new StreetWebgpuTextureRecoveryLeases<object, object>();
+  const evicted: object[] = [],
+    fences: ReturnType<typeof deferred>[] = [];
+  const preview = {
+    frame: 1,
+    textures,
+    textureRecoveryLeases,
+    textureReloadRecipe: () => recipe,
+    textureSources: new Map(handles.map((handle) => [handle, source])),
+    ordinaryTextureDraws: new WeakSet(handles),
+    selectedShadowMask: () => false,
+    evictTexture(handle: (typeof handles)[number]) {
+      textures.delete(handle);
+      evicted.push(handle);
+    },
+    device: {
+      queue: {
+        onSubmittedWorkDone: () => {
+          const fence = deferred();
+          fences.push(fence);
+          return fence.promise;
+        },
+      },
+    },
   };
-  const reclaim=(bytes:number):Promise<void>=>
-    Reflect.get(StreetWebgpuPreview.prototype,"reclaimTextureAdmission").call(preview,bytes);
-  return {handles,recipe,source,textureRecoveryLeases,evicted,fences,reclaim};
+  const reclaim = (bytes: number): Promise<void> =>
+    Reflect.get(StreetWebgpuPreview.prototype, "reclaimTextureAdmission").call(preview, bytes);
+  return { handles, recipe, source, textureRecoveryLeases, evicted, fences, reclaim };
 }
 
-test("insufficient reservable victims leave resident textures intact",async()=>{
-  const {handles,recipe,source,textureRecoveryLeases,evicted,fences,reclaim}=recoveryFixture(2);
-  textureRecoveryLeases.reserve(handles[1],recipe,16,source);
+test("insufficient reservable victims leave resident textures intact", async () => {
+  const { handles, recipe, source, textureRecoveryLeases, evicted, fences, reclaim } =
+    recoveryFixture(2);
+  textureRecoveryLeases.reserve(handles[1], recipe, 16, source);
   await expect(reclaim(32)).rejects.toBeInstanceOf(OutOfMemory);
   expect(evicted).toEqual([]);
   expect(fences).toEqual([]);
-  expect(textureRecoveryLeases.get(handles[0],()=>recipe)).toBeUndefined();
-  expect(textureRecoveryLeases.get(handles[1],()=>recipe)).toBe(source);
+  expect(textureRecoveryLeases.get(handles[0], () => recipe)).toBeUndefined();
+  expect(textureRecoveryLeases.get(handles[1], () => recipe)).toBe(source);
 });
 
-test("two active OOM batches each retry while only the first victims hold payloads",async()=>{
-  const {texturesPerBatch,concurrentBatches}=streetWebgpuTextureAdmission;
-  const count=texturesPerBatch*concurrentBatches;
-  const {handles,recipe,source,textureRecoveryLeases,evicted,fences,reclaim}=recoveryFixture(count);
-  const {admission,calls,errors,enqueue,nextError}=fixture(reclaim);
-  for(let i=0;i<count;i++)expect(enqueue(String(i)).accepted).toBe(true);
-  for(let i=0;i<concurrentBatches;i++)nextError(new OutOfMemory());
+test("two active OOM batches each retry while only the first victims hold payloads", async () => {
+  const { texturesPerBatch, concurrentBatches } = streetWebgpuTextureAdmission;
+  const count = texturesPerBatch * concurrentBatches;
+  const { handles, recipe, source, textureRecoveryLeases, evicted, fences, reclaim } =
+    recoveryFixture(count);
+  const { admission, calls, errors, enqueue, nextError } = fixture(reclaim);
+  for (let i = 0; i < count; i++) expect(enqueue(String(i)).accepted).toBe(true);
+  for (let i = 0; i < concurrentBatches; i++) nextError(new OutOfMemory());
   admission.allocate();
   await settle();
   expect(fences).toHaveLength(1);
   expect(textureRecoveryLeases.available).toBe(0);
-  expect(evicted).toEqual(handles.slice(0,texturesPerBatch));
+  expect(evicted).toEqual(handles.slice(0, texturesPerBatch));
   fences[0].resolve();
   await settle();
   expect(fences).toHaveLength(2);
   expect(evicted).toEqual(handles);
   expect(textureRecoveryLeases.available).toBe(0);
-  expect(textureRecoveryLeases.get(handles[texturesPerBatch],()=>recipe)).toBeUndefined();
-  textureRecoveryLeases.release(handles[0],source);
-  textureRecoveryLeases.stage(handles[texturesPerBatch],recipe,source,16);
-  expect(textureRecoveryLeases.get(handles[texturesPerBatch],()=>recipe)).toBe(source);
+  expect(textureRecoveryLeases.get(handles[texturesPerBatch], () => recipe)).toBeUndefined();
+  textureRecoveryLeases.release(handles[0], source);
+  textureRecoveryLeases.stage(handles[texturesPerBatch], recipe, source, 16);
+  expect(textureRecoveryLeases.get(handles[texturesPerBatch], () => recipe)).toBe(source);
   fences[1].resolve();
   await settle();
   admission.allocate();
   await settle();
-  admission.upload(()=>true);
+  admission.upload(() => true);
   await settle();
   expect(errors).toEqual([]);
-  for(let i=0;i<count;i++){
-    expect(calls.filter(call=>call==="allocate:"+i)).toHaveLength(2);
-    expect(calls.filter(call=>call==="publish:"+i)).toHaveLength(1);
+  for (let i = 0; i < count; i++) {
+    expect(calls.filter((call) => call === "allocate:" + i)).toHaveLength(2);
+    expect(calls.filter((call) => call === "publish:" + i)).toHaveLength(1);
   }
 });
 
-test("inactive source-less victim markers do not charge the payload pool",()=>{
-  const leases=new StreetWebgpuTextureRecoveryLeases<object,object>(),recipe={},source={};
-  const count=streetWebgpuTextureAdmission.texturesPerBatch;
-  const victims=Array.from({length:count+1},()=>({}));
-  for(const victim of victims)expect(leases.reserve(victim,recipe,16)).toBe(true);
+test("inactive source-less victim markers do not charge the payload pool", () => {
+  const leases = new StreetWebgpuTextureRecoveryLeases<object, object>(),
+    recipe = {},
+    source = {};
+  const count = streetWebgpuTextureAdmission.texturesPerBatch;
+  const victims = Array.from({ length: count + 1 }, () => ({}));
+  for (const victim of victims) expect(leases.reserve(victim, recipe, 16)).toBe(true);
   expect(leases.available).toBe(count);
-  for(const victim of victims)leases.stage(victim,recipe,source,16);
-  expect([...leases.staged()]).toEqual(victims.slice(0,count));
-  expect(leases.get(victims[count],()=>recipe)).toBeUndefined();
-  leases.release(victims[count],source);
-  leases.release(victims[0],source);
-  leases.stage(victims[count],recipe,source,16);
+  for (const victim of victims) leases.stage(victim, recipe, source, 16);
+  expect([...leases.staged()]).toEqual(victims.slice(0, count));
+  expect(leases.get(victims[count], () => recipe)).toBeUndefined();
+  leases.release(victims[count], source);
+  leases.release(victims[0], source);
+  leases.stage(victims[count], recipe, source, 16);
   expect(leases.available).toBe(1);
 });
 
-test("confirmed allocations use frame pacing before uploads can publish",async()=>{
-  const {admission,calls,enqueue,scopes}=fixture();
-  enqueue("first",{},streetWebgpuTextureUploadBytesPerFrame);
-  enqueue("second",{},16);
+test("confirmed allocations use frame pacing before uploads can publish", async () => {
+  const { admission, calls, enqueue, scopes } = fixture();
+  enqueue("first", {}, streetWebgpuTextureUploadBytesPerFrame);
+  enqueue("second", {}, 16);
   admission.allocate();
-  admission.upload(()=>{throw Error("Allocation scope still pending");});
-  expect(calls).toEqual(["allocate:first","allocate:second"]);
+  admission.upload(() => {
+    throw Error("Allocation scope still pending");
+  });
+  expect(calls).toEqual(["allocate:first", "allocate:second"]);
   expect(scopes).toEqual([]);
   await settle();
-  let bytes=0;
-  admission.upload(wanted=>{
-    if(bytes)return false;
-    bytes+=wanted;
+  let bytes = 0;
+  admission.upload((wanted) => {
+    if (bytes) return false;
+    bytes += wanted;
     return true;
   });
   expect(bytes).toBe(streetWebgpuTextureUploadBytesPerFrame);
-  expect(calls).toEqual(["allocate:first","allocate:second","upload:first"]);
+  expect(calls).toEqual(["allocate:first", "allocate:second", "upload:first"]);
   await settle();
   expect(calls.at(-1)).toBe("publish:first");
-  admission.upload(()=>true);
+  admission.upload(() => true);
   await settle();
-  expect(calls.slice(-2)).toEqual(["upload:second","publish:second"]);
+  expect(calls.slice(-2)).toEqual(["upload:second", "publish:second"]);
 });
 
-test("typed allocation pressure discards a batch before one fenced retry",async()=>{
-  const fence=deferred(),reclaimed:number[]=[];
-  const {admission,calls,enqueue,nextError,errors}=fixture(bytes=>{reclaimed.push(bytes);return fence.promise;});
+test("typed allocation pressure discards a batch before one fenced retry", async () => {
+  const fence = deferred(),
+    reclaimed: number[] = [];
+  const { admission, calls, enqueue, nextError, errors } = fixture((bytes) => {
+    reclaimed.push(bytes);
+    return fence.promise;
+  });
   enqueue("first");
   enqueue("second");
   nextError(new OutOfMemory());
   admission.allocate();
   await settle();
-  expect(calls).toEqual(["allocate:first","allocate:second","discard:first","discard:second"]);
+  expect(calls).toEqual(["allocate:first", "allocate:second", "discard:first", "discard:second"]);
   expect(reclaimed).toEqual([32]);
   admission.allocate();
-  admission.upload(()=>true);
+  admission.upload(() => true);
   expect(calls).toHaveLength(4);
   fence.resolve();
   await settle();
   admission.allocate();
   await settle();
-  admission.upload(()=>true);
+  admission.upload(() => true);
   await settle();
-  expect(calls.slice(4)).toEqual(["allocate:first","allocate:second","upload:first","upload:second","publish:first","publish:second"]);
+  expect(calls.slice(4)).toEqual([
+    "allocate:first",
+    "allocate:second",
+    "upload:first",
+    "upload:second",
+    "publish:first",
+    "publish:second",
+  ]);
   expect(errors).toEqual([]);
 });
 
-test("a canceled active scope remains charged and cannot publish a replaced texture",async()=>{
-  const scope=deferred(),{admission,calls,enqueue,waitScopes}=fixture();
+test("a canceled active scope remains charged and cannot publish a replaced texture", async () => {
+  const scope = deferred(),
+    { admission, calls, enqueue, waitScopes } = fixture();
   waitScopes(scope.promise);
-  const keys=Array.from({length:streetWebgpuTextureAdmission.texturesPerBatch*streetWebgpuTextureAdmission.concurrentBatches},
-    (_,i)=>enqueue(String(i)).key);
+  const keys = Array.from(
+    {
+      length:
+        streetWebgpuTextureAdmission.texturesPerBatch *
+        streetWebgpuTextureAdmission.concurrentBatches,
+    },
+    (_, i) => enqueue(String(i)).key,
+  );
   admission.allocate();
-  for(const key of keys)admission.cancel(key);
-  expect(enqueue("new",keys[0]).accepted).toBe(false);
+  for (const key of keys) admission.cancel(key);
+  expect(enqueue("new", keys[0]).accepted).toBe(false);
   scope.resolve();
   await settle();
-  expect(calls.some(call=>call.startsWith("upload:")||call.startsWith("publish:"))).toBe(false);
-  expect(calls.filter(call=>call.startsWith("discard:"))).toHaveLength(keys.length);
-  const newTicket=enqueue("new",keys[0]);
+  expect(calls.some((call) => call.startsWith("upload:") || call.startsWith("publish:"))).toBe(
+    false,
+  );
+  expect(calls.filter((call) => call.startsWith("discard:"))).toHaveLength(keys.length);
+  const newTicket = enqueue("new", keys[0]);
   expect(newTicket.accepted).toBe(true);
   admission.cancel(newTicket.key);
   admission.allocate();
   expect(calls.includes("allocate:new")).toBe(false);
 });
 
-test("an owner revision change between upload and scope resolution prevents publication",async()=>{
-  const {admission,calls,enqueue,waitScopes}=fixture(),scope=deferred();
-  let current=true;
-  const {key}=enqueue("old",{},16,()=>current);
+test("an owner revision change between upload and scope resolution prevents publication", async () => {
+  const { admission, calls, enqueue, waitScopes } = fixture(),
+    scope = deferred();
+  let current = true;
+  const { key } = enqueue("old", {}, 16, () => current);
   admission.allocate();
   await settle();
   waitScopes(scope.promise);
-  admission.upload(()=>true);
-  current=false;
+  admission.upload(() => true);
+  current = false;
   scope.resolve();
   await settle();
-  expect(calls).toEqual(["allocate:old","upload:old","discard:old"]);
+  expect(calls).toEqual(["allocate:old", "upload:old", "discard:old"]);
   expect(admission.pending(key)).toBe(false);
-  expect(enqueue("replacement",key).accepted).toBe(true);
+  expect(enqueue("replacement", key).accepted).toBe(true);
 });
 
-test("a failed upload cannot publish and repeated OOM stops the lane",async()=>{
-  const reclaimed:number[]=[];
-  const {admission,calls,enqueue,nextError,errors}=fixture(async bytes=>{reclaimed.push(bytes);});
+test("a failed upload cannot publish and repeated OOM stops the lane", async () => {
+  const reclaimed: number[] = [];
+  const { admission, calls, enqueue, nextError, errors } = fixture(async (bytes) => {
+    reclaimed.push(bytes);
+  });
   enqueue("first");
   admission.allocate();
   await settle();
   nextError(new OutOfMemory());
-  admission.upload(()=>true);
+  admission.upload(() => true);
   await settle();
-  expect(calls).toEqual(["allocate:first","upload:first","discard:first"]);
+  expect(calls).toEqual(["allocate:first", "upload:first", "discard:first"]);
   expect(reclaimed).toEqual([16]);
   nextError(new OutOfMemory());
   admission.allocate();
   await settle();
-  expect(calls.slice(3)).toEqual(["allocate:first","discard:first"]);
+  expect(calls.slice(3)).toEqual(["allocate:first", "discard:first"]);
   expect(errors[0]).toBeInstanceOf(OutOfMemory);
   expect(enqueue("unrelated").accepted).toBe(false);
 });
 
-test("validation and disposal cannot publish or trigger reclaim",async()=>{
-  const {admission,calls,enqueue,nextError,errors}=fixture(async()=>{throw Error("Unexpected reclaim");});
+test("validation and disposal cannot publish or trigger reclaim", async () => {
+  const { admission, calls, enqueue, nextError, errors } = fixture(async () => {
+    throw Error("Unexpected reclaim");
+  });
   enqueue("invalid");
   nextError(new Error("invalid descriptor"));
   admission.allocate();
   await settle();
-  expect(calls).toEqual(["allocate:invalid","discard:invalid"]);
+  expect(calls).toEqual(["allocate:invalid", "discard:invalid"]);
   expect(errors[0]).toBeInstanceOf(Error);
-  const second=fixture(),scope=deferred();
+  const second = fixture(),
+    scope = deferred();
   second.waitScopes(scope.promise);
   second.enqueue("disposed");
   second.admission.allocate();
   second.admission.dispose();
   scope.resolve();
   await settle();
-  expect(second.calls).toEqual(["allocate:disposed","discard:disposed"]);
+  expect(second.calls).toEqual(["allocate:disposed", "discard:disposed"]);
   expect(second.errors).toEqual([]);
 });
 
-test("a victim lease survives deferral until the exact retained source is admitted",()=>{
-  const leases=new StreetWebgpuTextureRecoveryLeases<object,object>(),handle={},recipe={},source={};
-  leases.reserve(handle,recipe,16);
-  leases.stage(handle,recipe,source,16);
+test("a victim lease survives deferral until the exact retained source is admitted", () => {
+  const leases = new StreetWebgpuTextureRecoveryLeases<object, object>(),
+    handle = {},
+    recipe = {},
+    source = {};
+  leases.reserve(handle, recipe, 16);
+  leases.stage(handle, recipe, source, 16);
   expect([...leases.staged()]).toEqual([handle]);
-  expect(leases.get(handle,()=>recipe)).toBe(source);
-  leases.release(handle,{});
-  expect(leases.get(handle,()=>recipe)).toBe(source);
-  leases.release(handle,source);
-  expect(leases.get(handle,()=>recipe)).toBeUndefined();
+  expect(leases.get(handle, () => recipe)).toBe(source);
+  leases.release(handle, {});
+  expect(leases.get(handle, () => recipe)).toBe(source);
+  leases.release(handle, source);
+  expect(leases.get(handle, () => recipe)).toBeUndefined();
   expect(leases.available).toBe(streetWebgpuTextureAdmission.texturesPerBatch);
 });
 
-test("an already-staged victim retains its bytes without entering the worker reload queue",()=>{
-  const leases=new StreetWebgpuTextureRecoveryLeases<object,object>(),handle={},recipe={},source={};
-  leases.reserve(handle,recipe,16,source);
-  expect(leases.get(handle,()=>recipe)).toBe(source);
+test("an already-staged victim retains its bytes without entering the worker reload queue", () => {
+  const leases = new StreetWebgpuTextureRecoveryLeases<object, object>(),
+    handle = {},
+    recipe = {},
+    source = {};
+  leases.reserve(handle, recipe, 16, source);
+  expect(leases.get(handle, () => recipe)).toBe(source);
   expect([...leases.staged()]).toEqual([]);
-  leases.release(handle,source);
-  expect(leases.get(handle,()=>recipe)).toBeUndefined();
+  leases.release(handle, source);
+  expect(leases.get(handle, () => recipe)).toBeUndefined();
 });
 
-test("failed restore, source replacement and retired recipes do not retain a payload",()=>{
-  const leases=new StreetWebgpuTextureRecoveryLeases<object,object>(),handle={},recipe={},replacement={},source={};
-  leases.stage(handle,recipe,source,16);
+test("failed restore, source replacement and retired recipes do not retain a payload", () => {
+  const leases = new StreetWebgpuTextureRecoveryLeases<object, object>(),
+    handle = {},
+    recipe = {},
+    replacement = {},
+    source = {};
+  leases.stage(handle, recipe, source, 16);
   expect([...leases.staged()]).toEqual([]);
-  leases.reserve(handle,recipe,16);
-  leases.stage(handle,recipe,source,32);
-  leases.stage(handle,replacement,source,16);
-  expect(leases.get(handle,()=>recipe)).toBeUndefined();
-  leases.stage(handle,recipe,source,16);
+  leases.reserve(handle, recipe, 16);
+  leases.stage(handle, recipe, source, 32);
+  leases.stage(handle, replacement, source, 16);
+  expect(leases.get(handle, () => recipe)).toBeUndefined();
+  leases.stage(handle, recipe, source, 16);
   leases.replaceSource(handle);
-  expect(leases.get(handle,()=>recipe)).toBeUndefined();
-  leases.stage(handle,recipe,source,16);
-  expect(leases.get(handle,()=>replacement)).toBeUndefined();
+  expect(leases.get(handle, () => recipe)).toBeUndefined();
+  leases.stage(handle, recipe, source, 16);
+  expect(leases.get(handle, () => replacement)).toBeUndefined();
   expect(leases.available).toBe(streetWebgpuTextureAdmission.texturesPerBatch);
-  leases.reserve(handle,replacement,16);
-  leases.stage(handle,replacement,source,16);
+  leases.reserve(handle, replacement, 16);
+  leases.stage(handle, replacement, source, 16);
   leases.cancel(handle);
   expect([...leases.staged()]).toEqual([]);
 });

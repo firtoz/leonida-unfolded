@@ -1,50 +1,127 @@
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
-import { streetDecalControlSharpness, streetDecalPrimaryAlphaFloor, streetLayeredWeightFloor, streetDiffuseCutoutAlpha, streetFrontDecalNormalOffsetMeters, streetLeafBacklight, streetNavigationStyle, streetOverviewLandMaterial, streetOverviewSeabedMaterial, streetSkylineMaterial, streetVegetationDither, surfacePaletteMode } from "./street-material-constants";
-import { streetShadowMap, streetShadowReceiver, streetWebgpuShadowMasks } from "./street-shadow-constants";
-import {StreetEdgeAA} from "./street-edge-aa";
-import {install as installOpaque,disposeOpaque} from "./street-opaque-program";
-import {rendererReview} from "./street-renderer-review";
+import {
+  streetDecalControlSharpness,
+  streetDecalPrimaryAlphaFloor,
+  streetLayeredWeightFloor,
+  streetDiffuseCutoutAlpha,
+  streetFrontDecalNormalOffsetMeters,
+  streetLeafBacklight,
+  streetNavigationStyle,
+  streetOverviewLandMaterial,
+  streetOverviewSeabedMaterial,
+  streetSkylineMaterial,
+  streetVegetationDither,
+  surfacePaletteMode,
+} from "./street-material-constants";
+import {
+  streetShadowMap,
+  streetShadowReceiver,
+  streetWebgpuShadowMasks,
+} from "./street-shadow-constants";
+import { StreetEdgeAA } from "./street-edge-aa";
+import { install as installOpaque, disposeOpaque } from "./street-opaque-program";
+import { rendererReview } from "./street-renderer-review";
 import type { StreetFpsChart } from "./street-fps-chart";
 import type { StreetChunk, StreetMesh } from "./street-mesh";
-import { nativePackedTintInstanceTag, nativePackedTintMaterial, nativePaletteMaterial } from "./street-vegetation";
+import {
+  nativePackedTintInstanceTag,
+  nativePackedTintMaterial,
+  nativePaletteMaterial,
+} from "./street-vegetation";
 import { CELL, type Rect } from "./recover";
 import { streetHorizon, streetWaterBackdropUnit, StreetWorld } from "./street-world";
 import { overviewTerrainTileSize, streetNearPlane } from "./street-grid";
 import { makeProgram, uniforms } from "./view-gl";
-import { defaultStreetFov, headingDegrees, maximumStreetPitch, streetDestinationAngles, streetProjection, type StreetDestination } from "./street-destination";
-import {standardPaletteMaterial,terrainDetailUnits,terrainProjectedDetailFloor,terrainProjectedDetailGain,terrainProjectedDetailMipBias,type StreetBlockTexture,type StreetTextureImage} from "./street-terrain-material";
-import { roadDetailFarDepth, roadDetailNearDepth, roadHeightMinimumContribution, roadParallaxSectorMeters, roadParallaxFadeStartMeters, roadParallaxFadeSpanMeters, roadParallaxRefineStep, roadWeightBaseline, roadWeightDenominatorMinimum, type RoadHeightMip } from "./street-road-material";
-import {streetRoomCubeUnit,type StreetCubeTexture} from "./street-cube-texture";
-import {streetRoomShader} from "./street-room-material";
-import {interiorClipEdgeCapacity,interiorClipEdgeTolerance} from "./street-interior";
-import {streetPropParallaxStartMeters,streetPropParallaxFadeMeters,streetPropParallaxSteps,streetPropParallaxShader} from "./street-prop-parallax";
-import type {StreetPendingBox,StreetStreamView} from "./street-priority";
-import {paintStreetTerrainDebug} from "./street-terrain-debug";
-import {streetLighting,streetProjectionFarPlane} from "./street-lighting";
+import {
+  defaultStreetFov,
+  headingDegrees,
+  maximumStreetPitch,
+  streetDestinationAngles,
+  streetProjection,
+  type StreetDestination,
+} from "./street-destination";
+import {
+  standardPaletteMaterial,
+  terrainDetailUnits,
+  terrainProjectedDetailFloor,
+  terrainProjectedDetailGain,
+  terrainProjectedDetailMipBias,
+  type StreetBlockTexture,
+  type StreetTextureImage,
+} from "./street-terrain-material";
+import {
+  roadDetailFarDepth,
+  roadDetailNearDepth,
+  roadHeightMinimumContribution,
+  roadParallaxSectorMeters,
+  roadParallaxFadeStartMeters,
+  roadParallaxFadeSpanMeters,
+  roadParallaxRefineStep,
+  roadWeightBaseline,
+  roadWeightDenominatorMinimum,
+  type RoadHeightMip,
+} from "./street-road-material";
+import { streetRoomCubeUnit, type StreetCubeTexture } from "./street-cube-texture";
+import { streetRoomShader } from "./street-room-material";
+import { interiorClipEdgeCapacity, interiorClipEdgeTolerance } from "./street-interior";
+import {
+  streetPropParallaxStartMeters,
+  streetPropParallaxFadeMeters,
+  streetPropParallaxSteps,
+  streetPropParallaxShader,
+} from "./street-prop-parallax";
+import type { StreetPendingBox, StreetStreamView } from "./street-priority";
+import { paintStreetTerrainDebug } from "./street-terrain-debug";
+import { streetLighting, streetProjectionFarPlane } from "./street-lighting";
 import type { StreetEnvironment } from "./street-environment";
-import { streetOceanSpectrum,streetWaterMaterial,streetWaterWave,streetWaterReflection as reflectionSettings } from "./street-water-constants";
+import {
+  streetOceanSpectrum,
+  streetWaterMaterial,
+  streetWaterWave,
+  streetWaterReflection as reflectionSettings,
+} from "./street-water-constants";
 import type { StreetWaterOptics } from "./street-water-optics";
 import type { StreetWaterMaterials } from "./street-water-materials";
 import type { StreetWaterHeightCoverage } from "./street-inland-water";
 import type { StreetOceanSource } from "./street-ocean-worker";
-import { StreetOceanWaves,streetOceanWaveUnits } from "./street-ocean-waves";
-import {streetDistantShadowUnit,streetShadowUnit,StreetShadows,type StreetShadowTarget} from "./street-shadows";
-import {streetCloudNoiseUnit,streetCloudShadowUnit,streetPreviousSkyUnit,streetSkyUnit,StreetSky} from "./street-sky";
-import {nativeCloudVolumeShader,StreetNativeClouds,streetCloudDensityUnit,streetNativeCloudNoiseUnit} from "./street-native-clouds";
-import type {StreetCloudAssets} from "./street-cloud-assets";
-import {streetWaterReflectionUnit} from "./street-water-reflection";
-import {StreetFrameBudget} from "./street-frame-budget";
-import {atmosphericScattering} from "./street-atmosphere";
-import {streetCloudShadow} from "./street-sky-constants";
-import {nativeCanopyMaterial,streetCanopySampling,type StreetCanopyShadowMip} from "./street-canopy-atlas";
-import type {Bounds} from "./native-spatial";
+import { StreetOceanWaves, streetOceanWaveUnits } from "./street-ocean-waves";
+import {
+  streetDistantShadowUnit,
+  streetShadowUnit,
+  StreetShadows,
+  type StreetShadowTarget,
+} from "./street-shadows";
+import {
+  streetCloudNoiseUnit,
+  streetCloudShadowUnit,
+  streetPreviousSkyUnit,
+  streetSkyUnit,
+  StreetSky,
+} from "./street-sky";
+import {
+  nativeCloudVolumeShader,
+  StreetNativeClouds,
+  streetCloudDensityUnit,
+  streetNativeCloudNoiseUnit,
+} from "./street-native-clouds";
+import type { StreetCloudAssets } from "./street-cloud-assets";
+import { streetWaterReflectionUnit } from "./street-water-reflection";
+import { StreetFrameBudget } from "./street-frame-budget";
+import { atmosphericScattering } from "./street-atmosphere";
+import { streetCloudShadow } from "./street-sky-constants";
+import {
+  nativeCanopyMaterial,
+  streetCanopySampling,
+  type StreetCanopyShadowMip,
+} from "./street-canopy-atlas";
+import type { Bounds } from "./native-spatial";
 
-const oceanWaterMaterial=`${streetWaterMaterial.ocean}.0`;
-const localWaterMaterial=`${streetWaterMaterial.local}.0`;
-const primaryWaterWave=streetWaterWave.primary.join(",");
-const secondaryWaterWave=streetWaterWave.secondary.join(",");
+const oceanWaterMaterial = `${streetWaterMaterial.ocean}.0`;
+const localWaterMaterial = `${streetWaterMaterial.local}.0`;
+const primaryWaterWave = streetWaterWave.primary.join(",");
+const secondaryWaterWave = streetWaterWave.secondary.join(",");
 
-const canopyBasis=`
+const canopyBasis = `
 vec3 canopyRight(vec3 axis,vec3 toward){
   vec3 right=cross(axis,toward);
   if(dot(right,right)<1e-8)right=cross(abs(toward.x)<0.8?vec3(1,0,0):vec3(0,1,0),toward);
@@ -55,7 +132,7 @@ vec3 canopyTileNormal(vec2 tile){
   return normalize(vec3(xy,(1.0-abs(xy.x)-abs(xy.y))*8.0/7.0-1.0/7.0));
 }`;
 
-const vertex=`#version 300 es
+const vertex = `#version 300 es
 #ifndef STREET_ROOMS
 #define STREET_ROOMS 0
 #endif
@@ -349,7 +426,7 @@ void main(){
   gl_Position=vec4(right*projectionScale/aspect,up*projectionScale,
     depth*(1.0+nearPlane*inverseHalfFarPlane)-2.0*nearPlane,depth);
 }`;
-const canopyAtlasSampling=`
+const canopyAtlasSampling = `
 vec2 canopyTile(float tile){
   return vec2(mod(tile,8.0),floor(tile/8.0));
 }
@@ -364,7 +441,7 @@ float canopyReprojection(vec3 coverage,vec3 depth,float total){
   return clamp(2.0*dot(coverage,0.5-depth)/(total+${streetCanopySampling.reprojectionEpsilon}),-1.0,1.0);
 }`;
 
-const fixedDepthShadowFragment=`#version 300 es
+const fixedDepthShadowFragment = `#version 300 es
 precision highp float;
 in vec2 materialUV;
 flat in float vegetationCoverage;
@@ -374,7 +451,7 @@ void main(){
   if(vegetationCoverage<=0.0||(alphaLayer==2&&texture(materialColor,materialUV).a<${streetDiffuseCutoutAlpha}))discard;
 }`;
 
-const shadowFragment=`#version 300 es
+const shadowFragment = `#version 300 es
 precision highp float;
 in vec2 materialUV;
 flat in float material,vegetationCoverage,canopyDepthSpan;
@@ -427,7 +504,7 @@ void main(){
   gl_FragDepth=max(0.0,gl_FragCoord.z-max(0.0,towardSun)*canopyDepthSpan);
 }`;
 
-const fragment=`#version 300 es
+const fragment = `#version 300 es
 precision highp float;
 in vec3 world;
 in vec2 skyPoint;
@@ -1615,7 +1692,7 @@ void main(){
   else if(material==73.0)base=vec3(0.46,0.45,0.42);
   else if(material==${streetOverviewLandMaterial}.0){
     if(overviewCoveredCells!=0u){
-      const int side=${overviewTerrainTileSize/CELL};
+      const int side=${overviewTerrainTileSize / CELL};
       ivec2 cell=ivec2(floor((world.xy+waterOrigin)/${CELL}.0))&ivec2(side-1);
       if((overviewCoveredCells&(1u<<uint(cell.y*side+cell.x)))!=0u)discard;
     }
@@ -1670,7 +1747,7 @@ void main(){
       vec2 dx=dFdx(materialUV),dy=dFdy(materialUV);
       float nv=dot(n,toward),incidence=abs(nv);
       float fade=clamp((distance-${streetPropParallaxStartMeters}.0)/${streetPropParallaxFadeMeters}.0,0.0,1.0);
-      float steps=floor(${streetPropParallaxSteps}.0-${streetPropParallaxSteps-1}.0*clamp(.2*incidence+.8*fade,0.0,1.0));
+      float steps=floor(${streetPropParallaxSteps}.0-${streetPropParallaxSteps - 1}.0*clamp(.2*incidence+.8*fade,0.0,1.0));
       float gate=clamp(4.0*(1.0-incidence),0.0,1.0)*(1.0-fade);
       vec3 axis=terrainTangent.xyz-dot(terrainTangent.xyz,n)*n;
       if(steps>1.0&&gate>0.0&&abs(nv)>1e-5&&dot(axis,axis)>1e-8&&terrainTangent.w!=0.0){
@@ -1843,1091 +1920,1673 @@ void main(){
   color=vec4(mix(shaded,fogColor,fog),opacity);
 }`;
 
-function streetProgram(gl:WebGL2RenderingContext,opaque=0){
-  const units=gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS);
-  const features=[
-    ["STREET_SHADOWS",streetShadowUnit],["STREET_SKY",streetSkyUnit],
-    ["STREET_REFRACTION",streetWaterBackdropUnit],["STREET_REFLECTION",streetWaterReflectionUnit],
-    ["STREET_CLOUD_SHADOWS",streetCloudShadowUnit],
-    ["STREET_CLOUD_NOISE",streetCloudNoiseUnit],
-    ["STREET_NATIVE_CLOUDS",streetNativeCloudNoiseUnit],
-    ["STREET_SKY_BLEND",streetPreviousSkyUnit],
-    ["STREET_DISTANT_SHADOWS",streetDistantShadowUnit],
-    ["STREET_ROOMS",streetRoomCubeUnit],
-    ["STREET_TERRAIN_DETAIL",terrainDetailUnits[3]],
-    ["STREET_OCEAN_WAVES",streetOceanWaveUnits[1]],
+function streetProgram(gl: WebGL2RenderingContext, opaque = 0) {
+  const units = gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS);
+  const features = [
+    ["STREET_SHADOWS", streetShadowUnit],
+    ["STREET_SKY", streetSkyUnit],
+    ["STREET_REFRACTION", streetWaterBackdropUnit],
+    ["STREET_REFLECTION", streetWaterReflectionUnit],
+    ["STREET_CLOUD_SHADOWS", streetCloudShadowUnit],
+    ["STREET_CLOUD_NOISE", streetCloudNoiseUnit],
+    ["STREET_NATIVE_CLOUDS", streetNativeCloudNoiseUnit],
+    ["STREET_SKY_BLEND", streetPreviousSkyUnit],
+    ["STREET_DISTANT_SHADOWS", streetDistantShadowUnit],
+    ["STREET_ROOMS", streetRoomCubeUnit],
+    ["STREET_TERRAIN_DETAIL", terrainDetailUnits[3]],
+    ["STREET_OCEAN_WAVES", streetOceanWaveUnits[1]],
   ] as const;
-  const defines=features.map(([name,unit])=>`#define ${name} ${Number(units>unit)}\n`).join("");
-  const eliminatePassBranches=(code:string)=>opaque===1||opaque===2
-    ?code.replace(/uniform bool (skyPass|waterReflectionPass|shadowPass);/g,"const bool $1=false;")
-    :code;
-  let vertexSource=eliminatePassBranches(vertex);
-  let fragmentSource=eliminatePassBranches(fragment);
-  if(opaque===2){
-    vertexSource=vertexSource.replace(`if(lightingEnabled&&material==${oceanWaterMaterial})`,"if(false)");
-    fragmentSource=fragmentSource.replace(`if(material==${localWaterMaterial}||material==${oceanWaterMaterial})`,"if(false)");
+  const defines = features
+    .map(([name, unit]) => `#define ${name} ${Number(units > unit)}\n`)
+    .join("");
+  const eliminatePassBranches = (code: string) =>
+    opaque === 1 || opaque === 2
+      ? code.replace(
+          /uniform bool (skyPass|waterReflectionPass|shadowPass);/g,
+          "const bool $1=false;",
+        )
+      : code;
+  let vertexSource = eliminatePassBranches(vertex);
+  let fragmentSource = eliminatePassBranches(fragment);
+  if (opaque === 2) {
+    vertexSource = vertexSource.replace(
+      `if(lightingEnabled&&material==${oceanWaterMaterial})`,
+      "if(false)",
+    );
+    fragmentSource = fragmentSource.replace(
+      `if(material==${localWaterMaterial}||material==${oceanWaterMaterial})`,
+      "if(false)",
+    );
   }
-  return makeProgram(gl,vertexSource.replace("#version 300 es\n","#version 300 es\n"+
-    "#define STREET_ROOMS "+Number(units>streetRoomCubeUnit)+"\n"),fragmentSource.replace("#version 300 es\n","#version 300 es\n"+defines));
+  return makeProgram(
+    gl,
+    vertexSource.replace(
+      "#version 300 es\n",
+      "#version 300 es\n" + "#define STREET_ROOMS " + Number(units > streetRoomCubeUnit) + "\n",
+    ),
+    fragmentSource.replace("#version 300 es\n", "#version 300 es\n" + defines),
+  );
 }
 
-const forward=[-.329,.944] as const;
-const right=[forward[1],-forward[0]] as const;
-const clamp=(n:number,min:number,max:number)=>Math.max(min,Math.min(max,n));
-const along=(x:number,y:number)=>x*forward[0]+y*forward[1];
-const across=(x:number,y:number)=>x*right[0]+y*right[1];
-type Floor = {ax:number;ay:number;az:number;bx:number;by:number;bz:number;cx:number;cy:number;cz:number;det:number;material:number;walkable:boolean};
-const floorKey=(x:number,y:number)=>`${Math.floor(x/8)},${Math.floor(y/8)}`;
-const walkSpeed=5.2,runSpeed=9.5,defaultFlightSpeed=18,jumpSpeed=5.4,gravity=15,headHeight=1.7;
-const flightToggleWindow=320;
-const movingPixelBudget=1920*1080;
-const motionSettleTime=160;
-const compassPoints=["N","NE","E","SE","S","SW","W","NW"];
+const forward = [-0.329, 0.944] as const;
+const right = [forward[1], -forward[0]] as const;
+const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
+const along = (x: number, y: number) => x * forward[0] + y * forward[1];
+const across = (x: number, y: number) => x * right[0] + y * right[1];
+type Floor = {
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+  cx: number;
+  cy: number;
+  cz: number;
+  det: number;
+  material: number;
+  walkable: boolean;
+};
+const floorKey = (x: number, y: number) => `${Math.floor(x / 8)},${Math.floor(y / 8)}`;
+const walkSpeed = 5.2,
+  runSpeed = 9.5,
+  defaultFlightSpeed = 18,
+  jumpSpeed = 5.4,
+  gravity = 15,
+  headHeight = 1.7;
+const flightToggleWindow = 320;
+const movingPixelBudget = 1920 * 1080;
+const motionSettleTime = 160;
+const compassPoints = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 
-export type StreetSpawn={matchHeight:boolean;flying?:false}|{flying:true};
+export type StreetSpawn = { matchHeight: boolean; flying?: false } | { flying: true };
 
-export type StreetPose={
-  position:[number,number,number];yaw:number;pitch:number;flying:boolean;airborne:boolean;
-  flightSpeed:number;verticalSpeed:number;hasFloor:boolean;entry:ReturnType<StreetWorld["spawn"]>;
-  destination?:{position:[number,number,number];yaw:number;pitch:number};
-  fov?:number;
+export type StreetPose = {
+  position: [number, number, number];
+  yaw: number;
+  pitch: number;
+  flying: boolean;
+  airborne: boolean;
+  flightSpeed: number;
+  verticalSpeed: number;
+  hasFloor: boolean;
+  entry: ReturnType<StreetWorld["spawn"]>;
+  destination?: { position: [number, number, number]; yaw: number; pitch: number };
+  fov?: number;
 };
 
 export class StreetView {
-  private readonly gl:WebGL2RenderingContext|null;
-  private readonly edgeAA?:StreetEdgeAA;
-  private program:WebGLProgram|null=null;
-  private shadowShader?:{program:WebGLProgram;locations:ReturnType<typeof uniforms>;source:readonly [string,string]};
-  private shaderSource=[vertex,fragment];
-  private locations:ReturnType<typeof uniforms>=()=>null;
-  private readonly vao:WebGLVertexArrayObject|null=null;
-  private readonly geometry:WebGLBuffer|null=null;
-  private readonly elements:WebGLBuffer|null=null;
-  private readonly keys=new Set<string>();
-  private readonly floors=new Map<string,Floor[]>();
-  private readonly events=new AbortController();
-  private readonly rollerAction=document.createElement("button");
-  private rollerTarget?:string;
-  private frame=0;
-  private paused=false;
-  private windowBlurred=false;
-  private deferredTextures:Parameters<StreetWorld["installTexture"]>[]=[];
-  private parallaxSample=0;
-  private sceneDirty=true;
-  private lastCamera?:readonly [number,number,number,number,number];
-  private lastMotion=-Infinity;
-  private moving=false;
-  private motionTimer=0;
-  private nextWaterFrame=Infinity;
-  private lighting:ReturnType<typeof streetLighting>|undefined;
-  private environment:StreetEnvironment|undefined;
-  private readonly reducedMotion=matchMedia("(prefers-reduced-motion: reduce)");
-  private nextHud=0;
-  private canvasSize:readonly [number,number]=[0,0];
-  private count=0;
-  private time=0;
-  private x=0;
-  private y=0;
-  private z=0;
-  private yaw=0;
-  private fov=defaultStreetFov;
-  private pitch=0;
-  private flying=false;
-  private airborne=false;
-  private verticalSpeed=0;
-  private flightSpeed=defaultFlightSpeed;
-  private lastSpace=-Infinity;
-  private drag=false;
-  private initialRegion=true;
-  private hasStreetInput=false;
-  private resize:ResizeObserver;
-  private readonly world:StreetWorld|null;
-  private readonly shadows:StreetShadows;
-  private distantShadows?:StreetShadows;
-  private sky?:StreetSky;
-  private nativeClouds?:StreetNativeClouds;
-  private frameBudget?:StreetFrameBudget;
-  private shadowTimer=0;
-  private readonly karstYaw:number|undefined;
-  private readonly aerial:WebGLTexture|null;
-  private readonly aerialCanvas=document.createElement("canvas");
-  private texturePlanTimer=0;
-  private aerialRect:Rect=[0,0,0,0];
-  private aerialUsesOverview=false;
-  private minimapPosition:[number,number]|null=null;
-  private terrainDebugCanvas?:HTMLCanvasElement;
-  private terrainDebugFrame=0;
-  private displayedBearing=-1;
-  private imageryDirty=true;
-  private imageryTimer=0;
+  private readonly gl: WebGL2RenderingContext | null;
+  private readonly edgeAA?: StreetEdgeAA;
+  private program: WebGLProgram | null = null;
+  private shadowShader?: {
+    program: WebGLProgram;
+    locations: ReturnType<typeof uniforms>;
+    source: readonly [string, string];
+  };
+  private shaderSource = [vertex, fragment];
+  private locations: ReturnType<typeof uniforms> = () => null;
+  private readonly vao: WebGLVertexArrayObject | null = null;
+  private readonly geometry: WebGLBuffer | null = null;
+  private readonly elements: WebGLBuffer | null = null;
+  private readonly keys = new Set<string>();
+  private readonly floors = new Map<string, Floor[]>();
+  private readonly events = new AbortController();
+  private readonly rollerAction = document.createElement("button");
+  private rollerTarget?: string;
+  private frame = 0;
+  private paused = false;
+  private windowBlurred = false;
+  private deferredTextures: Parameters<StreetWorld["installTexture"]>[] = [];
+  private parallaxSample = 0;
+  private sceneDirty = true;
+  private lastCamera?: readonly [number, number, number, number, number];
+  private lastMotion = -Infinity;
+  private moving = false;
+  private motionTimer = 0;
+  private nextWaterFrame = Infinity;
+  private lighting: ReturnType<typeof streetLighting> | undefined;
+  private environment: StreetEnvironment | undefined;
+  private readonly reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  private nextHud = 0;
+  private canvasSize: readonly [number, number] = [0, 0];
+  private count = 0;
+  private time = 0;
+  private x = 0;
+  private y = 0;
+  private z = 0;
+  private yaw = 0;
+  private fov = defaultStreetFov;
+  private pitch = 0;
+  private flying = false;
+  private airborne = false;
+  private verticalSpeed = 0;
+  private flightSpeed = defaultFlightSpeed;
+  private lastSpace = -Infinity;
+  private drag = false;
+  private initialRegion = true;
+  private hasStreetInput = false;
+  private resize: ResizeObserver;
+  private readonly world: StreetWorld | null;
+  private readonly shadows: StreetShadows;
+  private distantShadows?: StreetShadows;
+  private sky?: StreetSky;
+  private nativeClouds?: StreetNativeClouds;
+  private frameBudget?: StreetFrameBudget;
+  private shadowTimer = 0;
+  private readonly karstYaw: number | undefined;
+  private readonly aerial: WebGLTexture | null;
+  private readonly aerialCanvas = document.createElement("canvas");
+  private texturePlanTimer = 0;
+  private aerialRect: Rect = [0, 0, 0, 0];
+  private aerialUsesOverview = false;
+  private minimapPosition: [number, number] | null = null;
+  private terrainDebugCanvas?: HTMLCanvasElement;
+  private terrainDebugFrame = 0;
+  private displayedBearing = -1;
+  private imageryDirty = true;
+  private imageryTimer = 0;
 
-  constructor(private canvas:HTMLCanvasElement,
-    private mesh:StreetMesh|{origin:[number,number,number];request:(point:readonly [number,number],known:string[])=>void;
-      requestTexture:(id:string,ground:boolean,compression?:number,nativeReload?:number,nativeSkyline?:true,nativeCanopyShadow?:true)=>void;requestNavigation?:(point:readonly [number,number],known:string[])=>void;
-      requestVegetation?:(point:readonly [number,number],known:string[],lookOnly?:true)=>void;
-      streamView?:(view:StreetStreamView)=>void;karstYaw?:number;pickedSpawn?:StreetSpawn;ocean?:StreetOceanSource;
-      initialDestination?:StreetDestination;webgpuPreview?:StreetWebgpuPreview},
-    private status:HTMLElement,
-    private hud:{bearing:HTMLElement;minimap:HTMLCanvasElement;marker:HTMLElement;fps:StreetFpsChart;flight?:HTMLButtonElement;roadName?:(x:number,y:number,z:number)=>void},
-    private imagery?:(canvas:HTMLCanvasElement,rect:Rect,useOverview:boolean)=>boolean){
-    const preview="request" in mesh?mesh.webgpuPreview:undefined;
-    const gl=preview?null:canvas.getContext("webgl2",{alpha:false,antialias:false,stencil:true,powerPreference:"high-performance"});
-    if(!preview&&!gl)throw new Error("WebGL 2 is required for Street view.");
-    this.gl=gl;
-    if(preview){
-      preview.setTextureAdmissionWake(()=>this.draw());
-      this.shadows=new StreetShadows(null,false,preview.maxTextureDimension2D);
-      if(preview.maxTextureDimension2D>=streetShadowMap.distantSize)this.distantShadows=new StreetShadows(null,true);
-    }else{
-      this.shadows=new StreetShadows(gl);
-      if(gl&&gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS)>streetDistantShadowUnit)this.distantShadows=new StreetShadows(gl,true);
+  constructor(
+    private canvas: HTMLCanvasElement,
+    private mesh:
+      | StreetMesh
+      | {
+          origin: [number, number, number];
+          request: (point: readonly [number, number], known: string[]) => void;
+          requestTexture: (
+            id: string,
+            ground: boolean,
+            compression?: number,
+            nativeReload?: number,
+            nativeSkyline?: true,
+            nativeCanopyShadow?: true,
+          ) => void;
+          requestNavigation?: (point: readonly [number, number], known: string[]) => void;
+          requestVegetation?: (
+            point: readonly [number, number],
+            known: string[],
+            lookOnly?: true,
+          ) => void;
+          streamView?: (view: StreetStreamView) => void;
+          karstYaw?: number;
+          pickedSpawn?: StreetSpawn;
+          ocean?: StreetOceanSource;
+          initialDestination?: StreetDestination;
+          webgpuPreview?: StreetWebgpuPreview;
+        },
+    private status: HTMLElement,
+    private hud: {
+      bearing: HTMLElement;
+      minimap: HTMLCanvasElement;
+      marker: HTMLElement;
+      fps: StreetFpsChart;
+      flight?: HTMLButtonElement;
+      roadName?: (x: number, y: number, z: number) => void;
+    },
+    private imagery?: (canvas: HTMLCanvasElement, rect: Rect, useOverview: boolean) => boolean,
+  ) {
+    const preview = "request" in mesh ? mesh.webgpuPreview : undefined;
+    const gl = preview
+      ? null
+      : canvas.getContext("webgl2", {
+          alpha: false,
+          antialias: false,
+          stencil: true,
+          powerPreference: "high-performance",
+        });
+    if (!preview && !gl) throw new Error("WebGL 2 is required for Street view.");
+    this.gl = gl;
+    if (preview) {
+      preview.setTextureAdmissionWake(() => this.draw());
+      this.shadows = new StreetShadows(null, false, preview.maxTextureDimension2D);
+      if (preview.maxTextureDimension2D >= streetShadowMap.distantSize)
+        this.distantShadows = new StreetShadows(null, true);
+    } else {
+      this.shadows = new StreetShadows(gl);
+      if (gl && gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) > streetDistantShadowUnit)
+        this.distantShadows = new StreetShadows(gl, true);
     }
-    if(gl){
-      this.sky=new StreetSky(gl);
-      this.nativeClouds=new StreetNativeClouds(gl);
-      this.edgeAA=new StreetEdgeAA(gl);
-      this.frameBudget=new StreetFrameBudget(gl);
-      this.program=streetProgram(gl);
-      if(rendererReview.opaque)installOpaque(gl,this.program,mode=>streetProgram(gl,mode));
-      this.locations=uniforms(gl,this.program);
+    if (gl) {
+      this.sky = new StreetSky(gl);
+      this.nativeClouds = new StreetNativeClouds(gl);
+      this.edgeAA = new StreetEdgeAA(gl);
+      this.frameBudget = new StreetFrameBudget(gl);
+      this.program = streetProgram(gl);
+      if (rendererReview.opaque) installOpaque(gl, this.program, (mode) => streetProgram(gl, mode));
+      this.locations = uniforms(gl, this.program);
       this.bindSamplers();
-      this.vao=gl.createVertexArray();
-      this.geometry=gl.createBuffer();
-      this.elements=gl.createBuffer();
+      this.vao = gl.createVertexArray();
+      this.geometry = gl.createBuffer();
+      this.elements = gl.createBuffer();
       gl.bindVertexArray(this.vao);
-      gl.bindBuffer(gl.ARRAY_BUFFER,this.geometry);
-      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,this.elements);
-      gl.vertexAttribPointer(0,4,gl.FLOAT,false,16,0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.geometry);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, this.elements);
+      gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 16, 0);
       gl.enableVertexAttribArray(0);
     }
-    this.karstYaw="request" in mesh?mesh.karstYaw:undefined;
-    this.world="request" in mesh?new StreetWorld(gl,mesh.origin,mesh.request,mesh.requestTexture,mesh.requestNavigation,
-      this.karstYaw!==undefined,mesh.requestVegetation,mesh.streamView,
-      mesh.ocean?new StreetOceanWaves(gl,mesh.ocean,()=>this.draw(),mesh.webgpuPreview&&{
-        available:()=>Boolean(mesh.webgpuPreview?.acceptsStreamingSources),
-        upload:(slot,wave)=>mesh.webgpuPreview?.uploadOceanPhase(slot,wave),
-      }):undefined,mesh.webgpuPreview):null;
-    this.aerial=gl?.createTexture()??null;
-    if(gl&&this.aerial){
+    this.karstYaw = "request" in mesh ? mesh.karstYaw : undefined;
+    this.world =
+      "request" in mesh
+        ? new StreetWorld(
+            gl,
+            mesh.origin,
+            mesh.request,
+            mesh.requestTexture,
+            mesh.requestNavigation,
+            this.karstYaw !== undefined,
+            mesh.requestVegetation,
+            mesh.streamView,
+            mesh.ocean
+              ? new StreetOceanWaves(
+                  gl,
+                  mesh.ocean,
+                  () => this.draw(),
+                  mesh.webgpuPreview && {
+                    available: () => Boolean(mesh.webgpuPreview?.acceptsStreamingSources),
+                    upload: (slot, wave) => mesh.webgpuPreview?.uploadOceanPhase(slot, wave),
+                  },
+                )
+              : undefined,
+            mesh.webgpuPreview,
+          )
+        : null;
+    this.aerial = gl?.createTexture() ?? null;
+    if (gl && this.aerial) {
       gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D,this.aerial);
-      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+      gl.bindTexture(gl.TEXTURE_2D, this.aerial);
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA8,
+        1,
+        1,
+        0,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        new Uint8Array(4),
+      );
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
       gl.generateMipmap(gl.TEXTURE_2D);
       gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D,this.aerial);
+      gl.bindTexture(gl.TEXTURE_2D, this.aerial);
       gl.activeTexture(gl.TEXTURE0);
     }
-    if("vertices" in mesh)this.upload(mesh);
-    if(gl){
-      gl.vertexAttrib2f(9,1,0);
+    if ("vertices" in mesh) this.upload(mesh);
+    if (gl) {
+      gl.vertexAttrib2f(9, 1, 0);
       gl.enable(gl.DEPTH_TEST);
     }
-    this.reset("request" in mesh?mesh.initialDestination:undefined);
-    const {signal}=this.events;
-    const door=this.rollerAction;
-    door.type="button";
-    door.className="street-roller-action";
-    door.hidden=true;
+    this.reset("request" in mesh ? mesh.initialDestination : undefined);
+    const { signal } = this.events;
+    const door = this.rollerAction;
+    door.type = "button";
+    door.className = "street-roller-action";
+    door.hidden = true;
     canvas.after(door);
-    door.addEventListener("click",()=>{
-      if(this.rollerTarget&&this.world?.toggleRoller(this.rollerTarget,performance.now(),this.reducedMotion.matches?0:1400)){
+    door.addEventListener(
+      "click",
+      () => {
+        if (
+          this.rollerTarget &&
+          this.world?.toggleRoller(
+            this.rollerTarget,
+            performance.now(),
+            this.reducedMotion.matches ? 0 : 1400,
+          )
+        ) {
+          canvas.focus();
+          this.draw();
+        }
+      },
+      { signal },
+    );
+    document.addEventListener("visibilitychange", () => this.updateActivity(), { signal });
+    window.addEventListener(
+      "blur",
+      () => {
+        this.windowBlurred = true;
+        this.updateActivity();
+      },
+      { signal },
+    );
+    window.addEventListener(
+      "focus",
+      () => {
+        this.windowBlurred = false;
+        this.updateActivity();
+      },
+      { signal },
+    );
+    this.reducedMotion.addEventListener("change", () => this.draw(), { signal });
+    canvas.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (event.button !== 0) return;
         canvas.focus();
-        this.draw();
-      }
-    },{signal});
-    document.addEventListener("visibilitychange",()=>this.updateActivity(),{signal});
-    window.addEventListener("blur",()=>{
-      this.windowBlurred=true;
-      this.updateActivity();
-    },{signal});
-    window.addEventListener("focus",()=>{
-      this.windowBlurred=false;
-      this.updateActivity();
-    },{signal});
-    this.reducedMotion.addEventListener("change",()=>this.draw(),{signal});
-    canvas.addEventListener("pointerdown",event=>{
-      if(event.button!==0)return;
-      canvas.focus();
-      this.drag=true;
-      canvas.setPointerCapture(event.pointerId);
-    },{signal});
-    canvas.addEventListener("pointermove",event=>this.look(event),{signal});
-    canvas.addEventListener("lostpointercapture",()=>{this.drag=false;},{signal});
-    canvas.addEventListener("keydown",event=>this.keyDown(event),{signal});
-    canvas.addEventListener("keyup",event=>{if(this.keys.delete(event.code))this.draw();},{signal});
-    canvas.addEventListener("blur",()=>{this.keys.clear();this.lastSpace=-Infinity;},{signal});
-    canvas.addEventListener("wheel",event=>this.wheel(event),{signal,passive:false});
-    this.resize=this.observeCanvas();
+        this.drag = true;
+        canvas.setPointerCapture(event.pointerId);
+      },
+      { signal },
+    );
+    canvas.addEventListener("pointermove", (event) => this.look(event), { signal });
+    canvas.addEventListener(
+      "lostpointercapture",
+      () => {
+        this.drag = false;
+      },
+      { signal },
+    );
+    canvas.addEventListener("keydown", (event) => this.keyDown(event), { signal });
+    canvas.addEventListener(
+      "keyup",
+      (event) => {
+        if (this.keys.delete(event.code)) this.draw();
+      },
+      { signal },
+    );
+    canvas.addEventListener(
+      "blur",
+      () => {
+        this.keys.clear();
+        this.lastSpace = -Infinity;
+      },
+      { signal },
+    );
+    canvas.addEventListener("wheel", (event) => this.wheel(event), { signal, passive: false });
+    this.resize = this.observeCanvas();
   }
 
-  private observeCanvas(){
-    const resize=new ResizeObserver(([entry])=>{
-      this.canvasSize=[entry.contentRect.width,entry.contentRect.height];
+  private observeCanvas() {
+    const resize = new ResizeObserver(([entry]) => {
+      this.canvasSize = [entry.contentRect.width, entry.contentRect.height];
       this.draw();
     });
     resize.observe(this.canvas);
     return resize;
   }
 
-  private bindSamplers(){
-    const {gl,locations,sky}=this;
-    if(!gl||!this.program||!sky)return;
+  private bindSamplers() {
+    const { gl, locations, sky } = this;
+    if (!gl || !this.program || !sky) return;
     gl.useProgram(this.program);
-    gl.uniform1i(locations("aerial"),0);
-    gl.uniform1i(locations("materialColor"),1);
-    gl.uniform1i(locations("roadMask"),2);
-    gl.uniform1i(locations("roomColorCube"),streetRoomCubeUnit);
-    gl.uniform1iv(locations("roadColors[0]"),[3,4,5,6]);
-    gl.uniform1iv(locations("terrainHeights[0]"),[7,8,9,10]);
-    gl.uniform1i(locations("propPalette"),7);
-    gl.uniform1i(locations("terrainTint"),11);
-    gl.uniform1iv(locations("terrainNormals[0]"),[12,13,14,15]);
-    gl.uniform1f(locations("surfacePaletteMaskScale"),1);
-    gl.uniform1f(locations("surfacePaletteBackBlend"),0);
-    gl.uniform1iv(locations("terrainDetailMaps[0]"),terrainDetailUnits.slice(1));
-    gl.uniform1i(locations("waterBackdrop"),streetWaterBackdropUnit);
+    gl.uniform1i(locations("aerial"), 0);
+    gl.uniform1i(locations("materialColor"), 1);
+    gl.uniform1i(locations("roadMask"), 2);
+    gl.uniform1i(locations("roomColorCube"), streetRoomCubeUnit);
+    gl.uniform1iv(locations("roadColors[0]"), [3, 4, 5, 6]);
+    gl.uniform1iv(locations("terrainHeights[0]"), [7, 8, 9, 10]);
+    gl.uniform1i(locations("propPalette"), 7);
+    gl.uniform1i(locations("terrainTint"), 11);
+    gl.uniform1iv(locations("terrainNormals[0]"), [12, 13, 14, 15]);
+    gl.uniform1f(locations("surfacePaletteMaskScale"), 1);
+    gl.uniform1f(locations("surfacePaletteBackBlend"), 0);
+    gl.uniform1iv(locations("terrainDetailMaps[0]"), terrainDetailUnits.slice(1));
+    gl.uniform1i(locations("waterBackdrop"), streetWaterBackdropUnit);
     this.shadows.bindSampler(locations("shadowDepth"));
     this.distantShadows?.bindSampler(locations("distantShadowDepth"));
     sky.bindSampler(locations("skyEnvironment"));
-    gl.uniform1i(locations("previousSkyEnvironment"),streetPreviousSkyUnit);
+    gl.uniform1i(locations("previousSkyEnvironment"), streetPreviousSkyUnit);
     sky.bindCloudShadowSampler(locations("cloudShadowMask"));
     sky.bindCloudNoiseSampler(locations("cloudNoiseVolume"));
-    gl.uniform1i(locations("nativeCloudDensity"),streetCloudDensityUnit);
-    gl.uniform1i(locations("nativeCloudNoise"),streetNativeCloudNoiseUnit);
-    gl.uniform1i(locations("oceanWaves0"),streetOceanWaveUnits[0]);
-    gl.uniform1i(locations("oceanWaves1"),streetOceanWaveUnits[1]);
+    gl.uniform1i(locations("nativeCloudDensity"), streetCloudDensityUnit);
+    gl.uniform1i(locations("nativeCloudNoise"), streetNativeCloudNoiseUnit);
+    gl.uniform1i(locations("oceanWaves0"), streetOceanWaveUnits[0]);
+    gl.uniform1i(locations("oceanWaves1"), streetOceanWaveUnits[1]);
   }
 
-  private look(event:PointerEvent){
-    if(!this.drag)return;
-    this.hasStreetInput=true;
-    this.yaw-=event.movementX*.003;
-    this.pitch=clamp(this.pitch-event.movementY*.003,-maximumStreetPitch,maximumStreetPitch);
+  private look(event: PointerEvent) {
+    if (!this.drag) return;
+    this.hasStreetInput = true;
+    this.yaw -= event.movementX * 0.003;
+    this.pitch = clamp(
+      this.pitch - event.movementY * 0.003,
+      -maximumStreetPitch,
+      maximumStreetPitch,
+    );
     this.draw(false);
   }
 
-  private keyDown(event:KeyboardEvent){
-    if(!/^(Key[WASD]|Arrow(Up|Down|Left|Right)|Shift(Left|Right)|Space)$/.test(event.code))return;
+  private keyDown(event: KeyboardEvent) {
+    if (!/^(Key[WASD]|Arrow(Up|Down|Left|Right)|Shift(Left|Right)|Space)$/.test(event.code)) return;
     event.preventDefault();
-    if(this.keys.has(event.code))return;
-    this.hasStreetInput=true;
-    if(event.code==="Space"&&!event.repeat)this.pressSpace(event.timeStamp);
+    if (this.keys.has(event.code)) return;
+    this.hasStreetInput = true;
+    if (event.code === "Space" && !event.repeat) this.pressSpace(event.timeStamp);
     this.keys.add(event.code);
     this.draw();
   }
 
-  private wheel(event:WheelEvent){
-    if(!this.flying||!event.deltaY)return;
+  private wheel(event: WheelEvent) {
+    if (!this.flying || !event.deltaY) return;
     event.preventDefault();
-    const units=event.deltaMode===0?100:event.deltaMode===1?3:1;
-    this.flightSpeed=clamp(this.flightSpeed*1.25**clamp(-event.deltaY/units,-4,4),4,160);
+    const units = event.deltaMode === 0 ? 100 : event.deltaMode === 1 ? 3 : 1;
+    this.flightSpeed = clamp(
+      this.flightSpeed * 1.25 ** clamp(-event.deltaY / units, -4, 4),
+      4,
+      160,
+    );
     this.draw();
   }
 
-  savePose():StreetPose{
-    return {position:[this.x,this.y,this.z],yaw:this.yaw,pitch:this.pitch,flying:this.flying,airborne:this.airborne,
-      flightSpeed:this.flightSpeed,verticalSpeed:this.verticalSpeed,hasFloor:this.hasFloor,entry:this.entrySpawn,destination:this.teleportEntry,fov:this.fov};
+  savePose(): StreetPose {
+    return {
+      position: [this.x, this.y, this.z],
+      yaw: this.yaw,
+      pitch: this.pitch,
+      flying: this.flying,
+      airborne: this.airborne,
+      flightSpeed: this.flightSpeed,
+      verticalSpeed: this.verticalSpeed,
+      hasFloor: this.hasFloor,
+      entry: this.entrySpawn,
+      destination: this.teleportEntry,
+      fov: this.fov,
+    };
   }
-  destination():Required<StreetDestination>{
-    const [x,y]=this.position;
-    return {position:[x,y,this.mesh.origin[2]+this.z],heading:headingDegrees(this.yaw),pitch:this.pitch*180/Math.PI,fov:this.fov};
+  destination(): Required<StreetDestination> {
+    const [x, y] = this.position;
+    return {
+      position: [x, y, this.mesh.origin[2] + this.z],
+      heading: headingDegrees(this.yaw),
+      pitch: (this.pitch * 180) / Math.PI,
+      fov: this.fov,
+    };
   }
 
-  restorePose(pose:StreetPose){
+  restorePose(pose: StreetPose) {
     this.world?.resetInteriorCamera();
-    const relocated=Math.hypot(this.x-pose.position[0],this.y-pose.position[1],this.z-pose.position[2])>320;
-    if(relocated)this.sky?.invalidate();
-    if(relocated||Math.abs(this.fov-(pose.fov??defaultStreetFov))>10)this.frameBudget?.reset();
-    [this.x,this.y,this.z]=pose.position;
-    this.yaw=pose.yaw;this.pitch=pose.pitch;this.flying=pose.flying;this.airborne=pose.airborne;
-    this.fov=pose.fov??defaultStreetFov;
-    this.flightSpeed=pose.flightSpeed;this.verticalSpeed=pose.verticalSpeed;this.hasFloor=pose.hasFloor;
-    this.entrySpawn=pose.entry;this.teleportEntry=pose.destination;this.initialRegion=false;this.draw();
+    const relocated =
+      Math.hypot(this.x - pose.position[0], this.y - pose.position[1], this.z - pose.position[2]) >
+      320;
+    if (relocated) this.sky?.invalidate();
+    if (relocated || Math.abs(this.fov - (pose.fov ?? defaultStreetFov)) > 10)
+      this.frameBudget?.reset();
+    [this.x, this.y, this.z] = pose.position;
+    this.yaw = pose.yaw;
+    this.pitch = pose.pitch;
+    this.flying = pose.flying;
+    this.airborne = pose.airborne;
+    this.fov = pose.fov ?? defaultStreetFov;
+    this.flightSpeed = pose.flightSpeed;
+    this.verticalSpeed = pose.verticalSpeed;
+    this.hasFloor = pose.hasFloor;
+    this.entrySpawn = pose.entry;
+    this.teleportEntry = pose.destination;
+    this.initialRegion = false;
+    this.draw();
   }
 
-  relocate(position:readonly [number,number,number],yaw:number,pitch:number,fov=this.fov){
-    if(!this.world||this.karstYaw!==undefined)return false;
-    const local=position.map((value,i)=>value-this.mesh.origin[i]) as [number,number,number];
-    this.restorePose({...this.savePose(),position:local,yaw,pitch,fov,airborne:false,verticalSpeed:0,hasFloor:true,entry:null,
-      destination:{position:local,yaw,pitch}});
+  relocate(
+    position: readonly [number, number, number],
+    yaw: number,
+    pitch: number,
+    fov = this.fov,
+  ) {
+    if (!this.world || this.karstYaw !== undefined) return false;
+    const local = position.map((value, i) => value - this.mesh.origin[i]) as [
+      number,
+      number,
+      number,
+    ];
+    this.restorePose({
+      ...this.savePose(),
+      position: local,
+      yaw,
+      pitch,
+      fov,
+      airborne: false,
+      verticalSpeed: 0,
+      hasFloor: true,
+      entry: null,
+      destination: { position: local, yaw, pitch },
+    });
     this.keys.clear();
     return true;
   }
 
-  installPending(boxes:StreetPendingBox[]){
-    if(this.world?.installPending(boxes))this.draw();
+  installPending(boxes: StreetPendingBox[]) {
+    if (this.world?.installPending(boxes)) this.draw();
   }
-  installTerrainPlan(tiles:StreetPendingBox[]){
+  installTerrainPlan(tiles: StreetPendingBox[]) {
     this.world?.installTerrainPlan(tiles);
-    if(this.terrainDebugCanvas)this.draw();
+    if (this.terrainDebugCanvas) this.draw();
   }
-  setTerrainDebug(canvas?:HTMLCanvasElement){
-    this.terrainDebugCanvas=canvas;
+  setTerrainDebug(canvas?: HTMLCanvasElement) {
+    this.terrainDebugCanvas = canvas;
     this.world?.setTerrainDebug(Boolean(canvas));
     cancelAnimationFrame(this.terrainDebugFrame);
-    this.terrainDebugFrame=0;
-    if(canvas)this.draw();
+    this.terrainDebugFrame = 0;
+    if (canvas) this.draw();
   }
-  private paintTerrainDebug(){
-    if(!this.terrainDebugCanvas)return;
-    const debug=this.world?.terrainDebugView();
-    if(!debug)return;
-    paintStreetTerrainDebug(this.terrainDebugCanvas,debug.camera,debug.tiles);
-    if(debug.pendingImagery&&!this.terrainDebugFrame)this.terrainDebugFrame=requestAnimationFrame(()=>{
-      this.terrainDebugFrame=0;
-      this.paintTerrainDebug();
-    });
+  private paintTerrainDebug() {
+    if (!this.terrainDebugCanvas) return;
+    const debug = this.world?.terrainDebugView();
+    if (!debug) return;
+    paintStreetTerrainDebug(this.terrainDebugCanvas, debug.camera, debug.tiles);
+    if (debug.pendingImagery && !this.terrainDebugFrame)
+      this.terrainDebugFrame = requestAnimationFrame(() => {
+        this.terrainDebugFrame = 0;
+        this.paintTerrainDebug();
+      });
   }
-  installBridgeLods(links:[string,NonNullable<StreetChunk["placementLod"]>][]){
-    if(this.world?.installBridgeLods(links))this.draw();
-  }
-
-  refreshAssets(){
-    this.world?.update(this.x,this.y,true);
+  installBridgeLods(links: [string, NonNullable<StreetChunk["placementLod"]>][]) {
+    if (this.world?.installBridgeLods(links)) this.draw();
   }
 
-  refreshTextures(){
-    this.deferredTextures.length=0;
+  refreshAssets() {
+    this.world?.update(this.x, this.y, true);
+  }
+
+  refreshTextures() {
+    this.deferredTextures.length = 0;
     this.world?.refreshTextures();
   }
 
-  private fixedDepthShadowShader?:WebGLProgram;
-  private fixedDepthShadowLocations?:ReturnType<typeof uniforms>;
-  private paintShadowCascade(center:StreetStreamView["eye"],inside:(bounds:Bounds)=>boolean,axes:number[][],
-    settled:boolean,target:StreetShadowTarget,camera:StreetStreamView){
-    const {gl,world,lighting}=this;
-    if(!world||!lighting)return;
-    if(world.usesNativeRenderer){
-      const receiver=rendererReview.canopyShadowMips&&!target.distant
-        ?world.floorBelow(this.x,this.y,this.z+streetWebgpuShadowMasks.packedCanopyReceiverHeightMeters):null;
-      const receiverZ=receiver!==null&&Math.abs(this.z-receiver)<=streetWebgpuShadowMasks.packedCanopyReceiverHeightMeters
-        ?receiver:undefined;
-      const native={target,axes,eye:camera.eye,camera,receiverZ};
-      world.paintShadows(center,inside,settled,()=>null,target.distant,undefined,native);
+  private fixedDepthShadowShader?: WebGLProgram;
+  private fixedDepthShadowLocations?: ReturnType<typeof uniforms>;
+  private paintShadowCascade(
+    center: StreetStreamView["eye"],
+    inside: (bounds: Bounds) => boolean,
+    axes: number[][],
+    settled: boolean,
+    target: StreetShadowTarget,
+    camera: StreetStreamView,
+  ) {
+    const { gl, world, lighting } = this;
+    if (!world || !lighting) return;
+    if (world.usesNativeRenderer) {
+      const receiver =
+        rendererReview.canopyShadowMips && !target.distant
+          ? world.floorBelow(
+              this.x,
+              this.y,
+              this.z + streetWebgpuShadowMasks.packedCanopyReceiverHeightMeters,
+            )
+          : null;
+      const receiverZ =
+        receiver !== null &&
+        Math.abs(this.z - receiver) <= streetWebgpuShadowMasks.packedCanopyReceiverHeightMeters
+          ? receiver
+          : undefined;
+      const native = { target, axes, eye: camera.eye, camera, receiverZ };
+      world.paintShadows(center, inside, settled, () => null, target.distant, undefined, native);
       return;
     }
-    if(!gl)return;
-    if(!this.shadowShader){
-      const program=makeProgram(gl,vertex,shadowFragment);
-      this.shadowShader={program,locations:uniforms(gl,program),source:[vertex,shadowFragment]};
+    if (!gl) return;
+    if (!this.shadowShader) {
+      const program = makeProgram(gl, vertex, shadowFragment);
+      this.shadowShader = {
+        program,
+        locations: uniforms(gl, program),
+        source: [vertex, shadowFragment],
+      };
     }
-    const {program,locations}=this.shadowShader;
-    const bind=(program:WebGLProgram,locations:ReturnType<typeof uniforms>)=>{
+    const { program, locations } = this.shadowShader;
+    const bind = (program: WebGLProgram, locations: ReturnType<typeof uniforms>) => {
       gl.useProgram(program);
-      gl.uniform1i(locations("shadowPass"),1);
-      gl.uniform1i(locations("materialColor"),1);
-      gl.uniform3f(locations("eye"),this.x,this.y,this.z+1.62);
-      gl.uniform3f(locations("sunDirection"),...lighting.sunDirection);
-      gl.uniform4fv(locations("shadowX"),axes[0]);
-      gl.uniform4fv(locations("shadowY"),axes[1]);
-      gl.uniform4fv(locations("shadowZ"),axes[2]);
+      gl.uniform1i(locations("shadowPass"), 1);
+      gl.uniform1i(locations("materialColor"), 1);
+      gl.uniform3f(locations("eye"), this.x, this.y, this.z + 1.62);
+      gl.uniform3f(locations("sunDirection"), ...lighting.sunDirection);
+      gl.uniform4fv(locations("shadowX"), axes[0]);
+      gl.uniform4fv(locations("shadowY"), axes[1]);
+      gl.uniform4fv(locations("shadowZ"), axes[2]);
     };
-    const bindFixed=rendererReview.shadows?()=>{
-      if(!this.fixedDepthShadowShader){
-        const ordinaryVertex=vertex.replace("if(mesh.w=="+nativeCanopyMaterial+".0){","if(false){");
-        this.fixedDepthShadowShader=makeProgram(gl,ordinaryVertex,fixedDepthShadowFragment);
-        this.fixedDepthShadowLocations=uniforms(gl,this.fixedDepthShadowShader);
-      }
-      const fixedLocations=this.fixedDepthShadowLocations!;
-      bind(this.fixedDepthShadowShader,fixedLocations);
-      return fixedLocations;
-    }:undefined;
-    try{
-      bind(program,locations);
-      world.paintShadows(center,inside,settled,locations,target.distant,bindFixed);
-    }finally{
+    const bindFixed = rendererReview.shadows
+      ? () => {
+          if (!this.fixedDepthShadowShader) {
+            const ordinaryVertex = vertex.replace(
+              "if(mesh.w==" + nativeCanopyMaterial + ".0){",
+              "if(false){",
+            );
+            this.fixedDepthShadowShader = makeProgram(gl, ordinaryVertex, fixedDepthShadowFragment);
+            this.fixedDepthShadowLocations = uniforms(gl, this.fixedDepthShadowShader);
+          }
+          const fixedLocations = this.fixedDepthShadowLocations!;
+          bind(this.fixedDepthShadowShader, fixedLocations);
+          return fixedLocations;
+        }
+      : undefined;
+    try {
+      bind(program, locations);
+      world.paintShadows(center, inside, settled, locations, target.distant, bindFixed);
+    } finally {
       gl.useProgram(this.program);
     }
   }
 
-  refreshRenderer(){
-    const {gl}=this;
-    if(gl){
-      this.sky??=new StreetSky(gl);
-      this.nativeClouds??=new StreetNativeClouds(gl);
-      if(!this.world?.usesNativeRenderer)this.frameBudget??=new StreetFrameBudget(gl);
-      if(!this.world?.usesNativeRenderer&&!this.distantShadows&&gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS)>streetDistantShadowUnit)
-        this.distantShadows=new StreetShadows(gl,true);
-      if(!this.world?.usesNativeRenderer&&(this.shaderSource[0]!==vertex||this.shaderSource[1]!==fragment)){
-        const next=streetProgram(gl);
+  refreshRenderer() {
+    const { gl } = this;
+    if (gl) {
+      this.sky ??= new StreetSky(gl);
+      this.nativeClouds ??= new StreetNativeClouds(gl);
+      if (!this.world?.usesNativeRenderer) this.frameBudget ??= new StreetFrameBudget(gl);
+      if (
+        !this.world?.usesNativeRenderer &&
+        !this.distantShadows &&
+        gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS) > streetDistantShadowUnit
+      )
+        this.distantShadows = new StreetShadows(gl, true);
+      if (
+        !this.world?.usesNativeRenderer &&
+        (this.shaderSource[0] !== vertex || this.shaderSource[1] !== fragment)
+      ) {
+        const next = streetProgram(gl);
         disposeOpaque(gl);
         gl.deleteProgram(this.program);
-        this.program=next;
-        if(rendererReview.opaque)installOpaque(gl,next,mode=>streetProgram(gl,mode));
-        this.locations=uniforms(gl,next);
-        this.shaderSource=[vertex,fragment];
-        if(this.world)this.world.shadowRevision++;
-        const noise=this.sky.cloudNoiseSource;
-        this.sky.dispose();this.sky=new StreetSky(gl);
-        if(noise)this.sky.setCloudNoise(noise);
+        this.program = next;
+        if (rendererReview.opaque) installOpaque(gl, next, (mode) => streetProgram(gl, mode));
+        this.locations = uniforms(gl, next);
+        this.shaderSource = [vertex, fragment];
+        if (this.world) this.world.shadowRevision++;
+        const noise = this.sky.cloudNoiseSource;
+        this.sky.dispose();
+        this.sky = new StreetSky(gl);
+        if (noise) this.sky.setCloudNoise(noise);
       }
-      if(this.shadowShader&&(this.shadowShader.source[0]!==vertex||this.shadowShader.source[1]!==shadowFragment)){
+      if (
+        this.shadowShader &&
+        (this.shadowShader.source[0] !== vertex || this.shadowShader.source[1] !== shadowFragment)
+      ) {
         gl.deleteProgram(this.shadowShader.program);
-        this.shadowShader=undefined;
-        if(this.fixedDepthShadowShader)gl.deleteProgram(this.fixedDepthShadowShader);
-        this.fixedDepthShadowShader=undefined;
-        this.fixedDepthShadowLocations=undefined;
-        if(this.world)this.world.shadowRevision++;
+        this.shadowShader = undefined;
+        if (this.fixedDepthShadowShader) gl.deleteProgram(this.fixedDepthShadowShader);
+        this.fixedDepthShadowShader = undefined;
+        this.fixedDepthShadowLocations = undefined;
+        if (this.world) this.world.shadowRevision++;
       }
     }
     this.bindSamplers();
-    if(this.world)Object.setPrototypeOf(this.world,StreetWorld.prototype);
-    if(!this.canvasSize){
-      this.canvasSize=[this.canvas.clientWidth,this.canvas.clientHeight];
+    if (this.world) Object.setPrototypeOf(this.world, StreetWorld.prototype);
+    if (!this.canvasSize) {
+      this.canvasSize = [this.canvas.clientWidth, this.canvas.clientHeight];
       this.resize.disconnect();
-      this.resize=this.observeCanvas();
+      this.resize = this.observeCanvas();
     }
     this.draw();
   }
 
-  toggleFlight(){
-    this.hasStreetInput=true;
-    this.flying=!this.flying;
-    this.airborne=!this.flying;
-    this.verticalSpeed=0;
-    this.lastSpace=-Infinity;
+  toggleFlight() {
+    this.hasStreetInput = true;
+    this.flying = !this.flying;
+    this.airborne = !this.flying;
+    this.verticalSpeed = 0;
+    this.lastSpace = -Infinity;
     this.draw();
   }
 
-  private pressSpace(now:number){
-    if(now-this.lastSpace<=flightToggleWindow){
+  private pressSpace(now: number) {
+    if (now - this.lastSpace <= flightToggleWindow) {
       this.toggleFlight();
       return;
     }
-    this.lastSpace=now;
-    if(!this.flying&&!this.airborne&&(!this.world||this.hasFloor)){
-      this.airborne=true;
-      this.verticalSpeed=jumpSpeed;
+    this.lastSpace = now;
+    if (!this.flying && !this.airborne && (!this.world || this.hasFloor)) {
+      this.airborne = true;
+      this.verticalSpeed = jumpSpeed;
     }
   }
 
-  private upload(mesh:StreetMesh){
-    const {gl}=this,{vertices,indices}=mesh;
-    if(!gl)return;
-    for(let i=0;i<mesh.indices.length;i+=3){
-      const a=mesh.indices[i]*4,b=mesh.indices[i+1]*4,c=mesh.indices[i+2]*4;
-      const [ax,ay,az]=vertices.slice(a,a+3),[bx,by,bz]=vertices.slice(b,b+3),[cx,cy,cz]=vertices.slice(c,c+3);
-      const material=vertices[a+3];
-      if(material>=32&&material<40)continue;
-      const det=(bx-ax)*(cy-ay)-(by-ay)*(cx-ax);
-      if(Math.abs(det)<1e-5)continue;
-      const dz1=bz-az,dz2=cz-az;
-      const dx=(dz1*(cy-ay)-dz2*(by-ay))/det;
-      const dy=((bx-ax)*dz2-(cx-ax)*dz1)/det;
-      const walkable=Math.hypot(dx,dy)<=1.2&&!(material<16&&Math.max(az,bz,cz)>-.75);
-      const floor={ax,ay,az,bx,by,bz,cx,cy,cz,det,material,walkable};
-      for(let y=Math.floor(Math.min(ay,by,cy)/8);y<=Math.floor(Math.max(ay,by,cy)/8);y++)
-        for(let x=Math.floor(Math.min(ax,bx,cx)/8);x<=Math.floor(Math.max(ax,bx,cx)/8);x++){
-          const key=`${x},${y}`,bucket=this.floors.get(key);
-          if(bucket)bucket.push(floor);else this.floors.set(key,[floor]);
+  private upload(mesh: StreetMesh) {
+    const { gl } = this,
+      { vertices, indices } = mesh;
+    if (!gl) return;
+    for (let i = 0; i < mesh.indices.length; i += 3) {
+      const a = mesh.indices[i] * 4,
+        b = mesh.indices[i + 1] * 4,
+        c = mesh.indices[i + 2] * 4;
+      const [ax, ay, az] = vertices.slice(a, a + 3),
+        [bx, by, bz] = vertices.slice(b, b + 3),
+        [cx, cy, cz] = vertices.slice(c, c + 3);
+      const material = vertices[a + 3];
+      if (material >= 32 && material < 40) continue;
+      const det = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+      if (Math.abs(det) < 1e-5) continue;
+      const dz1 = bz - az,
+        dz2 = cz - az;
+      const dx = (dz1 * (cy - ay) - dz2 * (by - ay)) / det;
+      const dy = ((bx - ax) * dz2 - (cx - ax) * dz1) / det;
+      const walkable =
+        Math.hypot(dx, dy) <= 1.2 && !(material < 16 && Math.max(az, bz, cz) > -0.75);
+      const floor = { ax, ay, az, bx, by, bz, cx, cy, cz, det, material, walkable };
+      for (
+        let y = Math.floor(Math.min(ay, by, cy) / 8);
+        y <= Math.floor(Math.max(ay, by, cy) / 8);
+        y++
+      )
+        for (
+          let x = Math.floor(Math.min(ax, bx, cx) / 8);
+          x <= Math.floor(Math.max(ax, bx, cx) / 8);
+          x++
+        ) {
+          const key = `${x},${y}`,
+            bucket = this.floors.get(key);
+          if (bucket) bucket.push(floor);
+          else this.floors.set(key, [floor]);
         }
     }
-    gl.bufferData(gl.ARRAY_BUFFER,vertices,gl.STATIC_DRAW);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,indices,gl.STATIC_DRAW);
-    this.count=indices.length;
+    gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+    this.count = indices.length;
   }
 
-  private surface(x:number,y:number,maximum=this.z+.61,ceilingFrom?:number){
-    const a=Math.abs(along(x,y)),side=Math.abs(across(x,y));
-    const wasInside=Math.abs(along(this.x,this.y))<27&&Math.abs(across(this.x,this.y))<1.3&&this.z<-.7;
-    if(ceilingFrom===undefined&&wasInside&&a<27&&side>1.15)return null;
-    const underRoof=wasInside&&a<26;
-    let best=ceilingFrom===undefined?-Infinity:Infinity;
-    for(const floor of this.floors.get(floorKey(x,y))??[]){
-      const {ax,ay,az,bx,by,bz,cx,cy,cz,det,material}=floor;
-      if(ceilingFrom===undefined&&(!floor.walkable||underRoof&&material>=16))continue;
-      const u=((x-ax)*(cy-ay)-(y-ay)*(cx-ax))/det;
-      const v=((bx-ax)*(y-ay)-(by-ay)*(x-ax))/det;
-      if(u<-.002||v<-.002||u+v>1.002)continue;
-      const height=az+u*(bz-az)+v*(cz-az);
-      if(height>maximum)continue;
-      if(ceilingFrom===undefined)best=Math.max(best,height);
-      else if(height>=ceilingFrom)best=Math.min(best,height);
+  private surface(x: number, y: number, maximum = this.z + 0.61, ceilingFrom?: number) {
+    const a = Math.abs(along(x, y)),
+      side = Math.abs(across(x, y));
+    const wasInside =
+      Math.abs(along(this.x, this.y)) < 27 &&
+      Math.abs(across(this.x, this.y)) < 1.3 &&
+      this.z < -0.7;
+    if (ceilingFrom === undefined && wasInside && a < 27 && side > 1.15) return null;
+    const underRoof = wasInside && a < 26;
+    let best = ceilingFrom === undefined ? -Infinity : Infinity;
+    for (const floor of this.floors.get(floorKey(x, y)) ?? []) {
+      const { ax, ay, az, bx, by, bz, cx, cy, cz, det, material } = floor;
+      if (ceilingFrom === undefined && (!floor.walkable || (underRoof && material >= 16))) continue;
+      const u = ((x - ax) * (cy - ay) - (y - ay) * (cx - ax)) / det;
+      const v = ((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / det;
+      if (u < -0.002 || v < -0.002 || u + v > 1.002) continue;
+      const height = az + u * (bz - az) + v * (cz - az);
+      if (height > maximum) continue;
+      if (ceilingFrom === undefined) best = Math.max(best, height);
+      else if (height >= ceilingFrom) best = Math.min(best, height);
     }
-    return Number.isFinite(best)?best:null;
+    return Number.isFinite(best) ? best : null;
   }
 
-  reset(initialDestination?:StreetDestination){
+  reset(initialDestination?: StreetDestination) {
     this.world?.resetInteriorCamera();
-    this.flying=false;this.airborne=false;this.verticalSpeed=0;
-    this.flightSpeed=defaultFlightSpeed;this.lastSpace=-Infinity;this.keys.clear();
-    const defaultYaw=Math.atan2(forward[1],forward[0]),defaultPitch=-.07;
-    if(initialDestination){
-      const {yaw,pitch,fov}=streetDestinationAngles(initialDestination,{yaw:defaultYaw,pitch:defaultPitch,fov:this.fov});
-      this.teleportEntry={position:[0,0,0],yaw,pitch};
-      this.fov=fov??defaultStreetFov;
-      this.initialRegion=false;
+    this.flying = false;
+    this.airborne = false;
+    this.verticalSpeed = 0;
+    this.flightSpeed = defaultFlightSpeed;
+    this.lastSpace = -Infinity;
+    this.keys.clear();
+    const defaultYaw = Math.atan2(forward[1], forward[0]),
+      defaultPitch = -0.07;
+    if (initialDestination) {
+      const { yaw, pitch, fov } = streetDestinationAngles(initialDestination, {
+        yaw: defaultYaw,
+        pitch: defaultPitch,
+        fov: this.fov,
+      });
+      this.teleportEntry = { position: [0, 0, 0], yaw, pitch };
+      this.fov = fov ?? defaultStreetFov;
+      this.initialRegion = false;
     }
-    if(this.world&&this.teleportEntry){
-      const {position,yaw,pitch}=this.teleportEntry;
-      [this.x,this.y,this.z]=position;
-      this.yaw=yaw;this.pitch=pitch;this.hasFloor=true;
-      this.draw();this.canvas.focus();
+    if (this.world && this.teleportEntry) {
+      const { position, yaw, pitch } = this.teleportEntry;
+      [this.x, this.y, this.z] = position;
+      this.yaw = yaw;
+      this.pitch = pitch;
+      this.hasFloor = true;
+      this.draw();
+      this.canvas.focus();
       return;
     }
-    if(this.world){
+    if (this.world) {
       // The entry origin comes from an archived navigation polygon above the mesh floor.
-      const caveHeight=this.karstYaw===undefined?null:this.world.floor(0,0,0,true);
-      const entry=this.entrySpawn;
-      const entryHeight=entry?this.world.floor(entry.x,entry.y,entry.z):null;
-      const saved=entry&&entryHeight!==null&&Math.abs(entryHeight-entry.z)<.35?{...entry,z:entryHeight}:null;
-      const picked="pickedSpawn" in this.mesh?this.mesh.pickedSpawn:undefined;
-      this.flying=picked?.flying===true;
-      const pickedHeight=picked&&!picked.flying?this.pickedFloor(picked.matchHeight):null;
-      const start=picked?pickedHeight===null?null:{x:0,y:0,z:pickedHeight,yaw:defaultYaw}:
-        this.karstYaw===undefined?saved??this.world.spawn(-this.mesh.origin[2])??this.world.spawn():
-        caveHeight!==null&&Math.abs(caveHeight)<=.35?{x:0,y:0,z:caveHeight,yaw:this.karstYaw}:null;
-      if(start&&this.karstYaw===undefined&&this.initialRegion&&!this.hasStreetInput)this.entrySpawn=start;
-      this.hasFloor=start!==null;
-      this.x=start?.x??0;this.y=start?.y??0;this.z=start?.z??0;
-      this.yaw=start?.yaw??defaultYaw;
-    }else{
-      this.x=-32*forward[0];this.y=-32*forward[1];this.z=-1.4;this.z=this.surface(this.x,this.y)??-1.4;
-      this.yaw=defaultYaw;
+      const caveHeight = this.karstYaw === undefined ? null : this.world.floor(0, 0, 0, true);
+      const entry = this.entrySpawn;
+      const entryHeight = entry ? this.world.floor(entry.x, entry.y, entry.z) : null;
+      const saved =
+        entry && entryHeight !== null && Math.abs(entryHeight - entry.z) < 0.35
+          ? { ...entry, z: entryHeight }
+          : null;
+      const picked = "pickedSpawn" in this.mesh ? this.mesh.pickedSpawn : undefined;
+      this.flying = picked?.flying === true;
+      const pickedHeight = picked && !picked.flying ? this.pickedFloor(picked.matchHeight) : null;
+      const start = picked
+        ? pickedHeight === null
+          ? null
+          : { x: 0, y: 0, z: pickedHeight, yaw: defaultYaw }
+        : this.karstYaw === undefined
+          ? (saved ?? this.world.spawn(-this.mesh.origin[2]) ?? this.world.spawn())
+          : caveHeight !== null && Math.abs(caveHeight) <= 0.35
+            ? { x: 0, y: 0, z: caveHeight, yaw: this.karstYaw }
+            : null;
+      if (start && this.karstYaw === undefined && this.initialRegion && !this.hasStreetInput)
+        this.entrySpawn = start;
+      this.hasFloor = start !== null;
+      this.x = start?.x ?? 0;
+      this.y = start?.y ?? 0;
+      this.z = start?.z ?? 0;
+      this.yaw = start?.yaw ?? defaultYaw;
+    } else {
+      this.x = -32 * forward[0];
+      this.y = -32 * forward[1];
+      this.z = -1.4;
+      this.z = this.surface(this.x, this.y) ?? -1.4;
+      this.yaw = defaultYaw;
     }
-    this.pitch=defaultPitch;
-    this.draw();this.canvas.focus();
+    this.pitch = defaultPitch;
+    this.draw();
+    this.canvas.focus();
   }
-  private hasFloor=false;
-  private teleportEntry:StreetPose["destination"];
-  private entrySpawn:ReturnType<StreetWorld["spawn"]>=null;
-  private pickedFloor(matchHeight:boolean){
-    const floor=matchHeight?this.world?.floorBelow(0,0,1):this.world?.floor(0,0);
-    return floor===undefined||floor===null||matchHeight&&floor< -1?null:floor;
+  private hasFloor = false;
+  private teleportEntry: StreetPose["destination"];
+  private entrySpawn: ReturnType<StreetWorld["spawn"]> = null;
+  private pickedFloor(matchHeight: boolean) {
+    const floor = matchHeight ? this.world?.floorBelow(0, 0, 1) : this.world?.floor(0, 0);
+    return floor === undefined || floor === null || (matchHeight && floor < -1) ? null : floor;
   }
-  installRegion(wanted:string[]|null,meshes:StreetChunk[],error?:string){
-    if(!this.world)return;
-    const redraw=this.world.install(wanted,meshes,error);
-    if(redraw)this.minimapPosition=null;
-    const zBefore=this.z;
-    const picked="pickedSpawn" in this.mesh?this.mesh.pickedSpawn:undefined;
-    if(picked&&!picked.flying&&this.x===0&&this.y===0&&!this.hasStreetInput&&!this.flying&&!this.airborne){
-      const height=this.pickedFloor(picked.matchHeight);
-      if(height!==null){this.z=height;this.hasFloor=true;}
-    }else if(!this.hasFloor&&!this.flying&&!this.airborne)this.reset();
-    if(wanted){
-      if(!picked&&this.karstYaw===undefined&&this.initialRegion&&!this.hasStreetInput&&this.hasFloor&&this.mesh.origin[2]+this.z<0){
-        const start=this.world.spawn(-this.mesh.origin[2]);
-        if(start){
-          this.entrySpawn=start;
-          this.x=start.x;this.y=start.y;this.z=start.z;this.yaw=start.yaw;
+  installRegion(wanted: string[] | null, meshes: StreetChunk[], error?: string) {
+    if (!this.world) return;
+    const redraw = this.world.install(wanted, meshes, error);
+    if (redraw) this.minimapPosition = null;
+    const zBefore = this.z;
+    const picked = "pickedSpawn" in this.mesh ? this.mesh.pickedSpawn : undefined;
+    if (
+      picked &&
+      !picked.flying &&
+      this.x === 0 &&
+      this.y === 0 &&
+      !this.hasStreetInput &&
+      !this.flying &&
+      !this.airborne
+    ) {
+      const height = this.pickedFloor(picked.matchHeight);
+      if (height !== null) {
+        this.z = height;
+        this.hasFloor = true;
+      }
+    } else if (!this.hasFloor && !this.flying && !this.airborne) this.reset();
+    if (wanted) {
+      if (
+        !picked &&
+        this.karstYaw === undefined &&
+        this.initialRegion &&
+        !this.hasStreetInput &&
+        this.hasFloor &&
+        this.mesh.origin[2] + this.z < 0
+      ) {
+        const start = this.world.spawn(-this.mesh.origin[2]);
+        if (start) {
+          this.entrySpawn = start;
+          this.x = start.x;
+          this.y = start.y;
+          this.z = start.z;
+          this.yaw = start.yaw;
         }
       }
-      this.initialRegion=false;
+      this.initialRegion = false;
     }
-    if(redraw||zBefore!==this.z)this.draw();
+    if (redraw || zBefore !== this.z) this.draw();
   }
-  installTexture(id:string,image:StreetTextureImage|null,ground:boolean,compressed?:StreetBlockTexture,cube?:StreetCubeTexture,
-    roadHeight?:RoadHeightMip[],nativeReload?:number,canopyShadowMips?:StreetCanopyShadowMip[],waterCoverage?:StreetWaterHeightCoverage){
-    if(!this.world)return;
-    if(this.backgrounded||this.deferredTextures.length){
+  installTexture(
+    id: string,
+    image: StreetTextureImage | null,
+    ground: boolean,
+    compressed?: StreetBlockTexture,
+    cube?: StreetCubeTexture,
+    roadHeight?: RoadHeightMip[],
+    nativeReload?: number,
+    canopyShadowMips?: StreetCanopyShadowMip[],
+    waterCoverage?: StreetWaterHeightCoverage,
+  ) {
+    if (!this.world) return;
+    if (this.backgrounded || this.deferredTextures.length) {
       // Leave these requests pending in StreetWorld until their replies can be
       // uploaded. The existing read slots bound the replies retained here.
-      this.deferredTextures.push([id,image,ground,compressed,cube,roadHeight,nativeReload,canopyShadowMips,waterCoverage]);
-    }else{
-      this.world.installTexture(id,image,ground,compressed,cube,roadHeight,nativeReload,canopyShadowMips,waterCoverage);
+      this.deferredTextures.push([
+        id,
+        image,
+        ground,
+        compressed,
+        cube,
+        roadHeight,
+        nativeReload,
+        canopyShadowMips,
+        waterCoverage,
+      ]);
+    } else {
+      this.world.installTexture(
+        id,
+        image,
+        ground,
+        compressed,
+        cube,
+        roadHeight,
+        nativeReload,
+        canopyShadowMips,
+        waterCoverage,
+      );
       this.world.refillTextureSlots();
     }
     this.draw();
   }
-  setNavigation(enabled:boolean){
+  setNavigation(enabled: boolean) {
     this.world?.setNavigation(enabled);
     this.draw();
   }
-  installNavigation(wanted:string[],meshes:StreetChunk[]){
-    this.world?.installNavigation(wanted,meshes);
+  installNavigation(wanted: string[], meshes: StreetChunk[]) {
+    this.world?.installNavigation(wanted, meshes);
     this.draw();
   }
-  installVegetation(wanted:string[]|null,meshes:StreetChunk[]){
-    if(this.world?.install(wanted,meshes,undefined,"vegetation"))this.draw();
+  installVegetation(wanted: string[] | null, meshes: StreetChunk[]) {
+    if (this.world?.install(wanted, meshes, undefined, "vegetation")) this.draw();
   }
-  installInteriors(wanted:string[]|null,meshes:StreetChunk[],complete:boolean){
-    if(this.world?.installInteriors(wanted,meshes,complete))this.draw();
+  installInteriors(wanted: string[] | null, meshes: StreetChunk[], complete: boolean) {
+    if (this.world?.installInteriors(wanted, meshes, complete)) this.draw();
   }
-  get position(){return [this.mesh.origin[0]+this.x,this.mesh.origin[1]+this.y] as const;}
-  refreshImagery(){
-    if(!this.imagery||this.imageryTimer)return;
-    this.imageryTimer=window.setTimeout(()=>{
-      this.imageryTimer=0;this.imageryDirty=true;this.draw();
-    },140);
+  get position() {
+    return [this.mesh.origin[0] + this.x, this.mesh.origin[1] + this.y] as const;
   }
-  private uploadImagery(){
-    if(!this.imagery)return;
-    const [x,y]=this.position,[ox,oy]=this.mesh.origin;
-    const cells=this.world?8:5,padding=this.world?3:2;
-    const left=Math.floor(x/CELL)-padding,top=Math.floor(-y/CELL)-padding;
-    const bx=left*CELL-ox,by=top*CELL+oy;
-    const useOverview=Boolean(this.world&&(!this.world.loading||this.aerialUsesOverview)&&
-      this.world.hasOverviewGround(this.x,this.y));
-    if(!this.imageryDirty&&this.aerialRect[0]===bx&&this.aerialRect[1]===by&&this.aerialUsesOverview===useOverview)return;
-    this.imageryDirty=false;
-    this.aerialUsesOverview=useOverview;
-    if(!this.imagery(this.aerialCanvas,[left,top,cells,cells],useOverview)){
-      this.aerialRect=[bx,by,0,0];
-      this.minimapPosition=null;
+  refreshImagery() {
+    if (!this.imagery || this.imageryTimer) return;
+    this.imageryTimer = window.setTimeout(() => {
+      this.imageryTimer = 0;
+      this.imageryDirty = true;
+      this.draw();
+    }, 140);
+  }
+  private uploadImagery() {
+    if (!this.imagery) return;
+    const [x, y] = this.position,
+      [ox, oy] = this.mesh.origin;
+    const cells = this.world ? 8 : 5,
+      padding = this.world ? 3 : 2;
+    const left = Math.floor(x / CELL) - padding,
+      top = Math.floor(-y / CELL) - padding;
+    const bx = left * CELL - ox,
+      by = top * CELL + oy;
+    const useOverview = Boolean(
+      this.world &&
+      (!this.world.loading || this.aerialUsesOverview) &&
+      this.world.hasOverviewGround(this.x, this.y),
+    );
+    if (
+      !this.imageryDirty &&
+      this.aerialRect[0] === bx &&
+      this.aerialRect[1] === by &&
+      this.aerialUsesOverview === useOverview
+    )
+      return;
+    this.imageryDirty = false;
+    this.aerialUsesOverview = useOverview;
+    if (!this.imagery(this.aerialCanvas, [left, top, cells, cells], useOverview)) {
+      this.aerialRect = [bx, by, 0, 0];
+      this.minimapPosition = null;
       return;
     }
-    const {gl}=this;
-    if(gl&&this.world&&this.aerial){
+    const { gl } = this;
+    if (gl && this.world && this.aerial) {
       gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D,this.aerial);
-      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA8,gl.RGBA,gl.UNSIGNED_BYTE,this.aerialCanvas);
+      gl.bindTexture(gl.TEXTURE_2D, this.aerial);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, this.aerialCanvas);
       gl.generateMipmap(gl.TEXTURE_2D);
     }
-    this.aerialRect=[bx,by,cells*CELL,cells*CELL];
-    this.minimapPosition=null;
+    this.aerialRect = [bx, by, cells * CELL, cells * CELL];
+    this.minimapPosition = null;
   }
 
-  refreshRoadName(){
-    const [x,y,z]=this.mesh.origin;
-    this.hud.roadName?.(x+this.x,y+this.y,z+this.z);
+  refreshRoadName() {
+    const [x, y, z] = this.mesh.origin;
+    this.hud.roadName?.(x + this.x, y + this.y, z + this.z);
   }
 
-  private drawHud(){
+  private drawHud() {
     this.refreshRoadName();
-    const flight=this.hud.flight,pressed=String(this.flying);
-    if(flight&&flight.getAttribute("aria-pressed")!==pressed)flight.setAttribute("aria-pressed",pressed);
-    const bearing=headingDegrees(this.yaw);
-    const degrees=Math.round(bearing)%360;
-    if(degrees!==this.displayedBearing){
-      this.displayedBearing=degrees;
-      this.hud.bearing.textContent=`Heading ${String(degrees).padStart(3,"0")}° ${compassPoints[Math.round(degrees/45)%8]}`;
-      this.hud.marker.style.transform=`translate(-50%,-50%) rotate(${degrees}deg)`;
+    const flight = this.hud.flight,
+      pressed = String(this.flying);
+    if (flight && flight.getAttribute("aria-pressed") !== pressed)
+      flight.setAttribute("aria-pressed", pressed);
+    const bearing = headingDegrees(this.yaw);
+    const degrees = Math.round(bearing) % 360;
+    if (degrees !== this.displayedBearing) {
+      this.displayedBearing = degrees;
+      this.hud.bearing.textContent = `Heading ${String(degrees).padStart(3, "0")}° ${compassPoints[Math.round(degrees / 45) % 8]}`;
+      this.hud.marker.style.transform = `translate(-50%,-50%) rotate(${degrees}deg)`;
     }
-    const [bx,by,width]=this.aerialRect;
-    const canvas=this.hud.minimap;
-    if(!width){
-      const x=Math.round(this.x),y=Math.round(this.y);
-      if(this.minimapPosition?.[0]===x&&this.minimapPosition[1]===y)return;
-      const ctx=canvas.getContext("2d");
-      if(ctx&&this.world)this.world.paintMinimap(ctx,x,y,CELL*3);
-      this.minimapPosition=[x,y];return;
+    const [bx, by, width] = this.aerialRect;
+    const canvas = this.hud.minimap;
+    if (!width) {
+      const x = Math.round(this.x),
+        y = Math.round(this.y);
+      if (this.minimapPosition?.[0] === x && this.minimapPosition[1] === y) return;
+      const ctx = canvas.getContext("2d");
+      if (ctx && this.world) this.world.paintMinimap(ctx, x, y, CELL * 3);
+      this.minimapPosition = [x, y];
+      return;
     }
-    const span=CELL*3,density=this.aerialCanvas.width/width;
-    const x=Math.round((this.x-bx-span/2)*density),y=Math.round((-this.y-by-span/2)*density);
-    if(this.minimapPosition?.[0]===x&&this.minimapPosition[1]===y)return;
-    const ctx=canvas.getContext("2d");
-    if(!ctx)return;
-    ctx.clearRect(0,0,canvas.width,canvas.height);
-    ctx.drawImage(this.aerialCanvas,x,y,span*density,span*density,0,0,canvas.width,canvas.height);
-    this.minimapPosition=[x,y];
+    const span = CELL * 3,
+      density = this.aerialCanvas.width / width;
+    const x = Math.round((this.x - bx - span / 2) * density),
+      y = Math.round((-this.y - by - span / 2) * density);
+    if (this.minimapPosition?.[0] === x && this.minimapPosition[1] === y) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(
+      this.aerialCanvas,
+      x,
+      y,
+      span * density,
+      span * density,
+      0,
+      0,
+      canvas.width,
+      canvas.height,
+    );
+    this.minimapPosition = [x, y];
   }
-  private get backgrounded(){return document.hidden||this.windowBlurred;}
+  private get backgrounded() {
+    return document.hidden || this.windowBlurred;
+  }
 
-  private stopFrame(){
+  private stopFrame() {
     this.keys.clear();
-    this.drag=false;
-    this.lastSpace=-Infinity;
-    this.nextWaterFrame=Infinity;
+    this.drag = false;
+    this.lastSpace = -Infinity;
+    this.nextWaterFrame = Infinity;
     cancelAnimationFrame(this.frame);
-    this.frame=0;
-    clearTimeout(this.motionTimer);this.motionTimer=0;
-    clearTimeout(this.shadowTimer);this.shadowTimer=0;
-    clearTimeout(this.texturePlanTimer);this.texturePlanTimer=0;
+    this.frame = 0;
+    clearTimeout(this.motionTimer);
+    this.motionTimer = 0;
+    clearTimeout(this.shadowTimer);
+    this.shadowTimer = 0;
+    clearTimeout(this.texturePlanTimer);
+    this.texturePlanTimer = 0;
     this.hud.fps.reset();
   }
 
-  private updateActivity(){
-    if(this.backgrounded)this.stopFrame();
-    else{
-      this.time=performance.now();
+  private updateActivity() {
+    if (this.backgrounded) this.stopFrame();
+    else {
+      this.time = performance.now();
       this.draw();
     }
   }
 
-  setPaused(paused:boolean){
-    this.paused=paused;
-    if(paused)this.stopFrame();
-    else{
+  setPaused(paused: boolean) {
+    this.paused = paused;
+    if (paused) this.stopFrame();
+    else {
       this.updateActivity();
       this.canvas.focus();
     }
   }
-  redraw(){
+  redraw() {
     this.draw();
   }
 
-  private draw(sceneChanged=true){
-    if(sceneChanged)this.sceneDirty=true;
-    if(!this.paused&&!this.backgrounded&&!this.frame)this.frame=requestAnimationFrame(now=>this.render(now));
+  private draw(sceneChanged = true) {
+    if (sceneChanged) this.sceneDirty = true;
+    if (!this.paused && !this.backgrounded && !this.frame)
+      this.frame = requestAnimationFrame((now) => this.render(now));
   }
 
-  private uploadDeferredTextures(){
-    if(!this.deferredTextures.length||!this.world)return;
+  private uploadDeferredTextures() {
+    if (!this.deferredTextures.length || !this.world) return;
     // Keep the first frame responsive even if several reads finished while away.
-    const until=performance.now()+3;
-    do{
+    const until = performance.now() + 3;
+    do {
       this.world.installTexture(...this.deferredTextures.shift()!);
-    }while(this.deferredTextures.length&&performance.now()<until);
-    this.sceneDirty=true;
-    if(this.deferredTextures.length)this.draw(false);
+    } while (this.deferredTextures.length && performance.now() < until);
+    this.sceneDirty = true;
+    if (this.deferredTextures.length) this.draw(false);
     else this.world.refillTextureSlots();
   }
 
-  private animateWater(visible:boolean,now:number,tick:boolean){
-    if(!visible||this.reducedMotion.matches||document.hidden){
-      this.nextWaterFrame=Infinity;
+  private animateWater(visible: boolean, now: number, tick: boolean) {
+    if (!visible || this.reducedMotion.matches || document.hidden) {
+      this.nextWaterFrame = Infinity;
       return;
     }
-    const interval=1000/30;
-    const next=tick?this.nextWaterFrame+interval:now+interval;
+    const interval = 1000 / 30;
+    const next = tick ? this.nextWaterFrame + interval : now + interval;
     // Keep the display-aligned cadence through small RAF jitter, without
     // trying to catch up after a slow frame or a hidden tab.
-    this.nextWaterFrame=next>now?next:now+interval;
+    this.nextWaterFrame = next > now ? next : now + interval;
     this.draw(false);
   }
 
-  setLighting(enabled:boolean,minute:number,cloudCover=.55,environment=this.environment){
-    this.environment=environment;
-    this.lighting=enabled?streetLighting(minute,cloudCover,environment):undefined;
+  setLighting(enabled: boolean, minute: number, cloudCover = 0.55, environment = this.environment) {
+    this.environment = environment;
+    this.lighting = enabled ? streetLighting(minute, cloudCover, environment) : undefined;
     this.world?.setLighting(enabled);
     this.draw();
   }
 
-  get supportsCloudNoise(){return this.sky?.supportsCloudNoise||Boolean(this.world?.supportsNativeSky);}
-  get supportsNativeClouds(){return this.nativeClouds?.supported||Boolean(this.world?.supportsNativeSky);}
-  get supportsHdrSky(){return this.sky?.supportsHdr??Boolean(this.world?.supportsNativeSky);}
-
-  setCloudNoise(noise:Uint8Array<ArrayBuffer>){
-    const updated=this.world?.usesNativeRenderer?this.world.setCloudNoise(noise):this.sky?.setCloudNoise(noise);
-    if(updated)this.draw();
+  get supportsCloudNoise() {
+    return this.sky?.supportsCloudNoise || Boolean(this.world?.supportsNativeSky);
+  }
+  get supportsNativeClouds() {
+    return this.nativeClouds?.supported || Boolean(this.world?.supportsNativeSky);
+  }
+  get supportsHdrSky() {
+    return this.sky?.supportsHdr ?? Boolean(this.world?.supportsNativeSky);
   }
 
-  setNativeClouds(assets:StreetCloudAssets){
-    if(this.world?.usesNativeRenderer){
-      if(this.world.setNativeClouds(assets))this.draw();
-    }else if(this.nativeClouds?.upload(assets)){
+  setCloudNoise(noise: Uint8Array<ArrayBuffer>) {
+    const updated = this.world?.usesNativeRenderer
+      ? this.world.setCloudNoise(noise)
+      : this.sky?.setCloudNoise(noise);
+    if (updated) this.draw();
+  }
+
+  setNativeClouds(assets: StreetCloudAssets) {
+    if (this.world?.usesNativeRenderer) {
+      if (this.world.setNativeClouds(assets)) this.draw();
+    } else if (this.nativeClouds?.upload(assets)) {
       this.sky?.invalidate();
       this.draw();
     }
   }
 
-  setWaterOptics(optics:StreetWaterOptics){
-    if(this.world?.setWaterOptics(optics))this.draw();
+  setWaterOptics(optics: StreetWaterOptics) {
+    if (this.world?.setWaterOptics(optics)) this.draw();
   }
 
-  setWaterTileRegion(optics?:StreetWaterOptics){
-    if(this.world?.setWaterTileRegion(optics))this.draw();
+  setWaterTileRegion(optics?: StreetWaterOptics) {
+    if (this.world?.setWaterTileRegion(optics)) this.draw();
   }
 
-  setWaterMaterials(materials:StreetWaterMaterials){
-    if(this.world?.setWaterMaterials(materials))this.draw();
+  setWaterMaterials(materials: StreetWaterMaterials) {
+    if (this.world?.setWaterMaterials(materials)) this.draw();
   }
 
-  private moveVertical(dt:number){
-    if(!this.airborne)return false;
-    const velocity=Math.max(-18,this.verticalSpeed-gravity*dt);
-    const next=this.z+(this.verticalSpeed+velocity)*.5*dt;
-    if(next>this.z){
-      const head=this.z+headHeight,nextHead=next+headHeight;
-      const roof=this.world?this.world.ceiling(this.x,this.y,head,nextHead):
-        this.surface(this.x,this.y,nextHead,head);
-      this.z=roof===null?next:Math.max(this.z,roof-headHeight-.001);
-      this.verticalSpeed=roof===null?velocity:0;
-    }else{
-      const floor=this.world?this.world.floorBelow(this.x,this.y,this.z+.001):this.surface(this.x,this.y,this.z+.001);
+  private moveVertical(dt: number) {
+    if (!this.airborne) return false;
+    const velocity = Math.max(-18, this.verticalSpeed - gravity * dt);
+    const next = this.z + (this.verticalSpeed + velocity) * 0.5 * dt;
+    if (next > this.z) {
+      const head = this.z + headHeight,
+        nextHead = next + headHeight;
+      const roof = this.world
+        ? this.world.ceiling(this.x, this.y, head, nextHead)
+        : this.surface(this.x, this.y, nextHead, head);
+      this.z = roof === null ? next : Math.max(this.z, roof - headHeight - 0.001);
+      this.verticalSpeed = roof === null ? velocity : 0;
+    } else {
+      const floor = this.world
+        ? this.world.floorBelow(this.x, this.y, this.z + 0.001)
+        : this.surface(this.x, this.y, this.z + 0.001);
       // Wait for a landing surface when leaving flight over unloaded terrain.
-      if(floor===null)return false;
-      this.z=Math.max(floor,next);
-      this.airborne=next>floor;
-      this.verticalSpeed=this.airborne?velocity:0;
-      if(!this.airborne)this.hasFloor=true;
+      if (floor === null) return false;
+      this.z = Math.max(floor, next);
+      this.airborne = next > floor;
+      this.verticalSpeed = this.airborne ? velocity : 0;
+      if (!this.airborne) this.hasFloor = true;
     }
     return this.airborne;
   }
 
-  private render(now:number){
-    this.frame=0;
-    if(this.paused||this.backgrounded)return;
+  private render(now: number) {
+    this.frame = 0;
+    if (this.paused || this.backgrounded) return;
     this.uploadDeferredTextures();
-    const {keys,gl,canvas}=this,dt=Math.min(.04,(now-this.time)/1000);
-    this.time=now;
-    const doorMoving=this.world?.updateRollers(now);
-    if(doorMoving)this.draw();
-    const pressed=(a:string)=>Number(keys.has(a));
-    const turn=pressed("ArrowLeft")-pressed("ArrowRight"),tilt=pressed("ArrowUp")-pressed("ArrowDown");
-    this.yaw+=turn*dt*1.65;
-    this.pitch=clamp(this.pitch+tilt*dt*1.15,-maximumStreetPitch,maximumStreetPitch);
-    const f=pressed("KeyW")-pressed("KeyS"),side=pressed("KeyD")-pressed("KeyA");
-    const cos=Math.cos(this.yaw),sin=Math.sin(this.yaw);
-    const shift=keys.has("ShiftLeft")||keys.has("ShiftRight");
-    const up=this.flying?pressed("Space")-Number(shift):0;
-    if(this.flying){
-      const step=dt*this.flightSpeed/Math.max(1,Math.hypot(f,side,up));
-      this.x+=(f*cos+side*sin)*step;
-      this.y+=(f*sin-side*cos)*step;
-      this.z+=up*step;
-    }else if(f||side){
-      const step=dt*(shift?runSpeed:walkSpeed)/Math.max(1,Math.hypot(f,side));
-      const x=this.x+(f*cos+side*sin)*step,y=this.y+(f*sin-side*cos)*step;
-      if(this.world&&(this.hasFloor||this.airborne)){
-        const z=this.airborne?this.world.floor(x,y,this.z):this.world.stepFloor(this.x,this.y,x,y,this.z);
-        const canStep=this.airborne?z===null||z<=this.z+.05:z!==null&&Math.abs(z-this.z)<.8;
-        if(canStep&&!this.world.blocked(this.x,this.y,x,y,this.z)){
-          this.x=x;this.y=y;
-          if(!this.airborne&&z!==null)this.z=z;
+    const { keys, gl, canvas } = this,
+      dt = Math.min(0.04, (now - this.time) / 1000);
+    this.time = now;
+    const doorMoving = this.world?.updateRollers(now);
+    if (doorMoving) this.draw();
+    const pressed = (a: string) => Number(keys.has(a));
+    const turn = pressed("ArrowLeft") - pressed("ArrowRight"),
+      tilt = pressed("ArrowUp") - pressed("ArrowDown");
+    this.yaw += turn * dt * 1.65;
+    this.pitch = clamp(this.pitch + tilt * dt * 1.15, -maximumStreetPitch, maximumStreetPitch);
+    const f = pressed("KeyW") - pressed("KeyS"),
+      side = pressed("KeyD") - pressed("KeyA");
+    const cos = Math.cos(this.yaw),
+      sin = Math.sin(this.yaw);
+    const shift = keys.has("ShiftLeft") || keys.has("ShiftRight");
+    const up = this.flying ? pressed("Space") - Number(shift) : 0;
+    if (this.flying) {
+      const step = (dt * this.flightSpeed) / Math.max(1, Math.hypot(f, side, up));
+      this.x += (f * cos + side * sin) * step;
+      this.y += (f * sin - side * cos) * step;
+      this.z += up * step;
+    } else if (f || side) {
+      const step = (dt * (shift ? runSpeed : walkSpeed)) / Math.max(1, Math.hypot(f, side));
+      const x = this.x + (f * cos + side * sin) * step,
+        y = this.y + (f * sin - side * cos) * step;
+      if (this.world && (this.hasFloor || this.airborne)) {
+        const z = this.airborne
+          ? this.world.floor(x, y, this.z)
+          : this.world.stepFloor(this.x, this.y, x, y, this.z);
+        const canStep = this.airborne
+          ? z === null || z <= this.z + 0.05
+          : z !== null && Math.abs(z - this.z) < 0.8;
+        if (canStep && !this.world.blocked(this.x, this.y, x, y, this.z)) {
+          this.x = x;
+          this.y = y;
+          if (!this.airborne && z !== null) this.z = z;
         }
-      }else if(!this.world&&x>-97&&x<117&&y>-97&&y<117){
-        const z=this.surface(x,y);
-        if(z!==null&&(this.airborne?z<=this.z+.05:Math.abs(z-this.z)<.64)){
-          this.x=x;this.y=y;
-          if(!this.airborne)this.z=z;
+      } else if (!this.world && x > -97 && x < 117 && y > -97 && y < 117) {
+        const z = this.surface(x, y);
+        if (z !== null && (this.airborne ? z <= this.z + 0.05 : Math.abs(z - this.z) < 0.64)) {
+          this.x = x;
+          this.y = y;
+          if (!this.airborne) this.z = z;
         }
       }
     }
-    const movingVertically=this.moveVertical(dt);
-    const camera=[this.x,this.y,this.z,this.yaw,this.pitch] as const,previous=this.lastCamera;
-    const cameraMoved=previous!==undefined&&camera.some((value,i)=>value!==previous[i]);
-    this.lastCamera=camera;
-    if(cameraMoved)this.lastMotion=now;
-    const remaining=motionSettleTime-(now-this.lastMotion),moving=remaining>0;
-    const sceneChanged=this.sceneDirty||cameraMoved||moving!==this.moving;
-    const waterAnimating=Number.isFinite(this.nextWaterFrame)&&!this.reducedMotion.matches&&!document.hidden;
-    const waterTick=waterAnimating&&now+.25>=this.nextWaterFrame;
-    const redraw=sceneChanged||waterTick;
-    this.sceneDirty=false;this.moving=moving;
-    const repeat=Boolean(f||side||up||turn||tilt||movingVertically);
-    if(repeat)this.draw(false);
-    else if(moving&&!this.motionTimer)this.motionTimer=window.setTimeout(()=>{
-      this.motionTimer=0;this.draw(false);
-    },remaining+1);
-    if(!redraw){
-      if(waterAnimating)this.draw(false);
+    const movingVertically = this.moveVertical(dt);
+    const camera = [this.x, this.y, this.z, this.yaw, this.pitch] as const,
+      previous = this.lastCamera;
+    const cameraMoved = previous !== undefined && camera.some((value, i) => value !== previous[i]);
+    this.lastCamera = camera;
+    if (cameraMoved) this.lastMotion = now;
+    const remaining = motionSettleTime - (now - this.lastMotion),
+      moving = remaining > 0;
+    const sceneChanged = this.sceneDirty || cameraMoved || moving !== this.moving;
+    const waterAnimating =
+      Number.isFinite(this.nextWaterFrame) && !this.reducedMotion.matches && !document.hidden;
+    const waterTick = waterAnimating && now + 0.25 >= this.nextWaterFrame;
+    const redraw = sceneChanged || waterTick;
+    this.sceneDirty = false;
+    this.moving = moving;
+    const repeat = Boolean(f || side || up || turn || tilt || movingVertically);
+    if (repeat) this.draw(false);
+    else if (moving && !this.motionTimer)
+      this.motionTimer = window.setTimeout(() => {
+        this.motionTimer = 0;
+        this.draw(false);
+      }, remaining + 1);
+    if (!redraw) {
+      if (waterAnimating) this.draw(false);
       return;
     }
-    if(this.world?.deferNativeFrame(()=>this.draw())){
-      this.sceneDirty||=sceneChanged;
+    if (this.world?.deferNativeFrame(() => this.draw())) {
+      this.sceneDirty ||= sceneChanged;
       return;
     }
-    const [cssWidth,cssHeight]=this.canvasSize;
-    let ratio=Math.min(2,devicePixelRatio||1);
-    const legacy=gl;
-    const movingScale=legacy?this.frameBudget?.update(now,Boolean(this.world&&moving))??1:1;
-    if(this.world&&moving)ratio=Math.min(ratio,Math.sqrt(movingPixelBudget/(cssWidth*cssHeight)))*movingScale;
-    const w=Math.round(cssWidth*ratio),h=Math.round(cssHeight*ratio);
-    if(legacy&&this.program&&w&&h&&waterTick&&!sceneChanged&&!moving&&this.world&&canvas.width===w&&canvas.height===h){
+    const [cssWidth, cssHeight] = this.canvasSize;
+    let ratio = Math.min(2, devicePixelRatio || 1);
+    const legacy = gl;
+    const movingScale = legacy
+      ? (this.frameBudget?.update(now, Boolean(this.world && moving)) ?? 1)
+      : 1;
+    if (this.world && moving)
+      ratio = Math.min(ratio, Math.sqrt(movingPixelBudget / (cssWidth * cssHeight))) * movingScale;
+    const w = Math.round(cssWidth * ratio),
+      h = Math.round(cssHeight * ratio);
+    if (
+      legacy &&
+      this.program &&
+      w &&
+      h &&
+      waterTick &&
+      !sceneChanged &&
+      !moving &&
+      this.world &&
+      canvas.width === w &&
+      canvas.height === h
+    ) {
       gl.useProgram(this.program);
-      gl.uniform1f(this.locations("waterTime"),this.reducedMotion.matches?0:now/1000*(this.lighting?.rippleSpeed??1));
-      const replayed=this.world.replayWater(w,h,this.program);
-      if(replayed!==null){
+      gl.uniform1f(
+        this.locations("waterTime"),
+        this.reducedMotion.matches ? 0 : (now / 1000) * (this.lighting?.rippleSpeed ?? 1),
+      );
+      const replayed = this.world.replayWater(w, h, this.program);
+      if (replayed !== null) {
         this.edgeAA?.paint(this.program);
         this.hud.fps.frame(now);
-        this.animateWater(replayed,now,true);
+        this.animateWater(replayed, now, true);
         return;
       }
     }
-    let chunks=0,textured=0,groundDraws=0,detailDraws=0,navigationDraws=0,roadDraws=0,roadDecals=0,terrainDraws=0,vegetationDraws=0,settling=false;
-    if(w&&h){
-      const eye=[this.x,this.y,this.z+1.62] as const;
-      const farPlane=streetProjectionFarPlane(this.lighting?.farClip,this.mesh.origin[2]+eye[2],this.environment?.farClipRamp);
-      const camera:StreetStreamView={eye,yaw:this.yaw,pitch:this.pitch,aspect:w/h,fov:this.fov,farPlane};
-      const door=this.world?.rollerButton(camera);
-      this.rollerTarget=door?.id;
-      this.rollerAction.hidden=!door;
-      if(door){
-        this.rollerAction.style.left=door.x+"%";
-        this.rollerAction.style.top=door.y+"%";
-        const label=door.open?"Close roller door":"Open roller door";
-        if(this.rollerAction.textContent!==label)this.rollerAction.textContent=label;
+    let chunks = 0,
+      textured = 0,
+      groundDraws = 0,
+      detailDraws = 0,
+      navigationDraws = 0,
+      roadDraws = 0,
+      roadDecals = 0,
+      terrainDraws = 0,
+      vegetationDraws = 0,
+      settling = false;
+    if (w && h) {
+      const eye = [this.x, this.y, this.z + 1.62] as const;
+      const farPlane = streetProjectionFarPlane(
+        this.lighting?.farClip,
+        this.mesh.origin[2] + eye[2],
+        this.environment?.farClipRamp,
+      );
+      const camera: StreetStreamView = {
+        eye,
+        yaw: this.yaw,
+        pitch: this.pitch,
+        aspect: w / h,
+        fov: this.fov,
+        farPlane,
+      };
+      const door = this.world?.rollerButton(camera);
+      this.rollerTarget = door?.id;
+      this.rollerAction.hidden = !door;
+      if (door) {
+        this.rollerAction.style.left = door.x + "%";
+        this.rollerAction.style.top = door.y + "%";
+        const label = door.open ? "Close roller door" : "Open roller door";
+        if (this.rollerAction.textContent !== label) this.rollerAction.textContent = label;
       }
-      this.world?.update(this.x,this.y,false,camera,moving);
-      if(!this.world||this.hasFloor||this.flying||this.airborne)this.uploadImagery();
-      if(legacy&&(canvas.width!==w||canvas.height!==h)){canvas.width=w;canvas.height=h;}
-      const cloudConfig=this.environment?.nativeClouds;
-      const nativeClouds=legacy&&this.nativeClouds?.prepare(cloudConfig,this.lighting?.cloudBlend);
-      this.world?.setSkyMotion({cloudConfig,now,moving});
-      const timed=Boolean(legacy&&this.world&&moving&&this.frameBudget?.begin(now));
-      if(legacy){
-        gl.viewport(0,0,w,h);
-        gl.clearColor(.54,.67,.75,1);
-        gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+      this.world?.update(this.x, this.y, false, camera, moving);
+      if (!this.world || this.hasFloor || this.flying || this.airborne) this.uploadImagery();
+      if (legacy && (canvas.width !== w || canvas.height !== h)) {
+        canvas.width = w;
+        canvas.height = h;
       }
-      if(legacy){
-        gl.useProgram(this.program);gl.bindVertexArray(this.vao);
-        gl.uniform3f(this.locations("eye"),this.x,this.y,this.z+1.62);
-        gl.uniform2f(this.locations("heading"),cos,sin);
-        gl.uniform2f(this.locations("pitch"),Math.cos(this.pitch),Math.sin(this.pitch));
-        gl.uniform1f(this.locations("aspect"),w/h);
-        gl.uniform1f(this.locations("projectionScale"),streetProjection(this.fov));
-        gl.uniform1i(this.locations("lightingEnabled"),Number(Boolean(this.lighting)));
+      const cloudConfig = this.environment?.nativeClouds;
+      const nativeClouds =
+        legacy && this.nativeClouds?.prepare(cloudConfig, this.lighting?.cloudBlend);
+      this.world?.setSkyMotion({ cloudConfig, now, moving });
+      const timed = Boolean(legacy && this.world && moving && this.frameBudget?.begin(now));
+      if (legacy) {
+        gl.viewport(0, 0, w, h);
+        gl.clearColor(0.54, 0.67, 0.75, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       }
-      const drawSky=legacy&&this.lighting?()=>{
-        gl.uniform1i(this.locations("skyPass"),1);
-        gl.bindVertexArray(null);
-        gl.depthFunc(gl.LEQUAL);
-        gl.depthMask(false);
-        gl.drawArrays(gl.TRIANGLES,0,3);
-        gl.depthMask(true);
-        gl.depthFunc(gl.LESS);
-        gl.uniform1i(this.locations("skyPass"),0);
-      }:undefined;
-      const sky=this.sky;
-      if(legacy&&sky&&this.lighting){
-        const {sunDirection,sunlight,skyLight,groundLight,ambientSkyGain,horizonColor,zenithColor,cloudCover,cloudLayer,cloudShape,
-          shapeNoise,cloudShadowAlpha,fogProfile,atmosphere,skyScatter}=this.lighting;
-        gl.uniform3f(this.locations("sunDirection"),...sunDirection);
-        gl.uniform3f(this.locations("sunlight"),...sunlight);
-        gl.uniform3f(this.locations("skyLight"),...skyLight);
-        gl.uniform3f(this.locations("groundLight"),...groundLight);
-        gl.uniform3f(this.locations("ambientSkyGain"),...ambientSkyGain);
-        gl.uniform3f(this.locations("horizonColor"),...horizonColor);
-        gl.uniform3f(this.locations("zenithColor"),...zenithColor);
-        gl.uniform1f(this.locations("cloudCover"),cloudCover);
-        gl.uniform4fv(this.locations("cloudLayer"),cloudLayer);
-        gl.uniform4fv(this.locations("cloudShape"),cloudShape);
-        gl.uniform3fv(this.locations("cloudNoiseWeights"),shapeNoise);
+      if (legacy) {
+        gl.useProgram(this.program);
+        gl.bindVertexArray(this.vao);
+        gl.uniform3f(this.locations("eye"), this.x, this.y, this.z + 1.62);
+        gl.uniform2f(this.locations("heading"), cos, sin);
+        gl.uniform2f(this.locations("pitch"), Math.cos(this.pitch), Math.sin(this.pitch));
+        gl.uniform1f(this.locations("aspect"), w / h);
+        gl.uniform1f(this.locations("projectionScale"), streetProjection(this.fov));
+        gl.uniform1i(this.locations("lightingEnabled"), Number(Boolean(this.lighting)));
+      }
+      const drawSky =
+        legacy && this.lighting
+          ? () => {
+              gl.uniform1i(this.locations("skyPass"), 1);
+              gl.bindVertexArray(null);
+              gl.depthFunc(gl.LEQUAL);
+              gl.depthMask(false);
+              gl.drawArrays(gl.TRIANGLES, 0, 3);
+              gl.depthMask(true);
+              gl.depthFunc(gl.LESS);
+              gl.uniform1i(this.locations("skyPass"), 0);
+            }
+          : undefined;
+      const sky = this.sky;
+      if (legacy && sky && this.lighting) {
+        const {
+          sunDirection,
+          sunlight,
+          skyLight,
+          groundLight,
+          ambientSkyGain,
+          horizonColor,
+          zenithColor,
+          cloudCover,
+          cloudLayer,
+          cloudShape,
+          shapeNoise,
+          cloudShadowAlpha,
+          fogProfile,
+          atmosphere,
+          skyScatter,
+        } = this.lighting;
+        gl.uniform3f(this.locations("sunDirection"), ...sunDirection);
+        gl.uniform3f(this.locations("sunlight"), ...sunlight);
+        gl.uniform3f(this.locations("skyLight"), ...skyLight);
+        gl.uniform3f(this.locations("groundLight"), ...groundLight);
+        gl.uniform3f(this.locations("ambientSkyGain"), ...ambientSkyGain);
+        gl.uniform3f(this.locations("horizonColor"), ...horizonColor);
+        gl.uniform3f(this.locations("zenithColor"), ...zenithColor);
+        gl.uniform1f(this.locations("cloudCover"), cloudCover);
+        gl.uniform4fv(this.locations("cloudLayer"), cloudLayer);
+        gl.uniform4fv(this.locations("cloudShape"), cloudShape);
+        gl.uniform3fv(this.locations("cloudNoiseWeights"), shapeNoise);
         sky.useCloudNoise(this.locations("hasCloudNoiseVolume"));
-        gl.uniform1i(this.locations("hasNativeClouds"),Number(nativeClouds));
-        if(nativeClouds&&cloudConfig){
+        gl.uniform1i(this.locations("hasNativeClouds"), Number(nativeClouds));
+        if (nativeClouds && cloudConfig) {
           this.nativeClouds?.bind();
-          gl.uniform4fv(this.locations("nativeCloudShapes[0]"),cloudConfig.layers);
-          gl.uniform3f(this.locations("nativeCloudFrequency"),...cloudConfig.frequency);
-          gl.uniform3f(this.locations("nativeCloudWarp"),...cloudConfig.warp);
+          gl.uniform4fv(this.locations("nativeCloudShapes[0]"), cloudConfig.layers);
+          gl.uniform3f(this.locations("nativeCloudFrequency"), ...cloudConfig.frequency);
+          gl.uniform3f(this.locations("nativeCloudWarp"), ...cloudConfig.warp);
         }
-        const observer=[(this.mesh.origin[0]+this.x)/1000,(this.mesh.origin[1]+this.y)/1000,
-          (this.mesh.origin[2]+this.z+1.62)/1000] as const;
-        gl.uniform3f(this.locations("cloudObserver"),...observer);
-        gl.uniform1f(this.locations("atmosphereHeight"),atmosphere?.height??0);
-        if(atmosphere){
-          gl.uniform4fv(this.locations("rayleighScattering"),atmosphere.rayleigh);
-          gl.uniform4fv(this.locations("mieScattering"),atmosphere.mie);
-          gl.uniform4fv(this.locations("mieAbsorption"),atmosphere.absorption);
+        const observer = [
+          (this.mesh.origin[0] + this.x) / 1000,
+          (this.mesh.origin[1] + this.y) / 1000,
+          (this.mesh.origin[2] + this.z + 1.62) / 1000,
+        ] as const;
+        gl.uniform3f(this.locations("cloudObserver"), ...observer);
+        gl.uniform1f(this.locations("atmosphereHeight"), atmosphere?.height ?? 0);
+        if (atmosphere) {
+          gl.uniform4fv(this.locations("rayleighScattering"), atmosphere.rayleigh);
+          gl.uniform4fv(this.locations("mieScattering"), atmosphere.mie);
+          gl.uniform4fv(this.locations("mieAbsorption"), atmosphere.absorption);
         }
-        gl.uniform3fv(this.locations("fogProfile"),fogProfile);
-        gl.uniform1f(this.locations("cameraAltitude"),this.mesh.origin[2]+this.z+1.62);
-        gl.uniform1i(this.locations("skyPass"),1);
+        gl.uniform3fv(this.locations("fogProfile"), fogProfile);
+        gl.uniform1f(this.locations("cameraAltitude"), this.mesh.origin[2] + this.z + 1.62);
+        gl.uniform1i(this.locations("skyPass"), 1);
         gl.disable(gl.DEPTH_TEST);
         gl.bindVertexArray(null);
-        const shadowAmount=cloudShadowAlpha*Math.min(1,cloudCover*5)*clamp((sunDirection[2]-.12)*5,0,1);
-        const region=shadowAmount>0?sky.updateCloudShadows(this.lighting,
-          (this.mesh.origin[0]+this.x)/1000,(this.mesh.origin[1]+this.y)/1000,area=>{
-            gl.uniform3f(this.locations("cloudShadowRegion"),...area);
-            gl.uniform1i(this.locations("cloudShadowBake"),1);
-            gl.drawArrays(gl.TRIANGLES,0,3);
-            gl.uniform1i(this.locations("cloudShadowBake"),0);
-          }):undefined;
-        gl.uniform1i(this.locations("hasCloudShadows"),Number(Boolean(region)));
-        if(region)gl.uniform1f(this.locations("cloudShadowAlpha"),shadowAmount);
-        const skyReady=sky.update(this.lighting,(hdr,bakeObserver)=>{
-          gl.uniform1i(this.locations("skyHdr"),Number(hdr&&Boolean(skyScatter)));
-          if(hdr&&skyScatter)gl.uniform3fv(this.locations("skyScatterSource[0]"),skyScatter);
-          if(bakeObserver)gl.uniform3f(this.locations("cloudObserver"),...bakeObserver);
-          gl.uniform1i(this.locations("skyBake"),1);
-          gl.drawArrays(gl.TRIANGLES,0,3);
-          gl.uniform1i(this.locations("skyBake"),0);
-          if(bakeObserver)gl.uniform3f(this.locations("cloudObserver"),...observer);
-        },nativeClouds&&cloudCover>0?{observer,now,moving}:undefined);
-        gl.uniform1f(this.locations("previousSkyAmount"),sky.previousAmount);
-        if(sky.needsFrame)this.draw();
-        gl.uniform1i(this.locations("skyHdr"),Number(skyReady&&sky.supportsHdr&&Boolean(skyScatter)));
-        gl.uniform1i(this.locations("hasSkyEnvironment"),Number(skyReady));
+        const shadowAmount =
+          cloudShadowAlpha *
+          Math.min(1, cloudCover * 5) *
+          clamp((sunDirection[2] - 0.12) * 5, 0, 1);
+        const region =
+          shadowAmount > 0
+            ? sky.updateCloudShadows(
+                this.lighting,
+                (this.mesh.origin[0] + this.x) / 1000,
+                (this.mesh.origin[1] + this.y) / 1000,
+                (area) => {
+                  gl.uniform3f(this.locations("cloudShadowRegion"), ...area);
+                  gl.uniform1i(this.locations("cloudShadowBake"), 1);
+                  gl.drawArrays(gl.TRIANGLES, 0, 3);
+                  gl.uniform1i(this.locations("cloudShadowBake"), 0);
+                },
+              )
+            : undefined;
+        gl.uniform1i(this.locations("hasCloudShadows"), Number(Boolean(region)));
+        if (region) gl.uniform1f(this.locations("cloudShadowAlpha"), shadowAmount);
+        const skyReady = sky.update(
+          this.lighting,
+          (hdr, bakeObserver) => {
+            gl.uniform1i(this.locations("skyHdr"), Number(hdr && Boolean(skyScatter)));
+            if (hdr && skyScatter) gl.uniform3fv(this.locations("skyScatterSource[0]"), skyScatter);
+            if (bakeObserver) gl.uniform3f(this.locations("cloudObserver"), ...bakeObserver);
+            gl.uniform1i(this.locations("skyBake"), 1);
+            gl.drawArrays(gl.TRIANGLES, 0, 3);
+            gl.uniform1i(this.locations("skyBake"), 0);
+            if (bakeObserver) gl.uniform3f(this.locations("cloudObserver"), ...observer);
+          },
+          nativeClouds && cloudCover > 0 ? { observer, now, moving } : undefined,
+        );
+        gl.uniform1f(this.locations("previousSkyAmount"), sky.previousAmount);
+        if (sky.needsFrame) this.draw();
+        gl.uniform1i(
+          this.locations("skyHdr"),
+          Number(skyReady && sky.supportsHdr && Boolean(skyScatter)),
+        );
+        gl.uniform1i(this.locations("hasSkyEnvironment"), Number(skyReady));
         gl.bindVertexArray(this.vao);
         gl.enable(gl.DEPTH_TEST);
-        gl.uniform1i(this.locations("skyPass"),0);
+        gl.uniform1i(this.locations("skyPass"), 0);
       }
-      const waterTime=this.reducedMotion.matches?0:now/1000*(this.lighting?.rippleSpeed??1);
+      const waterTime = this.reducedMotion.matches
+        ? 0
+        : (now / 1000) * (this.lighting?.rippleSpeed ?? 1);
       this.world?.setCanopyEnvironment(this.environment);
       this.world?.setNativeWaterTime(waterTime);
-      if(legacy){
-        gl.uniform1f(this.locations("nearPlane"),this.world?streetNearPlane:.045);
-        gl.uniform1f(this.locations("inverseHalfFarPlane"),this.world?2/farPlane:1/240);
-        const octaTint=this.lighting?this.environment?.octaDiffuseTint:undefined;
-        gl.uniform3f(this.locations("octaDiffuseTint"),...(octaTint?.rgb??[1,1,1] as const));
-        gl.uniform2f(this.locations("octaDiffuseRamp"),octaTint?.start??0,octaTint?1/octaTint.range:0);
-        gl.uniform4f(this.locations("octaViewWeights"),...(this.environment?.octaViewWeights??[0,0,0,0] as const));
-        gl.uniform1f(this.locations("waterTime"),waterTime);
-        gl.uniform1f(this.locations("waveStrength"),this.lighting?.waveStrength??1);
-        gl.uniform2f(this.locations("waterOrigin"),this.mesh.origin[0],this.mesh.origin[1]);
-        gl.uniform1i(this.locations("useMaterial"),0);
-        gl.uniform1i(this.locations("hasDetailNormal"),0);
-        gl.uniform2f(this.locations("detailNormalBumpiness"),0,1);
-        gl.uniform1i(this.locations("roadEnabled"),0);
-        gl.uniform1i(this.locations("terrainEnabled"),0);
-        gl.uniform1i(this.locations("twoLayerDecal"),0);
-        gl.uniform1i(this.locations("alphaLayer"),0);
-        gl.uniform1i(this.locations("frontOnlyDecal"),0);
-        gl.uniform1i(this.locations("instanced"),0);
-        gl.uniform3f(this.locations("groundAtlas"),0,0,0);
-        if(this.world)gl.uniform4f(this.locations("aerialRect"),...this.aerialRect);
-        else gl.uniform4f(this.locations("aerialRect"),0,0,0,0);
-        gl.uniform1i(this.locations("aerialUsesOverview"),Number(this.aerialUsesOverview));
+      if (legacy) {
+        gl.uniform1f(this.locations("nearPlane"), this.world ? streetNearPlane : 0.045);
+        gl.uniform1f(this.locations("inverseHalfFarPlane"), this.world ? 2 / farPlane : 1 / 240);
+        const octaTint = this.lighting ? this.environment?.octaDiffuseTint : undefined;
+        gl.uniform3f(this.locations("octaDiffuseTint"), ...(octaTint?.rgb ?? ([1, 1, 1] as const)));
+        gl.uniform2f(
+          this.locations("octaDiffuseRamp"),
+          octaTint?.start ?? 0,
+          octaTint ? 1 / octaTint.range : 0,
+        );
+        gl.uniform4f(
+          this.locations("octaViewWeights"),
+          ...(this.environment?.octaViewWeights ?? ([0, 0, 0, 0] as const)),
+        );
+        gl.uniform1f(this.locations("waterTime"), waterTime);
+        gl.uniform1f(this.locations("waveStrength"), this.lighting?.waveStrength ?? 1);
+        gl.uniform2f(this.locations("waterOrigin"), this.mesh.origin[0], this.mesh.origin[1]);
+        gl.uniform1i(this.locations("useMaterial"), 0);
+        gl.uniform1i(this.locations("hasDetailNormal"), 0);
+        gl.uniform2f(this.locations("detailNormalBumpiness"), 0, 1);
+        gl.uniform1i(this.locations("roadEnabled"), 0);
+        gl.uniform1i(this.locations("terrainEnabled"), 0);
+        gl.uniform1i(this.locations("twoLayerDecal"), 0);
+        gl.uniform1i(this.locations("alphaLayer"), 0);
+        gl.uniform1i(this.locations("frontOnlyDecal"), 0);
+        gl.uniform1i(this.locations("instanced"), 0);
+        gl.uniform3f(this.locations("groundAtlas"), 0, 0, 0);
+        if (this.world) gl.uniform4f(this.locations("aerialRect"), ...this.aerialRect);
+        else gl.uniform4f(this.locations("aerialRect"), 0, 0, 0, 0);
+        gl.uniform1i(this.locations("aerialUsesOverview"), Number(this.aerialUsesOverview));
       }
-      if(this.world){
-        const scheduleShadows=legacy||this.world.presentsNativeShadows;
-        const revision=this.world.shadowRevision;
-        if(legacy){
-          gl.uniform1i(this.locations("sunShadows"),0);
-          gl.uniform1i(this.locations("sunDistantShadows"),0);
+      if (this.world) {
+        const scheduleShadows = legacy || this.world.presentsNativeShadows;
+        const revision = this.world.shadowRevision;
+        if (legacy) {
+          gl.uniform1i(this.locations("sunShadows"), 0);
+          gl.uniform1i(this.locations("sunDistantShadows"), 0);
         }
-        const altitude=this.flying?this.mesh.origin[2]+this.z:0;
-        const distantDelay=scheduleShadows&&this.lighting&&this.distantShadows?this.distantShadows.update(camera.eye,this.mesh.origin,
-          this.lighting.sunDirection,this.lighting.sunlight[0],revision,now,!moving&&!this.world.loading,this.yaw,altitude,
-          this.locations,(center,inside,axes,target)=>this.paintShadowCascade(center,inside,axes,false,target,camera)):undefined;
-        const shadowDelay=scheduleShadows&&this.lighting?this.shadows.update(camera.eye,this.mesh.origin,this.lighting.sunDirection,
-          this.lighting.sunlight[0],revision,now,!moving,this.yaw,altitude,this.locations,(center,inside,axes,target)=>
-            this.paintShadowCascade(center,inside,axes,!moving,target,camera)):undefined;
-        this.world.setShadowSampling(this.lighting?this.shadows.sample:undefined,this.lighting?this.distantShadows?.sample:undefined);
+        const altitude = this.flying ? this.mesh.origin[2] + this.z : 0;
+        const distantDelay =
+          scheduleShadows && this.lighting && this.distantShadows
+            ? this.distantShadows.update(
+                camera.eye,
+                this.mesh.origin,
+                this.lighting.sunDirection,
+                this.lighting.sunlight[0],
+                revision,
+                now,
+                !moving && !this.world.loading,
+                this.yaw,
+                altitude,
+                this.locations,
+                (center, inside, axes, target) =>
+                  this.paintShadowCascade(center, inside, axes, false, target, camera),
+              )
+            : undefined;
+        const shadowDelay =
+          scheduleShadows && this.lighting
+            ? this.shadows.update(
+                camera.eye,
+                this.mesh.origin,
+                this.lighting.sunDirection,
+                this.lighting.sunlight[0],
+                revision,
+                now,
+                !moving,
+                this.yaw,
+                altitude,
+                this.locations,
+                (center, inside, axes, target) =>
+                  this.paintShadowCascade(center, inside, axes, !moving, target, camera),
+              )
+            : undefined;
+        this.world.setShadowSampling(
+          this.lighting ? this.shadows.sample : undefined,
+          this.lighting ? this.distantShadows?.sample : undefined,
+        );
         // Match the native eight-sample cycle on full rendered frames.
-        const ditherEnabled=!this.reducedMotion.matches;
-        if(ditherEnabled)this.parallaxSample=(this.parallaxSample+1)&7;
-        if(legacy)gl.uniform3f(this.locations("propParallaxTemporal"),this.parallaxSample,ditherEnabled?4:0,h);
-        const result=this.world.paint(camera,[w,h],moving,this.lighting,
-          this.locations("useMaterial"),this.locations("alphaLayer"),this.locations("groundAtlas"),this.locations("instanced"),
-          this.locations,this.program,!this.reducedMotion.matches&&!document.hidden,drawSky,
-          rendererReview.occlusion?()=>this.draw():undefined);
-        chunks=result.draws;textured=result.textured;groundDraws=result.groundDraws;
-        detailDraws=result.detailDraws;navigationDraws=result.navigationDraws;roadDraws=result.roadDraws;roadDecals=result.roadDecals;settling=result.settling;
-        vegetationDraws=result.vegetationDraws;
-        terrainDraws=result.terrainDraws;
-        const delay=Math.min(distantDelay??Infinity,shadowDelay??Infinity);
-        if(this.lighting&&(Number.isFinite(delay)||revision!==this.world.shadowRevision)&&!this.shadowTimer)this.shadowTimer=window.setTimeout(()=>{
-          this.shadowTimer=0;this.draw();
-        },Number.isFinite(delay)?delay+1:135);
-        this.animateWater(result.animateWater,now,waterTick&&!sceneChanged);
-        if(result.textureDelay===undefined){
-          if(this.texturePlanTimer)clearTimeout(this.texturePlanTimer);
-          this.texturePlanTimer=0;
-        }else if(!this.texturePlanTimer)this.texturePlanTimer=window.setTimeout(()=>{
-          this.texturePlanTimer=0;this.draw();
-        },result.textureDelay);
-      }else if(gl&&"indices" in this.mesh){
-        if(drawSky){drawSky();gl.bindVertexArray(this.vao);}
-        gl.drawElements(gl.TRIANGLES,this.count,
-          this.mesh.indices.BYTES_PER_ELEMENT===2?gl.UNSIGNED_SHORT:gl.UNSIGNED_INT,0);
+        const ditherEnabled = !this.reducedMotion.matches;
+        if (ditherEnabled) this.parallaxSample = (this.parallaxSample + 1) & 7;
+        if (legacy)
+          gl.uniform3f(
+            this.locations("propParallaxTemporal"),
+            this.parallaxSample,
+            ditherEnabled ? 4 : 0,
+            h,
+          );
+        const result = this.world.paint(
+          camera,
+          [w, h],
+          moving,
+          this.lighting,
+          this.locations("useMaterial"),
+          this.locations("alphaLayer"),
+          this.locations("groundAtlas"),
+          this.locations("instanced"),
+          this.locations,
+          this.program,
+          !this.reducedMotion.matches && !document.hidden,
+          drawSky,
+          rendererReview.occlusion ? () => this.draw() : undefined,
+        );
+        chunks = result.draws;
+        textured = result.textured;
+        groundDraws = result.groundDraws;
+        detailDraws = result.detailDraws;
+        navigationDraws = result.navigationDraws;
+        roadDraws = result.roadDraws;
+        roadDecals = result.roadDecals;
+        settling = result.settling;
+        vegetationDraws = result.vegetationDraws;
+        terrainDraws = result.terrainDraws;
+        const delay = Math.min(distantDelay ?? Infinity, shadowDelay ?? Infinity);
+        if (
+          this.lighting &&
+          (Number.isFinite(delay) || revision !== this.world.shadowRevision) &&
+          !this.shadowTimer
+        )
+          this.shadowTimer = window.setTimeout(
+            () => {
+              this.shadowTimer = 0;
+              this.draw();
+            },
+            Number.isFinite(delay) ? delay + 1 : 135,
+          );
+        this.animateWater(result.animateWater, now, waterTick && !sceneChanged);
+        if (result.textureDelay === undefined) {
+          if (this.texturePlanTimer) clearTimeout(this.texturePlanTimer);
+          this.texturePlanTimer = 0;
+        } else if (!this.texturePlanTimer)
+          this.texturePlanTimer = window.setTimeout(() => {
+            this.texturePlanTimer = 0;
+            this.draw();
+          }, result.textureDelay);
+      } else if (gl && "indices" in this.mesh) {
+        if (drawSky) {
+          drawSky();
+          gl.bindVertexArray(this.vao);
+        }
+        gl.drawElements(
+          gl.TRIANGLES,
+          this.count,
+          this.mesh.indices.BYTES_PER_ELEMENT === 2 ? gl.UNSIGNED_SHORT : gl.UNSIGNED_INT,
+          0,
+        );
       }
-      if(legacy&&this.program)this.edgeAA?.paint(this.program);
-      if(timed)this.frameBudget?.end();
+      if (legacy && this.program) this.edgeAA?.paint(this.program);
+      if (timed) this.frameBudget?.end();
       this.hud.fps.frame(now);
     }
-    if(settling)this.draw();
-    if(moving&&now<this.nextHud)return;
-    this.nextHud=now+100;
+    if (settling) this.draw();
+    if (moving && now < this.nextHud) return;
+    this.nextHud = now + 100;
     this.drawHud();
     this.paintTerrainDebug();
-    const [ox,oy,oz]=this.mesh.origin;
-    const status=this.world&&!this.hasFloor&&!this.flying&&!this.airborne
-      ?this.world.error||(this.world.loading?"Reading gameplay terrain":"No recovered gameplay ground here. Try another map location.") :
-      `X ${(ox+this.x).toFixed(1)} · Y ${(oy+this.y).toFixed(1)} · Z ${(oz+this.z).toFixed(1)}`+
-      (this.flying?` · Flight speed ${this.flightSpeed.toFixed(1)}`:"")+
-      (this.world?` · ${chunks} visible chunks`:"")+
-      (textured?` · ${textured} original texture draws`:"")+
-      (roadDraws?` · ${roadDraws} layered road draws`:"")+
-      (roadDecals?` · ${roadDecals} road decal draws`:"")+
-      (vegetationDraws?` · ${vegetationDraws} foliage draws`:"")+
-      (terrainDraws?` · ${terrainDraws} layered terrain draws`:"")+
-      (groundDraws?` · ${groundDraws} ground texture draws`:"")+
-      (detailDraws?` · ${detailDraws} high-detail terrain cells`:"")+
-      (this.world?.hasOverviewGround(this.x,this.y)?" · Overview terrain nearby":"")+
-      (navigationDraws?` · ${navigationDraws} navigation cells`:"")+
-      (this.world?.error?" · Nearby geometry load interrupted":"");
-    if(this.status.textContent!==status)this.status.textContent=status;
+    const [ox, oy, oz] = this.mesh.origin;
+    const status =
+      this.world && !this.hasFloor && !this.flying && !this.airborne
+        ? this.world.error ||
+          (this.world.loading
+            ? "Reading gameplay terrain"
+            : "No recovered gameplay ground here. Try another map location.")
+        : `X ${(ox + this.x).toFixed(1)} · Y ${(oy + this.y).toFixed(1)} · Z ${(oz + this.z).toFixed(1)}` +
+          (this.flying ? ` · Flight speed ${this.flightSpeed.toFixed(1)}` : "") +
+          (this.world ? ` · ${chunks} visible chunks` : "") +
+          (textured ? ` · ${textured} original texture draws` : "") +
+          (roadDraws ? ` · ${roadDraws} layered road draws` : "") +
+          (roadDecals ? ` · ${roadDecals} road decal draws` : "") +
+          (vegetationDraws ? ` · ${vegetationDraws} foliage draws` : "") +
+          (terrainDraws ? ` · ${terrainDraws} layered terrain draws` : "") +
+          (groundDraws ? ` · ${groundDraws} ground texture draws` : "") +
+          (detailDraws ? ` · ${detailDraws} high-detail terrain cells` : "") +
+          (this.world?.hasOverviewGround(this.x, this.y) ? " · Overview terrain nearby" : "") +
+          (navigationDraws ? ` · ${navigationDraws} navigation cells` : "") +
+          (this.world?.error ? " · Nearby geometry load interrupted" : "");
+    if (this.status.textContent !== status) this.status.textContent = status;
   }
-  dispose(){
+  dispose() {
     cancelAnimationFrame(this.terrainDebugFrame);
-    this.deferredTextures.length=0;
+    this.deferredTextures.length = 0;
     this.hud.fps.reset();
     this.events.abort();
     this.rollerAction.remove();
@@ -2936,23 +3595,25 @@ export class StreetView {
     clearTimeout(this.texturePlanTimer);
     clearTimeout(this.motionTimer);
     clearTimeout(this.shadowTimer);
-    this.hud.bearing.textContent="";
+    this.hud.bearing.textContent = "";
     this.hud.marker.style.removeProperty("transform");
-    const minimap=this.hud.minimap;
-    minimap.getContext("2d")?.clearRect(0,0,minimap.width,minimap.height);
+    const minimap = this.hud.minimap;
+    minimap.getContext("2d")?.clearRect(0, 0, minimap.width, minimap.height);
     this.world?.dispose();
     this.shadows.dispose();
     this.edgeAA?.dispose();
     this.distantShadows?.dispose();
-    if(this.shadowShader)this.gl?.deleteProgram(this.shadowShader.program);
-    if(this.fixedDepthShadowShader)this.gl?.deleteProgram(this.fixedDepthShadowShader);
+    if (this.shadowShader) this.gl?.deleteProgram(this.shadowShader.program);
+    if (this.fixedDepthShadowShader) this.gl?.deleteProgram(this.fixedDepthShadowShader);
     this.sky?.dispose();
     this.nativeClouds?.dispose();
     this.frameBudget?.dispose();
     this.gl?.deleteTexture(this.aerial);
     cancelAnimationFrame(this.frame);
-    this.gl?.deleteBuffer(this.geometry);this.gl?.deleteBuffer(this.elements);
-    if(this.gl)disposeOpaque(this.gl);
-    this.gl?.deleteVertexArray(this.vao);this.gl?.deleteProgram(this.program);
+    this.gl?.deleteBuffer(this.geometry);
+    this.gl?.deleteBuffer(this.elements);
+    if (this.gl) disposeOpaque(this.gl);
+    this.gl?.deleteVertexArray(this.vao);
+    this.gl?.deleteProgram(this.program);
   }
 }

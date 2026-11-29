@@ -1,6 +1,6 @@
-export const streetWebgpuRoomParameterFloats=16;
+export const streetWebgpuRoomParameterFloats = 16;
 
-export const streetWebgpuRoomShader=`
+export const streetWebgpuRoomShader = `
 struct RoomMaterial {
   state: vec4<f32>,
   density: vec4<f32>,

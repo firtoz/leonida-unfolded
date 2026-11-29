@@ -1,23 +1,37 @@
 import { streetWebgpuVertexFlags } from "./street-webgpu-constants";
 import type { StreetTextureHandle } from "./street-texture-handle";
-import { streetPropParallaxStartMeters, streetPropParallaxFadeMeters, streetPropParallaxSteps,
-  streetPropDetailNoiseSide, streetPropDetailNoiseScale, streetPropDetailPhases, streetPropDetailPhaseBits,
-  streetPropDetailBlendCompensation } from "./street-prop-parallax";
+import {
+  streetPropParallaxStartMeters,
+  streetPropParallaxFadeMeters,
+  streetPropParallaxSteps,
+  streetPropDetailNoiseSide,
+  streetPropDetailNoiseScale,
+  streetPropDetailPhases,
+  streetPropDetailPhaseBits,
+  streetPropDetailBlendCompensation,
+} from "./street-prop-parallax";
 import type { StaticMaterialLayers } from "./street-mesh";
-import { streetLayeredWeightFloor, streetDecalControlSharpness, streetDecalPrimaryAlphaFloor } from "./street-material-constants";
+import {
+  streetLayeredWeightFloor,
+  streetDecalControlSharpness,
+  streetDecalPrimaryAlphaFloor,
+} from "./street-material-constants";
 
-type StaticDetail={texture:StreetTextureHandle;settings:readonly [number,number,number,number]};
-export type StreetWebgpuStaticInputs={
-  material:StaticMaterialLayers;
-  layers:readonly StreetTextureHandle[];
-  details:readonly (StaticDetail|undefined)[];
-  normals?:readonly StreetTextureHandle[];
-  dirt?:StreetTextureHandle;
-  noise?:StreetTextureHandle;
-  parallax:boolean;
+type StaticDetail = {
+  texture: StreetTextureHandle;
+  settings: readonly [number, number, number, number];
+};
+export type StreetWebgpuStaticInputs = {
+  material: StaticMaterialLayers;
+  layers: readonly StreetTextureHandle[];
+  details: readonly (StaticDetail | undefined)[];
+  normals?: readonly StreetTextureHandle[];
+  dirt?: StreetTextureHandle;
+  noise?: StreetTextureHandle;
+  parallax: boolean;
 };
 
-export const streetWebgpuSurfaceLayersShader=`
+export const streetWebgpuSurfaceLayersShader = `
 fn marchStaticHeight(mask: texture_2d<f32>, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>,
     direction: vec2<f32>, steps: f32, travel: f32, start: f32) -> vec2<f32> {
   var previousRay = 1.0;
@@ -38,7 +52,7 @@ fn marchStaticHeight(mask: texture_2d<f32>, uv: vec2<f32>, dx: vec2<f32>, dy: ve
 }
 
 fn staticNoiseRank(pixel: vec2<i32>) -> f32 {
-  let bytes = textureLoad(roadTint, pixel&vec2(${streetPropDetailNoiseSide-1}), 0).rg;
+  let bytes = textureLoad(roadTint, pixel&vec2(${streetPropDetailNoiseSide - 1}), 0).rg;
   return dot(bytes,vec2(256.0,1.0))/257.0;
 }
 fn staticNoiseShift(phase: f32) -> f32 {
@@ -76,7 +90,7 @@ fn staticDetailGain(atlas: texture_2d<f32>, uv: vec2<f32>, coverage: f32, config
     let nv=dot(baseNormal,toward);
     let incidence=abs(nv);
     let fade=clamp((length(frame.eye.xyz-v.world)-${streetPropParallaxStartMeters}.0)/${streetPropParallaxFadeMeters}.0,0.0,1.0);
-    let steps=floor(${streetPropParallaxSteps}.0-${streetPropParallaxSteps-1}.0*clamp(.2*incidence+.8*fade,0.0,1.0));
+    let steps=floor(${streetPropParallaxSteps}.0-${streetPropParallaxSteps - 1}.0*clamp(.2*incidence+.8*fade,0.0,1.0));
     let gate=clamp(4.0*(1.0-incidence),0.0,1.0)*(1.0-fade);
     let axis=v.roadTangent.xyz-baseNormal*dot(v.roadTangent.xyz,baseNormal);
     if (steps>1.0 && gate>0.0 && abs(nv)>1e-5 && dot(axis,axis)>1e-8 && v.roadTangent.w!=0.0) {

@@ -2,7 +2,7 @@ import { streetSkyScatteringAltitudes } from "./street-sky-scattering";
 
 // Scattering is evaluated only when baking the angular environment.
 // The shorter world passes sample the finished texture.
-export const atmosphericScattering=`
+export const atmosphericScattering = `
 uniform vec4 rayleighScattering;
 uniform vec4 mieScattering;
 uniform vec4 mieAbsorption;
@@ -50,7 +50,7 @@ vec3 scatterClearSky(vec3 direction,vec3 fallback){
       radiance+=transmission*(ray*(rayPhase*local.x)+mie*(miePhase*local.y));
     }
     if(skyHdr){
-      const int last=${streetSkyScatteringAltitudes-1};
+      const int last=${streetSkyScatteringAltitudes - 1};
       float v=clamp(sqrt(altitude/atmosphereHeight)*float(last),0.0,float(last));
       int level=int(v);
       vec3 multiple=mix(skyScatterSource[level],skyScatterSource[min(level+1,last)],fract(v));

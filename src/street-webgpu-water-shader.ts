@@ -1,8 +1,13 @@
 import { streetNearPlane } from "./street-grid";
-import { streetInlandWater,streetWaterMaterial as material,streetWaterWave as waves,streetOceanSpectrum } from "./street-water-constants";
+import {
+  streetInlandWater,
+  streetWaterMaterial as material,
+  streetWaterWave as waves,
+  streetOceanSpectrum,
+} from "./street-water-constants";
 
-const orderedPair=(values:readonly [number,number])=>values.join(",");
-export const streetWebgpuWaterShader=(coverage:boolean)=>`
+const orderedPair = (values: readonly [number, number]) => values.join(",");
+export const streetWebgpuWaterShader = (coverage: boolean) => `
 struct WaterParameters {
   originTime: vec4<f32>,
   headingFar: vec4<f32>,
@@ -33,9 +38,13 @@ struct WaterParameters {
 @group(2) @binding(14) var oceanWaves0: texture_2d_array<f32>;
 @group(2) @binding(15) var oceanWaves1: texture_2d_array<f32>;
 @group(2) @binding(16) var reflectionScene: texture_2d<f32>;
-${coverage?`@group(${streetInlandWater.coverageBinding.group}) @binding(${streetInlandWater.coverageBinding.texture})
+${
+  coverage
+    ? `@group(${streetInlandWater.coverageBinding.group}) @binding(${streetInlandWater.coverageBinding.texture})
 var inlandWaterCoverage: texture_2d<f32>;
-override inlandWaterCoverageEnabled: bool = false;`:""}
+override inlandWaterCoverageEnabled: bool = false;`
+    : ""
+}
 
 const waveA=vec2(${orderedPair(waves.primary)});
 const waveB=vec2(${orderedPair(waves.secondary)});
@@ -291,13 +300,17 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
 }
 fn rejectsWater(v:WaterVertex) -> bool {
   if(interiorPortalEnabled&&!insideInteriorPortal(v.position.xy,frame.viewport.xy)){return true;}
-  ${coverage?`
+  ${
+    coverage
+      ? `
   // UVs outside the tile belong to authored geometry beyond the mask footprint.
   if(!inlandWaterCoverageEnabled||any(v.uv<vec2(0.0))||any(v.uv>vec2(1.0))){return false;}
   let size=textureDimensions(inlandWaterCoverage);
   let texel=min(vec2<u32>(v.uv*vec2<f32>(size)),size-vec2(1u));
   return textureLoad(inlandWaterCoverage,vec2<i32>(texel),0).r==0.0;
-  `:`return false;`}
+  `
+      : `return false;`
+  }
 }
 @fragment fn fragmentWater(v:WaterVertex) -> @location(0) vec4<f32> {
   let color=shadeWater(v);

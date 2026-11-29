@@ -13,7 +13,13 @@ function indexMembers(directory: PreparedRpf9Directory) {
   const ambiguous = new Set<bigint>();
   for (let slot = 0; slot < directory.layout.entryCount; slot++) {
     const member = directory.member(slot);
-    if (!member?.nameKey || !member.storedBytes || member.alternateBacking || ambiguous.has(member.nameKey)) continue;
+    if (
+      !member?.nameKey ||
+      !member.storedBytes ||
+      member.alternateBacking ||
+      ambiguous.has(member.nameKey)
+    )
+      continue;
     if (members.has(member.nameKey)) {
       members.delete(member.nameKey);
       ambiguous.add(member.nameKey);
@@ -27,13 +33,19 @@ const normalized = (path: string) => path.trim().toLowerCase().replaceAll("\\", 
 
 export function readRpf9ManifestPaths(xml: string) {
   const includes = [...xml.matchAll(/<includedSets\b[^>]*>([\s\S]*?)<\/includedSets>/gi)]
-    .flatMap(([, section]) => [...section.matchAll(/<Item>\s*(common:[^<]+)\s*<\/Item>/gi)]
-      .map(([, path]) => normalized(path)))
-    .filter(path => path.startsWith("common:/") && path.endsWith(".meta"));
+    .flatMap(([, section]) =>
+      [...section.matchAll(/<Item>\s*(common:[^<]+)\s*<\/Item>/gi)].map(([, path]) =>
+        normalized(path),
+      ),
+    )
+    .filter((path) => path.startsWith("common:/") && path.endsWith(".meta"));
   const children = [...xml.matchAll(/<fileList\b[^>]*>([\s\S]*?)<\/fileList>/gi)]
-    .flatMap(([, section]) => [...section.matchAll(/<filename>\s*(platform:[^<]+)\s*<\/filename>/gi)]
-      .map(([, path]) => normalized(path)))
-    .filter(path => path.startsWith("platform:/") && path.endsWith(".rpf"));
+    .flatMap(([, section]) =>
+      [...section.matchAll(/<filename>\s*(platform:[^<]+)\s*<\/filename>/gi)].map(([, path]) =>
+        normalized(path),
+      ),
+    )
+    .filter((path) => path.startsWith("platform:/") && path.endsWith(".rpf"));
   return { includes, children };
 }
 
@@ -57,8 +69,11 @@ async function manifestText(archive: Archive, member: FileMember) {
   return xml;
 }
 
-export async function readRpf9LevelMounts(common: Archive, commonRoot: PreparedRpf9Directory,
-  levelsRoot: PreparedRpf9Directory) {
+export async function readRpf9LevelMounts(
+  common: Archive,
+  commonRoot: PreparedRpf9Directory,
+  levelsRoot: PreparedRpf9Directory,
+) {
   const manifests = indexMembers(commonRoot);
   const children = indexMembers(levelsRoot);
   const pending = ["common:/data/levels/americas/americas.meta"];
@@ -73,7 +88,9 @@ export async function readRpf9LevelMounts(common: Archive, commonRoot: PreparedR
       missingIncludes.push(path);
       continue;
     }
-    const { includes, children: listed } = readRpf9ManifestPaths(await manifestText(common, member));
+    const { includes, children: listed } = readRpf9ManifestPaths(
+      await manifestText(common, member),
+    );
     for (const include of includes) {
       if (seen.has(include)) continue;
       seen.add(include);
@@ -83,7 +100,12 @@ export async function readRpf9LevelMounts(common: Archive, commonRoot: PreparedR
       const key = archiveKey(child.slice("platform:/".length, -".rpf".length));
       const entry = children.get(key);
       if (entry?.type === 0 && !mounts.has(key))
-        mounts.set(key, { path: child, key, base: entry.offset, end: entry.offset + entry.storedBytes });
+        mounts.set(key, {
+          path: child,
+          key,
+          base: entry.offset,
+          end: entry.offset + entry.storedBytes,
+        });
     }
   }
   return { mounts, missingIncludes };
