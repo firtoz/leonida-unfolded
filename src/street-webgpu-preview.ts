@@ -2428,10 +2428,11 @@ export class StreetWebgpuPreview {
         if(room())break;
         if("shadowOf" in oldest||"skylineOf" in oldest&&(skyline||this.skylineAtlasKeys.has(source.sourceKey!))||
           nativeCanopySource(source.sourceKey)&&(canopy||this.retainCanopyAtlas(oldest,source.sourceKey)))continue;
-        // Give a selected compact reload an upload attempt before a later
-        // source arrival can discard the only copy of its payload.
+        // Keep compact reloads and textures still requested by a draw long
+        // enough to reach the uploader during ordinary staging churn.
         if(this.reloadedTextureInputs.has(oldest)&&!this.textures.has(oldest)&&
-          this.compactMeshSource(source.sourceKey,source.bytes))continue;
+          (this.compactMeshSource(source.sourceKey,source.bytes)||
+            "webgl" in oldest&&this.missingTextureInputs.has(oldest)))continue;
         if(!source.sourceKey||!this.surfaceSourceKeys.has(source.sourceKey)&&
           (surface||!this.compactMeshSource(source.sourceKey,source.bytes)))this.forgetTextureSource(oldest);
       }
