@@ -51,6 +51,20 @@ import { openStreetSignFont, streetSignFontPack, type StreetSignFont } from "./s
 
 
 type HorizonEntry={bounds:Bounds;cost:number;radius:number};
+type ResidentStreetStructure={bounds:Bounds;placement?:StreetChunk["origin"]};
+
+function horizonDistance([x,y]:readonly [number,number],[left,bottom,,right,top]:Bounds){
+  return Math.hypot(Math.max(left-x,0,x-right),Math.max(bottom-y,0,y-top));
+}
+
+export function keepStreetStructureAcrossPartialRegion(point:readonly [number,number],
+  {bounds,placement}:ResidentStreetStructure,nearRadius:number,wideRadius:number){
+  const distance=horizonDistance(point,bounds);
+  if(distance>wideRadius)return false;
+  // The native query covers placement anchors. Long structures can intersect
+  // the query circle even when the catalog has not checked their anchors.
+  return (placement?Math.hypot(placement[0]-point[0],placement[1]-point[1]):distance)>nearRadius;
+}
 
 export function createStreetWorker(send:(event:Event,transfer?:Transferable[])=>void){
   let state:Pick<ImportState,"archives"|"packs">|undefined;
@@ -79,7 +93,7 @@ export function createStreetWorker(send:(event:Event,transfer?:Transferable[])=>
   let streetStructureMaterials=false;
   let streetRegionSerial=0;
   const horizon=new Map<string,HorizonEntry>();
-  const residentStructures=new Map<string,Bounds>();
+  const residentStructures=new Map<string,ResidentStreetStructure>();
   let streetNavigationSerial=0;
   let vegetationSerial=0;
   let streamView:StreetStreamView|undefined;
@@ -181,9 +195,6 @@ export function createStreetWorker(send:(event:Event,transfer?:Transferable[])=>
       }).catch(()=>{});
     },180);
     tiles.timer=timer;
-  }
-  function horizonDistance([x,y]:readonly [number,number],[left,bottom,,right,top]:Bounds){
-    return Math.hypot(Math.max(left-x,0,x-right),Math.max(bottom-y,0,y-top));
   }
   function refreshNearby(){
     if((!indexChanged&&!pendingNativeRefresh)||refreshNearbyTimer||!lastRegion||catalogArea?.waitingForWide)return;
@@ -288,7 +299,10 @@ export function createStreetWorker(send:(event:Event,transfer?:Transferable[])=>
       if((event.kind==="streetRegion"||event.kind==="streetRegionBatch")&&mesh.vegetation===undefined&&
         (mesh.kind==="structure"||mesh.kind==="prop"||mesh.kind==="foliage")){
         const [x,y,z]=mesh.origin,[left,bottom,low,right,top,high]=mesh.bounds;
-        residentStructures.set(mesh.id,[left+x,bottom+y,low+z,right+x,top+y,high+z]);
+        residentStructures.set(mesh.id,{
+          bounds:[left+x,bottom+y,low+z,right+x,top+y,high+z],
+          placement:mesh.kind==="structure"&&!mesh.instances?mesh.origin:undefined,
+        });
       }
       if(mesh.kind==="terrain"&&!mesh.replaces&&!mesh.visualOnly&&lastRegion&&
         Math.abs(Math.floor(lastRegion.point[0]/128)-mesh.origin[0]/128)<=1&&
@@ -1594,10 +1608,10 @@ export function createStreetWorker(send:(event:Event,transfer?:Transferable[])=>
             // Keep overlapping residents until the wide pass can replace or retire them.
             if(pendingWideRadius!==undefined){
               for(const id of loaded){
-                const bounds=residentStructures.get(id);
-                if(!bounds)continue;
-                const distance=horizonDistance(request.point,bounds);
-                if(distance>nativeNearRadius&&distance<=pendingWideRadius)nearby.add(id);
+                if(nearby.has(id))continue;
+                const resident=residentStructures.get(id);
+                if(resident&&keepStreetStructureAcrossPartialRegion(request.point,resident,nativeNearRadius,pendingWideRadius))
+                  nearby.add(id);
               }
             }
             for(const [id,{bounds,radius}] of horizon)

@@ -25,6 +25,7 @@ import { groundHelipads, rangeBounds, type NativePart } from "../src/native-spat
 import { StreetWorld } from "../src/street-world";
 import { closeMaterialPrefix,compressedMaterialFormats,streetBudgets,streetCapacity } from "../src/street-capacity";
 import { streetFrustum } from "../src/street-priority";
+import { keepStreetStructureAcrossPartialRegion } from "../src/street-worker";
 import { loadStreetRegion } from "../src/street-mesh";
 import { loadCollisionRegions } from "../src/street-collision";
 import { defaultStreetFov, formatStreetDestination, parseStreetDestination } from "../src/street-destination";
@@ -2219,4 +2220,13 @@ test("native block reload prefers its GPU payload when decoded color is cached",
   savedBlocks=undefined;
   expect((await loader.read(reload)).event.compressed).toBe(blocks);
   expect(reads).toBe(1);
+});
+
+test("a partial region keeps a nearby structure whose placement was outside the query",()=>{
+  const point=[0,0] as const;
+  expect(keepStreetStructureAcrossPartialRegion(point,{bounds:[75,0,-3,240,20,6],placement:[175,10,0]},110,450)).toBe(true);
+  expect(keepStreetStructureAcrossPartialRegion(point,{bounds:[112,0,-3,240,20,6],placement:[110,0,0]},110,450)).toBe(false);
+  expect(keepStreetStructureAcrossPartialRegion(point,{bounds:[451,0,-3,540,20,6],placement:[500,10,0]},110,450)).toBe(false);
+  expect(keepStreetStructureAcrossPartialRegion(point,{bounds:[75,0,-3,240,20,6]},110,450)).toBe(false);
+  expect(keepStreetStructureAcrossPartialRegion(point,{bounds:[112,0,-3,240,20,6]},110,450)).toBe(true);
 });
