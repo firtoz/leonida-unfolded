@@ -1,6 +1,7 @@
 import type { StreetWebgpuReflectionSample } from "./street-webgpu-water-reflection";
 import type { StreetOceanPhase,StreetOceanWave } from "./street-ocean-waves";
-import { streetOceanSpectrum } from "./street-water-constants";
+import { streetInlandWater,streetOceanSpectrum } from "./street-water-constants";
+import type { StreetTextureHandle } from "./street-texture-handle";
 import type { StreetLighting } from "./street-lighting";
 import type { InstanceTile,StreetChunk } from "./street-mesh";
 import type { StreetStreamView } from "./street-priority";
@@ -46,9 +47,9 @@ fn main(@builtin(global_invocation_id) id:vec3<u32>){
 }`;
 
 export type StreetWebgpuWaterPacket={mesh:StreetChunk;first:number;count:number;
-  ranges?:readonly Pick<InstanceTile,"first"|"count">[];ocean:boolean;clip?:Float32Array};
+  ranges?:readonly Pick<InstanceTile,"first"|"count">[];ocean:boolean;clip?:Float32Array;coverage?:StreetTextureHandle};
 type Geometry={vertices:GPUBuffer;indices:GPUBuffer;indexFormat:GPUIndexFormat;poses?:GPUBuffer};
-type Draw={packet:StreetWebgpuWaterPacket;geometry:Geometry;cameraGroup?:GPUBindGroup};
+type Draw={packet:StreetWebgpuWaterPacket;geometry:Geometry;cameraGroup?:GPUBindGroup;coverage?:GPUTextureView};
 type InstanceMode="ordinary"|"rigid"|"affine";
 type SampledTexture={texture:GPUTexture;view:GPUTextureView};
 type Spectrum={source:StreetWaterMaterials;bump:SampledTexture;foam:SampledTexture};
@@ -70,6 +71,8 @@ export class StreetWebgpuWater {
   private readonly empty:GPUTextureView;
   private readonly emptyDepth:GPUTextureView;
   private readonly emptyArray:GPUTextureView;
+  private readonly emptyCoverage?:GPUBindGroup;
+  private readonly coverageBindings=new WeakMap<GPUTextureView,GPUBindGroup>();
   private readonly oceanTextures:[SampledTexture?,SampledTexture?]=[];
   private readonly oceanMipUploads=new Set<GPUTexture>();
   private readonly repeat:GPUSampler;
@@ -78,17 +81,20 @@ export class StreetWebgpuWater {
   private frameGroup?:{group:GPUBindGroup;views:readonly GPUTextureView[]};
 
   private constructor(private readonly device:GPUDevice,private readonly format:GPUTextureFormat,private readonly layout:GPUBindGroupLayout,
-    private readonly depthCopy:GPUComputePipeline,private readonly pipeline:(mode:InstanceMode,shade:boolean,clipped:boolean)=>GPURenderPipeline){
+    private readonly coverageLayout:GPUBindGroupLayout|undefined,private readonly depthCopy:GPUComputePipeline,
+    private readonly pipeline:(mode:InstanceMode,shade:boolean,clipped:boolean,covered:boolean)=>GPURenderPipeline){
     const linear={minFilter:"linear",magFilter:"linear"} as const;
     this.clamp=device.createSampler({...linear,mipmapFilter:"linear"});
     this.repeat=device.createSampler({...linear,mipmapFilter:"linear",addressModeU:"repeat",addressModeV:"repeat"});
     this.empty=device.createTexture({size:[1,1],format:"rgba8unorm",usage:GPUTextureUsage.TEXTURE_BINDING}).createView();
+    if(coverageLayout)this.emptyCoverage=this.coverageGroup(this.empty);
     this.emptyArray=device.createTexture({size:[1,1],format:"rg16float",usage:GPUTextureUsage.TEXTURE_BINDING}).createView({dimension:"2d-array"});
     this.emptyDepth=device.createTexture({size:[1,1],format:"r32float",usage:GPUTextureUsage.TEXTURE_BINDING}).createView();
     this.uniform=device.createBuffer({size:parameterFloats*Float32Array.BYTES_PER_ELEMENT,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
   }
 
-  static async create(device:GPUDevice,format:GPUTextureFormat,module:GPUShaderModule,cameraLayout:GPUBindGroupLayout,shadowLayout?:GPUBindGroupLayout){
+  static async create(device:GPUDevice,format:GPUTextureFormat,module:GPUShaderModule,cameraLayout:GPUBindGroupLayout,
+    shadowLayout:GPUBindGroupLayout|undefined,coverageEnabled:boolean){
     const layout=device.createBindGroupLayout({entries:[
       {binding:0,visibility:GPUShaderStage.VERTEX|GPUShaderStage.FRAGMENT,buffer:{type:"uniform"}},
       ...Array.from({length:10},(_,index)=>({binding:1+index,visibility:GPUShaderStage.FRAGMENT,
@@ -97,24 +103,29 @@ export class StreetWebgpuWater {
       ...[14,15].map(binding=>({binding,visibility:GPUShaderStage.FRAGMENT,texture:{viewDimension:"2d-array" as const}})),
       {binding:16,visibility:GPUShaderStage.FRAGMENT,texture:{}},
     ]});
-    const empty=device.createBindGroupLayout({entries:[]});
-    const depthLayout=device.createPipelineLayout({bindGroupLayouts:[cameraLayout,empty,layout]});
-    const colorLayout=shadowLayout?device.createPipelineLayout({bindGroupLayouts:[cameraLayout,empty,layout,shadowLayout]}):depthLayout;
+    const coverageLayout=coverageEnabled?device.createBindGroupLayout({entries:[
+      {binding:streetInlandWater.coverageBinding.texture,visibility:GPUShaderStage.FRAGMENT,texture:{}},
+    ]}):undefined;
+    const bindings=[cameraLayout,coverageLayout??device.createBindGroupLayout({entries:[]}),layout];
+    const depthLayout=device.createPipelineLayout({bindGroupLayouts:bindings});
+    const colorLayout=shadowLayout?device.createPipelineLayout({bindGroupLayouts:[...bindings,shadowLayout]}):depthLayout;
     const modes={ordinary:"vertexWater",rigid:"vertexWaterRigid",affine:"vertexWaterAffine"} as const;
     const faces={compare:"equal",passOp:"invert"} as const;
     const blend:GPUBlendState={
       color:{srcFactor:"src-alpha",dstFactor:"one-minus-src-alpha"},alpha:{srcFactor:"src-alpha",dstFactor:"one-minus-src-alpha"},
     };
-    const descriptor=(mode:InstanceMode,shade:boolean,clipped=false):GPURenderPipelineDescriptor=>{
+    const descriptor=(mode:InstanceMode,shade:boolean,clipped=false,covered=false):GPURenderPipelineDescriptor=>{
       const buffers:GPUVertexBufferLayout[]=[{arrayStride:streetWebgpuVertexLayout.strideBytes,attributes:[
         {shaderLocation:0,format:"float32x4",offset:streetWebgpuVertexLayout.pointOffsetBytes},
         {shaderLocation:1,format:"float32x2",offset:streetWebgpuVertexLayout.uvOffsetBytes},
       ]}];
       if(mode!=="ordinary")buffers.push(mode==="affine"?streetWebgpuAffineVertexBuffer:streetWebgpuRigidVertexBuffer);
+      const constants:Record<string,number>={interiorPortalEnabled:Number(clipped)};
+      if(coverageEnabled)constants.inlandWaterCoverageEnabled=Number(covered);
       return {label:shade?"Explore water surface":"Explore water depth",
         layout:shade?colorLayout:depthLayout,vertex:{module,entryPoint:modes[mode],buffers},
-        fragment:shade?{module,entryPoint:"fragmentWater",targets:[{format,blend}],constants:{interiorPortalEnabled:Number(clipped)}}:
-          clipped?{module,entryPoint:"fragmentWaterPortalDepth",targets:[]}:undefined,
+        fragment:shade?{module,entryPoint:"fragmentWater",targets:[{format,blend}],constants}:
+          (clipped||covered)?{module,entryPoint:"fragmentWaterDepth",targets:[],constants}:undefined,
         primitive:{topology:"triangle-list"},
         depthStencil:{format:streetWebgpuDepthFormat,depthWriteEnabled:!shade,depthCompare:shade?"equal":"less",
           stencilFront:shade?faces:undefined,stencilBack:shade?faces:undefined,
@@ -128,18 +139,28 @@ export class StreetWebgpuWater {
         device.createRenderPipelineAsync(descriptor(mode,shade))))] as const)),
       depthCopy,
     ]);
-    const ordinary=new Map(pipelines),portals=new Map<string,GPURenderPipeline>();
-    const pipeline=(mode:InstanceMode,shade:boolean,clipped:boolean)=>{
-      if(!clipped)return ordinary.get(mode)![Number(shade)];
-      const key=`${mode}:${shade}`;
-      let result=portals.get(key);
+    const ordinary=new Map(pipelines),variants=new Map<string,GPURenderPipeline>();
+    const pipeline=(mode:InstanceMode,shade:boolean,clipped:boolean,covered:boolean)=>{
+      if(!clipped&&!covered)return ordinary.get(mode)![Number(shade)];
+      const key=`${mode}:${shade}:${clipped}:${covered}`;
+      let result=variants.get(key);
       if(!result){
-        result=device.createRenderPipeline(descriptor(mode,shade,true));
-        portals.set(key,result);
+        result=device.createRenderPipeline(descriptor(mode,shade,clipped,covered));
+        variants.set(key,result);
       }
       return result;
     };
-    return new StreetWebgpuWater(device,format,layout,copy,pipeline);
+    return new StreetWebgpuWater(device,format,layout,coverageLayout,copy,pipeline);
+  }
+
+  private coverageGroup(view:GPUTextureView){
+    let group=this.coverageBindings.get(view);
+    if(!group){
+      group=this.device.createBindGroup({layout:this.coverageLayout!,
+        entries:[{binding:streetInlandWater.coverageBinding.texture,resource:view}]});
+      this.coverageBindings.set(view,group);
+    }
+    return group;
   }
 
   setMaterials(source:StreetWaterMaterials){
@@ -274,11 +295,16 @@ export class StreetWebgpuWater {
     pass.setBindGroup(0,frame.cameraGroup);pass.setBindGroup(2,group);
     if(shade&&frame.shadowGroup)pass.setBindGroup(streetWebgpuShadowBindGroup,frame.shadowGroup);
     if(shade)pass.setStencilReference(0);
-    let pipeline:GPURenderPipeline|undefined,last:Geometry|undefined,cameraGroup=frame.cameraGroup;
-    for(const {geometry,cameraGroup:clip,packet:{mesh,first,count,ranges}} of draws){
+    let pipeline:GPURenderPipeline|undefined,last:Geometry|undefined,cameraGroup=frame.cameraGroup,coverageGroup:GPUBindGroup|undefined;
+    for(const {geometry,cameraGroup:clip,coverage,packet:{mesh,first,count,ranges}} of draws){
       const instances=mesh.instances;
-      const next=this.pipeline(instances?.affine?"affine":instances?"rigid":"ordinary",shade,Boolean(clip));
+      const next=this.pipeline(instances?.affine?"affine":instances?"rigid":"ordinary",shade,Boolean(clip),Boolean(coverage));
       if(next!==pipeline){pass.setPipeline(next);pipeline=next;}
+      const coverageBinding=coverage&&this.coverageLayout?this.coverageGroup(coverage):this.emptyCoverage;
+      if(coverageBinding&&coverageBinding!==coverageGroup){
+        pass.setBindGroup(streetInlandWater.coverageBinding.group,coverageBinding);
+        coverageGroup=coverageBinding;
+      }
       const camera=clip??frame.cameraGroup;
       if(camera!==cameraGroup){pass.setBindGroup(0,camera);cameraGroup=camera;}
       if(last!==geometry){

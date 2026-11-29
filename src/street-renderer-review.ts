@@ -12,4 +12,5 @@ export const rendererReview={
   canopyShadowMips:options.includes("canopyShadowMips"),
   roadTrilinear:options.includes("roadTrilinear"),
   ambientOcclusion:options.includes("ambientOcclusion"),
+  waterHeightCoverage:options.includes("waterHeightCoverage"),
 };

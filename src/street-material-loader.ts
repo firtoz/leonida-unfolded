@@ -14,6 +14,7 @@ import {openRpf9Preparer,rpf9ExecutableName} from "./rpf9-prepare";
 import {readStreetBlueNoise} from "./street-system-textures";
 import {detailAtlasPackPath} from "./texture-pool-blocks";
 import {streetSignFontPack} from "./street-sign-font";
+import {streetWaterHeightCoveragePrefix} from "./street-water-constants";
 
 import { streetWebgpuSkylineAtlas } from "./street-webgpu-constants";
 
@@ -55,6 +56,11 @@ export class StreetMaterialLoader {
   }
 
   async read({epoch,id,ground,compression,nativeReload,nativeSkyline}:Extract<Request,{kind:"streetTexture"}>,source?:DynamicTerrainSource,readSector?:TerrainSectorReader){
+    if(id.startsWith(streetWaterHeightCoveragePrefix)){
+      const waterCoverage=await this.openTextures().waterHeightCoverage(id.slice(streetWaterHeightCoveragePrefix.length)).catch(()=>null);
+      const event:Event={kind:"streetTexture",epoch,id,ground,nativeReload,image:null,waterCoverage:waterCoverage??undefined};
+      return {event,transfer:waterCoverage?[waterCoverage.bytes.buffer]:[]};
+    }
     if(id.startsWith(streetInteriorCubePrefix)){
       const key=id.slice(streetInteriorCubePrefix.length);
       const cube=await this.openTextures().interiorCube(key).catch(()=>null);

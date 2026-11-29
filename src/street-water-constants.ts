@@ -1,4 +1,14 @@
 export const streetWaterMaterial={local:67,ocean:71} as const;
+export const streetWaterHeightCoveragePrefix="water-height-coverage:";
+export const streetInlandWater={
+  effect:0x7f3a6aa9,
+  reflection:{bufferPointer:8,tablePointer:0x20,textureCount:1,entryCount:4,headerBytes:8,entryBytes:8,
+    textureIndexStride:4,maximumTextureSlots:32,bufferIndexMask:0xff,offsetShift:8,offsetMask:0x3fff,
+    componentShift:22,uv0Descriptor:0x0c},
+  height:{mode:0x1b0,format:54,tileMode:1,side:128,tileWidth:64,tileHeight:32,tileBytes:4096,
+    halfMagnitudeMask:0x7fff,halfOne:0x3c00,coveredByte:255},
+  coverageBinding:{group:1,texture:0},
+} as const;
 export const streetWaterWave={
   nearMeters:35,
   farMeters:240,

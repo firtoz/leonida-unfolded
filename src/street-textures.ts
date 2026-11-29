@@ -8,6 +8,7 @@ import { streetSignFontPack, streetSignFontTexture } from "./street-sign-font";
 import { authoredDiffusePrefix, detailAtlasSlicePrefix, materialMaskChainPrefix, roomGlassTexturePrefix, signGlyphPrefix, terrainNormalPrefix, terrainTexturePrefix, terrainWeightPrefix, waterScumTexturePrefix, type StreetBlockTexture, type StreetTextureImage } from "./street-terrain-material";
 import { closeMaterialPrefix, compressedMaterialFormats, compressedRoadColorFormats, streetBudgets } from "./street-capacity";
 import { bc1, blockOffset, loadPack, readMip, readTextureChunk, textureChunkSize, type Image, type Pack, type Texture } from "./texture";
+import { decodeInlandWaterHeightCoverage,inlandWaterHeightBytes } from "./street-inland-water";
 import { detailAtlasPackPath, imposterAtlasPackPath, poolBlockFormat, readImposterBc1Mips, readImposterBc7Mips, readPoolBc1, readPoolBc1BlockChain, readPoolBc1Chain, readPoolBc4Top, readPoolBc16, readPoolBc7ArraySlice, readPoolBc7Chain, wideBc1Offset } from "./texture-pool-blocks";
 import { readStreetCube } from "./street-cube-texture";
 
@@ -889,6 +890,20 @@ export class StreetTextures {
         [0x239,0x311,0x313,0xe0,0xe1,0xe3].includes(texture.mode)))fallback={pack,texture};
     }
     return fallback;
+  }
+
+  async waterHeightCoverage(key:string){
+    for(const pack of await this.candidatePacks(key)){
+      if(!pack)continue;
+      const texture=findTexture(pack,key);
+      if(!texture)continue;
+      const size=inlandWaterHeightBytes(texture);
+      if(size===undefined||textureChunkSize(pack,texture.start)!==size)continue;
+      const bytes=await readTextureChunk(pack,texture.start,size);
+      const coverage=bytes&&decodeInlandWaterHeightCoverage(texture,bytes);
+      if(coverage)return coverage;
+    }
+    return null;
   }
 
   async interiorCube(key:string){

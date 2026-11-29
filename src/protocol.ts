@@ -16,6 +16,7 @@ import type {StreetWaterOptics} from "./street-water-optics";
 import type {StreetCloudAssets} from "./street-cloud-assets";
 import type {StreetCanopyShadowMip} from "./street-canopy-atlas";
 import type {StreetWaterMaterials} from "./street-water-materials";
+import type {StreetWaterHeightCoverage} from "./street-inland-water";
 
 export type SketchPoint = { x:number;y:number;color?:[number,number,number] };
 export type MatchSide = { id:string; direction:0|1|2|3 };
@@ -77,7 +78,8 @@ export type Event =
   | { kind:"streetWork"; task:"vegetation"; serial:number; done?:number; total?:number }
   | { kind:"streetFailure"; message:string }
   | { kind:"streetTexture"; epoch:number; id:string; ground:boolean; image:StreetTextureImage|null;
-      compressed?:StreetBlockTexture; cube?:StreetCubeTexture; roadHeight?:RoadHeightMip[]; cached?:true; nativeReload?:number; canopyShadowMips?:StreetCanopyShadowMip[] }
+      compressed?:StreetBlockTexture; cube?:StreetCubeTexture; roadHeight?:RoadHeightMip[]; cached?:true; nativeReload?:number;
+      canopyShadowMips?:StreetCanopyShadowMip[]; waterCoverage?:StreetWaterHeightCoverage }
   | { kind:"streetRegion"; serial:number; wanted:string[]; meshes:StreetChunk[]; skipped:number; error?:string; placementProbe?:PlacementProbeStats; sentAt?:number; nativeRadius?:number; nativeHorizon?:number }
   | { kind:"streetRegionBatch"; serial:number; meshes:StreetChunk[]; sentAt?:number }
   | { kind:"streetInteriors"; serial:number; wanted:string[]|null; meshes:StreetChunk[]; complete?:boolean }

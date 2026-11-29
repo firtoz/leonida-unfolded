@@ -32,7 +32,8 @@ import {authoredLodParent,streetLodInRange,clonedPrefabName,districtAggregate,lo
 import {defaultStreetFov,streetProjection} from "./street-destination";
 import {StreetWaterReflection} from "./street-water-reflection";
 import type {StreetOceanWaves} from "./street-ocean-waves";
-import {streetWaterWave,streetWaterReflection as reflectionSettings} from "./street-water-constants";
+import {streetWaterHeightCoveragePrefix,streetWaterWave,streetWaterReflection as reflectionSettings} from "./street-water-constants";
+import {waterHeightCoverageKey,type StreetWaterHeightCoverage} from "./street-inland-water";
 import {createStreetWaveTexture} from "./street-water-spectrum";
 import type {StreetWaterOptics} from "./street-water-optics";
 import {uploadStreetWaterMips,type StreetWaterMaterials} from "./street-water-materials";
@@ -49,7 +50,7 @@ type NativeTextureRecipe={id:string;ground:boolean}&(
   {kind:"color";format?:StreetBlockTexture["format"];baseOnly:boolean;srgb:boolean;authoredMips:boolean;expandRgbaMips?:true}|
   {kind:"terrainRG";channel:0|2}|
   {kind:"roadHeight";authored:boolean}|
-  {kind:"roadControl"|"generatedNormal"|"roomCube"}
+  {kind:"roadControl"|"generatedNormal"|"roomCube"|"waterCoverage"}
 );
 type NativeTextureReload={handle:StreetTextureHandle;recipe:NativeTextureRecipe;shadowMask?:true;skyline?:true;canopyShadow?:true;canopyDetail?:true;visibleColor?:true};
 
@@ -909,7 +910,8 @@ export class StreetWorld {
       ?Math.max(1,next-now):undefined;
   }
 
-  private restoreNativeTexture(serial:number,image:StreetTextureImage|null,compressed?:StreetBlockTexture,roadHeightMips?:RoadHeightMip[],cube?:StreetCubeTexture,canopyShadowMips?:StreetCanopyShadowMip[]){
+  private restoreNativeTexture(serial:number,image:StreetTextureImage|null,compressed?:StreetBlockTexture,roadHeightMips?:RoadHeightMip[],
+    cube?:StreetCubeTexture,canopyShadowMips?:StreetCanopyShadowMip[],waterCoverage?:StreetWaterHeightCoverage){
     const pending=this.nativeReloads.get(serial);
     this.nativeReloads.delete(serial);
     const preview=this.webgpuPreview;
@@ -970,13 +972,30 @@ export class StreetWorld {
       case "roomCube":
         if(cube)preview.installRoomCube(handle,cube,id);
         break;
+      case "waterCoverage":
+        if(waterCoverage)preview.installWaterHeightCoverage(handle,waterCoverage,id);
+        break;
     }
     preview.markReloadedTexture(handle);
     if(canopyShadow&&preview.hasTextureInput(handle))this.shadowRevision++;
   }
 
-  installTexture(id:string,image:StreetTextureImage|null,ground:boolean,compressed?:StreetBlockTexture,cube?:StreetCubeTexture,roadHeightMips?:RoadHeightMip[],nativeReload?:number,canopyShadowMips?:StreetCanopyShadowMip[]){
-    if(nativeReload!==undefined){this.restoreNativeTexture(nativeReload,image,compressed,roadHeightMips,cube,canopyShadowMips);return;}
+  installTexture(id:string,image:StreetTextureImage|null,ground:boolean,compressed?:StreetBlockTexture,cube?:StreetCubeTexture,
+    roadHeightMips?:RoadHeightMip[],nativeReload?:number,canopyShadowMips?:StreetCanopyShadowMip[],waterCoverage?:StreetWaterHeightCoverage){
+    if(nativeReload!==undefined){this.restoreNativeTexture(nativeReload,image,compressed,roadHeightMips,cube,canopyShadowMips,waterCoverage);return;}
+    if(id.startsWith(streetWaterHeightCoveragePrefix)){
+      if(!this.terrainPending.delete(id))return;
+      const preview=this.webgpuPreview;
+      if(!waterCoverage||!preview?.acceptsStreamingSources){this.terrainMissing.add(id);this.textureSelectionDirty=true;return;}
+      const texture:StreetTextureHandle={webgl:null},size=waterCoverage.bytes.byteLength;
+      this.terrainTextures.set(id,texture);
+      this.terrainTextureSizes.set(id,size);
+      this.terrainTextureBytes+=size;
+      this.nativeTextureRecipes.set(texture,{id,ground,kind:"waterCoverage"});
+      preview.installWaterHeightCoverage(texture,waterCoverage,id);
+      this.trimTerrainTextures();
+      return;
+    }
     const {gl}=this;
     const legacy=gl&&!this.usesNativeRenderer;
     if(this.occlusionReview)this.occlusionRevision++;
@@ -1320,6 +1339,7 @@ export class StreetWorld {
     const nativeSkylineScores=this.webgpuPreview?.acceptsStreamingSources?new Map<string,number>():undefined;
     const nearbyProps:{range:number;surface:string;other:string[]}[]=[];
     const skylineMaterials=new Map<string,number>(),lowSkylineMaterials=new Map<string,number>(),waterDecals=new Map<string,number>();
+    const waterCoverage=rendererReview.waterHeightCoverage&&this.webgpuPreview?.acceptsStreamingSources?new Map<string,number>():undefined;
     const objectNormals=new Map<string,number>();
     const layeredMaterials:{ids:string[];score:number}[]=[];
     const onScreen=streetFrustum(camera);
@@ -1469,6 +1489,10 @@ export class StreetWorld {
       if(mesh.kind==="water"){
         if(!onScreen(bounds))continue;
         const range=streetDistance(bounds,camera.eye);
+        if(waterCoverage)for(const part of mesh.inlandWater?.parts??[]){
+          const key=waterHeightCoverageKey(part);
+          if(key&&!this.terrainMissing.has(key)&&range<(waterCoverage.get(key)??Infinity))waterCoverage.set(key,range);
+        }
         for(const {texture,overlay} of mesh.appearance?.spans??[])
           if(overlay&&texture&&this.textures.get(texture)!==null&&range<(waterDecals.get(texture)??Infinity))
             waterDecals.set(texture,range);
@@ -1772,7 +1796,7 @@ export class StreetWorld {
       compareKeys(a.terrain.textures[0],b.terrain.textures[0]));
     const visibleObjectNormals=textureOrder(objectNormals);
     layeredMaterials.sort((a,b)=>comparePriority(b.score,a.score)||compareKeys(a.ids[0],b.ids[0]));
-    this.prepareTerrainTextures(layers,visibleObjectNormals,layeredMaterials,nativeSurfaceSources);
+    this.prepareTerrainTextures(layers,visibleObjectNormals,layeredMaterials,nativeSurfaceSources,waterCoverage?textureOrder(waterCoverage):undefined);
     if(nativeSurfaceSources&&nativeExteriorDecals){
       for(const id of textureOrder(nativeExteriorDecals,streetWebgpuFacadeRecovery.decalMaterials,true))nativeSurfaceSources.add(id);
     }
@@ -1941,7 +1965,7 @@ export class StreetWorld {
   }
 
   private prepareTerrainTextures(ordered:readonly {terrain:TerrainLayers}[],objectNormals:readonly string[],
-    layeredMaterials:readonly {ids:string[]}[],nativeSurfaceSources?:Set<string>){
+    layeredMaterials:readonly {ids:string[]}[],nativeSurfaceSources?:Set<string>,waterCoverage:readonly string[]=[]){
     const wanted=new Set<string>(),masks=new Set<string>(),tints=new Set<string>(),normals=new Set<string>();
     let weightPixels=0;
     for(const {terrain} of ordered){
@@ -1984,7 +2008,8 @@ export class StreetWorld {
       for(const id of ids)layeredWanted.add(id);
     }
     for(const id of layeredWanted)wanted.add(id);
-    this.terrainWanted=wanted;
+    for(const key of waterCoverage)nativeSurfaceSources?.add(key);
+    this.terrainWanted=waterCoverage.length?new Set([...waterCoverage,...wanted]):wanted;
     this.layeredMaterialWanted=layeredWanted;
     this.trimTerrainTextures();
   }
@@ -4222,7 +4247,15 @@ export class StreetWorld {
     if(preview&&water.length){
       const packets=water.slice()
         .sort((a,b)=>Number(a.ocean)-Number(b.ocean))
-        .map(({mesh,first,count,ranges,ocean,clip})=>({mesh,first,count,ranges,ocean,clip}));
+        .flatMap(({mesh,first,count,ranges,ocean,clip})=>{
+          const packet={mesh,first,count,ranges,ocean,clip};
+          if(!rendererReview.waterHeightCoverage||ocean||!mesh.inlandWater?.uv||first!==0||count!==mesh.indices.length)return [packet];
+          const parts=mesh.inlandWater.parts.map(part=>{
+            const key=waterHeightCoverageKey(part);
+            return {...packet,first:part.first,count:part.count,coverage:key?this.terrainTextures.get(key):undefined};
+          });
+          return parts.some(part=>part.coverage)?parts:[packet];
+        });
       preview.drawWater(packets,Boolean(ocean&&(animateWater||aerialBackdrop)&&lighting),aerialBackdrop,oceanPhase,reflectionRequest);
     }
     const nativeUploadPending=preview?.present();

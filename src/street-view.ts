@@ -24,6 +24,7 @@ import type { StreetEnvironment } from "./street-environment";
 import { streetOceanSpectrum,streetWaterMaterial,streetWaterWave,streetWaterReflection as reflectionSettings } from "./street-water-constants";
 import type { StreetWaterOptics } from "./street-water-optics";
 import type { StreetWaterMaterials } from "./street-water-materials";
+import type { StreetWaterHeightCoverage } from "./street-inland-water";
 import type { StreetOceanSource } from "./street-ocean-worker";
 import { StreetOceanWaves,streetOceanWaveUnits } from "./street-ocean-waves";
 import {streetDistantShadowUnit,streetShadowUnit,StreetShadows,type StreetShadowTarget} from "./street-shadows";
@@ -2394,14 +2395,15 @@ export class StreetView {
     }
     if(redraw||zBefore!==this.z)this.draw();
   }
-  installTexture(id:string,image:StreetTextureImage|null,ground:boolean,compressed?:StreetBlockTexture,cube?:StreetCubeTexture,roadHeight?:RoadHeightMip[],nativeReload?:number,canopyShadowMips?:StreetCanopyShadowMip[]){
+  installTexture(id:string,image:StreetTextureImage|null,ground:boolean,compressed?:StreetBlockTexture,cube?:StreetCubeTexture,
+    roadHeight?:RoadHeightMip[],nativeReload?:number,canopyShadowMips?:StreetCanopyShadowMip[],waterCoverage?:StreetWaterHeightCoverage){
     if(!this.world)return;
     if(this.backgrounded||this.deferredTextures.length){
       // Leave these requests pending in StreetWorld until their replies can be
       // uploaded. The existing read slots bound the replies retained here.
-      this.deferredTextures.push([id,image,ground,compressed,cube,roadHeight,nativeReload,canopyShadowMips]);
+      this.deferredTextures.push([id,image,ground,compressed,cube,roadHeight,nativeReload,canopyShadowMips,waterCoverage]);
     }else{
-      this.world.installTexture(id,image,ground,compressed,cube,roadHeight,nativeReload,canopyShadowMips);
+      this.world.installTexture(id,image,ground,compressed,cube,roadHeight,nativeReload,canopyShadowMips,waterCoverage);
       this.world.refillTextureSlots();
     }
     this.draw();

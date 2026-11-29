@@ -1,5 +1,6 @@
 import { streetImposterBandGeometry as canopyBand, streetImposterExtentLayout as canopyExtent, streetImposterShapeMode } from "./street-imposter-constants";
 import { rendererReview } from "./street-renderer-review";
+import type { StreetWaterHeightCoverage } from "./street-inland-water";
 import { StreetWebgpuVertexPacker } from "./street-webgpu-vertex-packing";
 import {StreetWebgpuBlockUntile,streetBlockUntileTransientBytes} from "./street-webgpu-block-untile";
 import { streetWebgpuInstancePaletteShader } from "./street-webgpu-instance-palette";
@@ -121,7 +122,7 @@ ${streetWebgpuInteriorShader}
 ${colorShader}
 ${streetWebgpuInstanceTransformShader}
 ${visibilityShader(receiveShadows)}
-${streetWebgpuWaterShader}
+${streetWebgpuWaterShader(rendererReview.waterHeightCoverage)}
 `;
 
 const shader=(receiveShadows:boolean)=>`
@@ -897,7 +898,7 @@ export class StreetWebgpuPreview {
           fragment:{module:mipModule,entryPoint:"fragmentMain",targets:[{format}]},
         })] as const)),
         StreetWebgpuWater.create(device,format,device.createShaderModule({label:"Explore water",code:waterShader(receiveShadows)}),
-          cameraLayout,shadows?.samplingLayout),
+          cameraLayout,shadows?.samplingLayout,rendererReview.waterHeightCoverage),
         StreetWebgpuWaterReflection.create(device,device.createShaderModule({label:"Explore reflection",
           code:frameShader+colorShader+atmosphereShader+streetWebgpuReflectionShader}),cameraLayout,textureLayout),
         compileSurface({label:"Explore canopy view reprojection",layout:canopyPipelineLayout,
@@ -1094,7 +1095,8 @@ export class StreetWebgpuPreview {
       const geometry=this.mesh(packet.mesh,true),poses=packet.mesh.instances?.poses;
       if(!geometry||poses&&!this.ensurePropGeometry(geometry,poses,undefined))return [];
       const portal=this.interiorClips.index(packet.clip);
-      return [{packet,geometry,cameraGroup:portal?this.cameraBindings(portal):undefined}];
+      const coverage=packet.coverage&&this.useTextureInput(packet.coverage)?this.textureForDraw(packet.coverage)?.view:undefined;
+      return [{packet,geometry,coverage,cameraGroup:portal?this.cameraBindings(portal):undefined}];
     });
     if(!draws.length)return;
     this.pass.end();
@@ -1354,7 +1356,7 @@ export class StreetWebgpuPreview {
       }
       return resident;
     }
-    const uv=mesh.appearance?.uv;
+    const uv=(rendererReview.waterHeightCoverage?mesh.inlandWater?.uv:undefined)??mesh.appearance?.uv;
     if(!uv&&!allowMissingUv)return;
     const vertexCount=mesh.vertices.length/4;
     const vertexBytes=vertexCount*streetWebgpuVertexLayout.strideBytes;
@@ -1363,7 +1365,7 @@ export class StreetWebgpuPreview {
     if(!this.geometryRoom(bytes,placedDecal))return;
     const {device}=this;
     const computeVertices=this.vertexPacker.encodeBase(
-      ()=>this.mipEncoder??=device.createCommandEncoder({label:"Explore uploads"}),mesh,vertexCount);
+      ()=>this.mipEncoder??=device.createCommandEncoder({label:"Explore uploads"}),mesh,vertexCount,uv);
     const {vertices,mutableVertices}=computeVertices?{vertices:computeVertices,mutableVertices:undefined}:
       this.uploadBaseVertices(mesh,uv,vertexCount,vertexBytes);
     const indices=device.createBuffer({size:bytes-vertexBytes,usage:GPUBufferUsage.INDEX,mappedAtCreation:true});
@@ -2206,6 +2208,11 @@ export class StreetWebgpuPreview {
   installRoadControl(handle:StreetTextureHandle,width:number,height:number,bytes:Uint8Array<ArrayBuffer>,sourceKey:string){
     if(this.disposed)return;
     this.installTextureSource(handle,[{width,height,bytes}],"r8unorm",1,1,false,sourceKey);
+  }
+
+  installWaterHeightCoverage(handle:StreetTextureHandle,coverage:StreetWaterHeightCoverage,sourceKey:string){
+    if(this.disposed)return;
+    this.installTextureSource(handle,[coverage],"r8unorm",1,1,false,sourceKey);
   }
 
   private installTextureSource(handle:NativeTextureInput,levels:GpuTextureSource["levels"],format:GPUTextureFormat,

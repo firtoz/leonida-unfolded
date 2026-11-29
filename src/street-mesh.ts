@@ -1,4 +1,6 @@
 import { streetMeshCacheVersions } from "./street-cache-versions";
+import { readStreetInlandWaterMaps,type StreetInlandWaterPart,type StreetInlandWaterTile } from "./street-inland-water";
+import { streetInlandWater } from "./street-water-constants";
 import {
   projectedRoadEffect, standardDecalEffect, layeredGroundEffect, emissiveLightmapEffect,
   emissivePaletteEffect, windDecalEffect, standardPaletteEffect, groundSurfaceDecalEffect,
@@ -92,6 +94,7 @@ type AppearanceBuilder = {uv:number[];spans:MaterialSpan[];normals?:{first:numbe
 export type InstanceTile = {first:number;count:number;bounds:Bounds};
 export type StreetChunk = StreetMesh & {id:string;bounds:Bounds;kind:"terrain"|"structure"|"collision"|"water"|"road"|"foliage"|"navigation"|"skyline"|"prop";
   interior?:InteriorMembership;
+  inlandWater?:StreetInlandWaterTile;
   roller?:StreetRoller;
   geometryKey?:string;
   packedSlodCenter?:readonly [number,number,number];
@@ -226,7 +229,7 @@ export function structureBounds(asset:StreetAsset):Bounds|undefined{
 export function cachedMeshBytes(mesh:StreetChunk){
   const palettes=new Set(mesh.appearance?.spans.flatMap(span=>[span.propLayers?.palette,span.instancePalette?.palette]
     .filter(palette=>palette!==undefined)));
-  return mesh.vertices.byteLength+mesh.indices.byteLength+(mesh.appearance?.uv.byteLength??0)+
+  return mesh.vertices.byteLength+mesh.indices.byteLength+(mesh.appearance?.uv.byteLength??0)+(mesh.inlandWater?.uv?.byteLength??0)+
     (mesh.normals?.byteLength??0)+(mesh.terrainColors?.byteLength??0)+(mesh.terrainTintUV?.byteLength??0)+
     (mesh.terrainTangents?.byteLength??0)+(mesh.terrainSecondaryTangents?.byteLength??0)+
     (mesh.road?.uv.byteLength??0)+(mesh.road?.weights.byteLength??0)+(mesh.decalOpacity?.byteLength??0)+
@@ -716,7 +719,8 @@ export async function loadStreetRegion(archive:Archive,[x,y]:readonly [number,nu
       const rollerSchema=rollerDrawable.test(asset.name)?`:roller-v${streetMeshCacheVersions.roller}`:"";
       const fontSchema=signFont&&signVariant(asset)?`:sign-font-v${streetMeshCacheVersions.signFont}`:"";
       const affineSchema=asset.affineProps?`:affine-canopy-v${streetMeshCacheVersions.affineCanopy}`:"";
-      const key=`object-v${version}:${Number(withMaterials)}:${id}:${resource}:${asset.geometryDescriptor??""}:${kind}:${members}${asset.drawable===undefined?"":`:${asset.drawable}`}${aggregate?":aggregate":""}${deckSchema}${groupSchema}${tintSchema}${boundsSchema}${rollerSchema}${fontSchema}${affineSchema}`;
+      const waterSchema=kind==="water"?`:inland-water-v${streetMeshCacheVersions.inlandWater}`:"";
+      const key=`object-v${version}:${Number(withMaterials)}:${id}:${resource}:${asset.geometryDescriptor??""}:${kind}:${members}${asset.drawable===undefined?"":`:${asset.drawable}`}${aggregate?":aggregate":""}${deckSchema}${groupSchema}${tintSchema}${boundsSchema}${rollerSchema}${fontSchema}${affineSchema}${waterSchema}`;
       lookup={key,result:assetCache.get("mesh",key)};
       meshLookups.set(id,lookup);
     }
@@ -1114,18 +1118,22 @@ export async function loadStreetAsset(archive:Archive,asset:StreetAsset,withMate
   const mixedWater=water!==undefined&&water.binding>=0&&!water.allWater;
   const kind=water?.allWater||waterHint&&(!asset.indexed||!water)?"water":
     asset.kind==="road"||asset.kind==="foliage"||asset.kind==="skyline"?asset.kind:"structure";
-  const scum=withMaterials&&water?.allWater&&water.count===1&&scumDrawable.test(asset.name)&&
-    view(blocks.metadata).getUint32(water.binding,true)===waterMicroGeometry?
-      colorBinding(view(blocks.metadata),water.binding,1):null;
+  const data=view(blocks.metadata);
+  const scumMesh=water?.allWater&&water.count===1&&scumDrawable.test(asset.name)&&
+    data.getUint32(water.binding,true)===streetInlandWater.effect;
+  const scum=withMaterials&&scumMesh?colorBinding(data,water.binding,1):null;
+  const inlandWater:{parts:StreetInlandWaterPart[];uv:number[]}|undefined=waterHint&&water?.allWater&&!scumMesh?{parts:[],uv:[]}:undefined;
   const appearance:AppearanceBuilder|undefined=scum?{uv:[],spans:[],waterScum:waterScumTexturePrefix+scum}:
     (withMaterials||mixedWater)&&kind!=="water"?
       {uv:[],spans:[],normals:[],mixedWater,foliage:kind==="foliage",road:kind==="road"?[]:undefined,decalOpacity:kind==="road"||kind==="structure"?[]:undefined,decalBlend:kind==="road"||kind==="structure"?[]:undefined}:undefined;
   const aggregate=kind==="skyline"&&(asset.aggregate||districtAggregate.test(asset.name));
   const material=kind==="water"&&!scum?67:kind==="road"?68:kind==="skyline"?(aggregate?streetSkylineMaterial.aggregate:streetSkylineMaterial.distant):66;
   appendDrawable(blocks,asset,0,0,placement,placement.position,material,vertices,indices,true,appearance,
-    asset.parts,asset.geometryDescriptor??(asset.indexed?indexedDescriptor(blocks.metadata,asset):undefined),undefined,withMaterials);
+    asset.parts,asset.geometryDescriptor??(asset.indexed?indexedDescriptor(blocks.metadata,asset):undefined),undefined,withMaterials,undefined,inlandWater);
   if(!indices.length)throw new Error("Empty street drawable.");
   const mesh=chunk(asset.id??asset.name,kind,placement.position,vertices,indices,appearance);
+  if(inlandWater?.parts.some(part=>part.maps))mesh.inlandWater={parts:inlandWater.parts,
+    uv:inlandWater.parts.some(part=>part.hasHeightUV)?Float32Array.from(inlandWater.uv):undefined};
   mesh.interior=asset.interior;
   mesh.modelName=asset.name;
   if(asset.localBounds&&rollerDrawable.test(asset.name)){
@@ -1786,8 +1794,7 @@ function drawableNameReference(metadata:Uint8Array,drawable:DrawableName){
 }
 
 const scumDrawable=/(?:^|_)scum(?:_|$)/i;
-const waterMicroGeometry=0x7f3a6aa9;
-const authoredWaterEffects=new Set([waterMicroGeometry,0x97596162,0x735d2de6,0x27a48605]);
+const authoredWaterEffects=new Set([streetInlandWater.effect,0x97596162,0x735d2de6,0x27a48605]);
 
 function drawableWaterMaterials(metadata:Uint8Array,drawable:DrawableName,inspectMixed:boolean){
   const reference=drawableNameReference(metadata,drawable);
@@ -1969,7 +1976,8 @@ function implicitMaterialOrdinals(data:DataView,reference:number,list:number,pie
 function appendDrawable({metadata,gpu}:Awaited<ReturnType<typeof drawableBlocks>>,drawable:DrawableName,
   expectedCount:number,pieceCount:number,placement:Placement,origin:Vec3,material:number,
   vertices:number[],indices:number[],singleMaterial=false,appearance?:AppearanceBuilder,geometryParts?:number[],
-  geometryDescriptor?:number,ground?:boolean,withColors=true,groundFallback?:string){
+  geometryDescriptor?:number,ground?:boolean,withColors=true,groundFallback?:string,
+  inlandWater?:{parts:StreetInlandWaterPart[];uv:number[]}){
   const data=view(metadata);
   const ref=drawableNameReference(metadata,drawable);
   if(ref<0)throw new Error("Tunnel drawable name reference is missing.");
@@ -1985,7 +1993,7 @@ function appendDrawable({metadata,gpu}:Awaited<ReturnType<typeof drawableBlocks>
   if(!count||count>512||!pieceCount||pieceCount>512)throw new Error("Invalid street drawable part count.");
   const rows=pointer(data,model+16,system,(count+(geometryParts?0:pieceCount))*8);
   const pieces=rows+count*8;
-  const ordinals=!appearance?[]:authored?authored.ordinals:geometryParts
+  const ordinals=!appearance&&!inlandWater?[]:authored?authored.ordinals:geometryParts
     ?geometryDescriptor===undefined?[]:materialOrdinals(data,geometryDescriptor,geometryParts,count)
     :implicitMaterialOrdinals(data,ref,pieces,pieceCount,count);
   if(expectedCount&&count!==expectedCount)throw new Error("Unexpected street drawable part count.");
@@ -2019,6 +2027,18 @@ function appendDrawable({metadata,gpu}:Awaited<ReturnType<typeof drawableBlocks>
     const surface=material===66&&ground===undefined&&exteriorGlassEffects.has(effect)?77:
       material===66&&ground===undefined&&luminousSurfaceEffects.has(effect)?78:material+(singleMaterial?0:piece);
     appendGeometry(gpu,v,i,waterPart?67:surface,placement,origin,vertices,indices);
+    if(inlandWater){
+      const waterOrdinal=ordinals[piece]??(count===1?0:undefined);
+      const waterBinding=waterOrdinal===undefined?-1:systemReference(data,rows+waterOrdinal*8,8);
+      const maps=waterBinding>=0&&data.getUint32(waterBinding,true)===streetInlandWater.effect?
+        readStreetInlandWaterMaps(data,waterBinding,(at,size)=>systemReference(data,at,size),
+          slot=>colorBinding(data,waterBinding,slot)):undefined;
+      const vertexCount=vertices.length/4-base;
+      const uv=maps?.height.enabled&&maps.height.texture?
+        materialUVCoordinates(gpu,v,vertexCount,streetInlandWater.reflection.uv0Descriptor):undefined;
+      inlandWater.parts.push({first,count:indices.length-first,maps,hasHeightUV:uv?true:undefined});
+      for(let j=0;j<vertexCount*2;j++)inlandWater.uv.push(uv?.[j]??0);
+    }
     if(appearance){
       const vertexCount=vertices.length/4-base;
       if(waterPart){

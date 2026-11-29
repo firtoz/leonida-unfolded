@@ -99,10 +99,10 @@ export class StreetWebgpuVertexPacker {
       [mesh.road?.uv,mesh.terrainTintUV,mesh.road?.weights,mesh.terrainTangents,mesh.terrainSecondaryTangents,mesh.decalBlend]);
   }
 
-  encodeBase(encoder:()=>GPUCommandEncoder,mesh:StreetChunk,count:number){
+  encodeBase(encoder:()=>GPUCommandEncoder,mesh:StreetChunk,count:number,uv:Float32Array<ArrayBuffer>|undefined){
     if(count<config.minimumBaseVertices||mesh.roller)return;
     return this.encode(this.base,encoder,count,baseLayout.strideBytes,config.baseLaneBytes,
-      [mesh.vertices,mesh.appearance?.uv,mesh.normals,mesh.terrainColors,mesh.decalOpacity]);
+      [mesh.vertices,uv,mesh.normals,mesh.terrainColors,mesh.decalOpacity]);
   }
 
   private encode(kernel:PackingKernel,encoder:()=>GPUCommandEncoder,count:number,stride:number,

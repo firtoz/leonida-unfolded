@@ -633,7 +633,7 @@ function handle(event:Event){
           pendingTextures.delete(textureJob(event.id,event.ground));
           updateTextureLoading();
         }else pendingNativeTextureReloads.delete(event.nativeReload);
-        street?.installTexture(event.id,event.image,event.ground,event.compressed,event.cube,event.roadHeight,event.nativeReload,event.canopyShadowMips);
+        street?.installTexture(event.id,event.image,event.ground,event.compressed,event.cube,event.roadHeight,event.nativeReload,event.canopyShadowMips,event.waterCoverage);
       }
       break;
     case "streetNavigation":

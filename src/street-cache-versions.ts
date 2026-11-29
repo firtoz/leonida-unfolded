@@ -4,6 +4,7 @@ export const streetMeshCacheVersions={
   overviewTerrain:7,
   materialObject:55,
   object:32,
+  inlandWater:1,
   instanceTint:5,
   instanceBounds:1,
   roller:1,

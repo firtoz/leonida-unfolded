@@ -299,6 +299,7 @@ export function createStreetWorker(send:(event:Event,transfer?:Transferable[])=>
       }
       const buffers=[mesh.vertices.buffer,mesh.indices.buffer];
       if(mesh.appearance)buffers.push(mesh.appearance.uv.buffer);
+      if(mesh.inlandWater?.uv)buffers.push(mesh.inlandWater.uv.buffer);
       if(mesh.normals)buffers.push(mesh.normals.buffer);
       if(mesh.road)buffers.push(mesh.road.uv.buffer,mesh.road.weights.buffer);
       if(mesh.terrainColors)buffers.push(mesh.terrainColors.buffer);
