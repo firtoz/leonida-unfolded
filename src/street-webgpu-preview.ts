@@ -799,7 +799,7 @@ export class StreetWebgpuPreview {
       const packedTintVertexBuffer:GPUVertexBufferLayout={arrayStride:packedTintAttributes.vertexStrideBytes,attributes:[
         {shaderLocation:packedTintAttributes.vertexTint,format:"float32x2",offset:0},
       ]};
-      const pipelineDescriptor=(state:SurfaceState,singleSided:boolean,cutout:boolean,layered?:LayeredPipeline,prop?:PropVertexMode,offsetSkyline=false):GPURenderPipelineDescriptor=>{
+      const pipelineDescriptor=(state:Omit<SurfaceState,"reference">,singleSided:boolean,cutout:boolean,layered?:LayeredPipeline,prop?:PropVertexMode,offsetSkyline=false):GPURenderPipelineDescriptor=>{
         const hasPropNormal=prop==="normal"||prop==="rigidNormal"||prop==="rigidPaletteNormal"||prop==="affineNormal"||prop==="packedTintNormal";
         const hasPackedTint=prop==="packedTint"||prop==="packedTintNormal";
         const hasPalette=prop==="rigidPalette"||prop==="rigidPaletteNormal";
@@ -864,8 +864,18 @@ export class StreetWebgpuPreview {
         descriptors.set(result,descriptor);
         return result;
       };
-      const pipeline=(surface:StreetWebgpuSurface,singleSided:boolean,cutout:boolean,layered?:LayeredPipeline,prop?:PropVertexMode)=>
-        compileSurface(pipelineDescriptor(surfacesByKind[surface],singleSided,cutout,layered,prop));
+      const surfacePipelines=new Map<string,Promise<GPURenderPipeline>>();
+      const pipeline=(surface:StreetWebgpuSurface,singleSided:boolean,cutout:boolean,layered?:LayeredPipeline,prop?:PropVertexMode)=>{
+        const {reference:_,...state}=surfacesByKind[surface];
+        // The stencil reference is set per draw, outside the pipeline.
+        const key=JSON.stringify([state,singleSided,cutout,layered,prop]);
+        let compiled=surfacePipelines.get(key);
+        if(!compiled){
+          compiled=compileSurface(pipelineDescriptor(state,singleSided,cutout,layered,prop));
+          surfacePipelines.set(key,compiled);
+        }
+        return compiled;
+      };
       const skylineVariants=new Map<string,GPURenderPipeline>();
       const skylinePipeline:SkylinePipeline=(state,singleSided,cutout)=>{
         const key=`${state.compare}:${state.readMask}:${state.writeMask}:${state.offset}:${singleSided}:${cutout}`;
