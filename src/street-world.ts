@@ -961,7 +961,7 @@ export class StreetWorld {
     }
     const canopyShadow=preview.isCanopyShadowInput(handle);
     if(!this.nativeReloadWanted.has(id)&&!canopyShadow&&!(pending.visibleColor&&preview.wantsVisibleColorTexture(handle))||
-      preview.hasTextureInput(handle))return;
+      preview.hasTextureReloadInput(handle))return;
     switch(recipe.kind){
       case "color":
         if(recipe.format?compressed?.format===recipe.format:image)

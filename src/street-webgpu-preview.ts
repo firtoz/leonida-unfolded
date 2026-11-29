@@ -2237,6 +2237,16 @@ export class StreetWebgpuPreview {
       this.textureRecoverySource(handle)!==undefined;
   }
 
+  private needsCoarsePromotion(resident:GpuDiffuse){
+    return Boolean(resident.coarseProp&&!this.coarsePropKeys.has(resident.sourceKey!));
+  }
+
+  hasTextureReloadInput(handle:StreetTextureHandle){
+    const resident=this.textures.get(handle);
+    return resident&&!this.needsCoarsePromotion(resident)||this.textureSources.has(handle)||
+      this.textureAdmission?.pending(handle)===true||this.textureRecoverySource(handle)!==undefined;
+  }
+
   setSurfaceSourceKeys(keys:ReadonlySet<string>,earlyKeys:ReadonlySet<string>,meshKeys:ReadonlySet<string>,foregroundKeys:ReadonlySet<string>,
     skylineKeys:ReadonlyMap<string,number>=new Map(),canopyKeys:ReadonlySet<string>=new Set(),
     compactMaterialSides:ReadonlyMap<string,number>=new Map(),visibleCanopyAtlases:readonly string[]=[],coarseProps:ReadonlySet<string>=new Set()){
@@ -2250,7 +2260,9 @@ export class StreetWebgpuPreview {
     this.compactMaterialSides=compactMaterialSides;
     this.coarsePropKeys=coarseProps;
     for(const [handle,entry] of this.textures){
-      if(entry.coarseProp&&!coarseProps.has(entry.sourceKey!))this.evictTexture(handle,entry);
+      // A texture used by the last frame still covers the prop while the
+      // original payload becomes available for its higher-resolution draw.
+      if(this.needsCoarsePromotion(entry)&&entry.frame!==this.frame)this.evictTexture(handle,entry);
     }
     for(const [handle,source] of this.textureSources){
       if("skylineOf" in handle)continue;
@@ -2430,9 +2442,12 @@ export class StreetWebgpuPreview {
           nativeCanopySource(source.sourceKey)&&(canopy||this.retainCanopyAtlas(oldest,source.sourceKey)))continue;
         // A staged reload can be used by a draw yet still be waiting for
         // upload allowance. Protect it while the current frame uses it.
-        if(this.reloadedTextureInputs.has(oldest)&&!this.textures.has(oldest)&&
-          (this.compactMeshSource(source.sourceKey,source.bytes)||
-            "webgl" in oldest&&(source.frame===this.frame||this.missingTextureInputs.has(oldest))))continue;
+        if(this.reloadedTextureInputs.has(oldest)){
+          const resident=this.textures.get(oldest);
+          if((!resident||this.needsCoarsePromotion(resident))&&
+            (this.compactMeshSource(source.sourceKey,source.bytes)||
+              "webgl" in oldest&&(source.frame===this.frame||this.missingTextureInputs.has(oldest))))continue;
+        }
         if(!source.sourceKey||!this.surfaceSourceKeys.has(source.sourceKey)&&
           (surface||!this.compactMeshSource(source.sourceKey,source.bytes)))this.forgetTextureSource(oldest);
       }
@@ -2507,16 +2522,21 @@ export class StreetWebgpuPreview {
       this.textureSources.set(handle,staged);
     }
     if(resident){
-      if(resident.frame!==this.frame){
-        resident.frame=this.frame;
-        this.textures.delete(handle);
-        this.textures.set(handle,resident);
+      if(resident.frame===this.frame)return resident;
+      resident.frame=this.frame;
+      this.textures.delete(handle);
+      this.textures.set(handle,resident);
+      if(!this.needsCoarsePromotion(resident))return resident;
+    }
+    if(this.textureAdmission?.pending(handle))return resident;
+    const source=staged??this.textureRecoverySource(handle);
+    if(!source){
+      if(resident&&"webgl" in handle){
+        this.missingTextureInputs.add(handle);
+        this.missingVisibleColorInputs.add(handle);
       }
       return resident;
     }
-    if(this.textureAdmission?.pending(handle))return;
-    const source=staged??this.textureRecoverySource(handle);
-    if(!source)return;
     const {format,sourceKey}=source;
     let {levels,bytes,mipLevelCount}=source;
     const shadow="shadowOf" in handle;
@@ -2536,17 +2556,17 @@ export class StreetWebgpuPreview {
       this.canopyAtlasTextureBytes+bytes>streetWebgpuCanopyResidency.textureBudgetBytes){
       const needed=this.canopyAtlasTextureBytes+bytes-streetWebgpuCanopyResidency.textureBudgetBytes;
       this.reclaimCanopyAtlasBytes=Math.max(this.reclaimCanopyAtlasBytes,needed);
-      return;
+      return resident;
     }
     if(skyline&&this.skylineAtlasTextureBytes+bytes>streetWebgpuSkylineAtlas.textureBudgetBytes){
       const needed=this.skylineAtlasTextureBytes+bytes-streetWebgpuSkylineAtlas.textureBudgetBytes;
       this.reclaimSkylineAtlasBytes=Math.max(this.reclaimSkylineAtlasBytes,needed);
-      return;
+      return resident;
     }
     if(shadow&&this.shadowMaskTextureBytes+bytes>streetWebgpuShadowMasks.textureBudgetBytes){
       this.reclaimShadowMaskBytes=Math.max(this.reclaimShadowMaskBytes,this.shadowMaskTextureBytes+bytes-streetWebgpuShadowMasks.textureBudgetBytes);
       this.shadowMaskDeferred=true;
-      return;
+      return resident;
     }
     const priority=!skyline&&sourceKey!==undefined&&this.surfaceSourceKeys.has(sourceKey);
     const early=!skyline&&Boolean(this.earlySurfaceSource(source));
@@ -2554,7 +2574,7 @@ export class StreetWebgpuPreview {
     const foreground=early&&bytes<=streetWebgpuForegroundTextureHeadroomBytes&&
       sourceKey!==undefined&&this.foregroundSourceKeys.has(sourceKey);
     const limit=this.residentTextureLimit(early||compactMesh||visibleCanopy||coarseProp,foreground,shadow,visibleCanopy,coarseProp);
-    const minimumSide=source.cube&&priority?streetWebgpuRoomRecovery.minimumCubeMipSide:
+    const minimumSide=resident?undefined:source.cube&&priority?streetWebgpuRoomRecovery.minimumCubeMipSide:
       sourceKey?this.compactMaterialSides.get(sourceKey):undefined;
     if(minimumSide&&mipLevelCount===levels.length&&this.textureBytes+bytes>limit){
       let remaining=bytes;
@@ -2586,7 +2606,7 @@ export class StreetWebgpuPreview {
       }
     }
     if(coarseProp&&(Math.max(width,height)>streetWebgpuCoarseProps.maximumSide||
-      this.coarsePropBytes+bytes>streetWebgpuCoarseProps.textureBudgetBytes))return;
+      this.coarsePropBytes+bytes>streetWebgpuCoarseProps.textureBudgetBytes))return resident;
     const needed=this.textureBytes+bytes-limit;
     if(needed>0){
       this.reclaimTextureBytes=Math.max(this.reclaimTextureBytes,needed);
@@ -2594,7 +2614,7 @@ export class StreetWebgpuPreview {
       if((early||compactMesh||coarseProp)&&this.reloadedTextureInputs.has(handle))
         this.reclaimReloadedTextureBytes=Math.max(this.reclaimReloadedTextureBytes,needed);
       if(!shadow&&(priority||compactMesh||visibleCanopy||coarseProp))this.pendingPriorityTextures.add(handle);
-      return;
+      return resident;
     }
     const stagingBytes=compactFactor>1&&!source.expandRgbaMips?base.bytes.byteLength:0;
     const untileBytes=source.tileLayout?streetBlockUntileTransientBytes(levels,source.tileLayout):0;
@@ -2604,17 +2624,22 @@ export class StreetWebgpuPreview {
       this.deferredUpload=true;
       if(shadow)this.shadowMaskDeferred=true;
       if(!shadow&&(priority||compactMesh||visibleCanopy||coarseProp))this.pendingPriorityTextures.add(handle);
-      return;
+      return resident;
     }
     const size=[width,height,source.cube?streetCubeFaceCount:1];
     // Compressed subresources use complete blocks even past the logical mip bounds.
     const generateMips=compactFactor>1||mipLevelCount>levels.length;
     const descriptor={size,format,mipLevelCount,
       usage:GPUTextureUsage.COPY_DST|GPUTextureUsage.TEXTURE_BINDING|(generateMips?GPUTextureUsage.RENDER_ATTACHMENT:0)};
-    if(this.textureAdmission&&"webgl" in handle&&!coarseProp&&!generateMips&&levels===source.levels&&isDirectMaterialTexture(source)){
+    const direct=this.textureAdmission&&"webgl" in handle&&!coarseProp&&!generateMips&&levels===source.levels&&isDirectMaterialTexture(source);
+    // A coarse resident covers the draw until the replacement's scoped
+    // allocation and upload have both completed.
+    if(this.textureAdmission&&"webgl" in handle&&(resident||direct)){
       const recipe=this.textureReloadRecipe?.(handle);
       const accepted=this.textureAdmission.enqueue({
-        key:handle,bytes:uploadBytes,valid:recipe?()=>this.textureReloadRecipe?.(handle)===recipe:undefined,
+        key:handle,bytes:uploadBytes,
+        valid:recipe||resident?()=>(!recipe||this.textureReloadRecipe?.(handle)===recipe)&&
+          (!resident||this.textures.get(handle)===resident&&this.needsCoarsePromotion(resident)):undefined,
         allocate:()=>this.device.createTexture(descriptor),
         upload:texture=>{
           this.writeTextureLevels(texture,source);
@@ -2622,9 +2647,10 @@ export class StreetWebgpuPreview {
           const group=this.device.createBindGroup({layout:this.textureLayout,entries:[
             {binding:0,resource:view},{binding:1,resource:this.sampler},{binding:2,resource:{buffer:this.hasDiffuse}},
           ]});
-          return {texture,view,group,bytes,frame:0,sourceKey,ordinaryDirect:true};
+          return {texture,view,group,bytes,frame:0,sourceKey,ordinaryDirect:direct?true:undefined};
         },
         publish:diffuse=>{
+          if(resident)this.evictTexture(handle,resident);
           this.textures.set(handle,diffuse);
           this.textureBytes+=bytes;
           this.reloadedTextureInputs.delete(handle);
@@ -2633,7 +2659,7 @@ export class StreetWebgpuPreview {
       });
       if(accepted)this.textureRecoveryLeases.release(handle,source);
       else this.deferredUpload=true;
-      return;
+      return resident;
     }
     const texture=this.device.createTexture(descriptor);
     if(source.expandRgbaMips&&source.tileLayout){
@@ -2651,6 +2677,7 @@ export class StreetWebgpuPreview {
       {binding:2,resource:{buffer:shadow&&format==="r8unorm"?this.redShadowMask!:this.hasDiffuse}},
     ]});
     const diffuse:GpuDiffuse={texture,view,group,bytes,frame:this.frame,sourceKey,coarseProp:coarseProp?true:undefined};
+    if(resident)this.evictTexture(handle,resident);
     if(coarseProp)this.coarsePropBytes+=bytes;
     this.textures.set(handle,diffuse);
     if(shadow)this.shadowMaskTextureBytes+=bytes;

@@ -1,0 +1,126 @@
+import assert from "node:assert/strict";
+import {test} from "bun:test";
+import {StreetWebgpuPreview} from "../src/street-webgpu-preview";
+
+
+const name="0x1234";
+const coarseBytes=16;
+const base={width:8,height:8,bytes:Uint8Array.from({length:32},(_,n)=>n+1)};
+const mip={width:4,height:4,bytes:new Uint8Array([33,34,35,36,37,38,39,40])};
+const originalBytes=base.bytes.length+mip.bytes.length;
+const recipeIdentity={};
+function withTextureUsage(check:()=>void){
+  const original=Object.getOwnPropertyDescriptor(globalThis,"GPUTextureUsage");
+  Object.defineProperty(globalThis,"GPUTextureUsage",{
+    configurable:true,value:{COPY_DST:1,TEXTURE_BINDING:2,RENDER_ATTACHMENT:4},
+  });
+  try{check();}
+  finally{
+    if(original)Object.defineProperty(globalThis,"GPUTextureUsage",original);
+    else Reflect.deleteProperty(globalThis,"GPUTextureUsage");
+  }
+}
+function build({pending=false,staged=true,admit=true,async=true,limit=Infinity}={}){
+  const handle={webgl:null}, extraResources=[];
+  let destroyed=0, ticket:any;
+  const old={frame:4,bytes:coarseBytes,coarseProp:true,sourceKey:name,texture:{destroy(){destroyed++;}}};
+  const source={sourceKey:name,levels:[base,mip],format:"bc1-rgba-unorm-srgb",bytes:originalBytes,sourceBytes:originalBytes,
+    mipLevelCount:2,blockSide:4,blockBytes:8,frame:0};
+  const g=Object.assign(Object.create(StreetWebgpuPreview.prototype),{
+    frame:4,textures:new Map([[handle,old]]),textureBytes:coarseBytes,coarsePropBytes:coarseBytes,
+    textureSources:new Map(staged?[[handle,source]]:[]),textureSourceBytes:staged?originalBytes:0,
+    coarsePropKeys:new Set([name]),pendingPriorityTextures:new Set(),reloadedTextureInputs:new WeakSet(),
+    missingTextureInputs:new Set(),missingVisibleColorInputs:new Set(),
+    surfaceSourceKeys:new Set(),compactMaterialSides:new Map(),earlySurfaceSourceKeys:new Set(),
+    foregroundSourceKeys:new Set(),visibleCanopyAtlasRank:new Map(),meshSourceKeys:new Set(),
+    packedCanopyWantedBytes:0,packedCanopyBytes:0,textureUploadBytes:0,reclaimTextureBytes:0,
+    residentEarlyTextures:new Set(),textureReloadRecipe:()=>recipeIdentity,
+    textureRecoveryLeases:{get:()=>undefined,release:()=>{}},residentTextureLimit:()=>limit,
+    textureAdmission:async?{pending:()=>pending,enqueue:(value:any)=>{
+      if(admit)ticket=value;
+      return admit;
+    }}:undefined,
+    device:{
+      createTexture(descriptor:any){
+        const texture={descriptor,createView:()=>({descriptor})};
+        extraResources.push(["texture",descriptor]);
+        return texture;
+      },
+      createBindGroup:()=>({}),
+      queue:{writeTexture:(_target:unknown,arr:Uint8Array)=>extraResources.push(["upload",Array.from(arr)])},
+    }
+  });
+  const update=(coarse:boolean)=>g.setSurfaceSourceKeys(new Set(),new Set(),new Set(),new Set(),
+    new Map(),new Set(),new Map(),[],new Set(coarse?[name]:[]));
+  update(false);
+  assert.equal(destroyed,0,"Plan membership alone cannot evict the last frame's resident");
+  g.frame++;
+  return {g,handle,old,source,update,ticket:()=>ticket,destroyed:()=>destroyed,extraResources};
+}
+test("coarse promotion keeps the old texture until the full authored mip chain publishes",()=>withTextureUsage(()=>{
+  const {g,handle,old,ticket,destroyed,extraResources}=build();
+  assert.equal(g.textureForDraw(handle),old);
+  const attempt=ticket();
+  assert(attempt.valid());
+  const replacement=attempt.upload(attempt.allocate());
+  assert.equal(g.textures.get(handle),old);
+  assert.equal(g.textureBytes,coarseBytes);
+  assert.deepEqual(extraResources,[
+    ["texture",{size:[8,8,1],format:"bc1-rgba-unorm-srgb",mipLevelCount:2,usage:3}],
+    ["upload",Array.from(base.bytes)],["upload",Array.from(mip.bytes)],
+  ]);
+  attempt.publish(replacement);
+  assert.equal(g.textures.get(handle),replacement);
+  assert.equal(g.coarsePropBytes,0);
+  assert.equal(g.textureBytes,originalBytes);
+  assert.equal(destroyed(),1);
+}));
+test("a stale coarse promotion cannot replace a newer resident texture",()=>withTextureUsage(()=>{
+  const {g,handle,old,ticket,update,destroyed}=build();
+  assert.equal(g.textureForDraw(handle),old);
+  const attempt=ticket();
+  update(true);
+  assert.equal(attempt.valid(),false);
+  assert.equal(g.textures.get(handle),old);
+  update(false);
+  assert.equal(attempt.valid(),true);
+  const unrelated={...old};
+  g.textures.set(handle,unrelated);
+  assert.equal(attempt.valid(),false);
+  assert.equal(g.textures.get(handle),unrelated);
+  assert.equal(destroyed(),0);
+}));
+test("missing sources, waiting admission and insufficient headroom retain the coarse draw",()=>withTextureUsage(()=>{
+  for(const settings of [{pending:true},{admit:false},{limit:originalBytes}]){
+    const {g,handle,old,ticket,destroyed,extraResources}=build(settings);
+    assert.equal(g.textureForDraw(handle),old);
+    assert.equal(g.textureForDraw(handle),old);
+    assert(!ticket()&&!extraResources.length);
+    assert.equal(g.textureBytes,coarseBytes);
+    assert.equal(destroyed(),0);
+  }
+  {
+    const {g,handle,old,destroyed}=build({staged:false});
+    assert(g.hasTextureInput(handle));
+    assert(!g.hasTextureReloadInput(handle));
+    assert.equal(g.textureForDraw(handle),old);
+    assert(g.requestedTextureInputs.has(handle)&&g.wantsVisibleColorTexture(handle));
+    assert.equal(destroyed(),0);
+  }
+}));
+test("finite residency charges both textures before the synchronous replacement",()=>withTextureUsage(()=>{
+  const {g,handle,old,destroyed}=build({async:false,limit:coarseBytes+originalBytes});
+  const result=g.textureForDraw(handle);
+  assert.notEqual(result,old);
+  assert.equal(g.textureBytes,originalBytes);
+  assert.equal(g.coarsePropBytes,0);
+  assert.equal(destroyed(),1);
+}));
+test("the plan still retires coarse textures the latest frame did not use",()=>{
+  const {g,handle,update,destroyed}=build();
+  g.frame++;
+  update(false);
+  assert(!g.textures.has(handle));
+  assert.equal(g.textureBytes,0);
+  assert.equal(destroyed(),1);
+});
