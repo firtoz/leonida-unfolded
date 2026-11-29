@@ -39,7 +39,7 @@ import type { StreetLighting } from "./street-lighting";
 import { streetDecalDepthBias, streetDiffuseCutoutAlpha, streetFrontDecalNormalOffsetMeters, streetLeafBacklight, streetNavigationStyle, streetStaticLayerPowerFloor, streetSkylineMaterial, streetOverviewLandMaterial, streetOverviewSeabedMaterial, streetVegetationDither } from "./street-material-constants";
 import type { InstanceTile, StreetChunk,StreetRoomMaterial,SurfaceInstancePalette } from "./street-mesh";
 import { streetHorizon, type StreetStreamView } from "./street-priority";
-import { standardPaletteMaterial, type StreetBlockTexture, type StreetTextureImage } from "./street-terrain-material";
+import { standardPaletteMaterial, terrainNormalPrefix, type StreetBlockTexture, type StreetTextureImage } from "./street-terrain-material";
 import { nativePackedTintInstanceTag, nativePackedTintMaterial, nativePaletteMaterial } from "./street-vegetation";
 import {
   streetWebgpuDecalVertexLayout, streetWebgpuDepthFormat, streetWebgpuEarlyUncompressedSurfaceBytes, streetWebgpuGeometryUploadBytesPerFrame, streetWebgpuPlacedDecalGeometryHeadroomBytes, streetWebgpuMaxFramesInFlight, streetWebgpuMeshRecovery, streetWebgpuCanopyResidency, streetWebgpuSkylineAtlas, streetWebgpuRoomRecovery, streetWebgpuCompactMip, streetWebgpuCoarseProps, streetWebgpuResidency, type StreetWebgpuResidency,
@@ -2277,7 +2277,7 @@ export class StreetWebgpuPreview {
   installDetailedCanopy(handle:StreetTextureHandle,image:StreetTextureImage,sourceKey:string,srgb:boolean){
     const key=this.detailedCanopyInputs.get(handle);
     if(key&&image.authoredMips?.length&&image.width>streetWebgpuCanopyResidency.maximumWidth&&
-      this.missingDetailedCanopyInputs.has(handle))this.installTexture(key,image,undefined,false,srgb,sourceKey);
+      this.missingDetailedCanopyInputs.has(handle))this.installTexture(key,image,undefined,false,srgb,sourceKey,true);
   }
 
   private skylineAtlas(handle:StreetTextureHandle){
@@ -2294,7 +2294,7 @@ export class StreetWebgpuPreview {
     if(this.hasTextureInput(key))this.skylineAtlasInputs.set(handle,key);
   }
 
-  installTexture(handle:NativeTextureInput,image:StreetTextureImage|null,compressed?:StreetBlockTexture,baseOnly=false,srgbImage=false,sourceKey?:string){
+  installTexture(handle:NativeTextureInput,image:StreetTextureImage|null,compressed?:StreetBlockTexture,baseOnly=false,srgbImage=false,sourceKey?:string,reload=false){
     if(this.disposed||!compressed&&!image)return;
     const authoredMips=image?.baseLevelOnly||baseOnly?[]:image?.authoredMips??[];
     let levels=compressed?.levels.map(({width,height,blocks})=>({width,height,bytes:blocks}))??
@@ -2319,7 +2319,7 @@ export class StreetWebgpuPreview {
     const blockSide=compressed&&!expandRgbaMips?4:1;
     const blockBytes=compressed&&!expandRgbaMips?(compressed.format==="bc1"?8:16):4;
     this.installTextureSource(handle,baseOnly?levels.slice(0,1):levels,format,blockSide,blockBytes,Boolean(expandRgbaMips||!compressed&&!baseOnly&&!image?.baseLevelOnly),sourceKey,
-      canopy?Math.floor(Math.log2(Math.min(levels[0].width,levels[0].height)/atlasMinimumMipSide))+1:undefined,undefined,compressed?.tileLayout,expandRgbaMips);
+      canopy?Math.floor(Math.log2(Math.min(levels[0].width,levels[0].height)/atlasMinimumMipSide))+1:undefined,undefined,compressed?.tileLayout,expandRgbaMips,reload);
   }
 
   installRoomCube(handle:StreetTextureHandle,cube:StreetCubeTexture,sourceKey:string){
@@ -2368,7 +2368,7 @@ export class StreetWebgpuPreview {
   }
 
   private installTextureSource(handle:NativeTextureInput,levels:GpuTextureSource["levels"],format:GPUTextureFormat,
-    blockSide:number,blockBytes:number,generate:boolean,sourceKey?:string,mipLimit=Infinity,cube?:true,tileLayout?:StreetBlockTexture["tileLayout"],expandRgbaMips?:true){
+    blockSide:number,blockBytes:number,generate:boolean,sourceKey?:string,mipLimit=Infinity,cube?:true,tileLayout?:StreetBlockTexture["tileLayout"],expandRgbaMips?:true,reload=false){
     const [base]=levels;
     if(!base||base.width%blockSide||base.height%blockSide)return;
     const sourceBytes=levels.reduce((total,level)=>total+level.bytes.byteLength,0);
@@ -2386,10 +2386,17 @@ export class StreetWebgpuPreview {
     if("webgl" in handle)this.textureRecoveryLeases.replaceSource(handle);
     this.forgetTextureSource(handle);
     const room=()=>this.textureSourceBytes+sourceBytes<=streetWebgpuTextureSourceBudgetBytes;
+    const reuseResidentSources=reload&&!Number.isFinite(this.residency.textureBytes);
     if(canopy){
       for(const [oldest,source] of this.textureSources){
         if(this.canopyAtlasSourceBytes+sourceBytes<=streetWebgpuCanopyResidency.sourceBudgetBytes&&room())break;
         if(nativeCanopySource(source.sourceKey)&&!this.retainCanopyAtlas(oldest,source.sourceKey))this.forgetTextureSource(oldest);
+      }
+      if(reuseResidentSources&&this.canopyAtlasSourceBytes+sourceBytes>streetWebgpuCanopyResidency.sourceBudgetBytes){
+        for(const [oldest,source] of this.textureSources){
+          if(this.canopyAtlasSourceBytes+sourceBytes<=streetWebgpuCanopyResidency.sourceBudgetBytes)break;
+          if(nativeCanopySource(source.sourceKey))this.forgetResidentTextureSource(oldest,source);
+        }
       }
       if(this.canopyAtlasSourceBytes+sourceBytes>streetWebgpuCanopyResidency.sourceBudgetBytes)return;
     }
@@ -2454,6 +2461,12 @@ export class StreetWebgpuPreview {
         }
       }
     }
+    if(!room()&&reuseResidentSources&&sourceKey?.startsWith(terrainNormalPrefix)&&"webgl" in handle&&this.missingTextureInputs.has(handle)){
+      for(const [oldest,source] of this.textureSources){
+        if(room())break;
+        if("webgl" in oldest&&!this.detailIds.has(oldest)&&!nativeCanopySource(source.sourceKey))this.forgetResidentTextureSource(oldest,source);
+      }
+    }
     if(!room())return;
     this.textureSources.set(handle,{format,levels,blockSide,blockBytes,sourceBytes,sourceKey,bytes,mipLevelCount,frame:0,cube,tileLayout,expandRgbaMips});
     this.textureSourceBytes+=sourceBytes;
@@ -2462,6 +2475,14 @@ export class StreetWebgpuPreview {
     if(canopy)this.canopyAtlasSourceBytes+=sourceBytes;
     if(!skyline&&!shadow&&(this.earlySurfaceSource({sourceKey,blockSide,sourceBytes})||
       sourceKey&&(this.visibleCanopyAtlasRank.has(sourceKey)||this.coarsePropKeys.has(sourceKey))))this.pendingPriorityTextures.add(handle);
+  }
+
+  private forgetResidentTextureSource(handle:NativeTextureInput,source:GpuTextureSource){
+    const gpu=this.textures.get(handle),base=source.levels[0];
+    // Keep CPU data for compact uploads that may need to be promoted later.
+    if(gpu&&gpu.sourceKey===source.sourceKey&&gpu.bytes===source.bytes&&gpu.texture.width===base.width&&
+      gpu.texture.height===base.height&&gpu.texture.mipLevelCount===source.mipLevelCount&&gpu.texture.format===source.format)
+      this.forgetTextureSource(handle);
   }
 
   private forgetTextureSource(handle:NativeTextureInput){

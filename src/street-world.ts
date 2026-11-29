@@ -951,7 +951,7 @@ export class StreetWorld {
       case "color":
         if(recipe.format?compressed?.format===recipe.format:image)
           preview.installTexture(handle,image&&!recipe.authoredMips?{...image,authoredMips:undefined}:image,
-            recipe.format?compressed:undefined,recipe.baseOnly,recipe.srgb,id);
+            recipe.format?compressed:undefined,recipe.baseOnly,recipe.srgb,id,true);
         break;
       case "terrainRG":
         if(image){
