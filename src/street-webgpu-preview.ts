@@ -1527,7 +1527,8 @@ export class StreetWebgpuPreview {
     if(projected&&!atlasIndex)return false;
     const source=compactDecal&&instances&&texture&&(this.textures.get(texture)?.sourceKey??this.textureSources.get(texture)?.sourceKey);
     const placedDecal=Boolean(source&&this.placedDecalSources.has(source));
-    const geometry=this.mesh(mesh,projected||Boolean(skyline)||surface==="navigation",placedDecal);
+    const untexturedInstance=Boolean(instances&&!texture&&!prop?.normal);
+    const geometry=this.mesh(mesh,projected||Boolean(skyline)||surface==="navigation"||untexturedInstance,placedDecal);
     if(!geometry||road&&!(compactDecal?this.ensureDecalGeometry(geometry,mesh,placedDecal):this.ensureRoadGeometry(geometry,mesh))||
       (poses||tangents)&&!this.ensurePropGeometry(geometry,poses,tangents,placedDecal,packedTint))return false;
     const primary=texture&&diffuseReady?this.textureForDraw(texture):undefined;
@@ -1697,11 +1698,11 @@ export class StreetWebgpuPreview {
     return base;
   }
 
-  drawProp(mesh:StreetChunk,first:number,count:number,texture:StreetTextureHandle,
+  drawProp(mesh:StreetChunk,first:number,count:number,texture:StreetTextureHandle|null,
     singleSided:boolean,cutout:boolean,inputs:StreetWebgpuPropInputs){
-    if(mesh.packedSlodCenter||inputs.ranges?.length===0)return false;
+    if(mesh.packedSlodCenter||inputs.ranges?.length===0||cutout&&!texture)return false;
     // Draw structures with their original diffuse and cutout while the normal streams.
-    if(mesh.kind==="structure"&&!mesh.instances&&mesh.terrainTangents&&inputs.normal&&
+    if(texture&&mesh.kind==="structure"&&!mesh.instances&&mesh.terrainTangents&&inputs.normal&&
       this.hasTextureInput(texture)&&!this.useTextureInput(inputs.normal))inputs={...inputs,normal:undefined};
     return this.draw(mesh,first,count,texture,singleSided,cutout,"object",false,undefined,undefined,false,undefined,inputs);
   }
@@ -1784,7 +1785,7 @@ export class StreetWebgpuPreview {
     const resident=variants.get(key);
     if(resident)return resident;
     const data=new ArrayBuffer(streetWebgpuSurfaceMaterialBytes);
-    new Uint32Array(data).set([1,0,Number(Boolean(inputs.fullPalette)),mode]);
+    new Uint32Array(data).set([Number(material!==this.fallback),0,Number(Boolean(inputs.fullPalette)),mode]);
     const values=new Float32Array(data);
     values[8]=inputs.strength??1;
     if(inputs.vegetationFade)values.set(inputs.vegetationFade,12);

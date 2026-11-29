@@ -3515,7 +3515,7 @@ export class StreetWorld {
         // Ordinary vegetation meshes also contain opaque bark and branch materials.
         if(masked&&foliage&&texture&&chunk.mesh.vegetation===undefined&&!this.alphaTextures.has(texture))return;
         const detailNormal=bump===false?undefined:bump??(texture&&chunk.mesh.terrainTangents?this.detailNormals.get(texture):undefined);
-        const propDraw=previewEligible&&texture&&!projected&&(gpu.instanceMode||detailNormal||fullPalette||foliage);
+        const propDraw=previewEligible&&!projected&&(gpu.instanceMode||texture&&(detailNormal||fullPalette||foliage));
         const nativeKey=drawNativeSkyline&&texture?this.nativeTextureRecipes.get(texture)?.id:undefined;
         const coarseSkyline=nativeKey?.startsWith(closeMaterialPrefix)?this.textures.get(nativeKey.slice(closeMaterialPrefix.length))??undefined:undefined;
         const native=drawNativeSkyline&&skylineState?
@@ -3565,7 +3565,10 @@ export class StreetWorld {
         }
       };
       const spans=chunk.mesh.appearance?.spans;
-      if(!spans)draw(0,gpu.count,null);
+      if(!spans){
+        const untexturedInstance=Boolean(previewProp&&gpu.instanceMode);
+        draw(0,gpu.count,null,false,false,false,undefined,false,undefined,untexturedInstance);
+      }
       else{
         let first=0,count=0,current:StreetTextureHandle|null=null,projected=false,masked=false,singleSided=false;
         let currentBump:StreetTextureHandle|undefined;
