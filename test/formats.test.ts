@@ -1881,7 +1881,7 @@ test("a BCPack top level can use a lower BC1 level in a readable chunk",async()=
   expect(await rejected.image("0xdef0aabbccddeeff",false)).toBeNull();
 });
 
-test("BCPack BC1 WASM decodes a synthetic stream and rejects truncation",async()=>{
+test("BCPack BC1 WASM decodes synthetic streams and rejects truncation",async()=>{
   // Synthetic vector 11 from the pinned bcpack-rs release, with the default tables.
   const packed=Buffer.from(`
 FRQbG98QExQ9PgkRAygUAwEB9RwBEAURcRe3rwAP/VRs0uqkdGjcdmwQK+0dZQH0GxiR48F0GxgcJwMc1QVJKCEj86aBBh1r
@@ -1905,6 +1905,17 @@ lyBGMZTgpMCA9kw=
     expect(new Bun.CryptoHasher("sha256").update(blocks!).digest("hex"))
       .toBe("4132fc94d85d8eb4dbe94641d754efa04e523669defe495724a02d6956ebf271");
     expect(await decodeBcpackBc1(packed.subarray(0,64),512)).toBeNull();
+
+    // Eight synthetic blocks, in input order, encoded by OpenRage
+    // 8e62c47aaa41c8b08213a516308038599b104599 with its built-in BC1 tables.
+    const openRagePacked=Buffer.from(
+      "mt7W1VPV1VEGAwMFBgQFBgEB9QNTAwbCewFCFP+z1i9FAL53B8YiEkwollXvGzZJpWl3yFCplpUHB5aV"+
+      "mgcHB6mpmgcsIqmplJosIhjxlJoY8S8AGBiShobdr2lpOPl/+X+9bFpa","base64");
+    const original=Buffer.from([
+      "e00700f800000000","e1f7e207ffffffff","c2f7e4071b1b1b1b","e607a3f7e4e4e4e4",
+      "84f7e807aa55aa55","65f7ea0700000000","ec0746f7ffffffff","27f7ee071b1b1b1b",
+    ].join(""),"hex");
+    expect(await decodeBcpackBc1(openRagePacked,original.length)).toEqual(new Uint8Array(original));
   }finally{
     globalThis.fetch=fetchOriginal;
   }
