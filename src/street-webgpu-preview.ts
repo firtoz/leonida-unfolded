@@ -512,7 +512,8 @@ const decalBlend:GPUBlendState={
 };
 type LayeredPipeline="road"|"terrain"|"static"|"decal"|"compactDecal"|"room";
 type SkylinePipeline=(state:StreetSkylineStencil,singleSided:boolean,cutout:boolean)=>GPURenderPipeline;
-type SurfacePipelines=ReadonlyMap<StreetWebgpuSurface,readonly GPURenderPipeline[]>;
+type SurfacePipeline=GPURenderPipeline|(()=>GPURenderPipeline);
+type SurfacePipelines=ReadonlyMap<StreetWebgpuSurface,SurfacePipeline[]>;
 
 type GpuGeometry={vertices:GPUBuffer;mutableVertices?:Float32Array<ArrayBuffer>;
   palettePlacements?:GPUBuffer;paletteGroups?:Map<SurfaceInstancePalette,GpuInstancePalette>;
@@ -685,7 +686,7 @@ export class StreetWebgpuPreview {
     private readonly sampler:GPUSampler,private readonly clampSampler:GPUSampler,
     private readonly roadSurfaceSampler:GPUSampler,private readonly vegetationColorSampler:GPUSampler,
     private readonly hasDiffuse:GPUBuffer,private readonly redShadowMask:GPUBuffer|undefined,
-    private readonly pipelines:SurfacePipelines,private readonly skylinePipeline:SkylinePipeline,private readonly propPipelines:ReadonlyMap<PropVertexMode,readonly GPURenderPipeline[]>,
+    private readonly pipelines:SurfacePipelines,private readonly skylinePipeline:SkylinePipeline,private readonly propPipelines:ReadonlyMap<PropVertexMode,SurfacePipeline[]>,
     private readonly rigidDecalPipelines:SurfacePipelines,private readonly roadPipelines:SurfacePipelines,private readonly terrainPipelines:SurfacePipelines,
     private readonly staticPipelines:SurfacePipelines,private readonly layeredDecalPipelines:SurfacePipelines,
     private readonly compactDecalPipelines:SurfacePipelines,
@@ -864,17 +865,43 @@ export class StreetWebgpuPreview {
         descriptors.set(result,descriptor);
         return result;
       };
+      // The stencil reference is set per draw, outside the pipeline.
+      const surfacePipelineKey=(state:Omit<SurfaceState,"reference">,singleSided:boolean,cutout:boolean,
+        layered?:LayeredPipeline,prop?:PropVertexMode)=>JSON.stringify([state,singleSided,cutout,layered,prop]);
       const surfacePipelines=new Map<string,Promise<GPURenderPipeline>>();
       const pipeline=(surface:StreetWebgpuSurface,singleSided:boolean,cutout:boolean,layered?:LayeredPipeline,prop?:PropVertexMode)=>{
         const {reference:_,...state}=surfacesByKind[surface];
-        // The stencil reference is set per draw, outside the pipeline.
-        const key=JSON.stringify([state,singleSided,cutout,layered,prop]);
+        const key=surfacePipelineKey(state,singleSided,cutout,layered,prop);
         let compiled=surfacePipelines.get(key);
         if(!compiled){
           compiled=compileSurface(pipelineDescriptor(state,singleSided,cutout,layered,prop));
           surfacePipelines.set(key,compiled);
         }
         return compiled;
+      };
+      const deferredPipelines=new Map<string,()=>GPURenderPipeline>();
+      const deferredVariants=(surface:StreetWebgpuSurface,withCutout:boolean,layered?:LayeredPipeline,prop?:PropVertexMode)=>{
+        const {reference:_,...state}=surfacesByKind[surface];
+        const variant=(singleSided:boolean,cutout:boolean)=>{
+          const key=surfacePipelineKey(state,singleSided,cutout,layered,prop);
+          let resolve=deferredPipelines.get(key);
+          if(!resolve){
+            const descriptor=pipelineDescriptor(state,singleSided,cutout,layered,prop);
+            let compiled:GPURenderPipeline|undefined;
+            resolve=()=>{
+              if(!compiled){
+                compiled=device.createRenderPipeline(descriptor);
+                descriptors.set(compiled,descriptor);
+              }
+              return compiled;
+            };
+            deferredPipelines.set(key,resolve);
+          }
+          return resolve;
+        };
+        const variants=[variant(false,false),variant(true,false)];
+        if(withCutout)variants.push(variant(false,true),variant(true,true));
+        return variants;
       };
       const skylineVariants=new Map<string,GPURenderPipeline>();
       const skylinePipeline:SkylinePipeline=(state,singleSided,cutout)=>{
@@ -899,26 +926,25 @@ export class StreetWebgpuPreview {
       const mipFormats=["rgba8unorm","rgba8unorm-srgb","rg8unorm","rg16float",...(shadows?["r8unorm" as const]:[])] as const;
       const layeredPipelines=(kinds:readonly StreetWebgpuSurface[],mode:LayeredPipeline)=>
         Promise.all(kinds.map(async surface=>[surface,await Promise.all([pipeline(surface,false,false,mode),pipeline(surface,true,false,mode)])] as const));
-      const [entries,props,rigidDecals,roadEntries,terrainEntries,staticEntries,decalEntries,compactDecalEntries,placedDecalEntries,roomEntries,mipEntries,water,waterReflection,canopyPipeline,contactShadows,compactMip,blockUntile,vertexPacker]=await Promise.all([
+      // These variants depend on streamed material or placement data. Resolve
+      // the exact descriptor on the first draw that selects it.
+      const props=(["rigid","normal","rigidNormal","rigidPalette","rigidPaletteNormal","affine","affineNormal",
+        "packedTint","packedTintNormal"] as const).map(mode=>[mode,deferredVariants("object",true,undefined,mode)] as const);
+      const rigidDecals=(["decal","frontDecal","paletteDecal","frontPaletteDecal"] as const)
+        .map(surface=>[surface,deferredVariants(surface,false,undefined,"rigid")] as const);
+      const placedDecals=(["decal","frontDecal"] as const);
+      const placedLayeredDecals=(["rigid","affine"] as const).map(mode=>[mode,new Map(placedDecals.map(surface=>
+        [surface,deferredVariants(surface,false,"compactDecal",mode)] as const))] as const);
+      const roomEntries=([...roadSurfaces,"object"] as const)
+        .map(surface=>[surface,deferredVariants(surface,false,"room")] as const);
+      const [entries,roadEntries,terrainEntries,staticEntries,decalEntries,compactDecalEntries,mipEntries,
+        water,waterReflection,canopyPipeline,contactShadows,compactMip,blockUntile,vertexPacker]=await Promise.all([
         Promise.all(surfacePromises),
-        Promise.all((["rigid","normal","rigidNormal","rigidPalette","rigidPaletteNormal","affine","affineNormal","packedTint","packedTintNormal"] as const).map(async mode=>
-          [mode,await Promise.all([pipeline("object",false,false,undefined,mode),
-            pipeline("object",true,false,undefined,mode),pipeline("object",false,true,undefined,mode),
-            pipeline("object",true,true,undefined,mode)])] as const)),
-
-        Promise.all((["decal","frontDecal","paletteDecal","frontPaletteDecal"] as const).map(async surface=>
-          [surface,await Promise.all([pipeline(surface,false,false,undefined,"rigid"),pipeline(surface,true,false,undefined,"rigid")])] as const)),
         layeredPipelines(roadSurfaces,"road"),
         layeredPipelines(roadSurfaces,"terrain"),
         layeredPipelines([...roadSurfaces,"object"],"static"),
         layeredPipelines(["groundDecal","decal","frontDecal"],"decal"),
         layeredPipelines(["decal","frontDecal"],"compactDecal"),
-        Promise.all((["rigid","affine"] as const).map(async mode=>[mode,new Map(await Promise.all(
-          (["decal","frontDecal"] as const).map(async surface=>[
-            surface,await Promise.all([pipeline(surface,false,false,"compactDecal",mode),pipeline(surface,true,false,"compactDecal",mode)]),
-          ] as const),
-        ))] as const)),
-        layeredPipelines([...roadSurfaces,"object"],"room"),
         Promise.all(mipFormats.map(async format=>[format,await device.createRenderPipelineAsync({
           layout:"auto",
           vertex:{module:mipModule,entryPoint:"vertexMain"},
@@ -948,7 +974,7 @@ export class StreetWebgpuPreview {
         StreetWebgpuVertexPacker.create(device),
       ]);
       const pipelines=new Map(entries);
-      const propPipelines=new Map<PropVertexMode,readonly GPURenderPipeline[]>([["ordinary",pipelines.get("object")!],...props]);
+      const propPipelines=new Map<PropVertexMode,SurfacePipeline[]>([["ordinary",pipelines.get("object")!],...props]);
       const mipSampler=device.createSampler({minFilter:"linear",magFilter:"linear"});
       context.configure({device,format,alphaMode:"opaque",usage:GPUTextureUsage.RENDER_ATTACHMENT|GPUTextureUsage.COPY_SRC});
       const repeatSampler={addressModeU:"repeat",addressModeV:"repeat",magFilter:"linear",minFilter:"linear",mipmapFilter:"linear"} as const;
@@ -968,7 +994,7 @@ export class StreetWebgpuPreview {
       const fallback={texture,view,bytes:4,frame:0,group:device.createBindGroup({layout:textureLayout,entries:[
         {binding:0,resource:view},{binding:1,resource:sampler},{binding:2,resource:{buffer:noDiffuse}},
       ]})};
-      return new StreetWebgpuPreview(canvas,context,device,camera,cameraLayout,textureLayout,propTextureLayout,propPaletteLayout,sampler,clampSampler,roadSurfaceSampler,vegetationColorSampler,hasDiffuse,redShadowMask,pipelines,skylinePipeline,propPipelines,new Map(rigidDecals),new Map(roadEntries),new Map(terrainEntries),new Map(staticEntries),new Map(decalEntries),new Map(compactDecalEntries),new Map(placedDecalEntries),roadLayout,new Map(roomEntries),roomLayout,new Map(mipEntries),mipSampler,compactMip,blockUntile,vertexPacker,fallback,texture.createView({dimension:"2d-array"}),canopyPipeline,canopyLayout,shadows,sky,water,waterReflection,contactShadows,portalPipeline,streetWebgpuResidency[residency],onError);
+      return new StreetWebgpuPreview(canvas,context,device,camera,cameraLayout,textureLayout,propTextureLayout,propPaletteLayout,sampler,clampSampler,roadSurfaceSampler,vegetationColorSampler,hasDiffuse,redShadowMask,pipelines,skylinePipeline,propPipelines,new Map(rigidDecals),new Map(roadEntries),new Map(terrainEntries),new Map(staticEntries),new Map(decalEntries),new Map(compactDecalEntries),new Map(placedLayeredDecals),roadLayout,new Map(roomEntries),roomLayout,new Map(mipEntries),mipSampler,compactMip,blockUntile,vertexPacker,fallback,texture.createView({dimension:"2d-array"}),canopyPipeline,canopyLayout,shadows,sky,water,waterReflection,contactShadows,portalPipeline,streetWebgpuResidency[residency],onError);
     }catch(error){
       const compilation=await opaqueModule?.getCompilationInfo().catch(()=>undefined);
       const problem=compilation?.messages.find(message=>message.type==="error");
@@ -1473,7 +1499,12 @@ export class StreetWebgpuPreview {
     const variants=decals??(prop?this.propPipelines.get(propMode):pipelines.get(surface));
     const pass=this.pass;
     if(!pass)return false;
-    const base=skyline?this.skylinePipeline(skyline,singleSided,cutout):variants?.[Number(singleSided)+2*Number(cutout)];
+    const pipelineIndex=Number(singleSided)+2*Number(cutout);
+    let base=skyline?this.skylinePipeline(skyline,singleSided,cutout):variants?.[pipelineIndex];
+    if(typeof base==="function"){
+      base=base();
+      variants![pipelineIndex]=base;
+    }
     if(!base)return false;
     const ordinaryColor=texture&&surface==="object"&&!skyline&&!surfaceLayer&&!terrain&&!road&&
       (mesh.kind==="structure"&&!mesh.instances||mesh.kind==="prop")?texture:undefined;
