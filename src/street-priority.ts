@@ -1,3 +1,4 @@
+import { streetMaterialStreaming } from "./street-streaming-constants";
 import type { Bounds } from "./native-spatial";
 import {
   flightTerrainRadius,
@@ -13,6 +14,7 @@ export type StreetStreamView = {
   yaw: number;
   pitch: number;
   aspect: number;
+  pixelHeight?: number;
   fov?: number;
   farPlane?: number;
   flightTerrain?: boolean;
@@ -146,6 +148,45 @@ export function streetScreenBounds(
     result[3] = Math.max(result[3], up);
   }
   return result;
+}
+
+export function streetProjectedPixels(bounds: Bounds, view: StreetStreamView) {
+  const rectangle = streetScreenBounds(bounds, view);
+  if (!rectangle || !view.pixelHeight) return Infinity;
+  const [left, bottom, right, top] = rectangle;
+  const width = Math.max(0, Math.min(1, right) - Math.max(-1, left));
+  const height = Math.max(0, Math.min(1, top) - Math.max(-1, bottom));
+  return Math.max(width * view.aspect, height) * view.pixelHeight * 0.5;
+}
+
+export function streetGeometryFrustum(view: StreetStreamView) {
+  const { near, far } = streetCameraClipDepths(view);
+  return streetFrustum(view, 1, far, near);
+}
+
+export type StreetDeferredGeometry = {
+  bounds: Bounds[];
+  minimumPixels?: number;
+  detail?: Bounds;
+};
+export type StreetGeometryGate = {
+  view: StreetStreamView;
+  visible: ReturnType<typeof streetFrustum>;
+  occludes?: (bounds: Bounds) => boolean;
+};
+
+export function allowsStreetGeometry(job: StreetDeferredGeometry, gate: StreetGeometryGate) {
+  if (!job.bounds.some((bounds) => gate.visible(bounds, Infinity) && !gate.occludes?.(bounds)))
+    return false;
+  return !job.detail || streetProjectedPixels(job.detail, gate.view) >= (job.minimumPixels ?? 0);
+}
+
+export function streetScreenMipSide(bounds: Bounds, view: StreetStreamView, maximumSide: number) {
+  const pixels = streetProjectedPixels(bounds, view) * streetMaterialStreaming.texelsPerPixel;
+  return Math.min(
+    maximumSide,
+    Math.max(streetMaterialStreaming.minimumSide, 2 ** Math.ceil(Math.log2(pixels))),
+  );
 }
 
 export function streetLoadPriority(camera: StreetStreamView) {

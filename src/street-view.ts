@@ -1,3 +1,12 @@
+import { streetMeshMapDefaultZoom } from "./street-culling-debug-constants";
+import { streetControlPosition, streetControlValue, streetWheelSteps } from "./street-controls";
+import {
+  streetFlightSpeeds,
+  streetRunSpeedMultiplier,
+  streetSpeedWheelMultiplier,
+  streetWalkingSpeeds,
+} from "./street-movement-constants";
+import type { StreetDepthTiles } from "./street-webgpu-occlusion";
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
 import {
   streetDecalControlSharpness,
@@ -71,7 +80,11 @@ import {
   streetPropParallaxShader,
 } from "./street-prop-parallax";
 import type { StreetPendingBox, StreetStreamView } from "./street-priority";
-import { paintStreetTerrainDebug } from "./street-terrain-debug";
+import {
+  paintStreetMeshFrustum,
+  paintStreetTerrainDebug,
+  type StreetDebugMode,
+} from "./street-terrain-debug";
 import { streetLighting, streetProjectionFarPlane } from "./street-lighting";
 import type { StreetEnvironment } from "./street-environment";
 import {
@@ -1988,15 +2001,13 @@ type Floor = {
   walkable: boolean;
 };
 const floorKey = (x: number, y: number) => `${Math.floor(x / 8)},${Math.floor(y / 8)}`;
-const walkSpeed = 5.2,
-  runSpeed = 9.5,
-  defaultFlightSpeed = 18,
-  jumpSpeed = 5.4,
+const jumpSpeed = 5.4,
   gravity = 15,
   headHeight = 1.7;
 const flightToggleWindow = 320;
 const movingPixelBudget = 1920 * 1080;
 const motionSettleTime = 160;
+const movementSpeedFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const compassPoints = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
 
 export type StreetSpawn = { matchHeight: boolean; flying?: false } | { flying: true };
@@ -2008,6 +2019,7 @@ export type StreetPose = {
   flying: boolean;
   airborne: boolean;
   flightSpeed: number;
+  walkSpeed?: number;
   verticalSpeed: number;
   hasFloor: boolean;
   entry: ReturnType<StreetWorld["spawn"]>;
@@ -2061,7 +2073,8 @@ export class StreetView {
   private flying = false;
   private airborne = false;
   private verticalSpeed = 0;
-  private flightSpeed = defaultFlightSpeed;
+  private flightSpeed: number = streetFlightSpeeds.standard;
+  private walkSpeed: number = streetWalkingSpeeds.standard;
   private lastSpace = -Infinity;
   private drag = false;
   private initialRegion = true;
@@ -2082,6 +2095,10 @@ export class StreetView {
   private aerialUsesOverview = false;
   private minimapPosition: [number, number] | null = null;
   private terrainDebugCanvas?: HTMLCanvasElement;
+  private meshDebugCanvas?: HTMLCanvasElement;
+  private meshDebugZoom = streetMeshMapDefaultZoom;
+  private cullingDebugMode: StreetDebugMode = "terrain";
+  private cullingDebugStatus?: HTMLOutputElement;
   private terrainDebugFrame = 0;
   private displayedBearing = -1;
   private imageryDirty = true;
@@ -2101,6 +2118,7 @@ export class StreetView {
             nativeReload?: number,
             nativeSkyline?: true,
             nativeCanopyShadow?: true,
+            mipSide?: number,
           ) => void;
           requestNavigation?: (point: readonly [number, number], known: string[]) => void;
           requestVegetation?: (
@@ -2109,6 +2127,7 @@ export class StreetView {
             lookOnly?: true,
           ) => void;
           streamView?: (view: StreetStreamView) => void;
+          streamDepth?: (depth?: { camera: StreetStreamView; tiles: StreetDepthTiles }) => void;
           karstYaw?: number;
           pickedSpawn?: StreetSpawn;
           ocean?: StreetOceanSource;
@@ -2122,6 +2141,7 @@ export class StreetView {
       marker: HTMLElement;
       fps: StreetFpsChart;
       flight?: HTMLButtonElement;
+      speed?: { slider: HTMLInputElement; output: HTMLOutputElement };
       roadName?: (x: number, y: number, z: number) => void;
     },
     private imagery?: (canvas: HTMLCanvasElement, rect: Rect, useOverview: boolean) => boolean,
@@ -2189,6 +2209,7 @@ export class StreetView {
                 )
               : undefined,
             mesh.webgpuPreview,
+            mesh.streamDepth,
           )
         : null;
     this.aerial = gl?.createTexture() ?? null;
@@ -2359,16 +2380,33 @@ export class StreetView {
     this.draw();
   }
 
-  private wheel(event: WheelEvent) {
-    if (!this.flying || !event.deltaY) return;
-    event.preventDefault();
-    const units = event.deltaMode === 0 ? 100 : event.deltaMode === 1 ? 3 : 1;
-    this.flightSpeed = clamp(
-      this.flightSpeed * 1.25 ** clamp(-event.deltaY / units, -4, 4),
-      4,
-      160,
-    );
+  private get movementSpeed() {
+    return this.flying ? this.flightSpeed : this.walkSpeed;
+  }
+
+  private get movementSpeedRange() {
+    return this.flying ? streetFlightSpeeds : streetWalkingSpeeds;
+  }
+
+  private setMovementSpeed(speed: number) {
+    const { minimum, maximum } = this.movementSpeedRange;
+    const next = clamp(speed, minimum, maximum);
+    if (next === this.movementSpeed) return;
+    if (this.flying) this.flightSpeed = next;
+    else this.walkSpeed = next;
     this.draw();
+  }
+
+  setMovementSpeedPosition(position: number) {
+    this.setMovementSpeed(streetControlValue(position, this.movementSpeedRange));
+  }
+
+  private wheel(event: WheelEvent) {
+    if (!event.deltaY) return;
+    event.preventDefault();
+    this.setMovementSpeed(
+      this.movementSpeed * streetSpeedWheelMultiplier ** streetWheelSteps(event),
+    );
   }
 
   savePose(): StreetPose {
@@ -2379,6 +2417,7 @@ export class StreetView {
       flying: this.flying,
       airborne: this.airborne,
       flightSpeed: this.flightSpeed,
+      walkSpeed: this.walkSpeed,
       verticalSpeed: this.verticalSpeed,
       hasFloor: this.hasFloor,
       entry: this.entrySpawn,
@@ -2411,6 +2450,7 @@ export class StreetView {
     this.airborne = pose.airborne;
     this.fov = pose.fov ?? defaultStreetFov;
     this.flightSpeed = pose.flightSpeed;
+    this.walkSpeed = pose.walkSpeed ?? streetWalkingSpeeds.standard;
     this.verticalSpeed = pose.verticalSpeed;
     this.hasFloor = pose.hasFloor;
     this.entrySpawn = pose.entry;
@@ -2454,15 +2494,57 @@ export class StreetView {
     this.world?.installTerrainPlan(tiles);
     if (this.terrainDebugCanvas) this.draw();
   }
-  setTerrainDebug(canvas?: HTMLCanvasElement) {
+  setTerrainDebug(
+    canvas?: HTMLCanvasElement,
+    mode: StreetDebugMode = "terrain",
+    status?: HTMLOutputElement,
+    meshCanvas?: HTMLCanvasElement,
+    meshZoom = streetMeshMapDefaultZoom,
+  ) {
     this.terrainDebugCanvas = canvas;
-    this.world?.setTerrainDebug(Boolean(canvas));
+    this.meshDebugCanvas = meshCanvas;
+    this.meshDebugZoom = meshZoom;
+    this.cullingDebugMode = mode;
+    this.cullingDebugStatus = status;
+    this.world?.setCullingDebug(
+      Boolean(canvas) && mode === "terrain",
+      Boolean(canvas) && mode !== "terrain",
+    );
     cancelAnimationFrame(this.terrainDebugFrame);
     this.terrainDebugFrame = 0;
     if (canvas) this.draw();
   }
+  setMeshDebugZoom(zoom: number) {
+    if (this.meshDebugZoom === zoom) return;
+    this.meshDebugZoom = zoom;
+    if (this.meshDebugCanvas && !this.terrainDebugFrame)
+      this.terrainDebugFrame = requestAnimationFrame(() => {
+        this.terrainDebugFrame = 0;
+        if (!this.paused && !this.backgrounded) this.paintTerrainDebug();
+      });
+  }
+
   private paintTerrainDebug() {
     if (!this.terrainDebugCanvas) return;
+    if (this.cullingDebugMode !== "terrain") {
+      const closeup = this.cullingDebugMode === "mesh-closeup";
+      const world = this.world;
+      const debug = world?.meshDebugView(closeup, this.meshDebugZoom);
+      if (!world || !debug) return;
+      if (this.meshDebugCanvas && debug.native) world.paintMeshMap(this.meshDebugCanvas, debug);
+      paintStreetMeshFrustum(this.terrainDebugCanvas, debug.camera, debug.range);
+      const width = debug.range * 2;
+      const coverage = `${width < 1 ? width.toFixed(1) : Math.round(width)} m across`;
+      const occlusion = !debug.native
+        ? "Draw and occlusion tracking requires WebGPU"
+        : !debug.occlusion
+          ? "Occlusion not applied yet"
+          : "Occlusion results applied";
+      const status = debug.native ? `${coverage} · ${occlusion}` : occlusion;
+      if (this.cullingDebugStatus && this.cullingDebugStatus.value !== status)
+        this.cullingDebugStatus.value = status;
+      return;
+    }
     const debug = this.world?.terrainDebugView();
     if (!debug) return;
     paintStreetTerrainDebug(this.terrainDebugCanvas, debug.camera, debug.tiles);
@@ -2702,7 +2784,8 @@ export class StreetView {
     this.flying = false;
     this.airborne = false;
     this.verticalSpeed = 0;
-    this.flightSpeed = defaultFlightSpeed;
+    this.flightSpeed = streetFlightSpeeds.standard;
+    this.walkSpeed = streetWalkingSpeeds.standard;
     this.lastSpace = -Infinity;
     this.keys.clear();
     const defaultYaw = Math.atan2(forward[1], forward[0]),
@@ -2826,6 +2909,7 @@ export class StreetView {
     nativeReload?: number,
     canopyShadowMips?: StreetCanopyShadowMip[],
     waterCoverage?: StreetWaterHeightCoverage,
+    mipSide?: number,
   ) {
     if (!this.world) return;
     if (this.backgrounded || this.deferredTextures.length) {
@@ -2841,6 +2925,7 @@ export class StreetView {
         nativeReload,
         canopyShadowMips,
         waterCoverage,
+        mipSide,
       ]);
     } else {
       this.world.installTexture(
@@ -2853,6 +2938,7 @@ export class StreetView {
         nativeReload,
         canopyShadowMips,
         waterCoverage,
+        mipSide,
       );
       this.world.refillTextureSlots();
     }
@@ -2934,6 +3020,22 @@ export class StreetView {
       pressed = String(this.flying);
     if (flight && flight.getAttribute("aria-pressed") !== pressed)
       flight.setAttribute("aria-pressed", pressed);
+    const speed = this.hud.speed;
+    if (speed) {
+      const label = `${movementSpeedFormat.format(this.movementSpeed)} m/s`;
+      if (
+        speed.output.value !== label ||
+        Number(speed.slider.dataset.flying) !== Number(this.flying)
+      ) {
+        speed.slider.valueAsNumber = streetControlPosition(
+          this.movementSpeed,
+          this.movementSpeedRange,
+        );
+        speed.slider.dataset.flying = String(Number(this.flying));
+        speed.slider.setAttribute("aria-valuetext", label);
+        speed.output.value = label;
+      }
+    }
     const bearing = headingDegrees(this.yaw);
     const degrees = Math.round(bearing) % 360;
     if (degrees !== this.displayedBearing) {
@@ -3141,7 +3243,9 @@ export class StreetView {
       this.y += (f * sin - side * cos) * step;
       this.z += up * step;
     } else if (f || side) {
-      const step = (dt * (shift ? runSpeed : walkSpeed)) / Math.max(1, Math.hypot(f, side));
+      const step =
+        (dt * this.walkSpeed * (shift ? streetRunSpeedMultiplier : 1)) /
+        Math.max(1, Math.hypot(f, side));
       const x = this.x + (f * cos + side * sin) * step,
         y = this.y + (f * sin - side * cos) * step;
       if (this.world && (this.hasFloor || this.airborne)) {
@@ -3252,6 +3356,7 @@ export class StreetView {
         yaw: this.yaw,
         pitch: this.pitch,
         aspect: w / h,
+        pixelHeight: h,
         fov: this.fov,
         farPlane,
       };
@@ -3507,7 +3612,7 @@ export class StreetView {
           this.program,
           !this.reducedMotion.matches && !document.hidden,
           drawSky,
-          rendererReview.occlusion ? () => this.draw() : undefined,
+          rendererReview.occlusion || this.world.usesNativeRenderer ? () => this.draw() : undefined,
         );
         chunks = result.draws;
         textured = result.textured;
@@ -3570,7 +3675,7 @@ export class StreetView {
             ? "Reading gameplay terrain"
             : "No recovered gameplay ground here. Try another map location.")
         : `X ${(ox + this.x).toFixed(1)} · Y ${(oy + this.y).toFixed(1)} · Z ${(oz + this.z).toFixed(1)}` +
-          (this.flying ? ` · Flight speed ${this.flightSpeed.toFixed(1)}` : "") +
+          ` · ${this.flying ? "Flight" : "Walk"} speed ${Number(this.movementSpeed.toFixed(2))} m/s` +
           (this.world ? ` · ${chunks} visible chunks` : "") +
           (textured ? ` · ${textured} original texture draws` : "") +
           (roadDraws ? ` · ${roadDraws} layered road draws` : "") +

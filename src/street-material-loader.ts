@@ -1,3 +1,4 @@
+import { streetBudgets } from "./street-capacity";
 import { streetTextureCacheVersions } from "./street-cache-versions";
 import { streetTextureAlphaCutout } from "./street-material-constants";
 import { Archive, identify } from "./archive";
@@ -102,10 +103,49 @@ export class StreetMaterialLoader {
       compression,
       nativeReload,
       nativeSkyline,
+      mipSide,
     }: Extract<Request, { kind: "streetTexture" }>,
     source?: DynamicTerrainSource,
     readSector?: TerrainSectorReader,
   ) {
+    if (
+      !ground &&
+      !nativeSkyline &&
+      mipSide !== undefined &&
+      mipSide < streetBudgets.materialSide &&
+      id.startsWith("0x")
+    ) {
+      const key = `screen-color-v${streetTextureCacheVersions.screenColor}:${mipSide}:${id}`;
+      const cached = await this.cache?.get("texture", key);
+      const image: StreetTextureImage | null =
+        cached ??
+        (await this.openTextures()
+          .screenColor(id, mipSide)
+          .catch(() => null));
+      if (image) {
+        if (!cached) {
+          let clear = false,
+            visible = false;
+          for (let at = 3; at < image.rgba.length && !(clear && visible); at += 4) {
+            clear ||= image.rgba[at] < streetTextureAlphaCutout.clearBelow;
+            visible ||= image.rgba[at] > streetTextureAlphaCutout.visibleAbove;
+          }
+          image.alphaCutout = clear && visible;
+          this.cache?.put("texture", key, image, image.rgba.byteLength);
+        }
+        const event: Event = {
+          kind: "streetTexture",
+          epoch,
+          id,
+          ground,
+          nativeReload,
+          mipSide,
+          image,
+          cached: cached ? true : undefined,
+        };
+        return { event, transfer: [image.rgba.buffer] };
+      }
+    }
     if (id.startsWith(streetWaterHeightCoveragePrefix)) {
       const waterCoverage = await this.openTextures()
         .waterHeightCoverage(id.slice(streetWaterHeightCoveragePrefix.length))

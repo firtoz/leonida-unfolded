@@ -598,11 +598,11 @@ function packedBc1Layout(pack: Pack, texture: Texture) {
   });
 }
 
-async function readPackedBc1(pack: Pack, texture: Texture): Promise<Image | null> {
+async function readPackedBc1(pack: Pack, texture: Texture, target = 512): Promise<Image | null> {
   const layout = packedBc1Layout(pack, texture);
   if (!layout) return null;
   for (const { width, height, columns, rows, address, size, x, y, compact } of layout) {
-    if (width > 512 || height > 512) continue;
+    if (width > target || height > target) continue;
     if (compact && (x + columns > 32 || y + rows > 16)) continue;
     const mipEnd = address + size;
     for (let row = texture.start; row < texture.end; row++) {
@@ -1640,6 +1640,30 @@ export class StreetTextures {
     if (images.length) return images;
     const image = await readColor(pack, texture);
     return image ? [image] : [];
+  }
+
+  async screenColor(id: string, target: number) {
+    if (
+      !/^0x[0-9a-f]{16}$/.test(id) ||
+      readableRoadMasks.has(id) ||
+      id === roadDecalControl ||
+      retroDecalControls.has(id)
+    )
+      return null;
+    const source = await this.findSourceWithAlias(id);
+    if (!source) return null;
+    const { pack, texture } = source;
+    const format = poolBlockFormat(texture);
+    if (format === 1)
+      return (
+        (await readPoolBc1(pack, texture, target, true)) ??
+        (texture.mode >> 3 === 72 ? readPackedBc1(pack, texture, target) : null)
+      );
+    if (format === 3 || format === 7) {
+      const mip = await readPoolBc16(pack, texture, target, format);
+      return mip ? decodePoolColor(mip, format) : null;
+    }
+    return texture.mode >> 3 === 72 ? readPackedBc1(pack, texture, target) : null;
   }
 
   async nativeBaseColor(id: string): Promise<StreetTextureImage | StreetBlockTexture | null> {

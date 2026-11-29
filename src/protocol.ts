@@ -1,3 +1,4 @@
+import type { StreetDepthTiles } from "./street-webgpu-occlusion";
 import type { Atlas, Issue, Rect } from "./recover";
 import type { OverviewLayer } from "./layers";
 import type { District, MapLabel } from "./districts";
@@ -40,6 +41,7 @@ export type Request =
   | { kind: "streetSpawnProbe"; serial: number; point: readonly [number, number]; hint?: number }
   | { kind: "streetPrepareEntry"; point: readonly [number, number] | null }
   | { kind: "streetStreamView"; view: StreetStreamView }
+  | { kind: "streetStreamDepth"; depth?: { camera: StreetStreamView; tiles: StreetDepthTiles } }
   | { kind: "cancelStreetRegion"; serial: number }
   | {
       kind: "streetTexture";
@@ -50,6 +52,7 @@ export type Request =
       nativeReload?: number;
       nativeSkyline?: true;
       nativeCanopyShadow?: true;
+      mipSide?: number;
     }
   | {
       kind: "streetNavigation";
@@ -70,6 +73,7 @@ export type Request =
       point: readonly [number, number];
       known: string[];
       karst?: true;
+      screenStreaming?: true;
     };
 export type Event =
   | { kind: "progress"; label: string; done: number; total: number }
@@ -145,6 +149,7 @@ export type Event =
       cube?: StreetCubeTexture;
       roadHeight?: RoadHeightMip[];
       cached?: true;
+      mipSide?: number;
       nativeReload?: number;
       canopyShadowMips?: StreetCanopyShadowMip[];
       waterCoverage?: StreetWaterHeightCoverage;

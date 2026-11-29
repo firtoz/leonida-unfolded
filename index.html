@@ -336,6 +336,19 @@
           <button id="street-flight" type="button" aria-pressed="false" disabled
             >Flight mode</button
           >
+          <label class="street-speed-control">
+            <span>Movement speed</span>
+            <output id="street-movement-speed-value" for="street-movement-speed">5.2 m/s</output>
+            <input
+              id="street-movement-speed"
+              type="range"
+              min="0"
+              max="1"
+              step="0.005"
+              value="0.5"
+              aria-label="Movement speed"
+            />
+          </label>
           <button
             id="street-lighting"
             type="button"
@@ -379,7 +392,7 @@
               type="checkbox"
               aria-controls="street-terrain-debug"
             />
-            Terrain frustum</label
+            Frustum and culling</label
           >
           <button id="street-navigation" type="button" aria-pressed="false" hidden
             >Navigation</button
@@ -397,23 +410,59 @@
         <aside id="street-fps" class="street-fps" aria-label="Frame rate">
           <span id="street-fps-idle" hidden>Idle</span>
         </aside>
-        <aside id="street-terrain-debug" aria-label="Terrain frustum" hidden>
+        <aside id="street-terrain-debug" aria-label="Frustum and culling" hidden>
           <figure class="terrain-debug-map">
-            <figcaption>Nearby terrain</figcaption>
-            <canvas
-              id="street-terrain-debug-nearby"
-              width="384"
-              height="384"
-              role="img"
-              aria-label="Nearby terrain, terrain loading range, and the camera frustum clipped to the map"
-            ></canvas>
+            <figcaption>
+              <label for="street-culling-layer">Show</label>
+              <select id="street-culling-layer">
+                <option value="terrain">Nearby terrain</option>
+                <option value="meshes">Scene meshes · Top-down</option>
+                <option value="mesh-closeup">Scene meshes · Close-up</option>
+              </select>
+            </figcaption>
+            <div id="street-debug-content" class="terrain-debug-content">
+              <div class="terrain-debug-viewport">
+                <canvas
+                  id="street-mesh-debug-geometry"
+                  width="384"
+                  height="384"
+                  aria-hidden="true"
+                  hidden
+                ></canvas>
+                <canvas
+                  id="street-terrain-debug-nearby"
+                  width="384"
+                  height="384"
+                  role="img"
+                  aria-label="Nearby terrain, terrain loading range, and the camera frustum clipped to the map"
+                ></canvas>
+              </div>
+              <div id="street-mesh-zoom-control" class="mesh-debug-zoom" hidden>
+                <input
+                  id="street-mesh-zoom"
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.001"
+                  value="0.5"
+                  aria-label="Mesh map zoom"
+                  title="Mesh map zoom"
+                />
+              </div>
+            </div>
           </figure>
-          <div class="terrain-debug-legend">
+          <div id="street-terrain-legend" class="terrain-debug-legend">
             <span class="terrain-debug-rendered">Rendered</span>
             <span class="terrain-debug-loaded">Loaded, not drawn</span>
             <span class="terrain-debug-unloaded">Not loaded</span>
             <span class="terrain-debug-visible">In frustum</span>
             <span class="terrain-debug-range">Terrain loading range</span>
+          </div>
+          <div id="street-mesh-legend" class="terrain-debug-legend" hidden>
+            <span class="mesh-debug-geometry"
+              >Camera-visible surfaces are bright. Context is dim.</span
+            >
+            <output id="street-mesh-culling-status" class="mesh-debug-status"></output>
           </div>
         </aside>
         <form id="street-destination" hidden>
@@ -459,7 +508,7 @@
           ><dd>Look around</dd> <dt><kbd>Shift</kbd> / <kbd>Space</kbd></dt
           ><dd>Run / jump</dd> <dt>Double-tap <kbd>Space</kbd></dt
           ><dd>Toggle flight</dd> <dt><kbd>Space</kbd> / <kbd>Shift</kbd></dt
-          ><dd>Fly up / down</dd> <dt>Scroll while flying</dt><dd>Change flight speed</dd>
+          ><dd>Fly up / down</dd> <dt>Scroll in Explore</dt><dd>Change movement speed</dd>
           <dt><kbd>Esc</kbd></dt
           ><dd>Open the map</dd>
         </dl>

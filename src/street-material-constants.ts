@@ -73,6 +73,7 @@ export const objectDecalEffects = new Set([
   0x037206ee,
   0xcb0ad158, // Cloth lettering uses diffuse alpha coverage.
   standardDecalEffect, // standard_decal
+  0x2b086876, // standard_dirt_decal
   0xea9cce3a, // standard_pxm_decal
   0x5ee453cc, // standard_decal_ground
 ]);

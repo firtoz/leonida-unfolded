@@ -1,3 +1,13 @@
+import { streetWebgpuOcclusion } from "./street-webgpu-constants";
+import { streetGeometryStreaming } from "./street-streaming-constants";
+import {
+  allowsStreetGeometry,
+  streetGeometryFrustum,
+  streetDistance,
+  streetProjectedPixels,
+  type StreetDeferredGeometry,
+  type StreetGeometryGate,
+} from "./street-priority";
 import { streetMeshCacheVersions } from "./street-cache-versions";
 import {
   readStreetInlandWaterMaps,
@@ -466,6 +476,7 @@ function structureBatches(
   x: number,
   y: number,
   cached: Set<string>,
+  view?: StreetStreamView,
 ) {
   const batches = new Map<string, StreetAsset[]>();
   for (const { asset } of structures) {
@@ -486,6 +497,13 @@ function structureBatches(
       descriptor === undefined ||
       assets.some((asset) => {
         const bounds = structureBounds(asset);
+        if (view && bounds)
+          return (
+            streetProjectedPixels(bounds, view) >=
+            (cached.has(id)
+              ? streetGeometryStreaming.residentDetailPixels
+              : streetGeometryStreaming.detailPixels)
+          );
         const [left, bottom] = bounds ?? asset.center;
         const right = bounds?.[3] ?? left,
           top = bounds?.[4] ?? bottom;
@@ -588,6 +606,11 @@ export async function loadStreetRegion(
   terrainObserver?: {
     plan: (tiles: StreetPendingBox[]) => void;
     watch: (refresh: () => void) => () => void;
+  },
+  geometryStreaming?: {
+    occluder: () => StreetGeometryGate["occludes"];
+    waitForDepth: () => Promise<void>;
+    deferred: (jobs: StreetDeferredGeometry[]) => void;
   },
 ) {
   const cached = new Set(known),
@@ -1188,7 +1211,7 @@ export async function loadStreetRegion(
   await startEarlyFlightTerrain();
   if (!active()) return { wanted, meshes, skipped };
   reportWork?.("planning");
-  if (!surfaceOnly && readForeground && !known.length) {
+  if (!surfaceOnly && !geometryStreaming && readForeground && !known.length) {
     void Promise.all([readForeground([x, y], 48), assetCache?.hasCachedMeshes()])
       .then(([assets, hasMeshes]) => {
         if (!active() || hasMeshes) return;
@@ -1263,6 +1286,7 @@ export async function loadStreetRegion(
     x,
     y,
     cached,
+    geometryStreaming ? getCamera?.() : undefined,
   ).filter(([id, batch]) => {
     if (cached.has(id)) return true;
     return batch.some((asset) => {
@@ -1379,6 +1403,17 @@ export async function loadStreetRegion(
       authoredPreferred.has(parent[0]) ? null : { job, bounds, distance: child.distance },
     );
   }
+  const coarse = new Set([...preferred.keys(), ...authoredPreferred.keys()]);
+  const fine = new Map<string, Bounds>();
+  if (geometryStreaming) {
+    for (const detail of authoredPreferred.values())
+      if (detail) fine.set(detail.job[0], detail.bounds);
+    for (const replacements of preferred.values())
+      for (const [id, [asset]] of replacements) {
+        const bounds = structureBounds(asset);
+        if (bounds) fine.set(id, bounds);
+      }
+  }
   const wantedAuthoredDetail = (id: string, view: StreetStreamView | undefined) => {
     const detail = authoredPreferred.get(id);
     return detail && view && streetLodInRange(detail.bounds, view.eye, detail.distance)
@@ -1488,9 +1523,39 @@ export async function loadStreetRegion(
     return priority(boxes.get(id) ?? [ax, ay, az, ax, ay, az], asset.kind === "skyline");
   };
   const offscreenStructures = new Set<string>();
+  const occluderSeeds = new Set<string>();
+  const deferred = new Map<string, StreetDeferredGeometry>();
+  let geometryGate: StreetGeometryGate | undefined;
+  const jobs = new Map<string, StreetDeferredGeometry>();
+  if (geometryStreaming)
+    for (const [id, batch] of structures) {
+      const bounds = batch.map(structureBounds).filter((bounds) => bounds !== undefined);
+      if (
+        bounds.length !== batch.length ||
+        batch.some(
+          (asset) => asset.interior || asset.kind === "water" || roadBridgeDrawable(asset.name),
+        )
+      )
+        continue;
+      jobs.set(id, {
+        bounds,
+        detail: fine.get(id),
+        minimumPixels: cached.has(id)
+          ? streetGeometryStreaming.residentDetailPixels
+          : streetGeometryStreaming.detailPixels,
+      });
+    }
   const streamBounds = new WeakMap<StreetAsset, Bounds | null>();
   function orderWork() {
     priorityCamera = getCamera?.();
+    geometryGate =
+      priorityCamera && geometryStreaming
+        ? {
+            view: priorityCamera,
+            visible: streetGeometryFrustum(priorityCamera),
+            occludes: geometryStreaming.occluder(),
+          }
+        : undefined;
     priority = priorityCamera
       ? streetLoadPriority(priorityCamera)
       : (bounds) =>
@@ -1513,6 +1578,22 @@ export async function loadStreetRegion(
           offscreenStructures.add(id);
       }
     }
+    occluderSeeds.clear();
+    if (geometryGate)
+      for (const [id] of structures) {
+        const job = jobs.get(id);
+        if (
+          job &&
+          !fine.has(id) &&
+          job.bounds.some(
+            (bounds) =>
+              geometryGate!.visible(bounds, Infinity) &&
+              streetDistance(bounds, geometryGate!.view.eye) <
+                streetWebgpuOcclusion.minimumObjectDepthMeters ** 2,
+          )
+        )
+          occluderSeeds.add(id);
+      }
     const priorities = new Map(structures.map((job) => [job[0], objectPriority(job)]));
     const rank = ([id]: (typeof structures)[number]) => {
       const base = priorities.get(id)!;
@@ -1530,7 +1611,12 @@ export async function loadStreetRegion(
     structures.sort(
       (a, b) =>
         Number(offscreenStructures.has(a[0])) - Number(offscreenStructures.has(b[0])) ||
-        rank(a) - rank(b),
+        (geometryStreaming
+          ? Number(occluderSeeds.has(b[0])) - Number(occluderSeeds.has(a[0])) ||
+            Number(fine.has(a[0])) - Number(fine.has(b[0])) ||
+            Number(coarse.has(b[0])) - Number(coarse.has(a[0]))
+          : 0) ||
+        (geometryStreaming ? priorities.get(a[0])! - priorities.get(b[0])! : rank(a) - rank(b)),
     );
     notifyPending();
   }
@@ -1589,6 +1675,20 @@ export async function loadStreetRegion(
   const detailDeadline = performance.now() + 300;
   let detailWork: Promise<void> | undefined;
   let foregroundObjects = 0;
+  let primeDepth = Boolean(geometryStreaming && !known.length && occluderSeeds.size);
+  const mayRead = (id: string) => {
+    const job = jobs.get(id);
+    if (cached.has(id) || !job || !geometryGate) return true;
+    geometryGate.occludes = geometryStreaming?.occluder();
+    return allowsStreetGeometry(job, geometryGate);
+  };
+  function hold(id: string, key: string) {
+    deferred.set(id, jobs.get(id)!);
+    const entry = structuresByResource.get(key)!;
+    if (!--entry.remaining) structuresByResource.delete(key);
+    boxes.delete(id);
+    remainingDone();
+  }
   while (structures.length) {
     if (!active()) return { wanted, meshes, skipped };
     if (!detailWork && (foregroundObjects >= 5 || performance.now() > detailDeadline)) {
@@ -1600,11 +1700,30 @@ export async function loadStreetRegion(
       if (!active()) return { wanted, meshes, skipped };
       orderWork();
     }
+    const [headId, [head]] = structures[0];
+    if (primeDepth && !occluderSeeds.has(headId)) {
+      primeDepth = false;
+      if (foregroundObjects && !geometryStreaming!.occluder()) {
+        // Publish the foreground before spending archive slots on distant objects.
+        flush(1);
+        await geometryStreaming!.waitForDepth();
+        continue;
+      }
+    }
+    if (!mayRead(headId)) {
+      structures.shift();
+      hold(headId, resourceKey(head));
+      continue;
+    }
     const visibleQueued = !offscreenStructures.has(structures[0][0]);
     for (const [id, batch] of structures) {
       if (prefetching.size >= streetBudgets.geometryReads) break;
       if (visibleQueued && offscreenStructures.has(id)) break;
-      if (cached.has(id) || preferred.has(id) || wantedAuthoredDetail(id, priorityCamera)) continue;
+      if (!mayRead(id) || cached.has(id)) continue;
+      if (geometryStreaming) {
+        if (primeDepth && !occluderSeeds.has(id)) break;
+        if (fine.has(id) && !fine.has(structures[0][0])) break;
+      } else if (preferred.has(id) || wantedAuthoredDetail(id, priorityCamera)) continue;
       const shapeKey = batchShapes.get(id);
       if (shapeKey && placedShapes.has(shapeKey)) continue;
       const asset = batch[0];
@@ -1615,7 +1734,9 @@ export async function loadStreetRegion(
       const lookup = lookupMesh(id, batch, key);
       const work = lookup
         ? lookup.result.then((saved) =>
-            saved || !active() ? undefined : loadResource(asset, entry),
+            saved || !active() || !mayRead(id) || getCamera?.() !== priorityCamera
+              ? undefined
+              : loadResource(asset, entry),
           )
         : loadResource(asset, entry);
       void work.catch(() => {}).finally(() => prefetching.delete(key));
@@ -1624,7 +1745,7 @@ export async function loadStreetRegion(
     const [id, batch] = job;
     const asset = batch[0];
     const key = resourceKey(asset);
-    if (!cached.has(id) && hasPreferred(id)) {
+    if (!geometryStreaming && !cached.has(id) && hasPreferred(id)) {
       const entry = structuresByResource.get(key)!;
       if (!--entry.remaining) structuresByResource.delete(key);
       boxes.delete(id);
@@ -1668,6 +1789,17 @@ export async function loadStreetRegion(
         if (bounds && active()) {
           boxes.set(id, bounds);
           notifyPending({ id, bounds });
+        }
+      }
+      // Cache and metadata lookups can yield to a new camera or depth sample.
+      const current = getCamera?.();
+      if (geometryGate && geometryStreaming) {
+        if (current && current !== geometryGate.view) orderWork();
+        if (!mayRead(id)) {
+          wanted.pop();
+          hold(id, key);
+          if (shapeKey && !later) takeShape(shapeKey);
+          continue;
         }
       }
       let decoded: StreetChunk | undefined;
@@ -1731,6 +1863,8 @@ export async function loadStreetRegion(
       flush(decoded && foregroundObjects++ < 5 ? 1 : 6);
     }
   }
+  geometryStreaming?.deferred([...deferred.values()]);
+  if (deferred.size) notifyPending();
   detailWork ??= loadDetail();
   void detailWork.catch(() => {});
   await loadQueuedBase(false);

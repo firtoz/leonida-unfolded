@@ -5,6 +5,7 @@ import {
   streetWebgpuMeshRecovery,
   streetWebgpuCoarseProps,
   streetWebgpuCanopyResidency,
+  streetWebgpuOcclusion,
   streetWebgpuSkylineAtlas,
   streetWebgpuRoomRecovery,
   streetWebgpuFacadeRecovery,
@@ -43,6 +44,9 @@ import {
   surfacePaletteMode,
 } from "./street-material-constants";
 import { StreetOcclusionReview } from "./street-occlusion-review";
+import { streetCameraClipDepths } from "./street-camera-projection";
+import { streetMeshDebugRange } from "./street-terrain-debug";
+import { streetOpaqueOccluder, type StreetDepthTiles } from "./street-webgpu-occlusion";
 import { beginOpaque, chooseOpaque, endOpaque, registerOpaqueMesh } from "./street-opaque-program";
 import { rendererReview } from "./street-renderer-review";
 import type {
@@ -110,6 +114,7 @@ import {
 import { maximumWalkSlope } from "./walk-surface";
 import {
   streetDistance,
+  streetScreenMipSide,
   streetFrustum,
   streetHorizon,
   streetRegionSize,
@@ -195,6 +200,7 @@ type NativeTextureRecipe = { id: string; ground: boolean } & (
       srgb: boolean;
       authoredMips: boolean;
       expandRgbaMips?: true;
+      mipSide?: number;
     }
   | { kind: "terrainRG"; channel: 0 | 2 }
   | { kind: "roadHeight"; authored: boolean }
@@ -603,7 +609,19 @@ export class StreetWorld {
   private canopyView?: StreetStreamView;
   private showNavigation = false;
   private streamCamera?: StreetStreamView;
+  private streamDepthCamera?: StreetStreamView;
+  private materialMipTargets = new Map<string, number>();
+  private readonly materialMipAttempts = new WeakMap<StreetTextureHandle, number>();
+  private readonly materialMipUpgrades = new Map<string, number>();
+
   private visibilityPlan?: VisibilityPlan;
+  private opaqueOcclusion?: {
+    plan: VisibilityPlan;
+    materials: number;
+    width: number;
+    height: number;
+    hidden: Set<Chunk>;
+  };
   private interiorCamera = new Map<string, InteriorCamera>();
   private interiorComplete = false;
   private readonly rollers = new Map<string, Chunk>();
@@ -629,6 +647,8 @@ export class StreetWorld {
   private terrainPlan: StreetPendingBox[] = [];
   private readonly terrainThumbnails = new StreetTerrainThumbnails();
   private legacyTerrainDraws?: Set<StreetChunk>;
+  private meshDebugEnabled = false;
+  private meshDebugFrame?: { plan: VisibilityPlan; occluded?: ReadonlySet<Chunk> };
   private collectingLegacyTerrainDraws = false;
   private boxBuffers?: { vao: WebGLVertexArrayObject; vertices: WebGLBuffer };
   loading = true;
@@ -645,6 +665,7 @@ export class StreetWorld {
       nativeReload?: number,
       nativeSkyline?: true,
       nativeCanopyShadow?: true,
+      mipSide?: number,
     ) => void,
     private requestNavigation?: (point: readonly [number, number], known: string[]) => void,
     private readonly karstWalk = false,
@@ -656,6 +677,7 @@ export class StreetWorld {
     private reportView?: (view: StreetStreamView) => void,
     private readonly oceanWaves?: StreetOceanWaves,
     private readonly webgpuPreview?: StreetWebgpuPreview,
+    private reportDepth?: (depth?: { camera: StreetStreamView; tiles: StreetDepthTiles }) => void,
   ) {
     webgpuPreview?.setTextureReloadRecipe((handle) => {
       const recipe = this.nativeTextureRecipes.get(handle);
@@ -715,6 +737,21 @@ export class StreetWorld {
     const vegetationCellChanged = Boolean(
       this.requestVegetation && vegetationKey !== this.vegetationRegion,
     );
+    const depth = this.streamDepthCamera;
+    const depthInvalidated = Boolean(
+      depth &&
+      (refresh ||
+        moving ||
+        (camera &&
+          (depth.eye.some((value, axis) => value !== camera.eye[axis]) ||
+            depth.yaw !== camera.yaw ||
+            depth.pitch !== camera.pitch ||
+            depth.fov !== camera.fov ||
+            depth.aspect !== camera.aspect ||
+            depth.farPlane !== camera.farPlane ||
+            depth.pixelHeight !== camera.pixelHeight))),
+    );
+    if (depthInvalidated) this.invalidateStreamingDepth();
     const previous = this.streamCamera;
     const canopyView = this.canopyView;
     const canopyViewChanged = Boolean(
@@ -729,11 +766,13 @@ export class StreetWorld {
       camera &&
       (!previous ||
         refresh ||
+        depthInvalidated ||
         key !== this.region ||
         priorCanopy !== this.distantCanopy ||
         canopyViewChanged ||
         vegetationCellChanged ||
         camera.aspect !== previous.aspect ||
+        camera.pixelHeight !== previous.pixelHeight ||
         camera.fov !== previous.fov ||
         Math.abs(camera.yaw - previous.yaw) + Math.abs(camera.pitch - previous.pitch) > 0.18 ||
         streetDistance([...previous.eye, ...previous.eye], camera.eye) > 64)
@@ -800,10 +839,66 @@ export class StreetWorld {
     this.terrainPlan = tiles;
   }
 
-  setTerrainDebug(enabled: boolean) {
-    this.webgpuPreview?.setTerrainDebug(enabled);
-    this.legacyTerrainDraws = enabled && !this.webgpuPreview ? new Set() : undefined;
-    this.terrainThumbnails.setEnabled(enabled);
+  setCullingDebug(terrain: boolean, meshes: boolean) {
+    this.webgpuPreview?.setTerrainDebug(terrain);
+    this.legacyTerrainDraws = terrain && !this.webgpuPreview ? new Set() : undefined;
+    this.terrainThumbnails.setEnabled(terrain);
+    this.webgpuPreview?.setMeshDebug(meshes);
+    this.meshDebugEnabled = meshes;
+    if (!meshes) this.meshDebugFrame = undefined;
+  }
+
+  meshDebugView(closeup: boolean, zoom?: number) {
+    const frame = this.meshDebugFrame;
+    if (!frame) return;
+    const { plan, occluded } = frame;
+    const { near, far } = streetCameraClipDepths(plan.camera);
+    const intersects = streetFrustum(plan.camera, 1, far, near);
+    const submitted = this.webgpuPreview?.submittedMeshes;
+    const [x, y, z] = this.origin;
+    const camera = {
+      ...plan.camera,
+      flightTerrain: plan.flightTerrain,
+      eye: [plan.camera.eye[0] + x, plan.camera.eye[1] + y, plan.camera.eye[2] + z] as const,
+    };
+    const [east, north] = plan.camera.eye;
+    const range = streetMeshDebugRange(camera, closeup, zoom);
+    const meshes = [];
+    let bottom = plan.camera.eye[2],
+      top = bottom;
+    for (const [mesh, draws] of submitted ?? []) {
+      if (mesh.kind === "terrain" || mesh.kind === "collision" || mesh.kind === "water") continue;
+      const chunk = this.chunks.get(mesh.id);
+      if (chunk?.mesh !== mesh || occluded?.has(chunk) || !intersects(chunk.bounds, Infinity))
+        continue;
+      const [left, south, low, right, upper, high] = chunk.bounds;
+      if (
+        left > east + range ||
+        right < east - range ||
+        south > north + range ||
+        upper < north - range
+      )
+        continue;
+      bottom = Math.min(bottom, low);
+      top = Math.max(top, high);
+      meshes.push({ mesh, draws });
+    }
+    return {
+      camera,
+      meshes,
+      localEye: plan.camera.eye,
+      depth: [bottom - 1, top + 1] as const,
+      range,
+      occlusion: occluded !== undefined,
+      native: this.usesNativeRenderer,
+    };
+  }
+
+  paintMeshMap(
+    canvas: HTMLCanvasElement,
+    view: NonNullable<ReturnType<StreetWorld["meshDebugView"]>>,
+  ) {
+    this.webgpuPreview?.paintMeshMap(canvas, view.localEye, view.range, view.depth, view.meshes);
   }
 
   terrainDebugView() {
@@ -1273,9 +1368,19 @@ export class StreetWorld {
         this.gl.bufferSubData(this.gl.ARRAY_BUFFER, 0, mesh.vertices);
       }
       this.webgpuPreview?.updateRollerGeometry(mesh);
+      if (this.usesNativeRenderer) {
+        this.reflectionMaterials++;
+        this.invalidateStreamingDepth();
+      }
       this.shadowRevision++;
     }
     return moving;
+  }
+
+  private invalidateStreamingDepth() {
+    if (!this.streamDepthCamera) return;
+    this.streamDepthCamera = undefined;
+    this.reportDepth?.();
   }
 
   private rollerOutsideView(camera: StreetStreamView) {
@@ -1408,6 +1513,8 @@ export class StreetWorld {
     this.visibleReloadNext = false;
     this.textures.clear();
     this.pending.clear();
+    this.materialMipTargets.clear();
+    this.materialMipUpgrades.clear();
     this.foregroundRoadPending.clear();
     this.closeTextures.clear();
     this.closeWanted.clear();
@@ -1567,6 +1674,8 @@ export class StreetWorld {
     baseOnly: boolean,
     srgb: boolean,
     authoredMips = true,
+    mipSide?: number,
+    screenUpgrade = false,
   ) {
     const preview = this.webgpuPreview;
     if (!preview?.acceptsStreamingSources) return;
@@ -1579,6 +1688,7 @@ export class StreetWorld {
       srgb,
       authoredMips,
       expandRgbaMips: compressed?.expandRgbaMips,
+      mipSide,
     });
     preview.installTexture(
       texture,
@@ -1589,6 +1699,7 @@ export class StreetWorld {
       id,
       false,
       ground && id.startsWith("0x"),
+      screenUpgrade,
     );
   }
 
@@ -1753,7 +1864,15 @@ export class StreetWorld {
       this.nativeReloadAfter.set(handle, now + streetWebgpuTextureReloadRetryMs);
       this.nativeReloads.set(serial, reload);
       this.nativeReloadNextBatch = now + streetWebgpuTextureReloadIntervalMs;
-      this.requestTexture(id, ground, compression, serial, reload.skyline, reload.canopyShadow);
+      this.requestTexture(
+        id,
+        ground,
+        compression,
+        serial,
+        reload.skyline,
+        reload.canopyShadow,
+        recipe.kind === "color" ? recipe.mipSide : undefined,
+      );
     }
     return this.nativeReloads.size < streetWebgpuTextureReloadSlots && Number.isFinite(next)
       ? Math.max(1, next - now)
@@ -1897,6 +2016,7 @@ export class StreetWorld {
     nativeReload?: number,
     canopyShadowMips?: StreetCanopyShadowMip[],
     waterCoverage?: StreetWaterHeightCoverage,
+    mipSide?: number,
   ) {
     if (nativeReload !== undefined) {
       this.restoreNativeTexture(
@@ -2202,6 +2322,31 @@ export class StreetWorld {
       this.trimTerrainTextures();
       return;
     }
+    const upgrade = this.materialMipUpgrades.get(id);
+    if (!ground && upgrade !== undefined) {
+      this.materialMipUpgrades.delete(id);
+      if (!this.pending.delete(id)) return;
+      const current = this.textures.get(id);
+      if (current) {
+        this.materialMipAttempts.set(current, upgrade);
+        if (image || compressed) {
+          if (image?.alphaCutout || compressed?.alphaCutout) this.alphaTextures.add(current);
+          this.stageNativeColor(
+            current,
+            id,
+            false,
+            image,
+            compressed,
+            false,
+            false,
+            false,
+            mipSide,
+            true,
+          );
+        }
+      }
+      return;
+    }
     const close = id.startsWith(closeMaterialPrefix),
       canopy = id.startsWith(canopyAtlasPrefix);
     const key = close ? id.slice(closeMaterialPrefix.length) : id;
@@ -2454,6 +2599,7 @@ export class StreetWorld {
         false,
         srgb,
         authoredMips === image.authoredMips,
+        mipSide,
       );
     if (
       !close &&
@@ -2569,6 +2715,7 @@ export class StreetWorld {
     const objectNormals = new Map<string, number>();
     const layeredMaterials: { ids: string[]; score: number }[] = [];
     const onScreen = streetFrustum(camera);
+    const mipTargets = new Map<string, number>();
     function materialScore(bounds: Bounds, range: number, visible: boolean) {
       const [x0, y0, z0, x1, y1, z1] = bounds;
       const dx = x1 - x0,
@@ -3099,6 +3246,21 @@ export class StreetWorld {
         ) {
           const range = extent ? streetDistance(extent, camera.eye) : objectRange,
             inFrame = extent ? onScreen(extent, horizon) : objectInFrame;
+          if (this.usesNativeRenderer && inFrame && texture.startsWith("0x")) {
+            const ordinary =
+              !overlay &&
+              !authored &&
+              !staticLayers &&
+              !room &&
+              !span.cutout &&
+              !span.road &&
+              !span.instancePalette &&
+              !surfacePalette;
+            const target = ordinary
+              ? streetScreenMipSide(extent ?? bounds, camera, streetBudgets.materialSide)
+              : streetBudgets.materialSide;
+            mipTargets.set(texture, Math.max(mipTargets.get(texture) ?? 0, target));
+          }
           const score =
             (extent ? materialScore(extent, range, inFrame) + objectScore * 0.08 : objectScore) *
             (mesh.kind === "prop" ? 0.45 : 1);
@@ -3106,6 +3268,8 @@ export class StreetWorld {
           if (overlay) {
             if (inFrame) {
               decals.set(texture, Math.max(score, decals.get(texture) ?? 0));
+              if (propTextures && supportsNativeSimpleDecal(span))
+                closeMaterials.set(texture, Math.max(score, closeMaterials.get(texture) ?? 0));
               if (texture.startsWith(signGlyphPrefix)) nativeEarlySurfaceSources?.add(texture);
               else if (
                 nativeLayeredExteriorDecals &&
@@ -3327,7 +3491,9 @@ export class StreetWorld {
       ...new Set([...propSurfaces, ...nearbyProps.flatMap((prop) => prop.other)]),
     ].slice(0, propBudget);
     if (closeMaterialLimit) {
-      const readable = (id: string) => this.closeTextures.get(id) !== null;
+      const readable = (id: string) =>
+        this.closeTextures.get(id) !== null &&
+        (mipTargets.get(id) ?? streetBudgets.materialSide) >= streetBudgets.materialSide;
       const roadUpgrades = new Set<string>();
       for (const { road, bounds } of groundRoads) {
         if (distance(bounds) >= 32 ** 2) break;
@@ -3336,7 +3502,11 @@ export class StreetWorld {
           if (id.startsWith(roadSurfacePrefix) && readable(id)) roadUpgrades.add(id);
       }
       const upgrades = this.loading
-        ? [...this.closeWanted].filter((id) => !this.closeGroundWanted.has(id))
+        ? [...this.closeWanted].filter(
+            (id) =>
+              !this.closeGroundWanted.has(id) &&
+              (!this.usesNativeRenderer || (closeMaterials.has(id) && readable(id))),
+          )
         : textureOrder(closeMaterials, Infinity, true).filter(readable);
       this.closeForegroundWanted = new Set(
         textureOrder(closeMaterials, closeMaterialLimit, true).filter(readable),
@@ -3357,6 +3527,13 @@ export class StreetWorld {
     }
     for (const [id, texture] of this.closeTextures)
       if (texture && !this.closeWanted.has(id)) {
+        if (
+          this.usesNativeRenderer &&
+          mipTargets.has(id) &&
+          !this.closeGroundWanted.has(id) &&
+          id.startsWith("0x")
+        )
+          continue;
         this.deleteMaterialTexture(texture);
         this.closeTextures.delete(id);
       }
@@ -3402,6 +3579,7 @@ export class StreetWorld {
       .filter((id) => !primary.has(id))
       .slice(0, visibleLimit - panels.length))
       primary.add(id);
+    this.materialMipTargets = mipTargets;
     this.materialPlan = this.planTextureSet(ordered, false, nearbyDynamic, groundRoads, [
       ...primary,
     ]);
@@ -3453,8 +3631,10 @@ export class StreetWorld {
         nativeExteriorDecals,
         streetWebgpuFacadeRecovery.decalMaterials,
         true,
-      ))
+      )) {
         nativeSurfaceSources.add(id);
+        if (this.closeForegroundWanted.has(id)) nativeSurfaceSources.add(closeMaterialPrefix + id);
+      }
     }
     if (nativeEarlySurfaceSources && nativeVisibleRoadDecals) {
       const ranked = [...nativeVisibleRoadDecals.values()].sort((a, b) =>
@@ -3710,6 +3890,7 @@ export class StreetWorld {
       for (const id of pending)
         if (!referenced.has(id)) {
           pending.delete(id);
+          this.materialMipUpgrades.delete(id);
           this.foregroundRoadPending.delete(id);
         }
     }
@@ -3997,7 +4178,41 @@ export class StreetWorld {
       if (dynamic && dynamicPending) continue;
       pending.add(id);
       dynamicPending ||= dynamic;
-      this.requestTexture(id, ground, this.textureRequestCompression(id, ground));
+      const mipSide = ground ? undefined : this.materialMipTargets.get(id);
+      this.requestTexture(
+        id,
+        ground,
+        this.textureRequestCompression(id, ground),
+        undefined,
+        undefined,
+        undefined,
+        mipSide,
+      );
+    }
+    if (ground) return;
+    for (const [id, target] of this.materialMipTargets) {
+      if (scheduled() >= parallel) break;
+      if (pending.has(id) || !plan.wanted.has(id)) continue;
+      const current = textures.get(id);
+      if (!current || this.closeTextures.get(id)) continue;
+      const recipe = this.nativeTextureRecipes.get(current);
+      if (
+        recipe?.kind !== "color" ||
+        recipe.mipSide === undefined ||
+        target <= (this.materialMipAttempts.get(current) ?? recipe.mipSide)
+      )
+        continue;
+      pending.add(id);
+      this.materialMipUpgrades.set(id, target);
+      this.requestTexture(
+        id,
+        false,
+        this.textureRequestCompression(id, false),
+        undefined,
+        undefined,
+        undefined,
+        target,
+      );
     }
   }
 
@@ -5402,6 +5617,20 @@ export class StreetWorld {
       cropFadeEnd = 0;
     const hasStencil = nativeRenderer || Boolean(legacyGl?.getContextAttributes()?.stencil);
     const visibility = this.visibleChunks(camera, inView, hasStencil);
+    const priorOcclusion = this.opaqueOcclusion;
+    const occlusionMaterials = this.reflectionMaterials;
+    const validOcclusion =
+      nativeRenderer &&
+      !moving &&
+      priorOcclusion?.plan === visibility &&
+      priorOcclusion.materials === occlusionMaterials &&
+      priorOcclusion.width === frameWidth &&
+      priorOcclusion.height === frameHeight;
+    const occluded = validOcclusion ? priorOcclusion.hidden : undefined;
+    if (!validOcclusion && priorOcclusion) {
+      this.opaqueOcclusion = undefined;
+      if (priorOcclusion.hidden.size) this.textureSelectionDirty = true;
+    }
     let preview: StreetWebgpuPreview | undefined;
     let portalClip: Float32Array | undefined,
       clipScaleSet = false;
@@ -5432,7 +5661,7 @@ export class StreetWorld {
     } = visibility;
     let visible = visibility.visible.filter((chunk) => {
       const parent = bridgeFallbacks.get(chunk);
-      return !parent || !this.cache.has(parent);
+      return !occluded?.has(chunk) && (!parent || !this.cache.has(parent));
     });
     let instanceRanges = visibility.instanceRanges;
     const room = visibility.indoorFoliage;
@@ -5703,10 +5932,14 @@ export class StreetWorld {
       (time - previous.time >= 100 && (changed || this.textureSelectionDirty))
     ) {
       const preload = streetFrustum(camera, 1.18);
-      const approaching = [...this.chunks.values()].filter(
-        ({ mesh, bounds }) =>
-          (mesh.kind === "structure" || mesh.kind === "prop") && !inView(bounds) && preload(bounds),
-      );
+      const approaching = this.usesNativeRenderer
+        ? []
+        : [...this.chunks.values()].filter(
+            ({ mesh, bounds }) =>
+              (mesh.kind === "structure" || mesh.kind === "prop") &&
+              !inView(bounds) &&
+              preload(bounds),
+          );
       this.prepareTextures(
         [
           ...visible.filter(
@@ -6156,7 +6389,9 @@ export class StreetWorld {
                 ? legacyGl.EQUAL
                 : skylineState.compare === "not-equal"
                   ? legacyGl.NOTEQUAL
-                  : legacyGl.ALWAYS,
+                  : skylineState.compare === "greater"
+                    ? legacyGl.GREATER
+                    : legacyGl.ALWAYS,
               skylineState.reference,
               skylineState.readMask,
             );
@@ -6923,19 +7158,29 @@ export class StreetWorld {
           const baseColor = span.texture
             ? (canopyTexture ? this.canopyTextures : textures).get(span.texture)
             : undefined;
+          const closePropDecal =
+            span.overlay &&
+            chunk.mesh.kind === "prop" &&
+            chunk.mesh.instances &&
+            !chunk.mesh.instances.affine &&
+            supportsNativeSimpleDecal(span);
           const refinedColor =
-            span.texture && !canopyTexture && !(span.ground ?? ground) && !span.overlay
+            span.texture &&
+            !canopyTexture &&
+            !(span.ground ?? ground) &&
+            (!span.overlay || closePropDecal)
               ? this.closeTextures.get(span.texture)
               : undefined;
           const primary =
             baseColor &&
             refinedColor &&
             previewProp &&
-            chunk.mesh.kind === "structure" &&
-            !chunk.mesh.instances &&
-            !span.staticLayers &&
-            !span.room
-              ? previewProp.structureColor(baseColor, refinedColor)
+            (closePropDecal ||
+              (chunk.mesh.kind === "structure" &&
+                !chunk.mesh.instances &&
+                !span.staticLayers &&
+                !span.room))
+              ? previewProp.preferRefinedColor(baseColor, refinedColor)
               : (refinedColor ?? baseColor ?? null);
           if (roomState && span.room && !span.overlay) {
             const cube = this.terrainTextures.get(streetInteriorCubePrefix + span.room.colorCube);
@@ -7686,6 +7931,46 @@ export class StreetWorld {
       canSampleOcclusion && !settling && !uploads,
       redraw,
     );
+    if (preview && !moving && !validOcclusion && redraw) {
+      preview.sampleOpaqueOcclusion((tiles) => {
+        if (this.visibilityPlan !== visibility || this.reflectionMaterials !== occlusionMaterials)
+          return;
+        const hidden = new Set<Chunk>();
+        const occludes = streetOpaqueOccluder(camera, tiles);
+        for (const chunk of visibility.visible) {
+          const { kind } = chunk.mesh;
+          if (
+            (kind === "structure" || kind === "prop" || kind === "foliage" || kind === "skyline") &&
+            occludes(chunk.bounds)
+          )
+            hidden.add(chunk);
+        }
+        if (this.reportDepth) {
+          const eye = camera.eye.map((value, axis) => value + this.origin[axis]) as [
+            number,
+            number,
+            number,
+          ];
+          this.streamDepthCamera = camera;
+          this.reportDepth({ camera: { ...camera, eye }, tiles });
+        }
+        if (hidden.size < streetWebgpuOcclusion.minimumHiddenChunks) {
+          if (settling || uploads) return;
+          hidden.clear();
+        }
+        this.opaqueOcclusion = {
+          plan: visibility,
+          materials: occlusionMaterials,
+          width: tiles.width,
+          height: tiles.height,
+          hidden,
+        };
+        if (hidden.size) {
+          this.textureSelectionDirty = true;
+          redraw();
+        }
+      });
+    }
     if (drawLegacyOpaque) drawSky?.();
     preview?.drawSky();
     drawOverlays(overlays, true, true);
@@ -7708,7 +7993,7 @@ export class StreetWorld {
             now: time,
             moving,
             revision: `${this.shadowRevision}:${this.reflectionMaterials}`,
-            packets: () => this.waterReflectionPackets(camera, seaLevel, visible),
+            packets: () => this.waterReflectionPackets(camera, seaLevel, visibility.visible),
           }
         : undefined;
     preview?.drawContactShadows(this.shadowRevision, moving, this.loading, settling || uploads > 0);
@@ -7746,6 +8031,7 @@ export class StreetWorld {
       );
     }
     const nativeUploadPending = preview?.present();
+    if (this.meshDebugEnabled) this.meshDebugFrame = { plan: visibility, occluded };
     const nativeColor = Boolean(preview);
     if (preview?.takeShadowMaskRetry()) this.shadowRevision++;
     const nativeReloadDelay = this.requestNativeTextureReloads();

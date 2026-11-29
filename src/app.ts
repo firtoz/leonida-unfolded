@@ -1,3 +1,8 @@
+import {
+  streetMeshMapDefaultZoom,
+  streetMeshMapWheelZoomStep,
+} from "./street-culling-debug-constants";
+import { streetWheelSteps } from "./street-controls";
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
 import {
   isStreetRendererPreference,
@@ -303,7 +308,7 @@ for (const item of optionalSidebarItems)
     saveSidebar();
   };
 const loading = new LoadingOverlay(get("load-overlay"), get("load-jobs"));
-const pendingTextures = new Set<string>();
+const pendingTextures = new Map<string, Extract<Request, { kind: "streetTexture" }>>();
 const pendingNativeTextureReloads = new Map<number, Extract<Request, { kind: "streetTexture" }>>();
 let files: Record<string, File> = Object.create(null);
 let fpsInputReady = false;
@@ -381,7 +386,7 @@ function nextStreetTextureEpoch() {
   updateTextureLoading();
 }
 const textureJob = (id: string, ground: boolean) => `${ground}:${id}`;
-const send = (message: Request) => {
+const send = (message: Request, transfer: Transferable[] = []) => {
   const mapOnly =
     message.kind === "nativeMap" || (message.kind === "mapLayer" && message.name !== "road-names");
   if (mapOnly && streetDialog.open) return;
@@ -426,11 +431,11 @@ const send = (message: Request) => {
         pendingNativeTextureReloads.set(message.nativeReload, message);
         break;
       }
-      pendingTextures.add(textureJob(message.id, message.ground));
+      pendingTextures.set(textureJob(message.id, message.ground), message);
       updateTextureLoading();
       break;
   }
-  target.postMessage(message);
+  target.postMessage(message, transfer);
 };
 function makeWorker() {
   return new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
@@ -1013,6 +1018,7 @@ function handle(event: Event) {
           event.nativeReload,
           event.canopyShadowMips,
           event.waterCoverage,
+          event.mipSide,
         );
       }
       break;
@@ -2381,9 +2387,15 @@ function mountStreet(initialDestination?: StreetDestination, webgpuPreview?: Str
         point,
         known,
         karst: karstYaw !== undefined ? true : undefined,
+        screenStreaming: webgpuPreview ? true : undefined,
       });
     },
     streamView: (view: StreetStreamView) => send({ kind: "streetStreamView", view }),
+    streamDepth: (depth?: Extract<Request, { kind: "streetStreamDepth" }>["depth"]) =>
+      send(
+        { kind: "streetStreamDepth", depth },
+        depth ? [depth.tiles.values.buffer as ArrayBuffer] : [],
+      ),
     requestTexture: (
       id: string,
       ground: boolean,
@@ -2391,6 +2403,7 @@ function mountStreet(initialDestination?: StreetDestination, webgpuPreview?: Str
       nativeReload?: number,
       nativeSkyline?: true,
       nativeCanopyShadow?: true,
+      mipSide?: number,
     ) =>
       send({
         kind: "streetTexture",
@@ -2401,6 +2414,7 @@ function mountStreet(initialDestination?: StreetDestination, webgpuPreview?: Str
         nativeReload,
         nativeSkyline,
         nativeCanopyShadow,
+        mipSide,
       }),
     requestNavigation: (point: readonly [number, number], known: string[]) =>
       send({ kind: "streetNavigation", serial: ++navigationSerial, point, known }),
@@ -2419,6 +2433,10 @@ function mountStreet(initialDestination?: StreetDestination, webgpuPreview?: Str
         marker: get("street-minimap-marker"),
         fps: fpsChart,
         flight: button("street-flight"),
+        speed: {
+          slider: get<HTMLInputElement>("street-movement-speed"),
+          output: get<HTMLOutputElement>("street-movement-speed-value"),
+        },
         roadName: updateStreetRoadName,
       },
       current
@@ -2489,17 +2507,8 @@ function startMaterialWorker() {
     materialWorker = null;
     separateMaterials = false;
     source.terminate();
-    for (const key of pendingTextures) {
-      const split = key.indexOf(":"),
-        id = key.slice(split + 1);
-      if (!id.startsWith(dynamicTerrainPrefix))
-        streetWorker?.postMessage({
-          kind: "streetTexture",
-          id,
-          ground: key.startsWith("true:"),
-          epoch: streetTextureEpoch,
-        } satisfies Request);
-    }
+    for (const request of pendingTextures.values())
+      if (!request.id.startsWith(dynamicTerrainPrefix)) streetWorker?.postMessage(request);
     for (const request of pendingNativeTextureReloads.values()) streetWorker?.postMessage(request);
   };
   source.postMessage({
@@ -3009,11 +3018,75 @@ const showFps = input("street-show-fps"),
 const showTerrainDebug = input("street-show-terrain-frustum");
 const terrainDebugPanel = get("street-terrain-debug");
 const terrainDebugCanvas = get<HTMLCanvasElement>("street-terrain-debug-nearby");
+const meshDebugCanvas = get<HTMLCanvasElement>("street-mesh-debug-geometry");
+const cullingLayer = get<HTMLSelectElement>("street-culling-layer");
+const meshDebugZoomControl = get("street-mesh-zoom-control");
+const meshDebugZoom = get<HTMLInputElement>("street-mesh-zoom");
+const meshDebugZoomByMode = {
+  meshes: streetMeshMapDefaultZoom,
+  "mesh-closeup": streetMeshMapDefaultZoom,
+};
+const meshDebugContent = get("street-debug-content");
+const terrainDebugLegend = get("street-terrain-legend");
+const meshDebugLegend = get("street-mesh-legend");
+const meshDebugStatus = get<HTMLOutputElement>("street-mesh-culling-status");
 function updateStreetTerrainDebug() {
+  const mode =
+    cullingLayer.value === "mesh-closeup"
+      ? "mesh-closeup"
+      : cullingLayer.value === "meshes"
+        ? "meshes"
+        : "terrain";
   terrainDebugPanel.hidden = !showTerrainDebug.checked;
-  street?.setTerrainDebug(showTerrainDebug.checked ? terrainDebugCanvas : undefined);
+  terrainDebugLegend.hidden = mode !== "terrain";
+  meshDebugCanvas.hidden = mode === "terrain";
+  meshDebugLegend.hidden = mode === "terrain";
+  meshDebugZoomControl.hidden = mode === "terrain";
+  meshDebugContent.classList.toggle("mesh-zoom-enabled", mode !== "terrain");
+  const zoom = mode === "terrain" ? streetMeshMapDefaultZoom : meshDebugZoomByMode[mode];
+  meshDebugZoom.valueAsNumber = zoom;
+  terrainDebugCanvas.setAttribute(
+    "aria-label",
+    mode === "terrain"
+      ? "Nearby terrain, loading range, and camera frustum"
+      : "Top-down scene meshes and camera frustum",
+  );
+  meshDebugStatus.value = "";
+  street?.setTerrainDebug(
+    showTerrainDebug.checked ? terrainDebugCanvas : undefined,
+    mode,
+    meshDebugStatus,
+    mode !== "terrain" ? meshDebugCanvas : undefined,
+    zoom,
+  );
 }
 showTerrainDebug.onchange = updateStreetTerrainDebug;
+cullingLayer.onchange = updateStreetTerrainDebug;
+function setStreetMeshZoom(zoom: number) {
+  const mode = cullingLayer.value;
+  if (mode !== "meshes" && mode !== "mesh-closeup") return;
+  const next = Math.max(0, Math.min(1, zoom));
+  meshDebugZoomByMode[mode] = next;
+  meshDebugZoom.valueAsNumber = next;
+  street?.setMeshDebugZoom(next);
+}
+meshDebugZoom.oninput = () => setStreetMeshZoom(meshDebugZoom.valueAsNumber);
+meshDebugContent.addEventListener(
+  "wheel",
+  (event) => {
+    const mode = cullingLayer.value;
+    if ((mode !== "meshes" && mode !== "mesh-closeup") || !event.deltaY) return;
+    event.preventDefault();
+    setStreetMeshZoom(
+      meshDebugZoomByMode[mode] + streetWheelSteps(event) * streetMeshMapWheelZoomStep,
+    );
+  },
+  { passive: false },
+);
+get<HTMLInputElement>("street-movement-speed").oninput = ({ currentTarget }) => {
+  if (currentTarget instanceof HTMLInputElement)
+    street?.setMovementSpeedPosition(currentTarget.valueAsNumber);
+};
 try {
   showFps.checked = localStorage.getItem("terrain-atlas.show-fps") !== "false";
 } catch {}

@@ -1,3 +1,4 @@
+import { StreetWebgpuMeshMap, type StreetMeshMapItem } from "./street-webgpu-mesh-map";
 import {
   streetImposterBandGeometry as canopyBand,
   streetImposterExtentLayout as canopyExtent,
@@ -18,6 +19,7 @@ import { streetWebgpuInstancePaletteShader } from "./street-webgpu-instance-pale
 import type { StreetTextureHandle } from "./street-texture-handle";
 import { nativeCanopyAtlasPrefix, type StreetCanopyShadowMip } from "./street-canopy-atlas";
 import { StreetWebgpuContactShadows } from "./street-webgpu-contact-shadows";
+import { StreetWebgpuOcclusion, type StreetDepthTiles } from "./street-webgpu-occlusion";
 import { StreetWebgpuCompactMip, supportsStreetCompactMip } from "./street-webgpu-compact-mip";
 import {
   StreetWebgpuInteriorClips,
@@ -735,6 +737,15 @@ type PropVertexMode =
   | "affineNormal"
   | "packedTint"
   | "packedTintNormal";
+export type StreetMeshDebugDraw = {
+  color: GPUTextureView;
+  cutout?: true;
+  instanced?: true;
+  first: number;
+  count: number;
+  ranges?: StreetWebgpuPropInputs["ranges"];
+};
+
 export type StreetWebgpuPropInputs = {
   ranges?: readonly Pick<InstanceTile, "first" | "count">[];
   fullPalette?: boolean;
@@ -768,6 +779,7 @@ type NativeTextureInput =
   | SkylineAtlasInput
   | DetailedCanopyInput;
 type GpuTextureSource = {
+  screenUpgrade?: true;
   format: GPUTextureFormat;
   levels: {
     width: number;
@@ -889,6 +901,11 @@ export class StreetWebgpuPreview {
   private deferredUpload = false;
   private reclaimGeometryBytes = 0;
   private terrainDebugDraws?: { encoding: Set<StreetChunk>; submitted: Set<StreetChunk> };
+  private meshMap?: StreetWebgpuMeshMap;
+  private meshDebugDraws?: {
+    encoding: Map<StreetChunk, StreetMeshDebugDraw[]>;
+    submitted: Map<StreetChunk, StreetMeshDebugDraw[]>;
+  };
   private reclaimTextureBytes = 0;
   private reclaimReloadedTextureBytes = 0;
   private pendingPriorityTextures = new Set<NativeTextureInput>();
@@ -898,6 +915,7 @@ export class StreetWebgpuPreview {
   private residentEarlyTextures = new Set<NativeTextureInput>();
   private depth?: GPUTexture;
   private depthView?: GPUTextureView;
+  private opaqueOcclusion?: StreetWebgpuOcclusion;
   private waterFrame?: {
     color: GPUTexture;
     camera: StreetStreamView;
@@ -1959,6 +1977,7 @@ export class StreetWebgpuPreview {
     this.encoder = encoder;
     this.pass = pass;
     this.terrainDebugDraws?.encoding.clear();
+    this.meshDebugDraws?.encoding.clear();
     this.pipeline = undefined;
     this.boundGeometry = undefined;
     this.diffuse = undefined;
@@ -2149,6 +2168,36 @@ export class StreetWebgpuPreview {
     );
     this.drewWater = true;
     this.ready = true;
+  }
+
+  sampleOpaqueOcclusion(receive: (tiles: StreetDepthTiles) => void) {
+    const { pass, encoder, depth, depthView, waterFrame } = this;
+    if (!pass || !encoder || !depth || !depthView || !waterFrame || this.disposed) return;
+    this.opaqueOcclusion ??= new StreetWebgpuOcclusion(this.device);
+    if (!this.opaqueOcclusion.available) return;
+    pass.end();
+    this.opaqueOcclusion.sample(encoder, depth, (tiles) => {
+      if (!this.disposed) receive(tiles);
+    });
+    this.pass = encoder.beginRenderPass({
+      colorAttachments: [{ view: waterFrame.color.createView(), loadOp: "load", storeOp: "store" }],
+      depthStencilAttachment: {
+        view: depthView,
+        depthLoadOp: "load",
+        depthStoreOp: "store",
+        stencilLoadOp: "load",
+        stencilStoreOp: "store",
+      },
+    });
+    this.pass.setBindGroup(0, this.cameraGroup!);
+    if (waterFrame.shadowGroup)
+      this.pass.setBindGroup(streetWebgpuShadowBindGroup, waterFrame.shadowGroup);
+    this.pipeline = undefined;
+    this.boundGeometry = undefined;
+    this.diffuse = undefined;
+    this.roadGroup = undefined;
+    this.stencilReference = undefined;
+    this.boundPortalIndex = 0;
   }
 
   drawSky() {
@@ -2804,6 +2853,15 @@ export class StreetWebgpuPreview {
         );
     } else pass.drawIndexed(count, 1, first, 0, atlasIndex);
     if (mesh.kind === "terrain" && count) this.terrainDebugDraws?.encoding.add(mesh);
+    if (this.meshDebugDraws && mesh.kind !== "terrain" && count)
+      this.recordMeshDebugDraw(mesh, {
+        first,
+        count,
+        color: material.view,
+        cutout: cutout ? true : undefined,
+        instanced: poses ? true : undefined,
+        ranges: poses ? prop?.ranges : undefined,
+      });
     if (ordinaryColor && primary?.ordinaryDirect) this.ordinaryTextureDraws.add(ordinaryColor);
     this.ready = true;
     return true;
@@ -3011,6 +3069,15 @@ export class StreetWebgpuPreview {
       for (const range of ranges) pass.drawIndexed(indexCount, range.count, first, 0, range.first);
     else
       pass.drawIndexed(indexCount, poses.length / streetAffineInstanceLayout.strideFloats, first);
+    if (this.meshDebugDraws && indexCount)
+      this.recordMeshDebugDraw(mesh, {
+        first,
+        count,
+        color: material.view,
+        cutout: true,
+        instanced: true,
+        ranges,
+      });
     this.ready = true;
     return true;
   }
@@ -3052,9 +3119,11 @@ export class StreetWebgpuPreview {
     );
   }
 
-  structureColor(base: StreetTextureHandle, refined: StreetTextureHandle) {
-    if (!this.textures.has(base) || this.useTextureInput(refined)) return refined;
-    this.missingVisibleColorInputs.add(refined);
+  preferRefinedColor(base: StreetTextureHandle, refined: StreetTextureHandle) {
+    if (!this.textures.has(base)) return refined;
+    if (this.useTextureInput(refined)) {
+      if (this.textureForDraw(refined)) return refined;
+    } else this.missingVisibleColorInputs.add(refined);
     return base;
   }
 
@@ -4094,6 +4163,8 @@ export class StreetWebgpuPreview {
     this.device.queue.submit(this.mipEncoder ? [this.mipEncoder.finish(), scene] : [scene]);
     const terrain = this.terrainDebugDraws;
     if (terrain) [terrain.encoding, terrain.submitted] = [terrain.submitted, terrain.encoding];
+    const meshes = this.meshDebugDraws;
+    if (meshes) [meshes.encoding, meshes.submitted] = [meshes.submitted, meshes.encoding];
     this.textureAdmission?.allocate();
     // Destroyed textures can still occupy device memory until their last
     // submitted frame finishes. Bound how far the CPU can enqueue work.
@@ -4133,6 +4204,39 @@ export class StreetWebgpuPreview {
   }
   get submittedTerrain() {
     return this.terrainDebugDraws?.submitted;
+  }
+
+  setMeshDebug(enabled: boolean) {
+    if (enabled) this.meshDebugDraws ??= { encoding: new Map(), submitted: new Map() };
+    else {
+      this.meshDebugDraws = undefined;
+      this.meshMap?.dispose();
+      this.meshMap = undefined;
+    }
+  }
+  paintMeshMap(
+    canvas: HTMLCanvasElement,
+    eye: readonly [number, number, number],
+    range: number,
+    depth: readonly [number, number],
+    meshes: readonly StreetMeshMapItem[],
+  ) {
+    if (this.disposed || !this.meshDebugDraws || !this.depth) return;
+    if (this.meshMap?.canvas !== canvas) {
+      this.meshMap?.dispose();
+      this.meshMap = new StreetWebgpuMeshMap(this.device, canvas, this.camera, this.sampler);
+    }
+    this.meshMap.paint(eye, range, depth, this.depth, meshes, (mesh) => this.geometry.get(mesh));
+  }
+
+  private recordMeshDebugDraw(mesh: StreetChunk, draw: StreetMeshDebugDraw) {
+    const pending = this.meshDebugDraws!.encoding;
+    const draws = pending.get(mesh);
+    if (draws) draws.push(draw);
+    else pending.set(mesh, [draw]);
+  }
+  get submittedMeshes() {
+    return this.meshDebugDraws?.submitted;
   }
 
   get requestedTextureInputs(): ReadonlySet<StreetTextureHandle> {
@@ -4199,6 +4303,13 @@ export class StreetWebgpuPreview {
 
   private needsCoarsePromotion(resident: GpuDiffuse) {
     return Boolean(resident.coarseProp && !this.coarsePropKeys.has(resident.sourceKey!));
+  }
+
+  private needsScreenMipPromotion(resident: GpuDiffuse, source?: GpuTextureSource) {
+    if (!source?.screenUpgrade || (source.sourceKey && this.coarsePropKeys.has(source.sourceKey)))
+      return false;
+    const base = source.levels[0];
+    return base.width > resident.texture.width || base.height > resident.texture.height;
   }
 
   hasTextureReloadInput(handle: StreetTextureHandle) {
@@ -4323,6 +4434,7 @@ export class StreetWebgpuPreview {
     sourceKey?: string,
     reload = false,
     groundColor = false,
+    screenUpgrade = false,
   ) {
     if (this.disposed || (!compressed && !image)) return;
     const authoredMips = image?.baseLevelOnly || baseOnly ? [] : (image?.authoredMips ?? []);
@@ -4384,6 +4496,10 @@ export class StreetWebgpuPreview {
       reload,
       groundColor,
     );
+    if (screenUpgrade) {
+      const source = this.textureSources.get(handle);
+      if (source) source.screenUpgrade = true;
+    }
   }
 
   installRoomCube(handle: StreetTextureHandle, cube: StreetCubeTexture, sourceKey: string) {
@@ -4776,7 +4892,8 @@ export class StreetWebgpuPreview {
       resident.frame = this.frame;
       this.textures.delete(handle);
       this.textures.set(handle, resident);
-      if (!this.needsCoarsePromotion(resident)) return resident;
+      if (!this.needsCoarsePromotion(resident) && !this.needsScreenMipPromotion(resident, staged))
+        return resident;
     }
     if (this.textureAdmission?.pending(handle)) return resident;
     const source = staged ?? this.textureRecoverySource(handle);
@@ -4964,7 +5081,9 @@ export class StreetWebgpuPreview {
       isDirectMaterialTexture(source);
     // A coarse resident covers the draw until the replacement's scoped
     // allocation and upload have both completed.
-    if (this.textureAdmission && "webgl" in handle && (resident || direct)) {
+    // Compact uploads must downsample into their smaller allocation before
+    // generating mips. The admission path uploads the selected source levels directly.
+    if (this.textureAdmission && "webgl" in handle && compactFactor === 1 && (resident || direct)) {
       const recipe = this.textureReloadRecipe?.(handle);
       const accepted = this.textureAdmission.enqueue({
         key: handle,
@@ -4974,11 +5093,18 @@ export class StreetWebgpuPreview {
             ? () =>
                 (!recipe || this.textureReloadRecipe?.(handle) === recipe) &&
                 (!resident ||
-                  (this.textures.get(handle) === resident && this.needsCoarsePromotion(resident)))
+                  (this.textures.get(handle) === resident &&
+                    (this.needsCoarsePromotion(resident) ||
+                      this.needsScreenMipPromotion(resident, source))))
             : undefined,
         allocate: () => this.device.createTexture(descriptor),
         upload: (texture) => {
-          this.writeTextureLevels(texture, source);
+          this.writeTextureLevels(
+            texture,
+            levels === source.levels && mipLevelCount === source.mipLevelCount
+              ? source
+              : { ...source, levels, bytes, mipLevelCount },
+          );
           const view = texture.createView();
           const group = this.device.createBindGroup({
             layout: this.textureLayout,
@@ -5388,6 +5514,7 @@ export class StreetWebgpuPreview {
     this.textureRecoveryLeases.clear();
     this.waterFrame = undefined;
     this.context.unconfigure();
+    this.meshMap?.dispose();
     this.compactMip.releaseSubmitted();
     this.vertexPacker.releaseSubmitted();
     this.blockUntile.releaseSubmitted();

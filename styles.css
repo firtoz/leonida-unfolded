@@ -1367,13 +1367,74 @@ progress {
   margin: 0;
 }
 .terrain-debug-map figcaption {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
   padding: 0.35rem 0.55rem;
   font-size: 0.74rem;
+}
+.terrain-debug-map select {
+  min-width: 0;
+  color: inherit;
+  background: #232c3c;
+  border: 1px solid var(--border);
+  border-radius: 0.25rem;
+  padding: 0.2rem 0.35rem;
+  pointer-events: auto;
+}
+.terrain-debug-content {
+  display: flex;
+}
+.terrain-debug-content.mesh-zoom-enabled {
+  pointer-events: auto;
+}
+.terrain-debug-content .terrain-debug-viewport {
+  flex: 1;
+  min-width: 0;
+}
+.mesh-debug-zoom {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 1.9rem;
+  padding: 0.15rem;
+  border-left: 1px solid var(--border);
+  background: #1b2332;
+  pointer-events: auto;
+}
+.mesh-debug-zoom[hidden] {
+  display: none;
+}
+.mesh-debug-zoom input {
+  writing-mode: vertical-lr;
+  direction: rtl;
+  flex: 1;
+  min-height: 0;
+  height: 0;
+  width: 1.45rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: #9cbdc5;
 }
 .terrain-debug-map canvas {
   display: block;
   width: 100%;
   aspect-ratio: 1;
+}
+.terrain-debug-viewport {
+  position: relative;
+  isolation: isolate;
+  background: #151c29;
+}
+.terrain-debug-map #street-mesh-debug-geometry {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+.terrain-debug-map canvas[hidden] {
+  display: none;
 }
 .terrain-debug-legend {
   display: grid;
@@ -1408,6 +1469,15 @@ progress {
 }
 .terrain-debug-range::before {
   border: 2px dashed #dda0ff;
+}
+.mesh-debug-geometry {
+  grid-column: 1 / -1;
+}
+.terrain-debug-legend .mesh-debug-geometry::before {
+  content: none;
+}
+.mesh-debug-status {
+  grid-column: 1 / -1;
 }
 #street-destination {
   position: absolute;
@@ -1492,6 +1562,20 @@ progress {
   border: 1px solid var(--border);
   border-radius: 0.65rem;
   box-shadow: 0 4px 22px #100a1ca0;
+}
+.street-speed-control {
+  display: grid;
+  grid-template-columns: 1fr max-content;
+  align-items: center;
+  gap: 0.3rem;
+  min-width: 0;
+}
+.street-speed-control input {
+  grid-column: 1 / -1;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  accent-color: #9cbdc5;
 }
 #street-sidebar h3 {
   margin: 0;

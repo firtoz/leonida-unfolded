@@ -148,6 +148,51 @@ test("coarse promotion keeps the old texture until the full authored mip chain p
     assert.equal(g.textureBytes, originalBytes);
     assert.equal(destroyed(), 1);
   }));
+test("a screen mip upgrade replaces the resident only after upload", () =>
+  withTextureUsage(() => {
+    const { g, handle, old, source, ticket, destroyed } = build();
+    Object.assign(old.texture, { width: 4, height: 4 });
+    old.coarseProp = false;
+    Object.assign(source, { screenUpgrade: true });
+    assert.equal(g.textureForDraw(handle), old);
+    const upgrade = ticket();
+    assert(upgrade.valid());
+    const replacement = upgrade.upload(upgrade.allocate());
+    assert.equal(g.textures.get(handle), old);
+    assert.equal(destroyed(), 0);
+    upgrade.publish(replacement);
+    assert.equal(g.textures.get(handle), replacement);
+    assert.equal(destroyed(), 1);
+  }));
+test("a screen mip upgrade waits while the prop still requests a compact texture", () =>
+  withTextureUsage(() => {
+    const { g, handle, old, source, ticket, update } = build();
+    Object.assign(old.texture, { width: 64, height: 128 });
+    old.coarseProp = false;
+    g.compactMip = { canStage: () => true };
+    const bytes = new Uint8Array(256 * 512 * 4);
+    Object.assign(source, {
+      screenUpgrade: true,
+      levels: [{ width: 256, height: 512, bytes }],
+      format: "rgba8unorm",
+      bytes: bytes.length,
+      sourceBytes: bytes.length,
+      mipLevelCount: 10,
+      blockSide: 1,
+      blockBytes: 4,
+    });
+    update(true);
+    assert.equal(g.textureForDraw(handle), old);
+    assert.equal(ticket(), undefined, "A direct 256×512 upload cannot target a 64×128 texture");
+    update(false);
+    g.frame++;
+    assert.equal(g.textureForDraw(handle), old);
+    const upgrade = ticket();
+    assert(upgrade.valid());
+    assert.deepEqual(upgrade.allocate().descriptor.size, [256, 512, 1]);
+    update(true);
+    assert.equal(upgrade.valid(), false, "A queued upgrade must also respect the new view");
+  }));
 test("a stale coarse promotion cannot replace a newer resident texture", () =>
   withTextureUsage(() => {
     const { g, handle, old, ticket, update, destroyed } = build();

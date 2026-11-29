@@ -1,3 +1,9 @@
+import { streetControlValue } from "./street-controls";
+import {
+  streetMeshMapDefaultZoom,
+  streetMeshMapMaximumRadiusMeters,
+  streetMeshMapMinimumRadiusMeters,
+} from "./street-culling-debug-constants";
 import { streetCameraFrustumCorners } from "./street-camera-projection";
 import { streetTerrainRange, type StreetStreamView } from "./street-priority";
 import type { Bounds } from "./native-spatial";
@@ -12,7 +18,9 @@ type TerrainTile = {
   detail?: boolean;
   image?: CanvasImageSource;
 };
+export type StreetDebugMode = "terrain" | "meshes" | "mesh-closeup";
 const terrainDebugCoverageMultiplier = 2;
+const meshDebugCloseupRadiusMeters = 32;
 const terrainDebugPalette = {
   rendered: "#6ce6c4",
   loaded: "#8ebaff",
@@ -21,6 +29,20 @@ const terrainDebugPalette = {
   frustum: "#f0f5ff",
   range: "#dda0ff",
 };
+export function streetMeshDebugRange(
+  camera: StreetStreamView,
+  closeup: boolean,
+  zoom = streetMeshMapDefaultZoom,
+) {
+  const radius = closeup
+    ? meshDebugCloseupRadiusMeters
+    : streetTerrainRange(camera) * terrainDebugCoverageMultiplier;
+  return streetControlValue(1 - zoom, {
+    minimum: streetMeshMapMinimumRadiusMeters,
+    standard: radius,
+    maximum: streetMeshMapMaximumRadiusMeters,
+  });
+}
 
 function footprint(camera: StreetStreamView) {
   const points: Point[] = streetCameraFrustumCorners(camera).map(([x, y]) => [x, y]);
@@ -41,24 +63,38 @@ function footprint(camera: StreetStreamView) {
   return [...half(points), ...half(points.reverse())];
 }
 
-export function paintStreetTerrainDebug(
+function debugMap(
   canvas: HTMLCanvasElement,
   camera: StreetStreamView,
-  tiles: TerrainTile[],
+  range: number,
+  transparent = false,
 ) {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
-  const terrainRange = streetTerrainRange(camera);
-  const range = terrainRange * terrainDebugCoverageMultiplier;
   const { width, height } = canvas,
     [x, y] = camera.eye;
   const scale = Math.min(width, height) / (2 * range);
   const px = (east: number) => width / 2 + east * scale;
   const py = (north: number) => height / 2 - north * scale;
-  ctx.fillStyle = "#151c29";
-  ctx.fillRect(0, 0, width, height);
+  if (transparent) ctx.clearRect(0, 0, width, height);
+  else {
+    ctx.fillStyle = "#151c29";
+    ctx.fillRect(0, 0, width, height);
+  }
   const inMap = ([left, bottom, , right, top]: Bounds) =>
     left <= x + range && right >= x - range && bottom <= y + range && top >= y - range;
+  return { ctx, px, py, x, y, scale, inMap };
+}
+
+export function paintStreetTerrainDebug(
+  canvas: HTMLCanvasElement,
+  camera: StreetStreamView,
+  tiles: TerrainTile[],
+) {
+  const terrainRange = streetTerrainRange(camera);
+  const map = debugMap(canvas, camera, terrainRange * terrainDebugCoverageMultiplier);
+  if (!map) return;
+  const { ctx, px, py, x, y, scale, inMap } = map;
   const drawImagery = ({ bounds: [left, bottom, , right, top], image }: TerrainTile) => {
     if (image)
       ctx.drawImage(
@@ -115,6 +151,24 @@ export function paintStreetTerrainDebug(
     2 * terrainRange * scale,
     2 * terrainRange * scale,
   );
+  drawFrustum(map, camera);
+}
+
+export function paintStreetMeshFrustum(
+  canvas: HTMLCanvasElement,
+  camera: StreetStreamView,
+  range: number,
+) {
+  const map = debugMap(canvas, camera, range, true);
+  if (map) drawFrustum(map, camera);
+}
+
+function drawFrustum(
+  { ctx, px, py }: NonNullable<ReturnType<typeof debugMap>>,
+  camera: StreetStreamView,
+) {
+  ctx.globalAlpha = 1;
+  ctx.lineWidth = 2;
   ctx.setLineDash([]);
   ctx.strokeStyle = terrainDebugPalette.frustum;
   ctx.beginPath();

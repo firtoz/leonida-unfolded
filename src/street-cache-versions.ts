@@ -2,7 +2,7 @@
 export const streetMeshCacheVersions = {
   detailedTerrain: 62,
   overviewTerrain: 7,
-  materialObject: 57,
+  materialObject: 58,
   object: 32,
   inlandWater: 1,
   instanceTint: 5,
@@ -22,6 +22,7 @@ export const unversionedIndexScanVersion = 5;
 export const legacyIndexScanVersions = [8, 6, unversionedIndexScanVersion] as const;
 
 export const streetTextureCacheVersions = {
+  screenColor: 1,
   nativeCanopyAtlas: 5,
   waterOptics: 2,
   roadHeightBlocks: 2,

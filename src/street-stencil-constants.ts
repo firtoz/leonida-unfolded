@@ -13,7 +13,7 @@ export type StreetSkylineStencil = {
   reference: number;
   readMask: number;
   writeMask: number;
-  compare: "always" | "equal" | "not-equal";
+  compare: "always" | "equal" | "not-equal" | "greater";
   offset: boolean;
 };
 
@@ -30,9 +30,11 @@ export function streetSkylineStencil(
   if (attachment)
     return {
       reference: objectReceiver | write,
-      readMask: read,
+      // This atlas may sit in front of a recessed door or window. Preserve
+      // any pixels already drawn by the detailed objects or child shell.
+      readMask: objectReceiver | read,
       writeMask: surfaceReceiver | write,
-      compare: read ? "equal" : "always",
+      compare: "greater",
       offset: false,
     };
   if (surface === aggregateReceiver)

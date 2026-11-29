@@ -1,3 +1,5 @@
+import { streetGeometryStreaming } from "./street-streaming-constants";
+import { hasStreetOccludingDepth, streetOpaqueOccluder } from "./street-webgpu-occlusion";
 import { streetProxyCacheVersions, streetTextureCacheVersions } from "./street-cache-versions";
 import {
   cachedMeshBytes,
@@ -69,7 +71,10 @@ import type { VegetationRange } from "./street-vegetation";
 import type { StreetAsset, StreetChunk } from "./street-mesh";
 import { walkFloor } from "./walk-surface";
 import {
+  allowsStreetGeometry,
+  streetGeometryFrustum,
   streetFrustum,
+  type StreetDeferredGeometry,
   streetLoadPriority,
   streetViewChanged,
   type StreetStreamView,
@@ -174,6 +179,10 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
   let streetNavigationSerial = 0;
   let vegetationSerial = 0;
   let streamView: StreetStreamView | undefined;
+  let streamOccludes: ReturnType<typeof streetOpaqueOccluder> | undefined;
+  let finishForegroundDepth: (() => void) | undefined;
+  let deferredGeometry: StreetDeferredGeometry[] = [];
+  let geometryReplay: ReturnType<typeof setTimeout> | undefined;
   const terrainViewListeners = new Set<() => void>();
   let refreshOuterSkyline: ((view: StreetStreamView, settled?: boolean) => void) | undefined;
   let outerSkylineView: StreetStreamView | undefined;
@@ -327,6 +336,39 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
         .catch(() => {});
     }, 180);
     tiles.timer = timer;
+  }
+  function waitForForegroundDepth() {
+    return new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        if (finishForegroundDepth === finish) finishForegroundDepth = undefined;
+        resolve();
+      };
+      const timer = setTimeout(finish, streetGeometryStreaming.foregroundDepthWaitMilliseconds);
+      finishForegroundDepth = finish;
+    });
+  }
+
+  function replayDeferredGeometry() {
+    if (
+      geometryReplay ||
+      regionBusy ||
+      !lastRegion?.screenStreaming ||
+      !streamView ||
+      !deferredGeometry.length
+    )
+      return;
+    const hasRevealedGeometry = (view: StreetStreamView) => {
+      const gate = { view, visible: streetGeometryFrustum(view), occludes: streamOccludes };
+      return deferredGeometry.some((job) => allowsStreetGeometry(job, gate));
+    };
+    if (!hasRevealedGeometry(streamView)) return;
+    const region = lastRegion;
+    geometryReplay = setTimeout(() => {
+      geometryReplay = undefined;
+      if (!regionBusy && lastRegion === region && streamView && hasRevealedGeometry(streamView))
+        reader.handle(region);
+    }, streetGeometryStreaming.turnReplayMilliseconds);
   }
   function refreshNearby() {
     if (
@@ -987,6 +1029,11 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
       nativeAtlasTable = undefined;
       vegetationHeaders.clear();
       streamView = undefined;
+      streamOccludes = undefined;
+      finishForegroundDepth?.();
+      deferredGeometry = [];
+      clearTimeout(geometryReplay);
+      geometryReplay = undefined;
       residentInteriors.clear();
       refreshOuterSkyline = undefined;
       outerSkylineView = undefined;
@@ -1020,6 +1067,9 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
       }
       if (request.kind === "streetStreamView") {
         streamView = request.view;
+        streamOccludes = undefined;
+        finishForegroundDepth?.();
+        replayDeferredGeometry();
         for (const refresh of terrainViewListeners) refresh();
         requestInteriors();
         clearTimeout(skylineSettleTimer);
@@ -1031,6 +1081,16 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
           }, 180);
         }
         streamWaterTiles();
+        return true;
+      }
+      if (request.kind === "streetStreamDepth") {
+        const depth = request.depth;
+        streamOccludes =
+          depth && hasStreetOccludingDepth(depth.camera, depth.tiles)
+            ? streetOpaqueOccluder(depth.camera, depth.tiles)
+            : undefined;
+        if (streamOccludes) finishForegroundDepth?.();
+        if (depth) replayDeferredGeometry();
         return true;
       }
       if (request.kind === "streetEnvironment") {
@@ -1235,6 +1295,11 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
         terrainViewListeners.clear();
         lastRegion = undefined;
         streamView = undefined;
+        streamOccludes = undefined;
+        finishForegroundDepth?.();
+        deferredGeometry = [];
+        clearTimeout(geometryReplay);
+        geometryReplay = undefined;
         residentInteriors.clear();
         refreshOuterSkyline = undefined;
         outerSkylineView = undefined;
@@ -2089,6 +2154,10 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
           serial = request.serial;
         if (!archive) return true;
         terrainViewListeners.clear();
+        finishForegroundDepth?.();
+        deferredGeometry = [];
+        clearTimeout(geometryReplay);
+        geometryReplay = undefined;
         if (lastRegion?.serial !== serial) outerSkylineView = undefined;
         streetRegionSerial = serial;
         lastRegion = request;
@@ -2675,6 +2744,15 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
                 };
               },
             },
+            request.screenStreaming && !request.karst
+              ? {
+                  occluder: () => streamOccludes,
+                  waitForDepth: waitForForegroundDepth,
+                  deferred: (jobs) => {
+                    if (active()) deferredGeometry = jobs;
+                  },
+                }
+              : undefined,
           );
           function nativePlan(planned: ReadonlySet<string>, conditional: ReadonlySet<string>) {
             if (!nativeHorizon || index || !streetStructureMaterials) return;
@@ -2763,6 +2841,7 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
               regionBusy = false;
               resumeVegetation();
               if (streamView) refreshOuterSkyline?.(streamView);
+              replayDeferredGeometry();
               refreshNearby();
               streamWaterTiles();
             }

@@ -201,3 +201,12 @@ export const streetWebgpuContactMask = {
   workgroupSide: 8,
   uniformFloats: 16,
 } as const;
+
+export const streetWebgpuOcclusion = {
+  tilePixels: 24,
+  lanesPerGroup: 8,
+  depthMargin: 0.000005,
+  minimumObjectDepthMeters: 12,
+  minimumHiddenChunks: 16,
+  sampleIntervalMilliseconds: 300,
+} as const;
