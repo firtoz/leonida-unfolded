@@ -1518,7 +1518,9 @@ export class StreetWebgpuPreview {
     const ordinaryColor=texture&&surface==="object"&&!skyline&&!surfaceLayer&&!terrain&&!road&&
       (mesh.kind==="structure"&&!mesh.instances||mesh.kind==="prop")?texture:undefined;
     const diffuseReady=this.useTextureInput(texture);
-    if(!diffuseReady&&ordinaryColor)this.missingVisibleColorInputs.add(ordinaryColor);
+    const visibleGroundColor=!road&&!surfaceLayer&&
+      (surface==="terrain"||surface==="terrainFallback"||surface==="road"||surface==="fill");
+    if(!diffuseReady&&texture&&(ordinaryColor||visibleGroundColor))this.missingVisibleColorInputs.add(texture);
     const normalReady=this.useTextureInput(prop?.normal);
     if(!normalReady||!diffuseReady&&!skyline)return false;
     const atlasIndex=projected?this.atlasIndex(mesh):0;
@@ -2425,7 +2427,8 @@ export class StreetWebgpuPreview {
         if(!source.sourceKey||!this.surfaceSourceKeys.has(source.sourceKey)&&
           (surface||!this.compactMeshSource(source.sourceKey,source.bytes)))this.forgetTextureSource(oldest);
       }
-      if(!room()&&(surface||compactMesh||canopy&&this.retainCanopyAtlas(handle,sourceKey))){
+      const visibleColor=!skyline&&"webgl" in handle&&this.missingVisibleColorInputs.has(handle);
+      if(!room()&&(surface||compactMesh||visibleColor||canopy&&this.retainCanopyAtlas(handle,sourceKey))){
         // Free redundant staging without evicting any currently drawable surface.
         for(const [oldest,source] of this.textureSources){
           if(room())break;
