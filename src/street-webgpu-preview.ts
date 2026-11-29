@@ -564,6 +564,7 @@ type GpuTextureSource={
   bytes:number;
   mipLevelCount:number;
   frame:number;
+  firstGroundUploadFrame?:number;
   cube?:true;
   tileLayout?:StreetBlockTexture["tileLayout"];
   expandRgbaMips?:true;
@@ -649,6 +650,7 @@ export class StreetWebgpuPreview {
   private coarsePropBytes=0;
   private earlySurfaceSourceKeys:ReadonlySet<string>=new Set();
   private foregroundSourceKeys:ReadonlySet<string>=new Set();
+  private groundSourceKeys:ReadonlySet<string>=new Set();
   private meshSourceKeys:ReadonlySet<string>=new Set();
   private frame=0;
   private framesInFlight=0;
@@ -2217,6 +2219,18 @@ export class StreetWebgpuPreview {
     if(this.textureAdmission)this.textureReloadRecipe=find;
   }
 
+  setGroundTextureDemand(keys:ReadonlySet<string>){
+    this.groundSourceKeys=keys;
+  }
+
+  private holdsGroundTextureSource(handle:NativeTextureInput,source:GpuTextureSource){
+    // Protect a demanded arrival through its next draw, and while pacing defers a used source.
+    const issued=source.firstGroundUploadFrame;
+    return issued!==undefined&&source.sourceKey!==undefined&&this.groundSourceKeys.has(source.sourceKey)&&
+      !this.textures.has(handle)&&!this.textureAdmission?.pending(handle)&&
+      (issued>=this.frame-1||source.frame===this.frame);
+  }
+
   markReloadedTexture(handle:StreetTextureHandle){
     const source=this.textureSources.get(handle);
     if(!source)return;
@@ -2306,7 +2320,8 @@ export class StreetWebgpuPreview {
     if(this.hasTextureInput(key))this.skylineAtlasInputs.set(handle,key);
   }
 
-  installTexture(handle:NativeTextureInput,image:StreetTextureImage|null,compressed?:StreetBlockTexture,baseOnly=false,srgbImage=false,sourceKey?:string,reload=false){
+  installTexture(handle:NativeTextureInput,image:StreetTextureImage|null,compressed?:StreetBlockTexture,baseOnly=false,
+    srgbImage=false,sourceKey?:string,reload=false,groundColor=false){
     if(this.disposed||!compressed&&!image)return;
     const authoredMips=image?.baseLevelOnly||baseOnly?[]:image?.authoredMips??[];
     let levels=compressed?.levels.map(({width,height,blocks})=>({width,height,bytes:blocks}))??
@@ -2331,7 +2346,7 @@ export class StreetWebgpuPreview {
     const blockSide=compressed&&!expandRgbaMips?4:1;
     const blockBytes=compressed&&!expandRgbaMips?(compressed.format==="bc1"?8:16):4;
     this.installTextureSource(handle,baseOnly?levels.slice(0,1):levels,format,blockSide,blockBytes,Boolean(expandRgbaMips||!compressed&&!baseOnly&&!image?.baseLevelOnly),sourceKey,
-      canopy?Math.floor(Math.log2(Math.min(levels[0].width,levels[0].height)/atlasMinimumMipSide))+1:undefined,undefined,compressed?.tileLayout,expandRgbaMips,reload);
+      canopy?Math.floor(Math.log2(Math.min(levels[0].width,levels[0].height)/atlasMinimumMipSide))+1:undefined,undefined,compressed?.tileLayout,expandRgbaMips,reload,groundColor);
   }
 
   installRoomCube(handle:StreetTextureHandle,cube:StreetCubeTexture,sourceKey:string){
@@ -2380,7 +2395,8 @@ export class StreetWebgpuPreview {
   }
 
   private installTextureSource(handle:NativeTextureInput,levels:GpuTextureSource["levels"],format:GPUTextureFormat,
-    blockSide:number,blockBytes:number,generate:boolean,sourceKey?:string,mipLimit=Infinity,cube?:true,tileLayout?:StreetBlockTexture["tileLayout"],expandRgbaMips?:true,reload=false){
+    blockSide:number,blockBytes:number,generate:boolean,sourceKey?:string,mipLimit=Infinity,cube?:true,
+    tileLayout?:StreetBlockTexture["tileLayout"],expandRgbaMips?:true,reload=false,groundColor=false){
     const [base]=levels;
     if(!base||base.width%blockSide||base.height%blockSide)return;
     const sourceBytes=levels.reduce((total,level)=>total+level.bytes.byteLength,0);
@@ -2394,6 +2410,7 @@ export class StreetWebgpuPreview {
     const surface=!skyline&&!canopy&&sourceKey!==undefined&&this.surfaceSourceKeys.has(sourceKey);
     const shadow="shadowOf" in handle;
     const compactMesh=!skyline&&!shadow&&this.compactMeshSource(sourceKey,bytes);
+    const initialGround=groundColor&&!reload&&sourceKey!==undefined&&this.groundSourceKeys.has(sourceKey);
     this.textureAdmission?.cancel(handle);
     if("webgl" in handle)this.textureRecoveryLeases.replaceSource(handle);
     this.forgetTextureSource(handle);
@@ -2432,14 +2449,16 @@ export class StreetWebgpuPreview {
       if(this.shadowMaskSourceBytes+sourceBytes>streetWebgpuShadowMasks.sourceBudgetBytes)return;
       for(const [oldest,source] of this.textureSources){
         if(room())break;
-        if((!source.sourceKey||!this.surfaceSourceKeys.has(source.sourceKey)&&!this.compactMeshSource(source.sourceKey,source.bytes))&&
+        if(!this.holdsGroundTextureSource(oldest,source)&&
+          (!source.sourceKey||!this.surfaceSourceKeys.has(source.sourceKey)&&!this.compactMeshSource(source.sourceKey,source.bytes))&&
           !this.retainCanopyAtlas(oldest,source.sourceKey))this.forgetTextureSource(oldest);
       }
     }else{
       for(const [oldest,source] of this.textureSources){
         if(room())break;
         if("shadowOf" in oldest||"skylineOf" in oldest&&(skyline||this.skylineAtlasKeys.has(source.sourceKey!))||
-          nativeCanopySource(source.sourceKey)&&(canopy||this.retainCanopyAtlas(oldest,source.sourceKey)))continue;
+          nativeCanopySource(source.sourceKey)&&(canopy||this.retainCanopyAtlas(oldest,source.sourceKey))||
+          this.holdsGroundTextureSource(oldest,source))continue;
         // A staged reload can be used by a draw yet still be waiting for
         // upload allowance. Protect it while the current frame uses it.
         if(this.reloadedTextureInputs.has(oldest)){
@@ -2452,7 +2471,8 @@ export class StreetWebgpuPreview {
           (surface||!this.compactMeshSource(source.sourceKey,source.bytes)))this.forgetTextureSource(oldest);
       }
       const visibleColor=!skyline&&"webgl" in handle&&this.missingVisibleColorInputs.has(handle);
-      if(!room()&&(surface||compactMesh||visibleColor||canopy&&this.retainCanopyAtlas(handle,sourceKey))){
+      const ordinaryGround=initialGround&&!surface&&!compactMesh&&!visibleColor;
+      if(!room()&&(surface||compactMesh||visibleColor||ordinaryGround||canopy&&this.retainCanopyAtlas(handle,sourceKey))){
         // Free redundant staging without evicting any currently drawable surface.
         for(const [oldest,source] of this.textureSources){
           if(room())break;
@@ -2461,7 +2481,8 @@ export class StreetWebgpuPreview {
               this.compactMaterialSides.has(source.sourceKey))||
             !this.textures.has(oldest))continue;
           if(compactMesh&&!surface&&this.earlySurfaceSource(source))continue;
-          this.forgetTextureSource(oldest);
+          if(ordinaryGround)this.forgetResidentTextureSource(oldest,source);
+          else this.forgetTextureSource(oldest);
         }
       }
       if(!room()&&surface){
@@ -2471,6 +2492,11 @@ export class StreetWebgpuPreview {
           if(room())break;
           if("skylineOf" in oldest||nativeCanopySource(source.sourceKey))this.forgetTextureSource(oldest);
         }
+        for(const [oldest,source] of this.textureSources){
+          if(room())break;
+          if(!this.holdsGroundTextureSource(oldest,source))this.forgetTextureSource(oldest);
+        }
+        // A complete surface group may still need the hard-limit fallback.
         for(const [oldest] of this.textureSources){
           if(room())break;
           this.forgetTextureSource(oldest);
@@ -2484,7 +2510,8 @@ export class StreetWebgpuPreview {
       }
     }
     if(!room())return;
-    this.textureSources.set(handle,{format,levels,blockSide,blockBytes,sourceBytes,sourceKey,bytes,mipLevelCount,frame:0,cube,tileLayout,expandRgbaMips});
+    this.textureSources.set(handle,{format,levels,blockSide,blockBytes,sourceBytes,sourceKey,bytes,mipLevelCount,frame:0,
+      firstGroundUploadFrame:initialGround?this.frame:undefined,cube,tileLayout,expandRgbaMips});
     this.textureSourceBytes+=sourceBytes;
     if(shadow)this.shadowMaskSourceBytes+=sourceBytes;
     if(skyline)this.skylineAtlasSourceBytes+=sourceBytes;

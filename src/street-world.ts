@@ -856,7 +856,8 @@ export class StreetWorld {
     if(!preview?.acceptsStreamingSources)return;
     this.nativeTextureRecipes.set(texture,{id,ground,kind:"color",format:compressed?.format,baseOnly,srgb,authoredMips,
       expandRgbaMips:compressed?.expandRgbaMips});
-    preview.installTexture(texture,image&&!authoredMips?{...image,authoredMips:undefined}:image,compressed,baseOnly,srgb,id);
+    preview.installTexture(texture,image&&!authoredMips?{...image,authoredMips:undefined}:image,
+      compressed,baseOnly,srgb,id,false,ground&&id.startsWith("0x"));
   }
 
   private terrainColorBlockFormats(id:string){
@@ -1378,6 +1379,7 @@ export class StreetWorld {
       .filter(({bounds})=>inView(bounds,streetHorizon))
       .sort((a,b)=>comparePriority(distance(a.bounds),distance(b.bounds))||compareKeys(a.road.textures[0],b.road.textures[0]));
     this.groundPlan=this.planTextureSet(ordered,true,[]);
+    this.webgpuPreview?.setGroundTextureDemand(this.groundPlan.wanted);
     const materials=new Map<string,number>(),nearbyMaterials=new Map<string,number>(),nearbyGroundMaterials=new Map<string,number>(),decals=new Map<string,number>();
     const visibleFacades=new Map<string,number>(),visiblePanels=new Map<string,number>(),closeMaterials=new Map<string,number>();
     const skylineCloseMaterials=new Map<string,number>();
