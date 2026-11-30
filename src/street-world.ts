@@ -42,6 +42,7 @@ import {
   streetStaticLayerPowerFloor,
   streetDecalDepthBias,
   surfacePaletteMode,
+  streetDrawColorRoute,
 } from "./street-material-constants";
 import { StreetOcclusionReview } from "./street-occlusion-review";
 import { streetCameraClipDepths } from "./street-camera-projection";
@@ -246,6 +247,9 @@ type Chunk = {
   groundDemand?: TextureCandidate[];
   materialDemand?: TextureCandidate[];
   spanBounds?: (Bounds | undefined)[];
+  drawColorRoutes?: Uint8Array;
+  fallbackAtlasKeys?: string[];
+  lodClone?: true;
   lod?: ReturnType<typeof streetLodVariant>;
   lodParent?: string;
   drawOrder: number;
@@ -1110,7 +1114,13 @@ export class StreetWorld {
       groundRoads: Chunk["groundRoads"];
     let groundDemand: TextureCandidate[] | undefined,
       materialDemand: TextureCandidate[] | undefined;
-    for (const span of mesh.appearance?.spans ?? []) {
+    const spans = mesh.appearance?.spans;
+    const drawColorRoutes = spans && new Uint8Array(spans.length);
+    const ordinaryStructure = mesh.kind === "structure" && !instances;
+    const rigidProp = mesh.kind === "prop" && instances && !instances.affine;
+    let fallbackAtlasKeys: string[] | undefined;
+    for (let index = 0; spans && index < spans.length; index++) {
+      const span = spans[index];
       if (span.texture?.startsWith(dynamicTerrainPrefix) && span.textureBounds)
         (textureBounds ??= new Map()).set(span.texture, local(span.textureBounds));
       if (span.terrain)
@@ -1122,6 +1132,20 @@ export class StreetWorld {
         (groundRoads ??= []).push({ road: span.road, bounds: local(span.textureBounds) });
       // Resolve regular texture sources once, keeping authored span order.
       const ground = span.ground ?? mesh.kind === "terrain";
+      if (span.texture) {
+        if (mesh.kind === "skyline" && !span.overlay) (fallbackAtlasKeys ??= []).push(span.texture);
+        const closePropDecal = span.overlay && rigidProp && supportsNativeSimpleDecal(span);
+        drawColorRoutes![index] = span.texture.startsWith(canopyAtlasPrefix)
+          ? streetDrawColorRoute.canopy
+          : ground
+            ? streetDrawColorRoute.ground
+            : closePropDecal ||
+                (ordinaryStructure && !span.overlay && !span.staticLayers && !span.room)
+              ? streetDrawColorRoute.preferredRefinement
+              : span.overlay
+                ? streetDrawColorRoute.base
+                : streetDrawColorRoute.refined;
+      }
       const groundId = ground ? span.texture : span.fallback;
       const materialId = ground ? undefined : span.texture;
       if (
@@ -1167,6 +1191,9 @@ export class StreetWorld {
       groundRoads,
       groundDemand,
       materialDemand,
+      drawColorRoutes,
+      fallbackAtlasKeys,
+      lodClone: mesh.modelName && /_lod_cln$/i.test(mesh.modelName) ? true : undefined,
       drawOrder: 0,
       drawRank: 0,
       drawDistance: 0,
@@ -5897,11 +5924,8 @@ export class StreetWorld {
             compareKeys(a.mesh.id, b.mesh.id),
         );
       for (const parent of candidates) {
-        const keys =
-          parent.mesh.appearance?.spans.flatMap((span) =>
-            span.texture && !span.overlay ? [span.texture] : [],
-          ) ?? [];
-        if (!keys.length) continue;
+        const keys = parent.fallbackAtlasKeys;
+        if (!keys?.length) continue;
         // Keep the priority slots tied to the authored keys. A failed key
         // is already recorded in the texture cache and won't be requested again.
         for (const id of keys) if (fallbackAtlases.size < 16) fallbackAtlases.add(id);
@@ -5915,17 +5939,15 @@ export class StreetWorld {
     }
     const coveredClones = new Set<Chunk>(),
       prefabClones = new Map<string, Array<StreetChunk["origin"]>>();
-    for (const chunk of visible) {
-      const {
-        lodParent,
-        bounds: [left, bottom, low, right, top, high],
-        mesh,
-      } = chunk;
-      if (!lodParent || !/_lod_cln$/i.test(mesh.modelName ?? "")) continue;
-      if (
-        !fallbackParents
-          .get(lodParent)
-          ?.some(
+    if (fallbackParents.size)
+      for (const chunk of visible) {
+        const { lodParent, mesh } = chunk;
+        if (!lodParent || !chunk.lodClone) continue;
+        const parents = fallbackParents.get(lodParent);
+        if (!parents) continue;
+        const [left, bottom, low, right, top, high] = chunk.bounds;
+        if (
+          !parents.some(
             ({ bounds: b }) =>
               left >= b[0] - 0.5 &&
               bottom >= b[1] - 0.5 &&
@@ -5934,15 +5956,15 @@ export class StreetWorld {
               top <= b[4] + 0.5 &&
               high <= b[5] + 0.5,
           )
-      )
-        continue;
-      coveredClones.add(chunk);
-      const name = clonedPrefabName(mesh.modelName!);
-      if (!name) continue;
-      const positions = prefabClones.get(name) ?? [];
-      positions.push(mesh.origin);
-      prefabClones.set(name, positions);
-    }
+        )
+          continue;
+        coveredClones.add(chunk);
+        const name = clonedPrefabName(mesh.modelName!);
+        if (!name) continue;
+        const positions = prefabClones.get(name) ?? [];
+        positions.push(mesh.origin);
+        prefabClones.set(name, positions);
+      }
     const coveredPrefabs = new Set<Chunk>();
     if (prefabClones.size)
       for (const chunk of visible) {
@@ -6211,7 +6233,8 @@ export class StreetWorld {
                 : replaced
                   ? 2
                   : Number(fallbackTerrain.has(chunk));
-        chunk.drawOrder = 2 * pass + Number(!mesh.replaces);
+        // Fold the terrain tie-break into the stable order key before sorting.
+        chunk.drawOrder = 4 * pass + 2 * Number(!mesh.replaces) + Number(mesh.kind !== "terrain");
         chunk.drawRank =
           replaced || lateSkyline
             ? (mesh.vegetationLod?.level ?? mesh.placementLod?.level ?? chunk.lod?.rank ?? 0)
@@ -6219,10 +6242,7 @@ export class StreetWorld {
       }
       visible.sort(
         (a, b) =>
-          a.drawOrder - b.drawOrder ||
-          Number(b.mesh.kind === "terrain") - Number(a.mesh.kind === "terrain") ||
-          a.drawRank - b.drawRank ||
-          a.drawDistance - b.drawDistance,
+          a.drawOrder - b.drawOrder || a.drawRank - b.drawRank || a.drawDistance - b.drawDistance,
       );
       if (selected) visibility.drawOrder = { selected, sorted: visible, ready: readyParents };
     }
@@ -6271,8 +6291,9 @@ export class StreetWorld {
     const drawableCanopy = new Map<Chunk, { missing: Set<string>; ranges: InstanceRange[] }>();
     for (const chunk of visible) {
       if (reviewCoarse?.has(chunk)) continue;
-      const lodFill = readyParents.has(chunk);
-      const [left, bottom, , right, top] = chunk.bounds;
+      const skylineMesh = chunk.mesh.kind === "skyline";
+      const lodFill = skylineMesh && readyParents.has(chunk);
+      const aggregate = skylineMesh && aggregateFallback.has(chunk);
       const parents = chunk.lodParent && fallbackParents.get(chunk.lodParent);
       // Authored cloned LOD parts can cover the same surface as their parent
       // with slightly different depth. Keep one representation once the
@@ -6286,11 +6307,13 @@ export class StreetWorld {
         (this.cache.get(bridgeParent)?.frame === this.frame || replacedBridges.has(bridgeParent))
       )
         continue;
-      const parentReady =
-        parents &&
-        parents.some(
+      let parentReady = false;
+      if (parents) {
+        const [left, bottom, , right, top] = chunk.bounds;
+        parentReady = parents.some(
           ({ bounds: b }) => left <= b[3] && right >= b[0] && bottom <= b[4] && top >= b[1],
         );
+      }
       const children = replacements.get(chunk);
       let cropStart = 0,
         cropEnd = 0;
@@ -6303,7 +6326,6 @@ export class StreetWorld {
       const webgpuSkylineCovered = Boolean(
         nativeSkyline && attachedSkyline?.every((child) => nativeDrawableSkyline.has(child)),
       );
-      const skylineMesh = chunk.mesh.kind === "skyline";
       const drawNativeSkyline =
         nativeSkyline && skylineMesh && !webgpuSkylineCovered && !chunk.mesh.instances;
       if (webgpuSkylineCovered) nativeDrawableSkyline.add(chunk);
@@ -6451,7 +6473,7 @@ export class StreetWorld {
           ? 0
           : lodFill
             ? objectReceiver
-            : aggregateFallback.has(chunk)
+            : aggregate
               ? aggregateReceiver
               : ground || fallback
                 ? terrainReceiver
@@ -6573,16 +6595,14 @@ export class StreetWorld {
       // A nearby coarse exterior shell is a fallback for views from
       // outside. Its reverse faces must not enclose a camera inside it.
       const insideProxy =
-        aggregateFallback.has(chunk) &&
+        aggregate &&
         !gpu.instances &&
         eye.every((value, axis) => value >= chunk.bounds[axis] && value <= chunk.bounds[axis + 3]);
       const road = chunk.mesh.kind === "road";
       const nativeSurface: StreetWebgpuSurface =
         ground || fallback ? (fallback ? "terrainFallback" : "terrain") : road ? "road" : "object";
       const previewOpaque =
-        preview && !insideProxy && !lodFill && !aggregateFallback.has(chunk) && !read && !write
-          ? preview
-          : undefined;
+        preview && !insideProxy && !lodFill && !aggregate && !read && !write ? preview : undefined;
       const previewChunk =
         previewOpaque &&
         !foliage &&
@@ -7250,33 +7270,26 @@ export class StreetWorld {
               continue;
             }
           }
-          const textures = (span.ground ?? ground) ? this.groundTextures : this.textures;
-          const canopyTexture = span.texture?.startsWith(canopyAtlasPrefix);
+          const colorRoute = chunk.drawColorRoutes![spanIndex];
           const baseColor = span.texture
-            ? (canopyTexture ? this.canopyTextures : textures).get(span.texture)
+            ? (colorRoute === streetDrawColorRoute.canopy
+                ? this.canopyTextures
+                : colorRoute === streetDrawColorRoute.ground
+                  ? this.groundTextures
+                  : this.textures
+              ).get(span.texture)
             : undefined;
-          const closePropDecal =
-            span.overlay &&
-            chunk.mesh.kind === "prop" &&
-            chunk.mesh.instances &&
-            !chunk.mesh.instances.affine &&
-            supportsNativeSimpleDecal(span);
           const refinedColor =
             span.texture &&
-            !canopyTexture &&
-            !(span.ground ?? ground) &&
-            (!span.overlay || closePropDecal)
+            (colorRoute === streetDrawColorRoute.refined ||
+              colorRoute === streetDrawColorRoute.preferredRefinement)
               ? this.closeTextures.get(span.texture)
               : undefined;
           const primary =
             baseColor &&
             refinedColor &&
             previewProp &&
-            (closePropDecal ||
-              (chunk.mesh.kind === "structure" &&
-                !chunk.mesh.instances &&
-                !span.staticLayers &&
-                !span.room))
+            colorRoute === streetDrawColorRoute.preferredRefinement
               ? previewProp.preferRefinedColor(baseColor, refinedColor)
               : (refinedColor ?? baseColor ?? null);
           if (roomState && span.room && !span.overlay) {

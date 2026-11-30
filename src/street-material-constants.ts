@@ -161,3 +161,12 @@ export const streetSkylineMaterial = { distant: 70, aggregate: 75 } as const;
 
 export const streetOverviewLandMaterial = 74;
 export const streetOverviewSeabedMaterial = 76;
+
+// Stable color-source choices for a bound draw span.
+export const streetDrawColorRoute = {
+  base: 0,
+  ground: 1,
+  canopy: 2,
+  refined: 3,
+  preferredRefinement: 4,
+} as const;
