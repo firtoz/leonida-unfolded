@@ -112,9 +112,11 @@ import {
   streetTerrainTileSize,
 } from "./street-grid";
 import { maximumWalkSlope } from "./walk-surface";
+import { streetTexturePlanning } from "./street-streaming-constants";
 import {
   streetDistance,
   streetScreenMipSide,
+  streetScreenProjector,
   streetFrustum,
   streetHorizon,
   streetRegionSize,
@@ -563,6 +565,7 @@ export class StreetWorld {
     yaw: number;
     pitch: number;
     aspect: number;
+    pixelHeight: number | undefined;
     fov: number;
     time: number;
     readyParents: Set<Chunk>;
@@ -2647,7 +2650,17 @@ export class StreetWorld {
     inView: (bounds: Bounds, horizon: number) => boolean,
     fallbackAtlases: readonly string[],
   ) {
-    const [x, y, z] = camera.eye;
+    const eye = camera.eye;
+    const [x, y, z] = eye;
+    const nativeRenderer = this.usesNativeRenderer;
+    const project = streetScreenProjector(camera);
+    const projections = new Map<Bounds, ReturnType<typeof project>>();
+    const projectedBounds = (bounds: Bounds) => {
+      if (projections.has(bounds)) return projections.get(bounds);
+      const rectangle = project(bounds);
+      projections.set(bounds, rectangle);
+      return rectangle;
+    };
     const distance = ([left, bottom, , right, top]: Bounds) =>
       Math.max(0, left - x, x - right) ** 2 + Math.max(0, bottom - y, y - top) ** 2;
     const ordered = visible
@@ -2683,14 +2696,18 @@ export class StreetWorld {
       }
     }
     const nearbyDynamic = textureOrder(dynamic, dynamicTextureLimit);
-    const groundRoads = visible
-      .flatMap((chunk) => chunk.groundRoads ?? [])
-      .filter(({ bounds }) => inView(bounds, streetHorizon))
-      .sort(
-        (a, b) =>
-          comparePriority(distance(a.bounds), distance(b.bounds)) ||
-          compareKeys(a.road.textures[0], b.road.textures[0]),
-      );
+    const rankedRoads: { group: NonNullable<Chunk["groundRoads"]>[number]; range: number }[] = [];
+    for (const chunk of visible)
+      for (const group of chunk.groundRoads ?? []) {
+        if (inView(group.bounds, streetHorizon))
+          rankedRoads.push({ group, range: distance(group.bounds) });
+      }
+    rankedRoads.sort(
+      (a, b) =>
+        comparePriority(a.range, b.range) ||
+        compareKeys(a.group.road.textures[0], b.group.road.textures[0]),
+    );
+    const groundRoads = rankedRoads.map(({ group }) => group);
     this.groundPlan = this.planTextureSet(ordered, true, []);
     this.webgpuPreview?.setGroundTextureDemand(this.groundPlan.wanted);
     const materials = new Map<string, number>(),
@@ -2763,7 +2780,7 @@ export class StreetWorld {
       compactDirt?: string,
       instanced?: true,
     ) => {
-      const screen = streetScreenBounds(extent, camera);
+      const screen = projectedBounds(extent);
       if (!screen) return;
       const [x0, y0, x1, y1] = screen;
       const area =
@@ -2964,7 +2981,7 @@ export class StreetWorld {
               Math.max(score, skylineCloseMaterials.get(texture) ?? 0),
             );
           if (nativeSkylineScores) {
-            const projected = streetScreenBounds(extent, camera);
+            const projected = projectedBounds(extent);
             const area = projected
               ? Math.max(0, Math.min(1, projected[2]) - Math.max(-1, projected[0])) *
                 Math.max(0, Math.min(1, projected[3]) - Math.max(-1, projected[1]))
@@ -3054,10 +3071,11 @@ export class StreetWorld {
         objectInFrame = onScreen(bounds, horizon);
       const objectScore = materialScore(bounds, objectRange, objectInFrame);
       const spans = mesh.appearance?.spans;
+      const objectWithinRoadFrustum = roadNormalVisible(bounds);
       if (
         nativeEarlySurfaceSources &&
         objectInFrame &&
-        roadNormalVisible(bounds) &&
+        objectWithinRoadFrustum &&
         spans?.some((span) => span.overlay && span.texture?.startsWith(signGlyphPrefix))
       ) {
         const ids = new Set<string>();
@@ -3129,11 +3147,12 @@ export class StreetWorld {
         } = span;
         if (noDecalColor) continue;
         const extent = spanBounds?.[index];
+        const inFrame = extent ? onScreen(extent, horizon) : objectInFrame;
         const closeFacade = Boolean(
           nativeEarlySurfaceSources &&
           mesh.kind === "structure" &&
           !mesh.instances &&
-          roadNormalVisible(extent ?? bounds),
+          (extent ? roadNormalVisible(extent) : objectWithinRoadFrustum),
         );
         const instanceMask =
           span.instancePalette && typeof surfacePalette === "string" ? surfacePalette : undefined;
@@ -3149,7 +3168,7 @@ export class StreetWorld {
           nativePaletteProp &&
           !overlay &&
           propRange <= streetWebgpuNearPropPrefetchMeters ** 2 &&
-          roadNormalVisible(extent ?? bounds) &&
+          (extent ? roadNormalVisible(extent) : objectWithinRoadFrustum) &&
           propRange < (nearPaletteProps.get(texture)?.range ?? Infinity)
         )
           nearPaletteProps.set(texture, { range: propRange, bump, mask: instanceMask });
@@ -3160,7 +3179,7 @@ export class StreetWorld {
             decalTintMask ||
             surfacePalette ||
             surfaceDecalBlend) &&
-          (extent ? onScreen(extent, horizon) : objectInFrame)
+          inFrame
         ) {
           if (
             authored &&
@@ -3209,7 +3228,7 @@ export class StreetWorld {
             const glass = room.glass && roomGlassTextures(room.glass);
             if (glass) layeredMaterials.push({ ids: glass, score: objectScore });
             if (nativeRoomGroups) {
-              const screen = streetScreenBounds(extent ?? bounds, camera);
+              const screen = projectedBounds(extent ?? bounds);
               if (screen) {
                 const [x0, y0, x1, y1] = screen;
                 const area =
@@ -3244,9 +3263,13 @@ export class StreetWorld {
           !texture.startsWith(dynamicTerrainPrefix) &&
           this.textures.get(texture) !== null
         ) {
-          const range = extent ? streetDistance(extent, camera.eye) : objectRange,
-            inFrame = extent ? onScreen(extent, horizon) : objectInFrame;
-          if (this.usesNativeRenderer && inFrame && texture.startsWith("0x")) {
+          const range = extent ? streetDistance(extent, eye) : objectRange;
+          if (
+            nativeRenderer &&
+            inFrame &&
+            texture.startsWith("0x") &&
+            mipTargets.get(texture) !== streetBudgets.materialSide
+          ) {
             const ordinary =
               !overlay &&
               !authored &&
@@ -3257,7 +3280,12 @@ export class StreetWorld {
               !span.instancePalette &&
               !surfacePalette;
             const target = ordinary
-              ? streetScreenMipSide(extent ?? bounds, camera, streetBudgets.materialSide)
+              ? streetScreenMipSide(
+                  extent ?? bounds,
+                  camera,
+                  streetBudgets.materialSide,
+                  projectedBounds,
+                )
               : streetBudgets.materialSide;
             mipTargets.set(texture, Math.max(mipTargets.get(texture) ?? 0, target));
           }
@@ -3291,7 +3319,7 @@ export class StreetWorld {
                 (closeFacade ||
                   (mesh.kind === "prop" &&
                     !mesh.instances?.affine &&
-                    roadNormalVisible(extent ?? bounds)))
+                    (extent ? roadNormalVisible(extent) : objectWithinRoadFrustum)))
               )
                 nativeExteriorDecals.set(
                   texture,
@@ -3425,7 +3453,7 @@ export class StreetWorld {
             // Thin upright faces such as signs are easy to lose in the area
             // ranking for entire buildings, even when their artwork is visible.
             if (height > 0 && Math.min(dx, dy) <= 0.5 * Math.min(height, Math.max(dx, dy))) {
-              const screen = streetScreenBounds(extent, camera);
+              const screen = projectedBounds(extent);
               if (screen) {
                 const [left, bottom, right, top] = screen;
                 const width = Math.max(0, Math.min(1, right) - Math.max(-1, left));
@@ -3669,7 +3697,8 @@ export class StreetWorld {
             let best: ProjectedInputs | undefined,
               bestScore = 0;
             for (const group of sorted) {
-              const missing = group.ids.filter((id) => !covered.has(id)).length;
+              let missing = 0;
+              for (const id of group.ids) if (!covered.has(id)) missing++;
               if (!missing) continue;
               const score = group.area / missing;
               if (score > bestScore) {
@@ -5905,6 +5934,10 @@ export class StreetWorld {
       }
     const time = performance.now(),
       previous = this.textureView;
+    const planInterval =
+      nativeRenderer && !this.loading
+        ? streetTexturePlanning.warmWebgpuMilliseconds
+        : streetTexturePlanning.regularMilliseconds;
     const changed =
       previous &&
       (x !== previous.x ||
@@ -5919,17 +5952,18 @@ export class StreetWorld {
         [...readyParents].some((parent) => !previous.readyParents.has(parent)))
     )
       this.textureSelectionDirty = true;
-    // Camera culling runs every frame. Streaming priority can follow on a
-    // slower cadence while completed downloads refill the current queues.
-    // Small continuous FOV changes share the streaming cadence. The
-    // padded frustum covers them while the latest priority plan is pending.
+    // Keep refilling the existing queues during small movements. The first view,
+    // larger camera changes and viewport resizes still need current priorities.
     if (
       !previous ||
       aspect !== previous.aspect ||
-      Math.abs(fov - previous.fov) > 2 ||
-      (previous.x - x) ** 2 + (previous.y - y) ** 2 + (previous.z - z) ** 2 > 64 ||
-      Math.abs(previous.yaw - yaw) + Math.abs(previous.pitch - pitch) > 0.35 ||
-      (time - previous.time >= 100 && (changed || this.textureSelectionDirty))
+      camera.pixelHeight !== previous.pixelHeight ||
+      Math.abs(fov - previous.fov) > streetTexturePlanning.immediateZoomDegrees ||
+      (previous.x - x) ** 2 + (previous.y - y) ** 2 + (previous.z - z) ** 2 >
+        streetTexturePlanning.immediateMoveMeters ** 2 ||
+      Math.abs(previous.yaw - yaw) + Math.abs(previous.pitch - pitch) >
+        streetTexturePlanning.immediateTurnRadians ||
+      (time - previous.time >= planInterval && (changed || this.textureSelectionDirty))
     ) {
       const preload = streetFrustum(camera, 1.18);
       const approaching = this.usesNativeRenderer
@@ -5954,7 +5988,18 @@ export class StreetWorld {
         preload,
         [...fallbackAtlases],
       );
-      this.textureView = { x, y, z, yaw, pitch, aspect, fov, time, readyParents };
+      this.textureView = {
+        x,
+        y,
+        z,
+        yaw,
+        pitch,
+        aspect,
+        pixelHeight: camera.pixelHeight,
+        fov,
+        time,
+        readyParents,
+      };
       this.textureSelectionDirty = false;
     }
     this.requestPlannedTextures();
@@ -8231,7 +8276,7 @@ export class StreetWorld {
         : !(waterView && this.waterVisibility?.key === waterView && !this.waterVisibility.visible)),
     );
     const planDelay = this.textureSelectionDirty
-      ? Math.max(1, 100 - (time - (this.textureView?.time ?? time)))
+      ? Math.max(1, planInterval - (time - (this.textureView?.time ?? time)))
       : Infinity;
     const nextTextureDelay = Math.min(
       nativeUploadPending ? 1 : Infinity,

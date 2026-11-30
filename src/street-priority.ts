@@ -127,11 +127,37 @@ export function streetScreenBounds(
   bounds: Bounds,
   { eye, yaw, pitch, aspect, fov }: StreetStreamView,
 ) {
+  return projectStreetBounds(
+    bounds,
+    eye,
+    Math.cos(yaw),
+    Math.sin(yaw),
+    Math.cos(pitch),
+    Math.sin(pitch),
+    streetProjection(fov),
+    aspect,
+  );
+}
+
+export function streetScreenProjector({ eye, yaw, pitch, aspect, fov }: StreetStreamView) {
   const cos = Math.cos(yaw),
     sin = Math.sin(yaw),
     ct = Math.cos(pitch),
-    st = Math.sin(pitch);
-  const scale = streetProjection(fov);
+    st = Math.sin(pitch),
+    scale = streetProjection(fov);
+  return (bounds: Bounds) => projectStreetBounds(bounds, eye, cos, sin, ct, st, scale, aspect);
+}
+
+function projectStreetBounds(
+  bounds: Bounds,
+  eye: StreetStreamView["eye"],
+  cos: number,
+  sin: number,
+  ct: number,
+  st: number,
+  scale: number,
+  aspect: number,
+) {
   const result: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
   for (let corner = 0; corner < 8; corner++) {
     const x = bounds[corner & 1 ? 3 : 0] - eye[0],
@@ -150,8 +176,12 @@ export function streetScreenBounds(
   return result;
 }
 
-export function streetProjectedPixels(bounds: Bounds, view: StreetStreamView) {
-  const rectangle = streetScreenBounds(bounds, view);
+export function streetProjectedPixels(
+  bounds: Bounds,
+  view: StreetStreamView,
+  project?: ReturnType<typeof streetScreenProjector>,
+) {
+  const rectangle = project ? project(bounds) : streetScreenBounds(bounds, view);
   if (!rectangle || !view.pixelHeight) return Infinity;
   const [left, bottom, right, top] = rectangle;
   const width = Math.max(0, Math.min(1, right) - Math.max(-1, left));
@@ -181,8 +211,14 @@ export function allowsStreetGeometry(job: StreetDeferredGeometry, gate: StreetGe
   return !job.detail || streetProjectedPixels(job.detail, gate.view) >= (job.minimumPixels ?? 0);
 }
 
-export function streetScreenMipSide(bounds: Bounds, view: StreetStreamView, maximumSide: number) {
-  const pixels = streetProjectedPixels(bounds, view) * streetMaterialStreaming.texelsPerPixel;
+export function streetScreenMipSide(
+  bounds: Bounds,
+  view: StreetStreamView,
+  maximumSide: number,
+  project?: ReturnType<typeof streetScreenProjector>,
+) {
+  const pixels =
+    streetProjectedPixels(bounds, view, project) * streetMaterialStreaming.texelsPerPixel;
   return Math.min(
     maximumSide,
     Math.max(streetMaterialStreaming.minimumSide, 2 ** Math.ceil(Math.log2(pixels))),
