@@ -897,6 +897,7 @@ export class StreetWebgpuPreview {
   private portalIndex = 0;
   private boundPortalIndex = 0;
   private geometryUploadBytes = 0;
+  private initialSceneReady = false;
   private textureUploadBytes = 0;
   private deferredUpload = false;
   private reclaimGeometryBytes = 0;
@@ -1879,6 +1880,7 @@ export class StreetWebgpuPreview {
     origin: readonly [number, number, number],
     atlasCapacity = 1,
     interiorClips?: Iterable<Float32Array>,
+    sceneReady = false,
   ) {
     this.ready = false;
     this.drewWater = false;
@@ -1888,6 +1890,7 @@ export class StreetWebgpuPreview {
     this.missingDetailedCanopyInputs.clear();
     if (this.disposed || !width || !height || camera.farPlane === undefined) return;
     this.frame++;
+    this.initialSceneReady ||= sceneReady;
     this.worldOrigin = origin;
     this.atlasIndices.clear();
     this.reserveAtlasOrigins(atlasCapacity);
@@ -2565,15 +2568,24 @@ export class StreetWebgpuPreview {
     const { vertices, mutableVertices } = computeVertices
       ? { vertices: computeVertices, mutableVertices: undefined }
       : this.uploadBaseVertices(mesh, uv, vertexCount, vertexBytes);
-    const indices = device.createBuffer({
-      size: bytes - vertexBytes,
-      usage: GPUBufferUsage.INDEX,
-      mappedAtCreation: true,
-    });
-    new Uint8Array(indices.getMappedRange()).set(
-      new Uint8Array(mesh.indices.buffer, mesh.indices.byteOffset, mesh.indices.byteLength),
+    const indexData = new Uint8Array(
+      mesh.indices.buffer,
+      mesh.indices.byteOffset,
+      mesh.indices.byteLength,
     );
-    indices.unmap();
+    const indexBytes = bytes - vertexBytes;
+    // Keep the cold-load path and map odd Uint16 counts, which cannot be queue-written.
+    const writeIndices = this.initialSceneReady && indexData.byteLength === indexBytes;
+    const indices = device.createBuffer({
+      size: indexBytes,
+      usage: GPUBufferUsage.INDEX | (writeIndices ? GPUBufferUsage.COPY_DST : 0),
+      mappedAtCreation: !writeIndices,
+    });
+    if (writeIndices) device.queue.writeBuffer(indices, 0, indexData);
+    else {
+      new Uint8Array(indices.getMappedRange()).set(indexData);
+      indices.unmap();
+    }
     const geometry: GpuGeometry = {
       vertices,
       indices,

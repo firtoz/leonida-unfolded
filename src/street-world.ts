@@ -6210,6 +6210,7 @@ export class StreetWorld {
       this.origin,
       visible.length,
       visibility.interiorClips.values(),
+      !this.loading,
     );
     if (gl && rendererReview.opaque) beginOpaque(gl);
     // Draw distances are stable within the visibility plan. Bridge residency
