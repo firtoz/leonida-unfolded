@@ -9,6 +9,7 @@ import {
   isStreetWebgpuResidency,
   streetAutoRendererValue,
   streetWebglRendererValue,
+  streetWebgpuBindless,
   streetWebgpuDefaultResidency,
   streetWebgpuRendererParameter,
   streetWebgpuRendererValue,
@@ -22,6 +23,7 @@ import {
   layersStorageKey as layerKey,
   devSnapshotStorageKey as devSnapshotKey,
   streetRendererStorageKey,
+  streetBindlessTexturesStorageKey,
 } from "./app-storage-constants";
 import { RoadNames } from "./road-names";
 import { StreetFpsChart } from "./street-fps-chart";
@@ -177,9 +179,15 @@ let pendingStreetPose: StreetResumePose | null = null;
 let streetWebgpuAttempt = 0;
 let streetOpeningDestination: StreetDestination | undefined;
 let streetWebgpuFailure:
-  | { destination?: StreetDestination; resumePose: StreetResumePose | null; message: string }
+  | {
+      destination?: StreetDestination;
+      resumePose: StreetResumePose | null;
+      message: string;
+      bindless: boolean;
+    }
   | undefined;
 let selectedStreetRenderer: StreetRendererPreference | undefined;
+let selectedStreetBindlessTextures: boolean | undefined;
 let worldEntry: [number, number, number] | null = null,
   worldSerial = 0,
   navigationSerial = 0,
@@ -2626,6 +2634,24 @@ button("walk-karst").onclick = () => {
   if (board) openStreetWorld([-4467.083333333333, 2793.625, 1.8156414487554382], -Math.PI / 8);
 };
 const streetRendererSelect = get<HTMLSelectElement>("street-renderer");
+const streetBindlessOption = get("street-bindless-option");
+const streetBindlessCheckbox = input("street-bindless-textures");
+const streetRetryWebgpu = button("street-retry-webgpu");
+function streetBindlessPreference() {
+  if (selectedStreetBindlessTextures !== undefined) return selectedStreetBindlessTextures;
+  try {
+    return localStorage.getItem(streetBindlessTexturesStorageKey) === "true";
+  } catch {
+    return false;
+  }
+}
+function saveStreetBindlessPreference(enabled: boolean) {
+  selectedStreetBindlessTextures = enabled;
+  try {
+    localStorage.setItem(streetBindlessTexturesStorageKey, String(enabled));
+  } catch {}
+}
+
 const streetRendererLabels = {
   [streetAutoRendererValue]: "Auto",
   [streetWebgpuRendererValue]: "WebGPU",
@@ -2674,6 +2700,7 @@ function openStreetWorld(
   startStreetWorker();
   const attempt = ++streetWebgpuAttempt;
   streetWebgpuFailure = undefined;
+  streetBindlessOption.hidden = true;
   get("street-webgpu-failure").hidden = true;
   get("street-canvas").inert = false;
   get("street-sidebar").inert = false;
@@ -2728,10 +2755,7 @@ async function openStreetWebgpuPreview(
   attempt: number,
   automatic: boolean,
 ) {
-  const canvas = document.createElement("canvas");
-  canvas.className = "street-webgpu-preview";
-  canvas.hidden = true;
-  canvas.setAttribute("aria-hidden", "true");
+  let activeBindless = false;
   const source = get("street-source");
   source.textContent = "Starting WebGPU";
   showStreetRenderer("Starting WebGPU");
@@ -2748,6 +2772,7 @@ async function openStreetWebgpuPreview(
       destination: street?.destination() ?? destination,
       resumePose: streetResumePose(),
       message,
+      bindless: activeBindless,
     };
     if (streetDialog.open) showStreetWebgpuFailure();
   };
@@ -2764,7 +2789,10 @@ async function openStreetWebgpuPreview(
     stopped("The selected renderer diagnostics require WebGL.");
     return;
   }
+  let canvas: HTMLCanvasElement;
   let preview: StreetWebgpuPreview;
+  let supportedBindless = false;
+  let fellBack = false;
   try {
     const { StreetWebgpuPreview } = await import("./street-webgpu-preview");
     if (!current()) return;
@@ -2784,7 +2812,43 @@ async function openStreetWebgpuPreview(
     const residency = isStreetWebgpuResidency(requestedResidency)
       ? requestedResidency
       : streetWebgpuDefaultResidency;
-    preview = await StreetWebgpuPreview.create(canvas, stopped, residency, adapter);
+    supportedBindless = adapter.features.has(streetWebgpuBindless.feature as GPUFeatureName);
+    const requestedBindless = supportedBindless && streetBindlessPreference();
+    const startPreview = async (selectedAdapter: GPUAdapter, bindless: boolean) => {
+      const candidate = document.createElement("canvas");
+      candidate.className = "street-webgpu-preview";
+      candidate.hidden = true;
+      candidate.setAttribute("aria-hidden", "true");
+      let adopted = false;
+      let startupError: string | undefined;
+      const renderer = await StreetWebgpuPreview.create(
+        candidate,
+        (message) => {
+          if (adopted) stopped(message);
+          else startupError = message;
+        },
+        residency,
+        selectedAdapter,
+        bindless,
+      );
+      if (startupError) {
+        renderer.dispose();
+        throw Error(startupError);
+      }
+      activeBindless = renderer.usesBindlessTextures;
+      adopted = true;
+      return { canvas: candidate, preview: renderer };
+    };
+    try {
+      ({ canvas, preview } = await startPreview(adapter, requestedBindless));
+    } catch (error) {
+      if (!current()) return;
+      if (!requestedBindless) throw error;
+      const ordinaryAdapter = await StreetWebgpuPreview.requestCompatibleAdapter();
+      if (!current()) return;
+      ({ canvas, preview } = await startPreview(ordinaryAdapter, false));
+      fellBack = true;
+    }
   } catch (error) {
     stopped((error as Error).message);
     return;
@@ -2794,8 +2858,15 @@ async function openStreetWebgpuPreview(
     return;
   }
   get("street-canvas").after(canvas);
-  source.textContent = "WebGPU";
-  showStreetRenderer("WebGPU");
+  if (fellBack) saveStreetBindlessPreference(false);
+  streetBindlessOption.hidden = !supportedBindless;
+  streetBindlessCheckbox.checked = activeBindless;
+  get("street-bindless-status").textContent = fellBack
+    ? "Bindless setup failed. Using ordinary WebGPU."
+    : "Changes restart Explore at the current view.";
+  const renderer = activeBindless ? "WebGPU · Bindless" : "WebGPU";
+  source.textContent = renderer;
+  showStreetRenderer(renderer);
   startStreetView(destination, preview);
   if (!street) stopped(streetStatus.textContent || "Explore could not start.");
 }
@@ -2817,16 +2888,25 @@ function showStreetWebgpuFailure() {
   get("street-webgpu-failure").hidden = false;
   get("street-canvas").inert = true;
   get("street-sidebar").inert = true;
-  button("street-switch-webgl").focus();
+  streetRetryWebgpu.hidden = !failure.bindless;
+  const switchToWebgl = button("street-switch-webgl");
+  switchToWebgl.classList.toggle("primary", !failure.bindless);
+  (failure.bindless ? streetRetryWebgpu : switchToWebgl).focus();
 }
 
-function switchStreetRenderer(preference: StreetRendererPreference) {
+function restartStreetRenderer() {
   if (!worldEntry || !streetDialog.open) return;
   const destination =
     street?.destination() ?? streetWebgpuFailure?.destination ?? streetOpeningDestination;
   const resumePose = streetResumePose() ?? streetWebgpuFailure?.resumePose ?? null;
   const entry = resumePose ? worldEntry : (destination ?? worldEntry);
   const title = get("street-title").textContent ?? undefined;
+  releaseStreet();
+  pendingStreetPose = resumePose;
+  openStreetWorld(entry, karstYaw, pickedSpawn, title);
+}
+function switchStreetRenderer(preference: StreetRendererPreference) {
+  if (!worldEntry || !streetDialog.open) return;
   selectedStreetRenderer = preference;
   try {
     localStorage.setItem(streetRendererStorageKey, preference);
@@ -2836,15 +2916,23 @@ function switchStreetRenderer(preference: StreetRendererPreference) {
     url.searchParams.set(streetWebgpuRendererParameter, preference);
     window.history.replaceState(null, "", url);
   }
-  releaseStreet();
-  pendingStreetPose = resumePose;
-  openStreetWorld(entry, karstYaw, pickedSpawn, title);
+  restartStreetRenderer();
 }
 streetRendererSelect.onchange = () => {
   if (isStreetRendererPreference(streetRendererSelect.value))
     switchStreetRenderer(streetRendererSelect.value);
 };
 button("street-switch-webgl").onclick = () => switchStreetRenderer(streetWebglRendererValue);
+streetBindlessCheckbox.onchange = () => {
+  if (streetBindlessOption.hidden || !street || !streetDialog.open) return;
+  saveStreetBindlessPreference(streetBindlessCheckbox.checked);
+  restartStreetRenderer();
+};
+streetRetryWebgpu.onclick = () => {
+  if (!streetWebgpuFailure?.bindless || !streetDialog.open) return;
+  saveStreetBindlessPreference(false);
+  restartStreetRenderer();
+};
 
 function showStreetControls() {
   if (!streetDialog.open || streetControls.open) return;

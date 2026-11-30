@@ -15,6 +15,11 @@ import {
   StreetWebgpuBlockUntile,
   streetBlockUntileTransientBytes,
 } from "./street-webgpu-block-untile";
+import {
+  createStreetGpuResourceTable,
+  StreetWebgpuTextureTable,
+  type StreetGpuResourceTable,
+} from "./street-webgpu-bindless";
 import { streetWebgpuInstancePaletteShader } from "./street-webgpu-instance-palette";
 import type { StreetTextureHandle } from "./street-texture-handle";
 import { nativeCanopyAtlasPrefix, type StreetCanopyShadowMip } from "./street-canopy-atlas";
@@ -124,6 +129,7 @@ import {
   nativePaletteMaterial,
 } from "./street-vegetation";
 import {
+  streetWebgpuBindless,
   streetWebgpuDecalVertexLayout,
   streetWebgpuDepthFormat,
   streetWebgpuEarlyUncompressedSurfaceBytes,
@@ -231,11 +237,11 @@ fn atmosphereHaze(distance:f32,worldZ:f32) -> f32 {
   return 1.0-exp(-(distance*(density+.000105)+distance*distance*.000000062));
 }
 `;
-const visibilityShader = (receiveShadows: boolean) => `
+const visibilityShader = (receiveShadows: boolean, shadowGroup?: number) => `
 ${atmosphereShader}
 ${
   receiveShadows
-    ? streetWebgpuShadowSamplingShader
+    ? streetWebgpuShadowSamplingShader(shadowGroup)
     : `
 fn shadowVisibility(position: vec3<f32>, normal: vec3<f32>, light: vec3<f32>) -> f32 { return 1.0; }
 `
@@ -250,20 +256,25 @@ ${visibilityShader(receiveShadows)}
 ${streetWebgpuWaterShader(rendererReview.waterHeightCoverage)}
 `;
 
-const shader = (receiveShadows: boolean) => `
+const shader = (receiveShadows: boolean, bindless = false) => `
+${bindless ? `enable ${streetWebgpuBindless.wgslExtension};` : ""}
 ${frameShader}
 ${streetWebgpuInteriorShader}
-@group(1) @binding(0) var diffuse: texture_2d<f32>;
-@group(1) @binding(1) var baseSampler: sampler;
+@group(${bindless ? streetWebgpuShadowBindGroup : 1}) @binding(0) var diffuse: texture_2d<f32>;
+@group(${bindless ? streetWebgpuShadowBindGroup : 1}) @binding(1) var baseSampler: sampler;
 struct SurfaceMaterial {
   flags: vec4<u32>,
   alternate: vec4<f32>,
   normal: vec4<f32>,
   vegetation: vec4<f32>,
 }
-@group(1) @binding(2) var<uniform> surfaceMaterial: SurfaceMaterial;
-@group(1) @binding(3) var detailNormal: texture_2d<f32>;
-@group(1) @binding(4) var detailNormalSampler: sampler;
+${
+  bindless
+    ? "const surfaceMaterial = SurfaceMaterial(vec4<u32>(1u,0u,0u,0u),vec4f(0.0),vec4f(0.0),vec4f(0.0));"
+    : "@group(1) @binding(2) var<uniform> surfaceMaterial: SurfaceMaterial;"
+}
+@group(${bindless ? streetWebgpuShadowBindGroup : 1}) @binding(3) var detailNormal: texture_2d<f32>;
+@group(${bindless ? streetWebgpuShadowBindGroup : 1}) @binding(4) var detailNormalSampler: sampler;
 override alphaCutout: bool = false;
 override alphaBlend: bool = false;
 override fullDecalTint: bool = false;
@@ -338,7 +349,13 @@ fn buildVertex(point: vec4<f32>, uv: vec2<f32>,
 @vertex fn vertexMain(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
   @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>,
   @builtin(instance_index) atlasIndex: u32) -> Vertex {
-  return buildVertex(point, uv, normal, tint, atlasIndex);
+${
+  bindless
+    ? `  var v = buildVertex(point, uv, normal, tint, 0u);
+  v.flags = atlasIndex;
+  return v;`
+    : "  return buildVertex(point, uv, normal, tint, atlasIndex);"
+}
 }
 ${streetWebgpuInstanceTransformShader}
 fn vegetationCoverage(position: vec3<f32>) -> f32 {
@@ -483,7 +500,7 @@ fn surfaceNormalOf(v: Vertex) -> vec3<f32> {
   let face = cross(dpdx(v.world), -dpdy(v.world));
   return safeNormalize(select(face, v.normal, dot(v.normal, v.normal) > .001));
 }
-${visibilityShader(receiveShadows)}
+${visibilityShader(receiveShadows, bindless ? streetWebgpuBindless.shadowBindGroup : undefined)}
 fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: bool, normalOverride: vec3<f32>,
     useNormalForShade: bool, interior: vec4<f32>) -> vec4<f32> {
   var n = surfaceNormalOf(v);
@@ -567,8 +584,14 @@ fn rejectVegetation(v: Vertex) -> bool {
   return shadeSurface(v, vec4(1.0), false, false, vec3(0.0), false);
 }
 @fragment fn fragmentMain(v: Vertex) -> @location(0) vec4<f32> {
-  let uv = select(v.uv, clamp(v.uv, vec2(0.0), vec2(1.0)), projectedVertex(v));
-  let sampled = textureSample(diffuse, baseSampler, uv);
+${
+  bindless
+    ? `  let color = getResource<texture_2d<f32>>(v.flags);
+  let colorSampler = getResource<sampler>(${streetWebgpuBindless.samplerSlot}u);
+  let sampled = textureSample(color, colorSampler, v.uv);`
+    : `  let uv = select(v.uv, clamp(v.uv, vec2(0.0), vec2(1.0)), projectedVertex(v));
+  let sampled = textureSample(diffuse, baseSampler, uv);`
+}
   let offset=abs(v.world.xy-frame.eye.xy);
   if ((v.material==${streetSkylineMaterial.distant}.0&&max(offset.x,offset.y)<${streetHorizon}.0) ||
       (alphaCutout && sampled.a < ${streetDiffuseCutoutAlpha}) || rejectVegetation(v)) { discard; }
@@ -691,6 +714,10 @@ type SkylinePipeline = (
 ) => GPURenderPipeline;
 type SurfacePipeline = GPURenderPipeline | (() => GPURenderPipeline);
 type SurfacePipelines = ReadonlyMap<StreetWebgpuSurface, SurfacePipeline[]>;
+type BindlessOpaque = {
+  textures: StreetWebgpuTextureTable;
+  pipelines: readonly [GPURenderPipeline, GPURenderPipeline];
+};
 
 type GpuGeometry = {
   vertices: GPUBuffer;
@@ -961,6 +988,7 @@ export class StreetWebgpuPreview {
     private readonly hasDiffuse: GPUBuffer,
     private readonly redShadowMask: GPUBuffer | undefined,
     private readonly pipelines: SurfacePipelines,
+    private readonly bindless: BindlessOpaque | undefined,
     private readonly skylinePipeline: SkylinePipeline,
     private readonly propPipelines: ReadonlyMap<PropVertexMode, SurfacePipeline[]>,
     private readonly rigidDecalPipelines: SurfacePipelines,
@@ -1027,14 +1055,19 @@ export class StreetWebgpuPreview {
     onError: (message: string) => void,
     residency: StreetWebgpuResidency,
     adapter: GPUAdapter,
+    enableBindless: boolean,
   ) {
     const context = canvas.getContext("webgpu");
     if (!context) throw Error("The WebGPU canvas is unavailable.");
     const shadowTextureSlots =
       streetWebgpuRoadTextureBindings + 1 + streetWebgpuShadowMapTextureCount;
     const receiveShadows = adapter.limits.maxSampledTexturesPerShaderStage >= shadowTextureSlots;
+    const bindlessFeature = streetWebgpuBindless.feature as GPUFeatureName;
+    const useBindless = enableBindless && adapter.features.has(bindlessFeature);
     const device = await adapter.requestDevice({
-      requiredFeatures: ["texture-compression-bc"],
+      requiredFeatures: useBindless
+        ? ["texture-compression-bc", bindlessFeature]
+        : ["texture-compression-bc"],
       requiredLimits: receiveShadows
         ? { maxSampledTexturesPerShaderStage: shadowTextureSlots }
         : undefined,
@@ -1756,6 +1789,45 @@ export class StreetWebgpuPreview {
         mipmapFilter: "linear",
       } as const;
       const sampler = device.createSampler(repeatSampler);
+      let bindless: BindlessOpaque | undefined;
+      if (useBindless) {
+        let table: StreetGpuResourceTable | undefined;
+        device.pushErrorScope("validation");
+        try {
+          table = createStreetGpuResourceTable(device);
+          if (!table) throw Error("The WebGPU texture table is unavailable.");
+          const bindlessModule = device.createShaderModule({
+            label: "Explore bindless opaque",
+            code: shader(receiveShadows, true),
+          });
+          const bindlessLayoutDescriptor = {
+            bindGroupLayouts: shadows ? [cameraLayout, shadows.samplingLayout] : [cameraLayout],
+            usesResourceTable: true,
+          };
+          const bindlessLayout = device.createPipelineLayout(bindlessLayoutDescriptor);
+          const compile = (singleSided: boolean) => {
+            const descriptor = pipelineDescriptor(surfacesByKind.object, singleSided, false);
+            return device.createRenderPipelineAsync({
+              ...descriptor,
+              label: "Explore bindless opaque",
+              layout: bindlessLayout,
+              vertex: { ...descriptor.vertex, module: bindlessModule },
+              fragment: { ...descriptor.fragment!, module: bindlessModule },
+            });
+          };
+          const pipelines = await Promise.all([compile(false), compile(true)]);
+          bindless = { pipelines, textures: new StreetWebgpuTextureTable(table, sampler) };
+        } catch (error) {
+          table?.destroy();
+          await device.popErrorScope();
+          throw error;
+        }
+        const problem = await device.popErrorScope();
+        if (problem) {
+          table.destroy();
+          throw Error(problem.message);
+        }
+      }
       const roadSurfaceSampler = rendererReview.roadTrilinear
         ? sampler
         : device.createSampler({
@@ -1830,6 +1902,7 @@ export class StreetWebgpuPreview {
         hasDiffuse,
         redShadowMask,
         pipelines,
+        bindless,
         skylinePipeline,
         propPipelines,
         new Map(rigidDecals),
@@ -1956,7 +2029,8 @@ export class StreetWebgpuPreview {
     const color = context.getCurrentTexture(),
       shadowGroup = this.shadows?.bindings(this.nearShadow, this.distantShadow);
     this.waterFrame = { color, camera, lighting, shadowGroup };
-    const pass = encoder.beginRenderPass({
+    const attachments: GPURenderPassDescriptor & { resourceTable?: StreetGpuResourceTable } = {
+      resourceTable: this.activeBindless?.textures.table,
       colorAttachments: [
         {
           view: color.createView(),
@@ -1974,7 +2048,8 @@ export class StreetWebgpuPreview {
         stencilLoadOp: "clear",
         stencilStoreOp: "store",
       },
-    });
+    };
+    const pass = encoder.beginRenderPass(attachments);
     pass.setBindGroup(0, this.cameraGroup!);
     if (shadowGroup) pass.setBindGroup(streetWebgpuShadowBindGroup, shadowGroup);
     this.encoder = encoder;
@@ -2182,7 +2257,8 @@ export class StreetWebgpuPreview {
     this.opaqueOcclusion.sample(encoder, depth, (tiles) => {
       if (!this.disposed) receive(tiles);
     });
-    this.pass = encoder.beginRenderPass({
+    const attachments: GPURenderPassDescriptor & { resourceTable?: StreetGpuResourceTable } = {
+      resourceTable: this.activeBindless?.textures.table,
       colorAttachments: [{ view: waterFrame.color.createView(), loadOp: "load", storeOp: "store" }],
       depthStencilAttachment: {
         view: depthView,
@@ -2191,7 +2267,8 @@ export class StreetWebgpuPreview {
         stencilLoadOp: "load",
         stencilStoreOp: "store",
       },
-    });
+    };
+    this.pass = encoder.beginRenderPass(attachments);
     this.pass.setBindGroup(0, this.cameraGroup!);
     if (waterFrame.shadowGroup)
       this.pass.setBindGroup(streetWebgpuShadowBindGroup, waterFrame.shadowGroup);
@@ -2661,6 +2738,14 @@ export class StreetWebgpuPreview {
     this.device.queue.writeBuffer(geometry.vertices, 0, packed);
   }
 
+  get usesBindlessTextures() {
+    return this.bindless !== undefined;
+  }
+
+  private get activeBindless() {
+    return this.bindless;
+  }
+
   draw(
     mesh: StreetChunk,
     first: number,
@@ -2806,18 +2891,44 @@ export class StreetWebgpuPreview {
       if (normal) normal.objectFrame = this.frame;
     } else material.surfaceFrame = this.frame;
     const filterVegetation = Boolean(usesPackedTint || (mesh.kind === "foliage" && cutout));
-    const group =
+    const customProp =
       prop &&
       (filterVegetation ||
         prop.fullPalette ||
         normal ||
         prop.vegetationFade ||
-        prop.foliageLighting)
-        ? this.propGroup(material, normal, prop, filterVegetation)
+        prop.foliageLighting);
+    const bindless = this.activeBindless;
+    const slot =
+      bindless &&
+      ordinaryColor &&
+      primary &&
+      !mesh.instances &&
+      !poses &&
+      !tangents &&
+      !packedTint &&
+      !cutout &&
+      !alternate &&
+      !projected &&
+      !this.portalIndex &&
+      !customProp &&
+      !palette &&
+      !decals
+        ? bindless.textures.slot(material.texture, this.frame)
+        : undefined;
+    const usesTable = slot !== undefined;
+    const group = usesTable
+      ? this.waterFrame?.shadowGroup
+      : customProp
+        ? this.propGroup(material, normal, prop!, filterVegetation)
         : alternate
           ? this.alternateGroup(material, alternate)
           : material.group;
-    const pipeline = this.portalIndex ? this.portalPipeline(base) : base;
+    const pipeline = usesTable
+      ? bindless!.pipelines[Number(singleSided)]
+      : this.portalIndex
+        ? this.portalPipeline(base)
+        : base;
     this.bindInteriorClip(pass, this.portalIndex);
     if (pipeline !== this.pipeline) {
       pass.setPipeline(pipeline);
@@ -2842,7 +2953,7 @@ export class StreetWebgpuPreview {
     if (poses) pass.setVertexBuffer(road ? 2 : 1, geometry.poses!);
     if (tangents) pass.setVertexBuffer(poses ? 2 : 1, geometry.tangents!);
     if (packedTint) pass.setVertexBuffer(tangents ? 3 : 2, geometry.packedVegetationTint!);
-    if (group !== this.diffuse) {
+    if (group && group !== this.diffuse) {
       pass.setBindGroup(1, group);
       this.diffuse = group;
     }
@@ -2863,7 +2974,7 @@ export class StreetWebgpuPreview {
               .strideFloats,
           first,
         );
-    } else pass.drawIndexed(count, 1, first, 0, atlasIndex);
+    } else pass.drawIndexed(count, 1, first, 0, slot ?? atlasIndex);
     if (mesh.kind === "terrain" && count) this.terrainDebugDraws?.encoding.add(mesh);
     if (this.meshDebugDraws && mesh.kind !== "terrain" && count)
       this.recordMeshDebugDraw(mesh, {
@@ -4180,6 +4291,7 @@ export class StreetWebgpuPreview {
         this.atlasIndices.size * streetWebgpuAtlasOriginFloats,
       );
     this.device.queue.submit(this.mipEncoder ? [this.mipEncoder.finish(), scene] : [scene]);
+    this.bindless?.textures.releaseSubmitted();
     const terrain = this.terrainDebugDraws;
     if (terrain) [terrain.encoding, terrain.submitted] = [terrain.submitted, terrain.encoding];
     const meshes = this.meshDebugDraws;
@@ -5518,7 +5630,8 @@ export class StreetWebgpuPreview {
     else if ("skylineOf" in handle) this.skylineAtlasTextureBytes -= diffuse.bytes;
     else if (nativeCanopySource(diffuse.sourceKey)) this.canopyAtlasTextureBytes -= diffuse.bytes;
     else this.residentEarlyTextures.delete(handle);
-    diffuse.texture.destroy();
+    if (!this.bindless?.textures.retire(diffuse.texture, Boolean(this.encoder)))
+      diffuse.texture.destroy();
     this.textures.delete(handle);
     this.textureBytes -= diffuse.bytes;
   }
@@ -5544,6 +5657,7 @@ export class StreetWebgpuPreview {
     this.compactMip.releaseSubmitted();
     this.vertexPacker.dispose();
     this.blockUntile.releaseSubmitted();
+    this.bindless?.textures.dispose();
     this.device.destroy();
     this.geometry.clear();
     this.textures.clear();

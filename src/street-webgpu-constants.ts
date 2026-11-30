@@ -217,3 +217,11 @@ export const streetWebgpuOcclusion = {
   minimumHiddenChunks: 16,
   sampleIntervalMilliseconds: 300,
 } as const;
+
+export const streetWebgpuBindless = {
+  feature: "chromium-experimental-sampling-resource-table",
+  wgslExtension: "chromium_experimental_resource_table",
+  tableSlots: 8192,
+  samplerSlot: 0,
+  shadowBindGroup: 1,
+} as const;

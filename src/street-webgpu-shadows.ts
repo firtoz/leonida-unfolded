@@ -23,17 +23,17 @@ const projectionFloats = 20;
 const samplingFloats = 40;
 export const streetWebgpuRedShadowMaskFlag = 2;
 
-export const streetWebgpuShadowSamplingShader = `
+export const streetWebgpuShadowSamplingShader = (group = streetWebgpuShadowBindGroup) => `
 struct ShadowSampling {
   nearX: vec4<f32>, nearY: vec4<f32>, nearZ: vec4<f32>,
   previousX: vec4<f32>, previousY: vec4<f32>, previousZ: vec4<f32>,
   distantX: vec4<f32>, distantY: vec4<f32>, distantZ: vec4<f32>,
   flags: vec4<f32>,
 }
-@group(${streetWebgpuShadowBindGroup}) @binding(${depthBindings.uniform}) var<uniform> shadows: ShadowSampling;
-@group(${streetWebgpuShadowBindGroup}) @binding(${depthBindings.near}) var nearShadow: texture_depth_2d_array;
-@group(${streetWebgpuShadowBindGroup}) @binding(${depthBindings.distant}) var distantShadow: texture_depth_2d;
-@group(${streetWebgpuShadowBindGroup}) @binding(${depthBindings.sampler}) var shadowSampler: sampler_comparison;
+@group(${group}) @binding(${depthBindings.uniform}) var<uniform> shadows: ShadowSampling;
+@group(${group}) @binding(${depthBindings.near}) var nearShadow: texture_depth_2d_array;
+@group(${group}) @binding(${depthBindings.distant}) var distantShadow: texture_depth_2d;
+@group(${group}) @binding(${depthBindings.sampler}) var shadowSampler: sampler_comparison;
 fn shadowCoordinates(point: vec4<f32>, x: vec4<f32>, y: vec4<f32>, z: vec4<f32>) -> vec3<f32> {
   return vec3(dot(point,x),-dot(point,y),dot(point,z))*.5+.5;
 }

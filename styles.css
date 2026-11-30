@@ -1546,6 +1546,16 @@ progress {
 #street-webgpu-failure p {
   margin: 0.5rem 0 1rem;
 }
+.street-webgpu-failure-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+#street-bindless-status {
+  display: block;
+  margin-top: 0.25rem;
+  color: var(--muted);
+}
 #street-sidebar {
   position: absolute;
   z-index: 3;

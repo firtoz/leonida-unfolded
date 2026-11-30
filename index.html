@@ -328,7 +328,12 @@
           <div>
             <h2 id="street-webgpu-failure-title">WebGPU stopped</h2>
             <p id="street-webgpu-failure-detail"></p>
-            <button class="primary" id="street-switch-webgl" type="button">Switch to WebGL</button>
+            <div class="street-webgpu-failure-actions">
+              <button class="primary" id="street-retry-webgpu" type="button" hidden
+                >Retry WebGPU without bindless</button
+              >
+              <button id="street-switch-webgl" type="button">Switch to WebGL</button>
+            </div>
           </div>
         </section>
         <aside id="street-sidebar" aria-label="Explore settings" hidden>
@@ -383,6 +388,19 @@
             />
           </label>
           <button id="street-reset" type="button" disabled>Reset view</button>
+          <div id="street-bindless-option" hidden>
+            <label class="street-fps-option">
+              <input
+                id="street-bindless-textures"
+                type="checkbox"
+                aria-describedby="street-bindless-status"
+              />
+              Experimental bindless textures
+            </label>
+            <small id="street-bindless-status" role="status"
+              >Changes restart Explore at the current view.</small
+            >
+          </div>
           <label class="street-fps-option"
             ><input id="street-show-fps" type="checkbox" checked /> Show FPS chart</label
           >
