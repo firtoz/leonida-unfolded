@@ -3,7 +3,11 @@ import { streetWebgpuCanopyShadowShader } from "./street-webgpu-canopy-shadow";
 import { streetAffineInstanceLayout, streetRigidInstanceLayout } from "./street-instance-layout";
 import { streetDiffuseCutoutAlpha } from "./street-material-constants";
 import type { InstanceTile, StreetChunk } from "./street-mesh";
-import { streetShadowMap, streetShadowReceiver as receiver } from "./street-shadow-constants";
+import {
+  streetShadowMap,
+  streetShadowReceiver as receiver,
+  streetWebgpuShadowRangePadding,
+} from "./street-shadow-constants";
 import type { StreetShadowSample, StreetShadowTarget } from "./street-shadows";
 import type { StreetStreamView } from "./street-priority";
 import {
@@ -444,6 +448,16 @@ export class StreetWebgpuShadows {
       mask: GPUBindGroup | undefined,
       offset = -1,
       draws = 0;
+    const trimNearInstances = !target.distant;
+    const eyeX = Math.fround(eye[0]);
+    const eyeY = Math.fround(eye[1]);
+    const eyeZ = Math.fround(eye[2]);
+    const outsideRange = (poses: Float32Array, offset: number, limit: number) => {
+      const dx = poses[offset] - eyeX;
+      const dy = poses[offset + 1] - eyeY;
+      const dz = poses[offset + 2] - eyeZ;
+      return dx * dx + dy * dy + dz * dz > limit;
+    };
     for (const caster of casters) {
       const resolved = resolve(caster);
       if (!resolved) continue;
@@ -474,16 +488,44 @@ export class StreetWebgpuShadows {
         mask = resolved.mask;
         pass.setBindGroup(1, mask);
       }
+      const stride = instances?.affine
+        ? streetAffineInstanceLayout.strideFloats
+        : streetRigidInstanceLayout.strideFloats;
+      const poseCount = instances ? instances.poses.length / stride : 1;
+      if (trimNearInstances && instances && Number.isInteger(poseCount)) {
+        const range = Math.fround(caster.range);
+        if (range > 0 && Number.isFinite(range)) {
+          const paddedRange =
+            range +
+            Math.max(
+              streetWebgpuShadowRangePadding.absoluteMeters,
+              range * streetWebgpuShadowRangePadding.relative,
+            );
+          const limit = paddedRange * paddedRange;
+          const ranges = caster.ranges;
+          const rangeCount = ranges?.length ?? 1;
+          // Trim only range ends. Interior rejections still use the shader, and
+          // the remaining poses keep their original instance indices and order.
+          for (let index = 0; index < rangeCount; index++) {
+            const selected = ranges?.[index];
+            let start = selected?.first ?? 0;
+            let end = start + (selected?.count ?? poseCount);
+            while (start < end && outsideRange(instances.poses, start * stride, limit)) start++;
+            while (end > start && outsideRange(instances.poses, (end - 1) * stride, limit)) end--;
+            if (end > start) pass.drawIndexed(count, end - start, first, 0, start);
+            // Preserve cascade validity when all original draws clipped.
+            draws++;
+          }
+          continue;
+        }
+      }
       if (instances && caster.ranges) {
         for (const range of caster.ranges) {
           pass.drawIndexed(count, range.count, first, 0, range.first);
           draws++;
         }
       } else {
-        const stride = instances?.affine
-          ? streetAffineInstanceLayout.strideFloats
-          : streetRigidInstanceLayout.strideFloats;
-        pass.drawIndexed(count, instances ? instances.poses.length / stride : 1, first);
+        pass.drawIndexed(count, poseCount, first);
         draws++;
       }
     }

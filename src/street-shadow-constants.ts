@@ -13,6 +13,12 @@ export const streetShadowMap = {
   depthBias: 2,
 } as const;
 
+// Keep pivots near the cutoff in the draw so the f32 shader remains authoritative.
+export const streetWebgpuShadowRangePadding = {
+  absoluteMeters: 0.01,
+  relative: 0.00001,
+} as const;
+
 export const streetShadowReceiver = {
   nearNormalOffsetMeters: 0.035,
   nearFacingBiasTexels: 0.18,
