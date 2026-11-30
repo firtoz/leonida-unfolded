@@ -63,7 +63,7 @@ import {
   type StreetCubeTexture,
 } from "./street-cube-texture";
 import { skylineRadius } from "./street-grid";
-import type { Bounds } from "./native-spatial";
+import { emptyBounds, extendBounds, type Bounds } from "./native-spatial";
 import {
   authoredControlPrefix,
   authoredDiffusePrefix,
@@ -235,8 +235,12 @@ type Chunk = {
   mesh: StreetChunk;
   bounds: Bounds;
   tiles?: InstanceTile[];
+  fullTileRange?: { bounds: Bounds; ranges: InstanceRange[] };
   textureBounds?: Map<string, Bounds>;
   visibilityCell?: VisibilityCell;
+  visibilityPass: number;
+  horizon: number;
+  visibilityPlacement?: ReturnType<typeof visibilityPlacement>;
   terrainLayers?: { terrain: TerrainLayers; bounds?: Bounds }[];
   groundRoads?: { road: RoadLayers; bounds: Bounds }[];
   groundDemand?: TextureCandidate[];
@@ -325,6 +329,15 @@ const meshHorizon = (mesh: StreetChunk) =>
         : mesh.kind === "terrain"
           ? flightTerrainRadius
           : streetHorizon);
+function visibilityPlacement(mesh: StreetChunk) {
+  const link = mesh.placementLod;
+  if (!link) return;
+  return {
+    key: `${link.map}:${link.ordinal}`,
+    parentKey: link.parent?.join(":"),
+    cloneOf: mesh.modelName && link.children === 1 ? clonedPrefabName(mesh.modelName) : undefined,
+  };
+}
 const collisionSide = 8;
 const groundTextureLimit = streetBudgets.groundTextures;
 const closeMaterialLimit = streetBudgets.materialSide === 512 ? 8 : 0;
@@ -618,6 +631,7 @@ export class StreetWorld {
   private readonly materialMipUpgrades = new Map<string, number>();
 
   private visibilityPlan?: VisibilityPlan;
+  private visibilityPass = 0;
   private opaqueOcclusion?: {
     plan: VisibilityPlan;
     materials: number;
@@ -1042,7 +1056,7 @@ export class StreetWorld {
     const key = `${Math.floor((left + right) / 192)},${Math.floor((bottom + top) / 192)}`;
     const cells = (this.visibilityCells ??= new Map());
     let cell = cells.get(key);
-    const horizon = meshHorizon(mesh);
+    const { horizon } = chunk;
     if (!cell) {
       cell = { key, bounds: [...bounds], count: 0, horizon, visible: false, contained: false };
       cells.set(key, cell);
@@ -1123,10 +1137,31 @@ export class StreetWorld {
       )
         (materialDemand ??= []).push({ id: materialId, overlay: span.overlay });
     }
+    const tiles = instances?.tiles?.map((tile) => ({ ...tile, bounds: local(tile.bounds) }));
+    let fullTileRange: Chunk["fullTileRange"];
+    if (tiles && tiles.length > 1 && (mesh.kind !== "prop" || instances?.affine)) {
+      const bounds = emptyBounds();
+      const first = tiles[0].first;
+      let next = first;
+      let index = 0;
+      for (; index < tiles.length; index++) {
+        const tile = tiles[index];
+        if (tile.first !== next) break;
+        extendBounds(bounds, tile.bounds);
+        next += tile.count;
+      }
+      if (index === tiles.length) {
+        fullTileRange = { bounds, ranges: [{ first, count: next - first }] };
+      }
+    }
     return {
       mesh,
       bounds: local(bounds),
-      tiles: instances?.tiles?.map((tile) => ({ ...tile, bounds: local(tile.bounds) })),
+      visibilityPass: 0,
+      horizon: meshHorizon(mesh),
+      visibilityPlacement: visibilityPlacement(mesh),
+      tiles,
+      fullTileRange,
       textureBounds,
       terrainLayers,
       groundRoads,
@@ -1486,9 +1521,10 @@ export class StreetWorld {
   installBridgeLods(links: [string, NonNullable<StreetChunk["placementLod"]>][]) {
     let changed = false;
     for (const [id, link] of links) {
-      const mesh = this.chunks.get(id)?.mesh;
-      if (!mesh || mesh.placementLod?.distance === link.distance) continue;
-      mesh.placementLod = link;
+      const chunk = this.chunks.get(id);
+      if (!chunk || chunk.mesh.placementLod?.distance === link.distance) continue;
+      chunk.mesh.placementLod = link;
+      chunk.visibilityPlacement = visibilityPlacement(chunk.mesh);
       changed = true;
     }
     if (changed) {
@@ -5127,6 +5163,15 @@ export class StreetWorld {
       fallbackTerrain = new Set<Chunk>(),
       aggregateFallback = new Set<Chunk>();
     const indexedDetailCells = new Set<string>();
+    const terrainFallbackCandidates: Chunk[] = [];
+    const lodGroups = new Map<string, Chunk[]>();
+    const lodCandidates: Chunk[] = [];
+    const clonedPrefabs = new Map<string, Chunk[]>();
+    const prefabDetails: Chunk[] = [];
+    const placementIds = new Map<string, Chunk | null>();
+    const canopyParents = new Map<string, Chunk | null>();
+    const canopyChildren: Chunk[] = [];
+    const pass = ++this.visibilityPass;
     const terrainInView = streetTerrainFrustum({ ...camera, flightTerrain: this.flightTerrain });
     const instanceRanges = new Map<Chunk, InstanceRange[]>();
     const packedInView = streetFrustum(camera, 1, camera.farPlane);
@@ -5145,54 +5190,22 @@ export class StreetWorld {
     }
     for (const collection of [this.chunks, this.navigation])
       for (const chunk of collection.values()) {
-        const { mesh } = chunk;
+        const { mesh, horizon } = chunk;
         const scene = mesh.interior?.scene;
         if (scene && !interiorCamera.has(scene.id))
           interiorCamera.set(
             scene.id,
             trackInteriorCamera(scene, worldCamera.eye, this.interiorCamera.get(scene.id)),
           );
+        const { kind } = mesh;
+        if (kind === "collision") continue;
         const cell = chunk.visibilityCell;
-        if (mesh.kind === "collision" || (mesh.kind !== "terrain" && cell && !cell.visible))
-          continue;
         const [left, bottom, , right, top] = chunk.bounds;
-        const lodDistance = mesh.placementLod?.distance;
-        if (
-          mesh.kind === "skyline" &&
-          mesh.drawDistance === aerialSkylineRadius &&
-          lodDistance &&
-          !streetLodInRange(chunk.bounds, camera.eye, lodDistance)
-        )
-          continue;
-        const districtProxy =
-          hasStencil &&
-          mesh.kind === "skyline" &&
-          (mesh.aggregate || districtAggregate.test(mesh.modelName ?? ""));
-        if (
-          !districtProxy &&
-          mesh.kind === "skyline" &&
-          left > x - streetHorizon &&
-          right < x + streetHorizon &&
-          bottom > y - streetHorizon &&
-          top < y + streetHorizon &&
-          !(mesh.placementLod?.distance && roadBridgeDrawable(mesh.modelName ?? ""))
-        )
-          continue;
-        // Authored multi-child SLODs include campus and terminal shells whose
-        // names do not follow the district convention. Near the camera they
-        // fill gaps in coverage behind the same stencil as district proxies.
-        const authoredShell =
-          hasStencil &&
-          mesh.kind === "skyline" &&
-          mesh.placementLod &&
-          mesh.placementLod.level >= 2 &&
-          mesh.placementLod.children > 1 &&
-          streetDistance(chunk.bounds, camera.eye) < streetHorizon ** 2;
         const radius = mesh.vegetation ?? mesh.drawDistance;
-        const horizon = meshHorizon(mesh);
-        if (mesh.kind === "terrain") {
+        if (kind === "terrain") {
           if (!terrainInView(chunk.bounds, mesh.overview)) continue;
-        } else if (cell?.contained) {
+        } else if (cell && !cell.visible) continue;
+        else if (cell?.contained) {
           if (
             left > x + horizon ||
             right < x - horizon ||
@@ -5201,6 +5214,37 @@ export class StreetWorld {
           )
             continue;
         } else if (!inView(chunk.bounds, horizon)) continue;
+        let aggregate = false;
+        if (kind === "skyline") {
+          const link = mesh.placementLod;
+          const name = mesh.modelName ?? "";
+          if (
+            mesh.drawDistance === aerialSkylineRadius &&
+            link?.distance &&
+            !streetLodInRange(chunk.bounds, camera.eye, link.distance)
+          )
+            continue;
+          const district = hasStencil && (mesh.aggregate || districtAggregate.test(name));
+          if (
+            !district &&
+            left > x - streetHorizon &&
+            right < x + streetHorizon &&
+            bottom > y - streetHorizon &&
+            top < y + streetHorizon &&
+            !(link?.distance && roadBridgeDrawable(name))
+          )
+            continue;
+          // Authored multi-child SLODs cover gaps behind the same stencil
+          // as district proxies, even when their names are not district names.
+          aggregate = Boolean(
+            district ||
+            (hasStencil &&
+              link &&
+              link.level >= 2 &&
+              link.children > 1 &&
+              streetDistance(chunk.bounds, camera.eye) < streetHorizon ** 2),
+          );
+        }
         if (mesh.interior) {
           const { scene, rooms } = mesh.interior;
           let selected = interiorRooms.get(scene.id);
@@ -5228,55 +5272,85 @@ export class StreetWorld {
         }
         const rigidProp = mesh.kind === "prop" && !mesh.instances?.affine;
         if (chunk.tiles && (!rigidProp || (!cell?.contained && !inView.contains(chunk.bounds)))) {
-          const ranges: InstanceRange[] = [];
           const tileInView = mesh.packedSlodCenter ? packedInView : inView;
-          // Rigid props keep the batch's distance and LOD policy. Their
-          // tighter bounds only discard instances outside the view.
-          for (const tile of chunk.tiles) {
+          const full = chunk.fullTileRange;
+          let ranges: InstanceRange[] | undefined;
+          if (full) {
+            const bounds = full.bounds;
+            const farX = Math.max(Math.abs(bounds[0] - x), Math.abs(bounds[3] - x));
+            const farY = Math.max(Math.abs(bounds[1] - y), Math.abs(bounds[4] - y));
             if (
-              !tileInView(tile.bounds, rigidProp ? Infinity : horizon) ||
-              (!rigidProp &&
-                radius !== undefined &&
-                vegetationDistance(
-                  x,
-                  y,
-                  tile.bounds[0],
-                  tile.bounds[1],
-                  tile.bounds[3],
-                  tile.bounds[4],
-                ) > radius)
+              farX <= horizon &&
+              farY <= horizon &&
+              (radius === undefined || Math.hypot(farX, farY) <= radius) &&
+              tileInView.contains(bounds)
             )
-              continue;
-            const prior = ranges.at(-1);
-            if (prior && prior.first + prior.count === tile.first) prior.count += tile.count;
-            else ranges.push({ first: tile.first, count: tile.count });
+              ranges = full.ranges;
+          }
+          if (!ranges) {
+            ranges = [];
+            // Rigid props keep the batch's distance and LOD policy. Their
+            // tighter bounds only discard instances outside the view.
+            for (const tile of chunk.tiles) {
+              if (
+                !tileInView(tile.bounds, rigidProp ? Infinity : horizon) ||
+                (!rigidProp &&
+                  radius !== undefined &&
+                  vegetationDistance(
+                    x,
+                    y,
+                    tile.bounds[0],
+                    tile.bounds[1],
+                    tile.bounds[3],
+                    tile.bounds[4],
+                  ) > radius)
+              )
+                continue;
+              const prior = ranges.at(-1);
+              if (prior && prior.first + prior.count === tile.first) prior.count += tile.count;
+              else ranges.push({ first: tile.first, count: tile.count });
+            }
           }
           if (!ranges.length && !rigidProp) continue;
           instanceRanges.set(chunk, ranges);
         }
         if (mesh.indexedTerrain && mesh.replaces) indexedDetailCells.add(mesh.replaces);
         else if (mesh.indexedTerrain || this.superseded(mesh)) fallbackTerrain.add(chunk);
+        if (mesh.kind === "terrain" && !mesh.indexedTerrain) terrainFallbackCandidates.push(chunk);
         if (hasStencil && mesh.kind === "skyline" && terrainSectorLod.test(mesh.modelName ?? ""))
           fallbackTerrain.add(chunk);
-        if (districtProxy || authoredShell) aggregateFallback.add(chunk);
+        if (aggregate) aggregateFallback.add(chunk);
         chunk.drawDistance = streetDistance(chunk.bounds, camera.eye);
+        chunk.visibilityPass = pass;
         visible.push(chunk);
+
+        const { lod, visibilityPlacement: placement } = chunk;
+        if (lod) {
+          if (lod.rank && !lodGroups.has(lod.name)) lodGroups.set(lod.name, []);
+          lodCandidates.push(chunk);
+        }
+        if (placement) {
+          if (placement.cloneOf) {
+            const clones = clonedPrefabs.get(placement.cloneOf);
+            if (clones) clones.push(chunk);
+            else clonedPrefabs.set(placement.cloneOf, [chunk]);
+          }
+          placementIds.set(placement.key, placementIds.has(placement.key) ? null : chunk);
+        }
+        if (rigidProp && mesh.instances && mesh.modelName) prefabDetails.push(chunk);
+        const canopy = mesh.vegetationLod;
+        if (canopy?.fallback)
+          canopyParents.set(canopy.key, canopyParents.has(canopy.key) ? null : chunk);
+        if (canopy?.parent) canopyChildren.push(chunk);
       }
     if (indexedDetailCells.size)
-      for (const chunk of visible) {
-        const mesh = chunk.mesh;
-        if (
-          mesh.kind === "terrain" &&
-          !mesh.indexedTerrain &&
-          indexedDetailCells.has(mesh.replaces ?? mesh.id)
-        )
+      for (const chunk of terrainFallbackCandidates)
+        if (indexedDetailCells.has(chunk.mesh.replaces ?? chunk.mesh.id))
           fallbackTerrain.add(chunk);
-      }
-    const variants = new Map<string, Chunk[]>();
-    for (const chunk of visible) if (chunk.lod?.rank) variants.set(chunk.lod.name, []);
-    for (const chunk of visible) if (chunk.lod) variants.get(chunk.lod.name)?.push(chunk);
+    if (lodGroups.size)
+      for (const chunk of lodCandidates) lodGroups.get(chunk.lod!.name)?.push(chunk);
     const replacements = new Map<Chunk, Chunk[]>();
-    for (const group of variants.values())
+    for (const group of lodGroups.values()) {
       for (const coarse of group) {
         if (!coarse.lod?.rank) continue;
         const better = group.filter((candidate) => {
@@ -5305,57 +5379,42 @@ export class StreetWorld {
         });
         if (better.length) replacements.set(coarse, better);
       }
+    }
     // A cloned prefab can have an authored parent but no link to the
     // instanced detail draw. Its name and pivot identify the same placement.
-    const clonedPrefabs = new Map<string, Chunk[]>();
-    for (const chunk of visible) {
-      const { modelName, placementLod } = chunk.mesh;
-      if (!modelName || placementLod?.children !== 1) continue;
-      const name = clonedPrefabName(modelName);
-      if (!name) continue;
-      const clones = clonedPrefabs.get(name);
-      if (clones) clones.push(chunk);
-      else clonedPrefabs.set(name, [chunk]);
-    }
-    for (const detail of visible) {
-      const { mesh } = detail,
-        instances = mesh.instances;
-      if (mesh.kind !== "prop" || !instances || instances.affine || !mesh.modelName) continue;
-      const clones = clonedPrefabs.get(mesh.modelName);
-      if (!clones) continue;
-      const ranges = instanceRanges.get(detail) ?? [
-        { first: 0, count: instances.poses.length / streetRigidInstanceLayout.strideFloats },
-      ];
-      for (const clone of clones) {
-        const [px, py, pz] = clone.mesh.origin.map((value, axis) => value - this.origin[axis]);
-        const matched = ranges.some(({ first, count }) => {
-          for (let i = first; i < first + count; i++) {
-            const at = i * 9;
-            if (
-              Math.hypot(
-                instances.poses[at] - px,
-                instances.poses[at + 1] - py,
-                instances.poses[at + 2] - pz,
-              ) < 0.025
-            )
-              return true;
-          }
-          return false;
-        });
-        if (matched) replacements.set(clone, [detail]);
+    if (clonedPrefabs.size)
+      for (const detail of prefabDetails) {
+        const { mesh } = detail,
+          instances = mesh.instances!;
+        const clones = clonedPrefabs.get(mesh.modelName!);
+        if (!clones) continue;
+        const ranges = instanceRanges.get(detail) ?? [
+          { first: 0, count: instances.poses.length / streetRigidInstanceLayout.strideFloats },
+        ];
+        for (const clone of clones) {
+          const [px, py, pz] = clone.mesh.origin.map((value, axis) => value - this.origin[axis]);
+          const matched = ranges.some(({ first, count }) => {
+            for (let i = first; i < first + count; i++) {
+              const at = i * 9;
+              if (
+                Math.hypot(
+                  instances.poses[at] - px,
+                  instances.poses[at + 1] - py,
+                  instances.poses[at + 2] - pz,
+                ) < 0.025
+              )
+                return true;
+            }
+            return false;
+          });
+          if (matched) replacements.set(clone, [detail]);
+        }
       }
-    }
-    const placementIds = new Map<string, Chunk | null>();
-    for (const chunk of visible) {
-      const link = chunk.mesh.placementLod;
-      if (!link) continue;
-      const key = `${link.map}:${link.ordinal}`;
-      placementIds.set(key, placementIds.has(key) ? null : chunk);
-    }
     for (const child of placementIds.values()) {
       const link = child?.mesh.placementLod;
-      if (!link?.parent) continue;
-      const parent = placementIds.get(link.parent.join(":"));
+      const parentKey = child?.visibilityPlacement?.parentKey;
+      if (!link || !parentKey) continue;
+      const parent = placementIds.get(parentKey);
       const parentLink = parent?.mesh.placementLod;
       // A multi-child parent may still cover unresolved pieces. Suppress only
       // an unambiguous single-child replacement in the same draw category.
@@ -5370,7 +5429,6 @@ export class StreetWorld {
     }
     const skylineChildren = new Map<Chunk, Chunk[]>();
     const skylineCoverage: VisibilityPlan["skylineCoverage"] = new Map();
-    const visibleSet = new Set(visible);
     const families = (this.attachedLodFamilies ??= this.buildAttachedLodFamilies());
     if (aggregateFallback.size) {
       // Off-screen siblings may be attached. Include their identities when
@@ -5379,13 +5437,13 @@ export class StreetWorld {
       const parents = new Map<Chunk, Chunk>();
       for (const [parent, children] of families.skyline) {
         if (!aggregateFallback.has(parent)) continue;
-        const needed = children.filter((child) => visibleSet.has(child));
+        const needed = children.filter((child) => child.visibilityPass === pass);
         const expected = parent.mesh.placementLod!.children;
         if (children.length <= expected) for (const child of needed) parents.set(child, parent);
         if (
           children.length !== expected ||
           !needed.length ||
-          children.some((child) => !visibleSet.has(child) && inView(child.bounds, Infinity))
+          children.some((child) => child.visibilityPass !== pass && inView(child.bounds, Infinity))
         ) {
           if (needed.length && children.length <= expected) incomplete.push(parent);
         } else skylineChildren.set(parent, needed);
@@ -5447,16 +5505,10 @@ export class StreetWorld {
             skylineCoverage.set(child, { read: skylineCoverage.get(child)?.read ?? 0, write });
         }
     }
-    const canopyParents = new Map<string, Chunk | null>(),
-      pairedCanopyChildren = new Set<Chunk>();
-    for (const chunk of visible) {
-      const lod = chunk.mesh.vegetationLod;
-      if (lod?.fallback) canopyParents.set(lod.key, canopyParents.has(lod.key) ? null : chunk);
-    }
-    for (const child of visible) {
-      const lod = child.mesh.vegetationLod;
-      if (!lod?.parent) continue;
-      const parent = canopyParents.get(lod.parent),
+    const pairedCanopyChildren = new Set<Chunk>();
+    for (const child of canopyChildren) {
+      const lod = child.mesh.vegetationLod!;
+      const parent = canopyParents.get(lod.parent!),
         ranges = instanceRanges.get(child);
       const parentLod = parent?.mesh.vegetationLod;
       if (!parent || !parentLod || lod.level >= parentLod.level) continue;
@@ -5509,13 +5561,13 @@ export class StreetWorld {
     const bridgeFallbacks = new Map<Chunk, Chunk>(),
       bridgeParents = new Set<Chunk>();
     for (const [parent, children] of families.bridges) {
-      if (!visibleSet.has(parent)) continue;
+      if (parent.visibilityPass !== pass) continue;
       bridgeParents.add(parent);
       const lod = parent.mesh.placementLod!;
       replacements.delete(parent);
       const selected: Chunk[] = [];
       for (const child of children) {
-        if (!visibleSet.has(child)) continue;
+        if (child.visibilityPass !== pass) continue;
         if (streetLodInRange(child.bounds, camera.eye, child.mesh.placementLod!.distance!))
           selected.push(child);
         else if (streetLodInRange(parent.bounds, camera.eye, lod.distance!))
