@@ -11,10 +11,10 @@ export function streetContactShadowFrame(
   width: number,
   height: number,
   moving: boolean,
+  ambient = rendererReview.ambientOcclusion,
 ) {
   const { contactShadow, sunDirection, sunlight } = lighting;
-  const settings = streetContactShadow,
-    ambient = rendererReview.ambientOcclusion;
+  const settings = streetContactShadow;
   const contact =
     contactShadow &&
     sunDirection[2] >= settings.minimumSunElevation &&

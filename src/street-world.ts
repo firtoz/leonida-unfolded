@@ -1280,6 +1280,7 @@ export class StreetWorld {
       const chunk = this.locate(mesh);
       this.addVisibilityCell(chunk);
       this.chunks.set(mesh.id, chunk);
+      this.webgpuPreview?.updateFoliageCoverage(mesh, chunk.bounds);
       const priorMotion = this.rollerMotion.get(mesh.id);
       this.rollerMotion.delete(mesh.id);
       if (mesh.roller && !mesh.instances) {
@@ -1328,6 +1329,7 @@ export class StreetWorld {
       this.collision.delete(chunk);
       this.removeVisibilityCell(chunk);
       this.chunks.delete(key);
+      this.webgpuPreview?.removeFoliageCoverage(key);
       if (this.usesNativeRenderer) {
         this.retireUnreferencedTextures = true;
         this.textureSelectionDirty = true;
@@ -4756,8 +4758,12 @@ export class StreetWorld {
   }
 
   private readonly reprojectShadow = new WeakMap<StreetChunk, boolean>();
-  setShadowSampling(near: StreetShadowSample | undefined, distant: StreetShadowSample | undefined) {
-    this.webgpuPreview?.setShadowSampling(near, distant);
+  setShadowSampling(
+    near: StreetShadowSample | undefined,
+    distant: StreetShadowSample | undefined,
+    detail?: StreetShadowSample,
+  ) {
+    this.webgpuPreview?.setShadowSampling(near, distant, detail);
   }
 
   get presentsNativeShadows() {
@@ -4826,7 +4832,7 @@ export class StreetWorld {
       gl.disable(gl.STENCIL_TEST);
       gl.activeTexture(gl.TEXTURE1);
     }
-    if (settled && !this.loading) {
+    if (settled && !this.loading && !native?.target.detail) {
       const start = performance.now();
       let extraCount = 0,
         extraBytes = 0;
@@ -4917,6 +4923,10 @@ export class StreetWorld {
     };
     for (const [chunk, gpu] of this.cache) {
       const { mesh, bounds } = chunk;
+      // The close pass resolves object and foliage shadows. Terrain and road
+      // coverage remains in the broad pass, where near-coincident ground LODs
+      // cannot imprint high-frequency self-shadow bands on visible paving.
+      if (native?.target.detail && (mesh.kind === "terrain" || mesh.kind === "road")) continue;
       if (!(distant ? distantShadowCaster(mesh) : shadowCaster(mesh)) || !inside(bounds)) continue;
       if (
         mesh.kind === "prop" &&
@@ -8109,6 +8119,9 @@ export class StreetWorld {
           }
         : undefined;
     preview?.drawContactShadows(this.shadowRevision, moving, this.loading, settling || uploads > 0);
+    if (preview?.usesFoliageRayShadows && !this.loading)
+      preview.drawFoliageRayShadows(this.shadowRevision, moving, () => this.chunks.values());
+
     if (preview && water.length) {
       const packets = water
         .slice()

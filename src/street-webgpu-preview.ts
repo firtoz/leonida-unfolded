@@ -23,7 +23,14 @@ import {
 import { streetWebgpuInstancePaletteShader } from "./street-webgpu-instance-palette";
 import type { StreetTextureHandle } from "./street-texture-handle";
 import { nativeCanopyAtlasPrefix, type StreetCanopyShadowMip } from "./street-canopy-atlas";
+import type { StreetWebgpuQualityOptions } from "./street-webgpu-quality";
 import { StreetWebgpuContactShadows } from "./street-webgpu-contact-shadows";
+import { streetFoliageCoverage } from "./street-foliage-coverage-constants";
+import {
+  StreetWebgpuFoliageCoverage,
+  streetFoliageCoverageShader,
+} from "./street-webgpu-foliage-coverage";
+import { StreetWebgpuFoliageRays, type StreetFoliageRaySource } from "./street-webgpu-foliage-rays";
 import { StreetWebgpuOcclusion, type StreetDepthTiles } from "./street-webgpu-occlusion";
 import { StreetWebgpuCompactMip, supportsStreetCompactMip } from "./street-webgpu-compact-mip";
 import {
@@ -57,12 +64,14 @@ import {
   streetWebgpuRigidVertexBuffer,
   streetWebgpuRedShadowMaskFlag,
   streetWebgpuShadowBindGroup,
+  streetWebgpuLocalShadowMapTextureCount,
   streetWebgpuShadowMapTextureCount,
   streetWebgpuShadowSamplingShader,
   type StreetWebgpuShadowCaster,
 } from "./street-webgpu-shadows";
 import type { StreetShadowSample, StreetShadowTarget } from "./street-shadows";
 import {
+  streetLocalShadow,
   streetPackedCanopyShadowInputFlag,
   streetWebgpuShadowMasks,
 } from "./street-shadow-constants";
@@ -237,27 +246,33 @@ fn atmosphereHaze(distance:f32,worldZ:f32) -> f32 {
   return 1.0-exp(-(distance*(density+.000105)+distance*distance*.000000062));
 }
 `;
-const visibilityShader = (receiveShadows: boolean, shadowGroup?: number) => `
+const visibilityShader = (receiveShadows: boolean, shadowGroup?: number, localShadows = false) => `
 ${atmosphereShader}
 ${
   receiveShadows
-    ? streetWebgpuShadowSamplingShader(shadowGroup)
+    ? streetWebgpuShadowSamplingShader(shadowGroup, localShadows)
     : `
 fn shadowVisibility(position: vec3<f32>, normal: vec3<f32>, light: vec3<f32>) -> f32 { return 1.0; }
 `
 }
 `;
-const waterShader = (receiveShadows: boolean) => `
+const waterShader = (receiveShadows: boolean, localShadows: boolean) => `
 ${frameShader}
 ${streetWebgpuInteriorShader}
 ${colorShader}
 ${streetWebgpuInstanceTransformShader}
-${visibilityShader(receiveShadows)}
+${visibilityShader(receiveShadows, undefined, localShadows)}
 ${streetWebgpuWaterShader(rendererReview.waterHeightCoverage)}
 `;
 
-const shader = (receiveShadows: boolean, bindless = false) => `
+const shader = (
+  receiveShadows: boolean,
+  bindless = false,
+  foliageCoverage = false,
+  localShadows = false,
+) => `
 ${bindless ? `enable ${streetWebgpuBindless.wgslExtension};` : ""}
+${foliageCoverage ? streetFoliageCoverageShader : ""}
 ${frameShader}
 ${streetWebgpuInteriorShader}
 @group(${bindless ? streetWebgpuShadowBindGroup : 1}) @binding(0) var diffuse: texture_2d<f32>;
@@ -500,7 +515,7 @@ fn surfaceNormalOf(v: Vertex) -> vec3<f32> {
   let face = cross(dpdx(v.world), -dpdy(v.world));
   return safeNormalize(select(face, v.normal, dot(v.normal, v.normal) > .001));
 }
-${visibilityShader(receiveShadows, bindless ? streetWebgpuBindless.shadowBindGroup : undefined)}
+${visibilityShader(receiveShadows, bindless ? streetWebgpuBindless.shadowBindGroup : undefined, localShadows)}
 fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: bool, normalOverride: vec3<f32>,
     useNormalForShade: bool, interior: vec4<f32>) -> vec4<f32> {
   var n = surfaceNormalOf(v);
@@ -537,7 +552,8 @@ fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: 
   if (frame.eye.w != 0.0) {
     n = select(n, normalOverride, dot(normalOverride, normalOverride) > 0.0);
     n = select(n, -n, dot(n, toward) < 0.0);
-    let ambient = mix(frame.groundLight.xyz, frame.skyLight.xyz, n.z * .5 + .5);
+    var ambient = mix(frame.groundLight.xyz, frame.skyLight.xyz, n.z * .5 + .5);
+    ${foliageCoverage ? "if (!alphaCutout && interior.a <= 0.0) { ambient *= 1.0 - groundFoliageObscurance(v.world, n); }" : ""}
     let incidence = dot(n, frame.sunDirection.xyz);
     let sunlit = shadowVisibility(v.world,n,frame.sunDirection.xyz)*cloudSunVisibility(v.world);
     var light = ambient + frame.sunlight.xyz * (max(0.0, incidence) * sunlit);
@@ -856,6 +872,7 @@ export class StreetWebgpuPreview {
     }
   >();
   private nearShadow?: StreetShadowSample;
+  private detailShadow?: StreetShadowSample;
   private distantShadow?: StreetShadowSample;
   private readonly geometry = new Map<StreetChunk, GpuGeometry>();
   private readonly textures = new Map<NativeTextureInput, GpuDiffuse>();
@@ -978,6 +995,8 @@ export class StreetWebgpuPreview {
     private readonly device: GPUDevice,
     private readonly camera: GPUBuffer,
     private readonly cameraLayout: GPUBindGroupLayout,
+    private readonly foliageCoverage: StreetWebgpuFoliageCoverage | undefined,
+    private readonly ambientOcclusion: StreetWebgpuQualityOptions["ambientOcclusion"],
     private readonly textureLayout: GPUBindGroupLayout,
     private readonly propTextureLayout: GPUBindGroupLayout,
     private readonly propPaletteLayout: GPUBindGroupLayout,
@@ -1011,10 +1030,12 @@ export class StreetWebgpuPreview {
     private readonly canopyPipeline: GPURenderPipeline,
     private readonly canopyLayout: GPUBindGroupLayout,
     private readonly shadows: StreetWebgpuShadows | undefined,
+    readonly supportsLocalShadowDetail: boolean,
     private readonly sky: StreetWebgpuSky,
     private readonly water: StreetWebgpuWater,
     private readonly waterReflection: StreetWebgpuWaterReflection,
     private readonly contactShadows: StreetWebgpuContactShadows,
+    private readonly foliageRays: StreetWebgpuFoliageRays | undefined,
     private readonly portalPipeline: (base: GPURenderPipeline) => GPURenderPipeline,
     private readonly residency: (typeof streetWebgpuResidency)[StreetWebgpuResidency],
     private readonly onError: (message: string) => void,
@@ -1056,12 +1077,19 @@ export class StreetWebgpuPreview {
     residency: StreetWebgpuResidency,
     adapter: GPUAdapter,
     enableBindless: boolean,
+    quality?: StreetWebgpuQualityOptions,
   ) {
     const context = canvas.getContext("webgpu");
     if (!context) throw Error("The WebGPU canvas is unavailable.");
     const shadowTextureSlots =
       streetWebgpuRoadTextureBindings + 1 + streetWebgpuShadowMapTextureCount;
-    const receiveShadows = adapter.limits.maxSampledTexturesPerShaderStage >= shadowTextureSlots;
+    const maxTextureSlots = adapter.limits.maxSampledTexturesPerShaderStage;
+    const localShadowTextureSlots = shadowTextureSlots + streetWebgpuLocalShadowMapTextureCount;
+    const supportsLocalShadowDetail =
+      maxTextureSlots >= localShadowTextureSlots &&
+      adapter.limits.maxTextureDimension2D >= streetLocalShadow.textureSize;
+    const localShadows = supportsLocalShadowDetail && quality?.shadowDetail === "detail";
+    const receiveShadows = maxTextureSlots >= shadowTextureSlots;
     const bindlessFeature = streetWebgpuBindless.feature as GPUFeatureName;
     const useBindless = enableBindless && adapter.features.has(bindlessFeature);
     const device = await adapter.requestDevice({
@@ -1069,16 +1097,23 @@ export class StreetWebgpuPreview {
         ? ["texture-compression-bc", bindlessFeature]
         : ["texture-compression-bc"],
       requiredLimits: receiveShadows
-        ? { maxSampledTexturesPerShaderStage: shadowTextureSlots }
+        ? {
+            maxSampledTexturesPerShaderStage: localShadows
+              ? localShadowTextureSlots
+              : shadowTextureSlots,
+          }
         : undefined,
     });
     let opaqueModule: GPUShaderModule | undefined;
     try {
       const format = navigator.gpu.getPreferredCanvasFormat();
       const sky = await StreetWebgpuSky.create(device, format);
+      const foliageCoverage = quality?.foliageCoverage
+        ? new StreetWebgpuFoliageCoverage(device)
+        : undefined;
       const module = (opaqueModule = device.createShaderModule({
         label: "Explore opaque preview",
-        code: shader(receiveShadows),
+        code: shader(receiveShadows, false, !!foliageCoverage, localShadows),
       }));
       const camera = device.createBuffer({
         size: streetWebgpuFrameFloats * Float32Array.BYTES_PER_ELEMENT,
@@ -1102,6 +1137,15 @@ export class StreetWebgpuPreview {
             visibility: GPUShaderStage.FRAGMENT,
             buffer: { type: "uniform" },
           },
+          ...(foliageCoverage
+            ? [
+                {
+                  binding: streetFoliageCoverage.frameBinding,
+                  visibility: GPUShaderStage.FRAGMENT,
+                  buffer: { type: "read-only-storage" as const },
+                },
+              ]
+            : []),
         ],
       });
       const surfaceBindings: GPUBindGroupLayoutEntry[] = [
@@ -1122,7 +1166,7 @@ export class StreetWebgpuPreview {
         ],
       });
       const shadows = receiveShadows
-        ? await StreetWebgpuShadows.create(device, textureLayout)
+        ? await StreetWebgpuShadows.create(device, textureLayout, localShadows)
         : undefined;
       const emptyLayout = shadows ? device.createBindGroupLayout({ entries: [] }) : undefined;
       const canopyLayout = device.createBindGroupLayout({
@@ -1140,7 +1184,7 @@ export class StreetWebgpuPreview {
           frameShader +
           streetWebgpuInteriorShader +
           colorShader +
-          visibilityShader(receiveShadows) +
+          visibilityShader(receiveShadows, undefined, localShadows) +
           streetWebgpuCanopyShader,
       });
       const canopyPipelineLayout = device.createPipelineLayout({
@@ -1675,6 +1719,7 @@ export class StreetWebgpuPreview {
         waterReflection,
         canopyPipeline,
         contactShadows,
+        foliageRays,
         compactMip,
         blockUntile,
         vertexPacker,
@@ -1705,7 +1750,10 @@ export class StreetWebgpuPreview {
         StreetWebgpuWater.create(
           device,
           format,
-          device.createShaderModule({ label: "Explore water", code: waterShader(receiveShadows) }),
+          device.createShaderModule({
+            label: "Explore water",
+            code: waterShader(receiveShadows, localShadows),
+          }),
           cameraLayout,
           shadows?.samplingLayout,
           rendererReview.waterHeightCoverage,
@@ -1765,6 +1813,10 @@ export class StreetWebgpuPreview {
           },
         }),
         StreetWebgpuContactShadows.create(device, format),
+        // The existing URL AO diagnostic takes precedence over the quality preference.
+        quality?.foliageRayShadows && !rendererReview.ambientOcclusion
+          ? StreetWebgpuFoliageRays.create(device, format)
+          : undefined,
         StreetWebgpuCompactMip.create(device),
         StreetWebgpuBlockUntile.create(device),
         StreetWebgpuVertexPacker.create(device),
@@ -1798,7 +1850,7 @@ export class StreetWebgpuPreview {
           if (!table) throw Error("The WebGPU texture table is unavailable.");
           const bindlessModule = device.createShaderModule({
             label: "Explore bindless opaque",
-            code: shader(receiveShadows, true),
+            code: shader(receiveShadows, true, !!foliageCoverage, localShadows),
           });
           const bindlessLayoutDescriptor = {
             bindGroupLayouts: shadows ? [cameraLayout, shadows.samplingLayout] : [cameraLayout],
@@ -1892,6 +1944,8 @@ export class StreetWebgpuPreview {
         device,
         camera,
         cameraLayout,
+        foliageCoverage,
+        quality?.ambientOcclusion,
         textureLayout,
         propTextureLayout,
         propPaletteLayout,
@@ -1925,10 +1979,12 @@ export class StreetWebgpuPreview {
         canopyPipeline,
         canopyLayout,
         shadows,
+        supportsLocalShadowDetail,
         sky,
         water,
         waterReflection,
         contactShadows,
+        foliageRays,
         portalPipeline,
         streetWebgpuResidency[residency],
         onError,
@@ -2018,6 +2074,7 @@ export class StreetWebgpuPreview {
     }
     uniform.set([width, height], 48);
     const encoder = device.createCommandEncoder();
+    if (lighting) this.foliageCoverage?.prepare(encoder, camera.eye);
     this.sky.prepare(encoder, camera, lighting, origin, this.skyMotion);
     uniform[55] = 0;
     if (this.sky.cloudShadowSample && lighting) {
@@ -2027,7 +2084,7 @@ export class StreetWebgpuPreview {
     device.queue.writeBuffer(this.camera, 0, uniform);
     if (lighting) this.shadows?.paint(encoder, (caster) => this.shadowCaster(caster));
     const color = context.getCurrentTexture(),
-      shadowGroup = this.shadows?.bindings(this.nearShadow, this.distantShadow);
+      shadowGroup = this.shadows?.bindings(this.nearShadow, this.distantShadow, this.detailShadow);
     this.waterFrame = { color, camera, lighting, shadowGroup };
     const attachments: GPURenderPassDescriptor & { resourceTable?: StreetGpuResourceTable } = {
       resourceTable: this.activeBindless?.textures.table,
@@ -2106,6 +2163,17 @@ export class StreetWebgpuPreview {
     }
   }
 
+  updateFoliageCoverage(
+    mesh: StreetChunk,
+    bounds: readonly [number, number, number, number, number, number],
+  ) {
+    this.foliageCoverage?.install(mesh, bounds);
+  }
+
+  removeFoliageCoverage(id: string) {
+    this.foliageCoverage?.remove(id);
+  }
+
   get acceptsShadows() {
     return Boolean(this.shadows) && !this.disposed;
   }
@@ -2154,11 +2222,45 @@ export class StreetWebgpuPreview {
       revision,
       moving,
       depthChanged || this.geometryUploadBytes > 0 || this.textureUploadBytes > 0,
+      this.ambientOcclusion,
     );
     if (!parameters) return false;
     this.pass.end();
     this.pass = this.contactShadows.paint(this.encoder, frame.color, parameters);
     return true;
+  }
+
+  get usesFoliageRayShadows() {
+    return this.foliageRays !== undefined;
+  }
+
+  drawFoliageRayShadows(
+    revision: number,
+    moving: boolean,
+    sources: () => Iterable<StreetFoliageRaySource>,
+  ) {
+    const frame = this.waterFrame;
+    if (
+      !this.foliageRays ||
+      !this.pass ||
+      !this.encoder ||
+      !this.depth ||
+      !frame?.lighting ||
+      !this.ready
+    )
+      return;
+    const parameters = this.foliageRays.prepare(
+      this.depth,
+      frame.camera,
+      frame.lighting,
+      this.worldOrigin,
+      revision,
+      moving,
+      sources,
+    );
+    if (!parameters) return;
+    this.pass.end();
+    this.pass = this.foliageRays.paint(this.encoder, frame.color, parameters);
   }
 
   drawWater(
@@ -2289,8 +2391,17 @@ export class StreetWebgpuPreview {
     this.ready = true;
   }
 
-  setShadowSampling(near: StreetShadowSample | undefined, distant: StreetShadowSample | undefined) {
+  get usesLocalShadowDetail() {
+    return this.shadows?.usesLocalDetail ?? false;
+  }
+
+  setShadowSampling(
+    near: StreetShadowSample | undefined,
+    distant: StreetShadowSample | undefined,
+    detail?: StreetShadowSample,
+  ) {
     this.nearShadow = near;
+    this.detailShadow = detail;
     this.distantShadow = distant;
     if (!near && this.packedCanopyWanted.size) this.selectPackedCanopyShadows([]);
   }
@@ -2302,6 +2413,10 @@ export class StreetWebgpuPreview {
     casters: StreetWebgpuShadowCaster[],
   ) {
     if (!this.acceptsShadows) return;
+    if (target.detail) {
+      this.shadows?.queue({ target, axes, eye, casters });
+      return;
+    }
     const distances = new Map<StreetTextureHandle, number>(),
       canopyDistances = new Map<StreetTextureHandle, number>();
     for (const { mask, maskDistance, canopy } of casters) {
@@ -2556,6 +2671,14 @@ export class StreetWebgpuPreview {
         { binding: 1, resource: { buffer: this.atlasOrigins! } },
         { binding: 2, resource: { buffer: this.sky.cloudShadowBuffer } },
         this.interiorClips.binding(index),
+        ...(this.foliageCoverage
+          ? [
+              {
+                binding: streetFoliageCoverage.frameBinding,
+                resource: { buffer: this.foliageCoverage.field },
+              },
+            ]
+          : []),
       ],
     }));
   }
@@ -5658,6 +5781,7 @@ export class StreetWebgpuPreview {
     this.vertexPacker.dispose();
     this.blockUntile.releaseSubmitted();
     this.bindless?.textures.dispose();
+    this.foliageCoverage?.dispose();
     this.device.destroy();
     this.geometry.clear();
     this.textures.clear();

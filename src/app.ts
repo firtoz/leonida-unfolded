@@ -18,12 +18,18 @@ import {
 } from "./street-webgpu-constants";
 import { rendererReview } from "./street-renderer-review";
 import {
+  normalizeStreetWebgpuQuality,
+  streetWebgpuQualityOptions,
+  type StreetWebgpuQualityPreference,
+} from "./street-webgpu-quality";
+import {
   sidebarStorageKey as sidebarKey,
   editsStorageKey as editsKey,
   layersStorageKey as layerKey,
   devSnapshotStorageKey as devSnapshotKey,
   streetRendererStorageKey,
   streetBindlessTexturesStorageKey,
+  streetWebgpuQualityStorageKey,
 } from "./app-storage-constants";
 import { RoadNames } from "./road-names";
 import { StreetFpsChart } from "./street-fps-chart";
@@ -184,6 +190,7 @@ let streetWebgpuFailure:
       resumePose: StreetResumePose | null;
       message: string;
       bindless: boolean;
+      advancedLighting: boolean;
     }
   | undefined;
 let selectedStreetRenderer: StreetRendererPreference | undefined;
@@ -2637,6 +2644,33 @@ const streetRendererSelect = get<HTMLSelectElement>("street-renderer");
 const streetBindlessOption = get("street-bindless-option");
 const streetBindlessCheckbox = input("street-bindless-textures");
 const streetRetryWebgpu = button("street-retry-webgpu");
+const streetQuality = get("street-webgpu-quality");
+const streetQualityGround = get<HTMLSelectElement>("street-quality-ground");
+const streetQualityShadow = get<HTMLSelectElement>("street-quality-shadow");
+let selectedStreetQuality: StreetWebgpuQualityPreference | undefined;
+function streetQualityPreference() {
+  if (selectedStreetQuality) return selectedStreetQuality;
+  try {
+    return normalizeStreetWebgpuQuality(
+      JSON.parse(localStorage.getItem(streetWebgpuQualityStorageKey) ?? "{}"),
+    );
+  } catch {
+    return normalizeStreetWebgpuQuality(null);
+  }
+}
+function saveStreetQualityPreference(quality: StreetWebgpuQualityPreference) {
+  selectedStreetQuality = quality;
+  try {
+    localStorage.setItem(streetWebgpuQualityStorageKey, JSON.stringify(quality));
+  } catch {}
+}
+function showStreetQuality(preview: StreetWebgpuPreview, quality: StreetWebgpuQualityPreference) {
+  streetQualityGround.value = quality.groundShading;
+  streetQualityShadow.value = quality.shadowDetail;
+  get("street-quality-shadow-option").hidden = !preview.supportsLocalShadowDetail;
+  streetQuality.hidden = false;
+}
+
 function streetBindlessPreference() {
   if (selectedStreetBindlessTextures !== undefined) return selectedStreetBindlessTextures;
   try {
@@ -2701,6 +2735,7 @@ function openStreetWorld(
   const attempt = ++streetWebgpuAttempt;
   streetWebgpuFailure = undefined;
   streetBindlessOption.hidden = true;
+  streetQuality.hidden = true;
   get("street-webgpu-failure").hidden = true;
   get("street-canvas").inert = false;
   get("street-sidebar").inert = false;
@@ -2756,6 +2791,7 @@ async function openStreetWebgpuPreview(
   automatic: boolean,
 ) {
   let activeBindless = false;
+  const quality = streetQualityPreference();
   const source = get("street-source");
   source.textContent = "Starting WebGPU";
   showStreetRenderer("Starting WebGPU");
@@ -2773,6 +2809,7 @@ async function openStreetWebgpuPreview(
       resumePose: streetResumePose(),
       message,
       bindless: activeBindless,
+      advancedLighting: quality.groundShading !== "off" || quality.shadowDetail !== "standard",
     };
     if (streetDialog.open) showStreetWebgpuFailure();
   };
@@ -2830,6 +2867,7 @@ async function openStreetWebgpuPreview(
         residency,
         selectedAdapter,
         bindless,
+        streetWebgpuQualityOptions(quality),
       );
       if (startupError) {
         renderer.dispose();
@@ -2858,6 +2896,7 @@ async function openStreetWebgpuPreview(
     return;
   }
   get("street-canvas").after(canvas);
+  showStreetQuality(preview, quality);
   if (fellBack) saveStreetBindlessPreference(false);
   streetBindlessOption.hidden = !supportedBindless;
   streetBindlessCheckbox.checked = activeBindless;
@@ -2888,10 +2927,14 @@ function showStreetWebgpuFailure() {
   get("street-webgpu-failure").hidden = false;
   get("street-canvas").inert = true;
   get("street-sidebar").inert = true;
-  streetRetryWebgpu.hidden = !failure.bindless;
+  const canRetry = failure.bindless || failure.advancedLighting;
+  streetRetryWebgpu.hidden = !canRetry;
+  streetRetryWebgpu.textContent = failure.advancedLighting
+    ? "Retry WebGPU with standard settings"
+    : "Retry WebGPU without bindless";
   const switchToWebgl = button("street-switch-webgl");
-  switchToWebgl.classList.toggle("primary", !failure.bindless);
-  (failure.bindless ? streetRetryWebgpu : switchToWebgl).focus();
+  switchToWebgl.classList.toggle("primary", !canRetry);
+  (canRetry ? streetRetryWebgpu : switchToWebgl).focus();
 }
 
 function restartStreetRenderer() {
@@ -2928,9 +2971,21 @@ streetBindlessCheckbox.onchange = () => {
   saveStreetBindlessPreference(streetBindlessCheckbox.checked);
   restartStreetRenderer();
 };
+streetQuality.onchange = () => {
+  if (streetQuality.hidden || !street || !streetDialog.open) return;
+  saveStreetQualityPreference(
+    normalizeStreetWebgpuQuality({
+      groundShading: streetQualityGround.value,
+      shadowDetail: streetQualityShadow.value,
+    }),
+  );
+  restartStreetRenderer();
+};
 streetRetryWebgpu.onclick = () => {
-  if (!streetWebgpuFailure?.bindless || !streetDialog.open) return;
-  saveStreetBindlessPreference(false);
+  const failure = streetWebgpuFailure;
+  if (!failure || !(failure.bindless || failure.advancedLighting) || !streetDialog.open) return;
+  if (failure.bindless) saveStreetBindlessPreference(false);
+  if (failure.advancedLighting) saveStreetQualityPreference(normalizeStreetWebgpuQuality(null));
   restartStreetRenderer();
 };
 

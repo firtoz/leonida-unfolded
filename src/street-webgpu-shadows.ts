@@ -4,6 +4,7 @@ import { streetAffineInstanceLayout, streetRigidInstanceLayout } from "./street-
 import { streetDiffuseCutoutAlpha } from "./street-material-constants";
 import type { InstanceTile, StreetChunk } from "./street-mesh";
 import {
+  streetLocalShadow,
   streetShadowMap,
   streetShadowReceiver as receiver,
   streetWebgpuShadowRangePadding,
@@ -18,23 +19,41 @@ import {
 const shadowFormat = "depth24plus";
 export const streetWebgpuShadowBindGroup = 3;
 export const streetWebgpuShadowMapTextureCount = 2;
-const depthBindings = { uniform: 0, near: 1, distant: 2, sampler: 3 } as const;
+export const streetWebgpuLocalShadowMapTextureCount = 1;
+const depthBindings = { uniform: 0, near: 1, distant: 2, sampler: 3, detail: 4 } as const;
 const projectionFloats = 20;
 const samplingFloats = 40;
+const detailSamplingFloats = 16;
 export const streetWebgpuRedShadowMaskFlag = 2;
 
-export const streetWebgpuShadowSamplingShader = (group = streetWebgpuShadowBindGroup) => `
+export const streetWebgpuShadowSamplingShader = (
+  group = streetWebgpuShadowBindGroup,
+  localDetail = false,
+) => `
 struct ShadowSampling {
   nearX: vec4<f32>, nearY: vec4<f32>, nearZ: vec4<f32>,
   previousX: vec4<f32>, previousY: vec4<f32>, previousZ: vec4<f32>,
   distantX: vec4<f32>, distantY: vec4<f32>, distantZ: vec4<f32>,
-  flags: vec4<f32>,
+  flags: vec4<f32>,${
+    localDetail
+      ? `
+  detailActive: vec4<f32>,
+  detailX: vec4<f32>,
+  detailY: vec4<f32>,
+  detailZ: vec4<f32>,`
+      : ""
+  }
 }
 @group(${group}) @binding(${depthBindings.uniform}) var<uniform> shadows: ShadowSampling;
 @group(${group}) @binding(${depthBindings.near}) var nearShadow: texture_depth_2d_array;
 @group(${group}) @binding(${depthBindings.distant}) var distantShadow: texture_depth_2d;
 @group(${group}) @binding(${depthBindings.sampler}) var shadowSampler: sampler_comparison;
-fn shadowCoordinates(point: vec4<f32>, x: vec4<f32>, y: vec4<f32>, z: vec4<f32>) -> vec3<f32> {
+${
+  localDetail
+    ? `@group(${group}) @binding(${depthBindings.detail}) var detailShadow: texture_depth_2d;
+`
+    : ""
+}fn shadowCoordinates(point: vec4<f32>, x: vec4<f32>, y: vec4<f32>, z: vec4<f32>) -> vec3<f32> {
   return vec3(dot(point,x),-dot(point,y),dot(point,z))*.5+.5;
 }
 fn shadowBorder(uv: vec3<f32>) -> f32 {
@@ -48,7 +67,38 @@ fn sampleNearShadow(uv: vec3<f32>, layer: i32, x: vec4<f32>, z: vec4<f32>, incid
   let bias=texel*mix(${receiver.nearFacingBiasTexels},${receiver.nearGrazingBiasTexels},1.0-incidence)*length(z.xyz)*.5;
   return textureSampleCompareLevel(nearShadow,shadowSampler,uv.xy,layer,uv.z-bias);
 }
-fn shadowVisibility(position: vec3<f32>, normal: vec3<f32>, light: vec3<f32>) -> f32 {
+${
+  localDetail
+    ? `
+fn detailShadowVisibility(point: vec3f, normal: vec3f, incidence: f32, underlying: f32) -> f32 {
+  if(shadows.detailActive.x==0.0){return underlying;}
+  let detail=shadowCoordinates(vec4(point+normal*${streetLocalShadow.normalOffsetMeters},1.0),
+    shadows.detailX,shadows.detailY,shadows.detailZ);
+  let coverage=nearShadowCoverage(detail);
+  if(coverage<=0.0){return underlying;}
+  let dimensions=vec2f(textureDimensions(detailShadow));
+  let x=shadows.detailX.xyz;
+  let y=shadows.detailY.xyz;
+  let z=shadows.detailZ.xyz;
+  let texel=2.0/(length(x)*dimensions.x);
+  let bias=max(${streetLocalShadow.minimumDepthBias},
+    texel*mix(${receiver.nearFacingBiasTexels},${receiver.nearGrazingBiasTexels},1.0-incidence)*length(z)*.5);
+  let normalZ=dot(normal,normalize(z));
+  let facing=select(-1.0,1.0,normalZ>=0.0)*max(abs(normalZ),${streetLocalShadow.minimumPlaneFacing});
+  let gradient=vec2f(-dot(normal,x)/dot(x,x),dot(normal,y)/dot(y,y))*length(z)/facing;
+  let depth=detail.z-bias;
+  let a=vec2f(${streetLocalShadow.filterOffsetTexels})/dimensions;
+  let b=vec2f(-a.x,a.y);
+  let visibility=(textureSampleCompareLevel(detailShadow,shadowSampler,detail.xy+a,depth+dot(gradient,a))
+    +textureSampleCompareLevel(detailShadow,shadowSampler,detail.xy-a,depth-dot(gradient,a))
+    +textureSampleCompareLevel(detailShadow,shadowSampler,detail.xy+b,depth+dot(gradient,b))
+    +textureSampleCompareLevel(detailShadow,shadowSampler,detail.xy-b,depth-dot(gradient,b)))*.25;
+  // Casters outside the close map can still contribute to the broad shadow.
+  return mix(underlying,min(underlying,visibility),coverage);
+}
+`
+    : ""
+}fn shadowVisibility(position: vec3<f32>, normal: vec3<f32>, light: vec3<f32>) -> f32 {
   let incidence=max(0.0,dot(normal,light));
   let point=vec4(position+normal*${receiver.nearNormalOffsetMeters},1.0);
   let uv=shadowCoordinates(point,shadows.nearX,shadows.nearY,shadows.nearZ);
@@ -78,7 +128,7 @@ fn shadowVisibility(position: vec3<f32>, normal: vec3<f32>, light: vec3<f32>) ->
     }
     current=mix(current,prior,smoothstep(0.0,1.0,shadows.flags.z));
   }
-  return current;
+  return ${localDetail ? "detailShadowVisibility(position,normal,incidence,current)" : "current"};
 }
 `;
 
@@ -201,10 +251,11 @@ type DepthTarget = {
 export class StreetWebgpuShadows {
   private near: DepthTarget;
   private distant: DepthTarget;
+  private detail?: DepthTarget;
   private sampleGroup?: GPUBindGroup;
-  private readonly pending = new Map<boolean, ShadowCast>();
+  private readonly pending = new Map<boolean | "detail", ShadowCast>();
   private readonly sampling: GPUBuffer;
-  private readonly values = new Float32Array(samplingFloats);
+  private readonly values: Float32Array<ArrayBuffer>;
   private readonly projectionStride: number;
   private readonly comparison: GPUSampler;
 
@@ -214,12 +265,15 @@ export class StreetWebgpuShadows {
     private readonly projectionLayout: GPUBindGroupLayout,
     private readonly pipelines: ReadonlyMap<ShadowInstanceMode, GPURenderPipeline[]>,
     private readonly canopyPipeline: GPURenderPipeline,
+    readonly usesLocalDetail: boolean,
   ) {
     const alignment = device.limits.minUniformBufferOffsetAlignment;
     this.projectionStride =
       Math.ceil((projectionFloats * Float32Array.BYTES_PER_ELEMENT) / alignment) * alignment;
     this.near = this.makeDepth(1, false);
     this.distant = this.makeDepth(1, true);
+    this.values = new Float32Array(samplingFloats + (usesLocalDetail ? detailSamplingFloats : 0));
+    if (usesLocalDetail) this.detail = this.makeDepth(1, true);
     this.sampling = device.createBuffer({
       label: "Explore shadow receiver uniforms",
       size: this.values.byteLength,
@@ -232,7 +286,7 @@ export class StreetWebgpuShadows {
     });
   }
 
-  static async create(device: GPUDevice, maskLayout: GPUBindGroupLayout) {
+  static async create(device: GPUDevice, maskLayout: GPUBindGroupLayout, localDetail = false) {
     const projectionLayout = device.createBindGroupLayout({
       entries: [
         {
@@ -268,6 +322,15 @@ export class StreetWebgpuShadows {
           visibility: GPUShaderStage.FRAGMENT,
           sampler: { type: "comparison" },
         },
+        ...(localDetail
+          ? [
+              {
+                binding: depthBindings.detail,
+                visibility: GPUShaderStage.FRAGMENT,
+                texture: { sampleType: "depth", viewDimension: "2d" },
+              } as GPUBindGroupLayoutEntry,
+            ]
+          : []),
       ],
     });
     const module = device.createShaderModule({
@@ -340,11 +403,12 @@ export class StreetWebgpuShadows {
       projectionLayout,
       new Map(resolved),
       canopyPipeline,
+      localDetail,
     );
   }
 
   queue(cast: ShadowCast) {
-    this.pending.set(cast.target.distant, cast);
+    this.pending.set(cast.target.detail ? "detail" : cast.target.distant, cast);
   }
 
   private makeDepth(size: number, distant: boolean): DepthTarget {
@@ -409,12 +473,14 @@ export class StreetWebgpuShadows {
       caster: StreetWebgpuShadowCaster,
     ) => { geometry: ShadowGeometry; mask?: GPUBindGroup } | undefined,
   ) {
-    let depth = target.distant ? this.distant : this.near;
+    let depth = target.detail ? this.detail : target.distant ? this.distant : this.near;
+    if (!depth) return;
     if (depth.size !== target.size) {
       depth.texture.destroy();
       depth.projection?.buffer.destroy();
-      depth = this.makeDepth(target.size, target.distant);
-      if (target.distant) this.distant = depth;
+      depth = this.makeDepth(target.size, target.distant || Boolean(target.detail));
+      if (target.detail) this.detail = depth;
+      else if (target.distant) this.distant = depth;
       else this.near = depth;
       this.sampleGroup = undefined;
     }
@@ -434,7 +500,11 @@ export class StreetWebgpuShadows {
     }
     this.device.queue.writeBuffer(uniforms.buffer, 0, data);
     const pass = encoder.beginRenderPass({
-      label: target.distant ? "Explore distant sun shadow" : "Explore near sun shadow",
+      label: target.detail
+        ? "Explore local sun shadow"
+        : target.distant
+          ? "Explore distant sun shadow"
+          : "Explore near sun shadow",
       colorAttachments: [],
       depthStencilAttachment: {
         view: depth.layers[target.layer],
@@ -533,7 +603,11 @@ export class StreetWebgpuShadows {
     depth.axes[target.layer] = draws ? axes : undefined;
   }
 
-  bindings(near: StreetShadowSample | undefined, distant: StreetShadowSample | undefined) {
+  bindings(
+    near: StreetShadowSample | undefined,
+    distant: StreetShadowSample | undefined,
+    detail?: StreetShadowSample,
+  ) {
     const values = this.values;
     values.fill(0);
     const writeAxes = (axes: number[][], offset: number) => {
@@ -556,6 +630,10 @@ export class StreetWebgpuShadows {
       writeAxes(distant.axes, 24);
       values[39] = 1;
     }
+    if (detail && this.detail?.axes[0] === detail.axes) {
+      values[samplingFloats] = 1;
+      writeAxes(detail.axes, samplingFloats + 4);
+    }
     this.device.queue.writeBuffer(this.sampling, 0, values);
     return (this.sampleGroup ??= this.device.createBindGroup({
       layout: this.samplingLayout,
@@ -564,6 +642,7 @@ export class StreetWebgpuShadows {
         { binding: depthBindings.near, resource: this.near.sample },
         { binding: depthBindings.distant, resource: this.distant.sample },
         { binding: depthBindings.sampler, resource: this.comparison },
+        ...(this.detail ? [{ binding: depthBindings.detail, resource: this.detail.sample }] : []),
       ],
     }));
   }

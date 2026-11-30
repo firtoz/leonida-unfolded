@@ -1587,6 +1587,28 @@ progress {
   padding: 0;
   accent-color: #9cbdc5;
 }
+#street-webgpu-quality {
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  font-size: 0.85rem;
+}
+#street-webgpu-quality summary {
+  cursor: pointer;
+}
+#street-webgpu-quality label {
+  margin-block: 0.5rem;
+}
+#street-webgpu-quality label:has(select) {
+  display: grid;
+  gap: 0.25rem;
+}
+#street-webgpu-quality label[hidden] {
+  display: none;
+}
+#street-webgpu-quality small {
+  color: var(--muted);
+}
 #street-sidebar h3 {
   margin: 0;
   font-size: 0.94rem;

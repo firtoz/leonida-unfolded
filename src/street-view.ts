@@ -23,6 +23,7 @@ import {
   surfacePaletteMode,
 } from "./street-material-constants";
 import {
+  streetLocalShadow,
   streetShadowMap,
   streetShadowReceiver,
   streetWebgpuShadowMasks,
@@ -2085,6 +2086,7 @@ export class StreetView {
   private readonly world: StreetWorld | null;
   private readonly shadows: StreetShadows;
   private distantShadows?: StreetShadows;
+  private detailShadows?: StreetShadows;
   private sky?: StreetSky;
   private nativeClouds?: StreetNativeClouds;
   private frameBudget?: StreetFrameBudget;
@@ -2162,6 +2164,8 @@ export class StreetView {
     if (preview) {
       preview.setTextureAdmissionWake(() => this.draw());
       this.shadows = new StreetShadows(null, false, preview.maxTextureDimension2D);
+      if (preview.usesLocalShadowDetail)
+        this.detailShadows = new StreetShadows(null, false, preview.maxTextureDimension2D, true);
       if (preview.maxTextureDimension2D >= streetShadowMap.distantSize)
         this.distantShadows = new StreetShadows(null, true);
     } else {
@@ -3617,9 +3621,29 @@ export class StreetView {
                   this.paintShadowCascade(center, inside, axes, !moving, target, camera),
               )
             : undefined;
+        const detail =
+          altitude < streetLocalShadow.maxAltitudeMeters ? this.detailShadows : undefined;
+        const detailDelay =
+          scheduleShadows && this.lighting && detail
+            ? detail.update(
+                camera.eye,
+                this.mesh.origin,
+                this.lighting.sunDirection,
+                this.lighting.sunlight[0],
+                revision,
+                now,
+                !moving,
+                this.yaw,
+                altitude,
+                this.locations,
+                (center, inside, axes, target) =>
+                  this.paintShadowCascade(center, inside, axes, !moving, target, camera),
+              )
+            : undefined;
         this.world.setShadowSampling(
           this.lighting ? this.shadows.sample : undefined,
           this.lighting ? this.distantShadows?.sample : undefined,
+          this.lighting && scheduleShadows ? detail?.sample : undefined,
         );
         // Match the native eight-sample cycle on full rendered frames.
         const ditherEnabled = !this.reducedMotion.matches;
@@ -3656,7 +3680,11 @@ export class StreetView {
         settling = result.settling;
         vegetationDraws = result.vegetationDraws;
         terrainDraws = result.terrainDraws;
-        const delay = Math.min(distantDelay ?? Infinity, shadowDelay ?? Infinity);
+        const delay = Math.min(
+          distantDelay ?? Infinity,
+          shadowDelay ?? Infinity,
+          detailDelay ?? Infinity,
+        );
         if (
           this.lighting &&
           (Number.isFinite(delay) || revision !== this.world.shadowRevision) &&
@@ -3741,6 +3769,7 @@ export class StreetView {
     this.shadows.dispose();
     this.edgeAA?.dispose();
     this.distantShadows?.dispose();
+    this.detailShadows?.dispose();
     if (this.shadowShader) this.gl?.deleteProgram(this.shadowShader.program);
     if (this.fixedDepthShadowShader) this.gl?.deleteProgram(this.fixedDepthShadowShader);
     this.sky?.dispose();

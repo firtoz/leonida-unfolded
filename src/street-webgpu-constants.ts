@@ -206,7 +206,7 @@ export const streetWebgpuBlockUntile = {
 export const streetWebgpuContactMask = {
   format: "rgba8unorm",
   workgroupSide: 8,
-  uniformFloats: 16,
+  uniformFloats: 20,
 } as const;
 
 export const streetWebgpuOcclusion = {

@@ -388,6 +388,30 @@
             />
           </label>
           <button id="street-reset" type="button" disabled>Reset view</button>
+          <details id="street-webgpu-quality" hidden>
+            <summary>Advanced lighting</summary>
+            <label>
+              <span>Ground shading</span>
+              <select id="street-quality-ground">
+                <option value="off">Off</option>
+                <option value="standard">Screen-space ambient occlusion</option>
+                <option value="low-height">Low foliage contact AO when still</option>
+                <option value="coverage">Foliage coverage</option>
+                <option value="rays">Ray-cast foliage</option>
+              </select>
+            </label>
+            <label id="street-quality-shadow-option">
+              <span>Close shadow detail</span>
+              <select id="street-quality-shadow">
+                <option value="standard">Standard</option>
+                <option value="detail">High detail</option>
+              </select>
+            </label>
+            <small
+              >Turn on Lighting to see these effects. Changes restart Explore at the current
+              view.</small
+            >
+          </details>
           <div id="street-bindless-option" hidden>
             <label class="street-fps-option">
               <input

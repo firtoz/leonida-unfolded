@@ -1,11 +1,14 @@
 import { streetContactShadowFrame } from "./street-contact-shadow-frame";
 import { streetNearPlane } from "./street-grid";
+import { rendererReview } from "./street-renderer-review";
+import type { StreetWebgpuAmbientOcclusionMode } from "./street-webgpu-quality";
 import type { StreetLighting } from "./street-lighting";
 import type { StreetStreamView } from "./street-priority";
 import {
   streetAmbientOcclusion as ao,
   streetContactShadow as contact,
   streetWebgpuAmbientShelter as shelter,
+  streetWebgpuAmbientQuality as quality,
 } from "./street-shadow-constants";
 import { streetWebgpuContactMask as mask } from "./street-webgpu-constants";
 
@@ -19,6 +22,8 @@ struct Parameters {
   sun: vec3<f32>,
   strength: f32,
   contact: vec2<f32>,
+  lowHeight: f32,
+  surfaceUp: vec4f,
 }
 @group(0) @binding(0) var<uniform> params: Parameters;
 @group(0) @binding(1) var sceneDepth: texture_depth_2d;
@@ -62,17 +67,24 @@ fn ambientObscurance(p:vec2<f32>,surface:vec3<f32>,normal:vec3<f32>,footprint:f3
   let radius=min(params.projection*(.5*${ao.reachMeters}/surface.z),${ao.maxRadiusPixels}.0/params.screen);
   let shelterRadius=min(params.projection*(.5*${shelter.reachMeters}.0/surface.z),${shelter.maxRadiusPixels}.0/params.screen);
   let shelterRings=array<f32,${shelter.ringFractions.length}>(${shelter.ringFractions.join(",")});
-  let minimumHeight=max(${ao.minimumHeightMeters},footprint*${ao.footprintHeightScale});
+  let lowContact=params.lowHeight>0.0&&dot(normal,params.surfaceUp.xyz)>${quality.minimumGroundNormal};
+  let minimumHeight=select(
+    max(${ao.minimumHeightMeters},footprint*${ao.footprintHeightScale}),
+    max(${quality.minimumObstacleHeightMeters},footprint*${quality.minimumObstacleFootprint}),
+    lowContact
+  );
   var amount=0.0;
   for(var direction=0;direction<${ao.directionCount};direction++){
     var horizon=0.0;
     for(var ring=1;ring<=${ao.ringCount};ring++){
-      let tap=p+circle*radius*(f32(ring)*${ao.ringSpacing});
+      let spacing=select(${ao.ringSpacing},${quality.lowRingSpacing},lowContact);
+      let tap=p+circle*radius*(f32(ring)*spacing);
       if(any(tap<vec2(0.0))||any(tap>vec2(1.0))){continue;}
       let delta=positionAtPixel(depthPixel(tap))-surface;
       let range=length(delta);
       let height=dot(delta,normal)-minimumHeight;
-      horizon=max(horizon,clamp(height/max(range,.05),0.0,1.0)*(1.0-smoothstep(.20,${ao.reachMeters},range)));
+      let groundGain=select(1.0,${quality.lowOcclusionGain},lowContact&&height<${quality.lowGainMaxHeightMeters});
+      horizon=max(horizon,clamp(groundGain*height/max(range,.05),0.0,1.0)*(1.0-smoothstep(.20,${ao.reachMeters},range)));
     }
     for(var ring=0;ring<${shelter.ringFractions.length};ring++){
       let tap=p+circle*shelterRadius*shelterRings[ring];
@@ -226,9 +238,17 @@ export class StreetWebgpuContactShadows {
     revision: number,
     moving: boolean,
     depthChanged: boolean,
+    ambientMode: StreetWebgpuAmbientOcclusionMode = "off",
   ) {
     const { width, height } = depth;
-    const settings = streetContactShadowFrame(camera, lighting, width, height, moving);
+    const settings = streetContactShadowFrame(
+      camera,
+      lighting,
+      width,
+      height,
+      moving,
+      rendererReview.ambientOcclusion || ambientMode !== "off",
+    );
     if (!settings) return;
     const {
       maskWidth,
@@ -240,6 +260,7 @@ export class StreetWebgpuContactShadows {
       strength,
       contact: ray,
     } = settings;
+    const lowHeight = Number(ambientMode === "low-height" && !moving);
     const bindings = this.prepareBindings(depth, maskWidth, maskHeight);
     const key = [
       ...camera.eye,
@@ -250,6 +271,7 @@ export class StreetWebgpuContactShadows {
       ...sun,
       ...ray,
       ambientStrength,
+      lowHeight,
       revision,
     ].join(",");
     const redraw = depthChanged || key !== this.lastTrace;
@@ -268,7 +290,11 @@ export class StreetWebgpuContactShadows {
         ...sun,
         strength,
         ...ray,
+        lowHeight,
         0,
+        0,
+        Math.cos(camera.pitch),
+        Math.sin(camera.pitch),
         0,
       ]),
     );

@@ -1,4 +1,4 @@
-import { streetShadowMap } from "./street-shadow-constants";
+import { streetLocalShadow, streetShadowMap } from "./street-shadow-constants";
 import type { Bounds } from "./native-spatial";
 import { streetBudgets } from "./street-capacity";
 
@@ -9,7 +9,7 @@ export type StreetShadowSample = {
   previousAxes?: number[][];
   previousWeight: number;
 };
-export type StreetShadowTarget = { size: number; layer: number; distant: boolean };
+export type StreetShadowTarget = { size: number; layer: number; distant: boolean; detail?: true };
 export const streetShadowUnit = streetShadowMap.nearSamplerUnit;
 export const streetDistantShadowUnit = streetShadowMap.distantSamplerUnit;
 const dot = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -19,12 +19,11 @@ export function streetShadowCenter(
   yaw: number,
   reach: number,
   altitude: number,
+  snapMeters: number = streetShadowMap.centerSnapMeters,
 ): Vec {
   // The same physical view can be entered from a different local scene origin.
   const snap = (value: number, offset: number) =>
-    Math.round((value + offset) / streetShadowMap.centerSnapMeters) *
-      streetShadowMap.centerSnapMeters -
-    offset;
+    Math.round((value + offset) / snapMeters) * snapMeters - offset;
   return [
     snap(eye[0] + Math.cos(yaw) * reach, origin[0]),
     snap(eye[1] + Math.sin(yaw) * reach, origin[1]),
@@ -50,11 +49,14 @@ export class StreetShadows {
     private readonly gl: WebGL2RenderingContext | null,
     private readonly distant = false,
     textureLimit = gl?.getParameter(gl.MAX_TEXTURE_SIZE) ?? streetBudgets.nearShadowSize,
+    private readonly detail = false,
   ) {
     this.unit = distant ? streetDistantShadowUnit : streetShadowUnit;
-    this.size = distant
-      ? streetShadowMap.distantSize
-      : Math.min(streetBudgets.nearShadowSize, textureLimit);
+    this.size = detail
+      ? streetLocalShadow.textureSize
+      : distant
+        ? streetShadowMap.distantSize
+        : Math.min(streetBudgets.nearShadowSize, textureLimit);
   }
 
   bindSampler(location: WebGLUniformLocation | null) {
@@ -100,15 +102,26 @@ export class StreetShadows {
     // In flight a larger patch is visible and the terrain under the camera
     // is usually out of frame. Keep walking shadows at their original density.
     const previousExtent = this.frame?.extent ?? streetShadowMap.groundExtentMeters;
-    const extent = this.distant
-      ? 630
-      : altitude >= (previousExtent === 280 ? 92 : 100)
-        ? 280
-        : altitude >= (previousExtent >= 210 ? 36 : 42)
-          ? 210
-          : streetShadowMap.groundExtentMeters;
-    const reach = (extent - streetShadowMap.groundExtentMeters) * (this.distant ? 0.48 : 0.63);
-    const center = streetShadowCenter(eye, origin, yaw, reach, altitude);
+    const extent = this.detail
+      ? streetLocalShadow.halfExtentMeters
+      : this.distant
+        ? 630
+        : altitude >= (previousExtent === 280 ? 92 : 100)
+          ? 280
+          : altitude >= (previousExtent >= 210 ? 36 : 42)
+            ? 210
+            : streetShadowMap.groundExtentMeters;
+    const reach = this.detail
+      ? 0
+      : (extent - streetShadowMap.groundExtentMeters) * (this.distant ? 0.48 : 0.63);
+    const center = streetShadowCenter(
+      eye,
+      origin,
+      yaw,
+      reach,
+      altitude,
+      this.detail ? streetLocalShadow.centerSnapMeters : undefined,
+    );
     const key = [...center, ...sun, extent, settled].join(",");
     const setAxes = (prefix: string, rows: number[][]) => {
       gl?.uniform4fv(uniform(prefix + "X"), rows[0]);
@@ -117,7 +130,15 @@ export class StreetShadows {
     };
     if (gl) gl.activeTexture(gl.TEXTURE0 + this.unit);
     const elapsed = now - this.paintedAt;
-    const updateInterval = this.distant ? 750 : settled ? 120 : 340;
+    const updateInterval = this.detail
+      ? settled
+        ? streetLocalShadow.stillUpdateMilliseconds
+        : streetLocalShadow.movingUpdateMilliseconds
+      : this.distant
+        ? 750
+        : settled
+          ? 120
+          : 340;
     const prior = this.frame;
     const changed = key !== this.key || revision !== this.revision;
     const drift = prior
@@ -157,7 +178,7 @@ export class StreetShadows {
             (Math.abs(a) * (x1 - x0) + Math.abs(b) * (y1 - y0) + Math.abs(c) * (z1 - z0)) * 0.5;
           return Math.abs(projected) <= 1 + reach;
         });
-      if (!this.distant) {
+      if (!this.distant && !this.detail) {
         // Keep the outgoing depth layer while the new projection takes over.
         this.previousAxes =
           prior && altitude > 0 && dot(prior.sun, sun) > 0.99998 && drift <= extent * 0.35
@@ -181,7 +202,12 @@ export class StreetShadows {
         gl.enable(gl.POLYGON_OFFSET_FILL);
         gl.polygonOffset(streetShadowMap.slopeBias, streetShadowMap.depthBias);
       }
-      draw(center, inside, axes, { size: this.size, layer: this.layer, distant: this.distant });
+      draw(center, inside, axes, {
+        size: this.size,
+        layer: this.layer,
+        distant: this.distant,
+        detail: this.detail ? true : undefined,
+      });
       if (gl) {
         gl.disable(gl.POLYGON_OFFSET_FILL);
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);

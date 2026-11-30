@@ -13,6 +13,19 @@ export const streetShadowMap = {
   depthBias: 2,
 } as const;
 
+export const streetLocalShadow = {
+  textureSize: 2048,
+  halfExtentMeters: 21,
+  centerSnapMeters: 2,
+  maxAltitudeMeters: 40,
+  stillUpdateMilliseconds: 150,
+  movingUpdateMilliseconds: 360,
+  normalOffsetMeters: 0.024,
+  minimumPlaneFacing: 0.1,
+  minimumDepthBias: 0.000014,
+  filterOffsetTexels: 0.75,
+} as const;
+
 // Keep pivots near the cutoff in the draw so the f32 shader remains authoritative.
 export const streetWebgpuShadowRangePadding = {
   absoluteMeters: 0.01,
@@ -81,4 +94,13 @@ export const streetContactShadow = {
   fadeStartMeters: 40,
   fadeEndMeters: 88,
   rayStepCount: 6,
+} as const;
+
+export const streetWebgpuAmbientQuality = {
+  minimumGroundNormal: 0.65,
+  minimumObstacleHeightMeters: 0.01,
+  minimumObstacleFootprint: 0.8,
+  lowRingSpacing: 0.25,
+  lowGainMaxHeightMeters: 0.32,
+  lowOcclusionGain: 1.6,
 } as const;
