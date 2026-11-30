@@ -2950,6 +2950,10 @@ export class StreetWebgpuPreview {
     this.canopyEnvironment = environment;
   }
 
+  hasDetailedCanopyInput(texture: StreetTextureHandle) {
+    return this.detailedCanopyInputs.has(texture);
+  }
+
   drawCanopy(
     mesh: StreetChunk,
     first: number,

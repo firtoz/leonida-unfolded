@@ -5661,13 +5661,14 @@ export class StreetWorld {
     const [frameWidth, frameHeight] = legacyGl
       ? [legacyGl.drawingBufferWidth, legacyGl.drawingBufferHeight]
       : viewport;
+    const projectCanopyBounds = nativeRenderer ? streetScreenProjector(camera) : undefined;
     const needsCanopyDetail = (bounds: Bounds) => {
       if (
         streetDistance(bounds, eye) >= streetWebgpuCanopyResidency.detailRangeMeters ** 2 ||
         !inView(bounds)
       )
         return false;
-      const screen = streetScreenBounds(bounds, camera);
+      const screen = projectCanopyBounds?.(bounds);
       // A close visible tile can straddle the near plane even if much of
       // its canopy is on screen. Do not reject it as unprojectable.
       return (
@@ -5676,6 +5677,17 @@ export class StreetWorld {
           streetWebgpuCanopyResidency.detailMinimumProjectedPixels
       );
     };
+    const hasVisibleCanopyDetail = (chunk: Chunk, ranges: InstanceRange[] | undefined) =>
+      chunk.tiles?.length
+        ? chunk.tiles.some(
+            ({ first, count, bounds }) =>
+              (!ranges ||
+                ranges.some(
+                  (range) => first < range.first + range.count && range.first < first + count,
+                )) &&
+              needsCanopyDetail(bounds),
+          )
+        : needsCanopyDetail(chunk.bounds);
     legacyGl?.activeTexture(legacyGl.TEXTURE1);
     const canopySampleCoverage = legacyGl
       ? (this.canopySampleCoverage ??= legacyGl.getParameter(legacyGl.SAMPLES) > 1)
@@ -6619,19 +6631,7 @@ export class StreetWorld {
         chunk.mesh.appearance.spans[0].texture?.startsWith(nativeCanopyAtlasPrefix)
           ? previewOpaque
           : undefined;
-      const detailedCanopy = Boolean(
-        nativeCanopy &&
-        (chunk.tiles?.length
-          ? chunk.tiles.some(
-              ({ first, count, bounds }) =>
-                (!colorRanges ||
-                  colorRanges.some(
-                    (range) => first < range.first + range.count && range.first < first + count,
-                  )) &&
-                needsCanopyDetail(bounds),
-            )
-          : needsCanopyDetail(chunk.bounds)),
-      );
+      let detailedCanopy: boolean | undefined;
       const previewProp =
         previewOpaque &&
         nativeSurface === "object" &&
@@ -6727,7 +6727,8 @@ export class StreetWorld {
                       ) **
                         2,
                   ),
-                  detailedCanopy,
+                  nativeCanopy.hasDetailedCanopyInput(texture) &&
+                    (detailedCanopy ??= hasVisibleCanopyDetail(chunk, colorRanges)),
                 )
               : propDraw
                 ? previewProp?.drawProp(
