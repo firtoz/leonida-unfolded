@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
+import { streetWebgpuCoarseProps } from "../src/street-webgpu-constants";
 import { StreetWebgpuPreview } from "../src/street-webgpu-preview";
 
 const name = "0x1234";
@@ -34,6 +35,7 @@ function build({
     ticket: any;
   const old = {
     frame: 4,
+    objectFrame: undefined as number | undefined,
     bytes: coarseBytes,
     coarseProp: true,
     sourceKey: name,
@@ -58,6 +60,7 @@ function build({
     frame: 4,
     textures: new Map([[handle, old]]),
     textureBytes: coarseBytes,
+    residency: { textureBytes: limit },
     coarsePropBytes: coarseBytes,
     textureSources: new Map(staged ? [[handle, source]] : []),
     textureSourceBytes: staged ? originalBytes : 0,
@@ -240,8 +243,32 @@ test("finite residency charges both textures before the synchronous replacement"
     assert.equal(g.coarsePropBytes, 0);
     assert.equal(destroyed(), 1);
   }));
-test("the plan still retires coarse textures the latest frame did not use", () => {
+test("the uncapped plan retires a coarse texture without a recent object draw", () => {
   const { g, handle, update, destroyed } = build();
+  g.frame++;
+  update(false);
+  assert(!g.textures.has(handle));
+  assert.equal(g.textureBytes, 0);
+  assert.equal(destroyed(), 1);
+});
+
+test("the finite plan retires an unused coarse texture even after a recent object draw", () => {
+  const { g, handle, old, update, destroyed } = build({ limit: coarseBytes + originalBytes });
+  old.objectFrame = g.frame - 1;
+  update(false);
+  assert(!g.textures.has(handle));
+  assert.equal(g.textureBytes, 0);
+  assert.equal(destroyed(), 1);
+});
+
+test("the uncapped plan retains a recently drawn coarse texture until its turn window expires", () => {
+  const { g, handle, old, update, destroyed } = build();
+  old.objectFrame = g.frame - 1;
+  g.frame = old.objectFrame + streetWebgpuCoarseProps.recentDrawRetentionFrames;
+  update(false);
+  assert.equal(g.textures.get(handle), old);
+  assert.equal(g.textureBytes, coarseBytes);
+  assert.equal(destroyed(), 0);
   g.frame++;
   update(false);
   assert(!g.textures.has(handle));

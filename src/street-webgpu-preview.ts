@@ -4350,10 +4350,16 @@ export class StreetWebgpuPreview {
     this.compactMaterialSides = compactMaterialSides;
     this.coarsePropKeys = coarseProps;
     for (const [handle, entry] of this.textures) {
-      // A texture used by the last frame still covers the prop while the
-      // original payload becomes available for its higher-resolution draw.
-      if (this.needsCoarsePromotion(entry) && entry.frame !== this.frame)
-        this.evictTexture(handle, entry);
+      if (!this.needsCoarsePromotion(entry) || entry.frame === this.frame) continue;
+      // Keep a recently drawn coarse prop in the default uncapped profile
+      // while its finer texture is still pending.
+      if (
+        !Number.isFinite(this.residency.textureBytes) &&
+        entry.objectFrame !== undefined &&
+        this.frame - entry.objectFrame <= streetWebgpuCoarseProps.recentDrawRetentionFrames
+      )
+        continue;
+      this.evictTexture(handle, entry);
     }
     for (const [handle, source] of this.textureSources) {
       if ("skylineOf" in handle) continue;

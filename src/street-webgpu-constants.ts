@@ -137,6 +137,7 @@ const coarsePropMaximumSide = 128;
 export const streetWebgpuCoarseProps = {
   rangeMeters: 72,
   maximumSide: coarsePropMaximumSide,
+  recentDrawRetentionFrames: 48,
   textureBudgetBytes: 16 * 1024 * 1024,
   headroomBytes: 6 * 1024 * 1024,
   estimatedTextureBytes: Math.ceil((coarsePropMaximumSide ** 2 * 4 * 4) / 3),
