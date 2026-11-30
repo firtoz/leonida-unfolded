@@ -1,4 +1,9 @@
 export const streetWaterMaterial = { local: 67, ocean: 71 } as const;
+export const streetWaterAnimation = {
+  framesPerSecond: 30,
+  settledNativeFramesPerSecond: 20,
+  minimumTimerDelayMilliseconds: 1,
+} as const;
 export const streetWaterHeightCoveragePrefix = "water-height-coverage:";
 export const streetInlandWater = {
   effect: 0x7f3a6aa9,

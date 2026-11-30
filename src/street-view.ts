@@ -89,6 +89,7 @@ import { streetLighting, streetProjectionFarPlane } from "./street-lighting";
 import type { StreetEnvironment } from "./street-environment";
 import {
   streetOceanSpectrum,
+  streetWaterAnimation,
   streetWaterMaterial,
   streetWaterWave,
   streetWaterReflection as reflectionSettings,
@@ -2057,6 +2058,7 @@ export class StreetView {
   private moving = false;
   private motionTimer = 0;
   private nextWaterFrame = Infinity;
+  private waterTimer = 0;
   private lighting: ReturnType<typeof streetLighting> | undefined;
   private environment: StreetEnvironment | undefined;
   private readonly reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -3084,6 +3086,7 @@ export class StreetView {
     this.drag = false;
     this.lastSpace = -Infinity;
     this.nextWaterFrame = Infinity;
+    this.cancelWaterTimer();
     cancelAnimationFrame(this.frame);
     this.frame = 0;
     clearTimeout(this.motionTimer);
@@ -3133,17 +3136,46 @@ export class StreetView {
     else this.world.refillTextureSlots();
   }
 
+  private cancelWaterTimer() {
+    if (!this.waterTimer) return;
+    clearTimeout(this.waterTimer);
+    this.waterTimer = 0;
+  }
+
+  private scheduleWaterFrame() {
+    this.cancelWaterTimer();
+    if (!this.world?.usesNativeRenderer || this.moving) {
+      this.draw(false);
+      return;
+    }
+    // Wait for the water deadline without polling every monitor refresh.
+    // Input and resource changes still request their own display-aligned frame.
+    const delay = Math.max(
+      streetWaterAnimation.minimumTimerDelayMilliseconds,
+      Math.ceil(this.nextWaterFrame - performance.now()),
+    );
+    this.waterTimer = window.setTimeout(() => {
+      this.waterTimer = 0;
+      this.draw(false);
+    }, delay);
+  }
+
   private animateWater(visible: boolean, now: number, tick: boolean) {
     if (!visible || this.reducedMotion.matches || document.hidden) {
       this.nextWaterFrame = Infinity;
+      this.cancelWaterTimer();
       return;
     }
-    const interval = 1000 / 30;
+    const interval =
+      1000 /
+      (this.world?.usesNativeRenderer && !this.moving
+        ? streetWaterAnimation.settledNativeFramesPerSecond
+        : streetWaterAnimation.framesPerSecond);
     const next = tick ? this.nextWaterFrame + interval : now + interval;
     // Keep the display-aligned cadence through small RAF jitter, without
     // trying to catch up after a slow frame or a hidden tab.
     this.nextWaterFrame = next > now ? next : now + interval;
-    this.draw(false);
+    this.scheduleWaterFrame();
   }
 
   setLighting(enabled: boolean, minute: number, cloudCover = 0.55, environment = this.environment) {
@@ -3292,7 +3324,7 @@ export class StreetView {
         this.draw(false);
       }, remaining + 1);
     if (!redraw) {
-      if (waterAnimating) this.draw(false);
+      if (waterAnimating) this.scheduleWaterFrame();
       return;
     }
     if (this.world?.deferNativeFrame(() => this.draw())) {
@@ -3690,6 +3722,7 @@ export class StreetView {
     if (this.status.textContent !== status) this.status.textContent = status;
   }
   dispose() {
+    this.cancelWaterTimer();
     cancelAnimationFrame(this.terrainDebugFrame);
     this.deferredTextures.length = 0;
     this.hud.fps.reset();
