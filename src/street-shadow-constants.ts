@@ -54,6 +54,14 @@ export const streetAmbientOcclusion = {
   strength: 0.3,
 } as const;
 
+// Additional WebGPU depth samples for shelter beyond the contact radius.
+export const streetWebgpuAmbientShelter = {
+  reachMeters: 3,
+  fullWeightMeters: 0.5,
+  maxRadiusPixels: 128,
+  ringFractions: [0.47, 0.94],
+} as const;
+
 export const streetContactShadow = {
   movingDivisor: 3,
   stillDivisor: 2,

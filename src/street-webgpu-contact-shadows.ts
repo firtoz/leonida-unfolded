@@ -5,6 +5,7 @@ import type { StreetStreamView } from "./street-priority";
 import {
   streetAmbientOcclusion as ao,
   streetContactShadow as contact,
+  streetWebgpuAmbientShelter as shelter,
 } from "./street-shadow-constants";
 import { streetWebgpuContactMask as mask } from "./street-webgpu-constants";
 
@@ -59,6 +60,9 @@ fn surfaceNormal(pixel:vec2<i32>,surface:vec3<f32>) -> vec3<f32> {
 fn ambientObscurance(p:vec2<f32>,surface:vec3<f32>,normal:vec3<f32>,footprint:f32) -> f32 {
   var circle=vec2(.92387953,.38268343);
   let radius=min(params.projection*(.5*${ao.reachMeters}/surface.z),${ao.maxRadiusPixels}.0/params.screen);
+  let shelterRadius=min(params.projection*(.5*${shelter.reachMeters}.0/surface.z),${shelter.maxRadiusPixels}.0/params.screen);
+  let shelterRings=array<f32,${shelter.ringFractions.length}>(${shelter.ringFractions.join(",")});
+  let minimumHeight=max(${ao.minimumHeightMeters},footprint*${ao.footprintHeightScale});
   var amount=0.0;
   for(var direction=0;direction<${ao.directionCount};direction++){
     var horizon=0.0;
@@ -67,8 +71,17 @@ fn ambientObscurance(p:vec2<f32>,surface:vec3<f32>,normal:vec3<f32>,footprint:f3
       if(any(tap<vec2(0.0))||any(tap>vec2(1.0))){continue;}
       let delta=positionAtPixel(depthPixel(tap))-surface;
       let range=length(delta);
-      let height=dot(delta,normal)-max(${ao.minimumHeightMeters},footprint*${ao.footprintHeightScale});
+      let height=dot(delta,normal)-minimumHeight;
       horizon=max(horizon,clamp(height/max(range,.05),0.0,1.0)*(1.0-smoothstep(.20,${ao.reachMeters},range)));
+    }
+    for(var ring=0;ring<${shelter.ringFractions.length};ring++){
+      let tap=p+circle*shelterRadius*shelterRings[ring];
+      if(any(tap<vec2(0.0))||any(tap>vec2(1.0))){continue;}
+      let delta=positionAtPixel(depthPixel(tap))-surface;
+      let range=length(delta);
+      let height=dot(delta,normal)-minimumHeight;
+      let coverage=clamp(height/max(range,.05),0.0,1.0);
+      horizon=max(horizon,coverage*(1.0-smoothstep(${shelter.fullWeightMeters},${shelter.reachMeters}.0,range)));
     }
     amount+=horizon;
     circle=mat2x2(vec2(.70710678,.70710678),vec2(-.70710678,.70710678))*circle;
