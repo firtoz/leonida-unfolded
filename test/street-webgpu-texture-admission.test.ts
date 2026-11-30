@@ -79,6 +79,7 @@ function fixture(reclaim: (bytes: number) => Promise<void> = async () => {}) {
 test("confirmed texture writes use the remaining allowance after oversized scene uploads", () => {
   const limit = streetWebgpuTextureUploadBytesPerFrame;
   const accepted: boolean[] = [];
+  const submissionOrder: string[] = [];
   const cleanup = { releaseSubmitted() {} };
   const frame = {
     pass: { end() {} },
@@ -86,7 +87,14 @@ test("confirmed texture writes use the remaining allowance after oversized scene
     atlasIndices: new Map(),
     canvas: {},
     textureRecoveryLeases: { staged: () => [] },
-    device: { queue: { submit() {}, onSubmittedWorkDone: () => Promise.resolve() } },
+    device: {
+      queue: {
+        submit() {
+          submissionOrder.push("submit");
+        },
+        onSubmittedWorkDone: () => Promise.resolve(),
+      },
+    },
     textureUploadBytes: limit + 16,
     deferredUpload: false,
     framesInFlight: 0,
@@ -96,7 +104,12 @@ test("confirmed texture writes use the remaining allowance after oversized scene
     },
     compactMip: cleanup,
     blockUntile: cleanup,
-    vertexPacker: cleanup,
+    vertexPacker: {
+      ...cleanup,
+      flushBaseBatch() {
+        submissionOrder.push("base geometry");
+      },
+    },
     reclaimGeometrySpace: () => false,
     reclaimTextureSpace: () => false,
     sky: { needsFrame: false },
@@ -106,6 +119,7 @@ test("confirmed texture writes use the remaining allowance after oversized scene
   );
   expect(accepted).toEqual([false]);
   expect(frame.textureUploadBytes).toBe(limit + 16);
+  expect(submissionOrder).toEqual(["base geometry", "submit"]);
 });
 
 function recoveryFixture(count: number) {

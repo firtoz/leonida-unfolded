@@ -72,6 +72,12 @@ export const streetWebgpuRoadVertexLayout = {
 export const streetWebgpuVertexPacking = {
   minimumBaseVertices: 16384,
   minimumRoadVertices: 16384,
+  minimumBatchedBaseVertices: 512,
+  batchedBaseLimitBytes: 8 * 1024 * 1024,
+  baseBatchHeaderWords: 1,
+  baseBatchJobWords: 8,
+  baseBatchOutputWord: 6,
+  baseBatchFirstWorkgroupWord: 7,
   baseLaneBytes: [16, 8, 6, 4, 1],
   roadLaneBytes: [8, 8, 4, 8, 8, 1],
   workgroupSize: 64,

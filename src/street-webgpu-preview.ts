@@ -4154,6 +4154,9 @@ export class StreetWebgpuPreview {
       this.textureUploadBytes += bytes;
       return true;
     });
+    this.vertexPacker.flushBaseBatch(
+      () => (this.mipEncoder ??= this.device.createCommandEncoder({ label: "Explore uploads" })),
+    );
     this.pass.end();
     const scene = this.encoder.finish();
     if (this.atlasIndices.size)
@@ -5424,6 +5427,7 @@ export class StreetWebgpuPreview {
   deleteGeometry(mesh: StreetChunk) {
     const geometry = this.geometry.get(mesh);
     if (!geometry) return;
+    this.vertexPacker.cancelBaseBatch(geometry.vertices);
     geometry.vertices.destroy();
     geometry.indices.destroy();
     geometry.road?.destroy();
@@ -5520,7 +5524,7 @@ export class StreetWebgpuPreview {
     this.context.unconfigure();
     this.meshMap?.dispose();
     this.compactMip.releaseSubmitted();
-    this.vertexPacker.releaseSubmitted();
+    this.vertexPacker.dispose();
     this.blockUntile.releaseSubmitted();
     this.device.destroy();
     this.geometry.clear();
