@@ -14,6 +14,12 @@ const quality = Bun.env.REPLAY_WEBGPU_QUALITY
   ? normalizeStreetWebgpuQuality(JSON.parse(Bun.env.REPLAY_WEBGPU_QUALITY))
   : undefined;
 const lighting = Bun.env.REPLAY_LIGHTING === "1";
+const lightingInputs = Object.entries({
+  "street-time": Bun.env.REPLAY_LIGHTING_MINUTE,
+  "street-cloud-cover": Bun.env.REPLAY_CLOUD_PERCENT,
+}).filter((entry): entry is [string, string] => entry[1] !== undefined);
+assert(lighting || lightingInputs.length === 0, "Set REPLAY_LIGHTING=1 to configure lighting.");
+for (const [, value] of lightingInputs) assert(/^\d+$/.test(value), "Expected an integer");
 const rows: { id: string; time: number; pose: number[] }[] = JSON.parse(
   await readFile(poses, "utf8"),
 );
@@ -197,11 +203,21 @@ try {
   );
   if (/nvidia/i.test(renderer)) assert.match(adapter.vendor, /nvidia/i);
   console.log("WebGPU adapter", adapter);
-  if (lighting)
-    await evaluate(`(() => {
+  const lightingState = await evaluate(`(() => {
       const toggle = document.querySelector("#street-lighting");
-      if (toggle.getAttribute("aria-pressed") !== "true") toggle.click();
-      return true;
+      for (const [id, value] of ${JSON.stringify(lightingInputs)}) {
+        const input = document.getElementById(id);
+        input.value = value;
+        if (input.valueAsNumber !== Number(value) || !input.validity.valid)
+          throw Error("Unsupported value for " + id + ": " + value);
+        input.dispatchEvent(new Event("input"));
+      }
+      if (${lighting} && toggle.getAttribute("aria-pressed") !== "true") toggle.click();
+      return {
+        enabled: toggle.getAttribute("aria-pressed") === "true",
+        minute: document.querySelector("#street-time").valueAsNumber,
+        cloudPercent: document.querySelector("#street-cloud-cover").valueAsNumber,
+      };
     })()`);
   await evaluate(`replayView.flying=true;poseReplay(${JSON.stringify(first)});true`);
   await wait(
@@ -271,7 +287,11 @@ try {
   const result = await diagnostics();
   await writeFile(
     join(output, "verification.json"),
-    JSON.stringify({ renderer, adapter, quality, lighting, result, errors }, null, 2),
+    JSON.stringify(
+      { renderer, adapter, quality, lighting: lightingState, result, errors },
+      null,
+      2,
+    ),
     { flag: "wx" },
   );
   assert.deepEqual(result.error, []);
