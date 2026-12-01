@@ -2,7 +2,11 @@ import { inflate, readResources, view, type Archive } from "./archive";
 import { emptyBounds, type Bounds } from "./native-spatial";
 import type { InstanceTile, StreetChunk } from "./street-mesh";
 import { streetBudgets } from "./street-capacity";
-import { nativeWoodyInstanceLayout } from "./street-instance-layout";
+import {
+  nativeWoodyInstanceLayout,
+  streetAffineInstanceLayout,
+  streetRigidInstanceLayout,
+} from "./street-instance-layout";
 
 export type VegetationRange = [offset: number, stored: number, decoded: number, raw?: 1];
 export type VegetationModel = {
@@ -66,6 +70,7 @@ export const distantCanopyRadius = 740;
 export const canopyAtlasRadius = 1180;
 const grassLimit = 18,
   canopyLimit = 30;
+const placedCanopyPivotToleranceMeters = 0.001;
 
 export function vegetationDistance(
   x: number,
@@ -297,6 +302,34 @@ export function uncoveredVegetationRanges(
       else remaining.push({ first: index, count: 1 });
     }
   return remaining;
+}
+
+export function matchPlacedCanopyOrdinals(
+  parent: NonNullable<StreetChunk["instances"]>,
+  detailPoses: ArrayLike<number>,
+  ranges: readonly Pick<InstanceTile, "first" | "count">[],
+) {
+  const matches: { ordinal: number; instance: number }[] = [];
+  const { strideFloats: affineStride } = streetAffineInstanceLayout;
+  const { strideFloats: rigidStride } = streetRigidInstanceLayout;
+  const ordinals = parent.ordinals;
+  if (!parent.affine || !ordinals) return matches;
+  const a = parent.poses,
+    b = detailPoses;
+  for (const { first, count } of ranges)
+    for (let index = first; index < first + count; index++) {
+      const at = index * affineStride;
+      const x = a[at],
+        y = a[at + 1],
+        z = a[at + 2];
+      for (let other = 0; other < b.length; other += rigidStride) {
+        const squared = (x - b[other]) ** 2 + (y - b[other + 1]) ** 2 + (z - b[other + 2]) ** 2;
+        if (!(squared <= placedCanopyPivotToleranceMeters ** 2)) continue;
+        matches.push({ ordinal: ordinals[index], instance: other / rigidStride });
+        break;
+      }
+    }
+  return matches;
 }
 
 export function sameVegetationAffinesByOrdinal(

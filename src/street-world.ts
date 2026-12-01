@@ -97,6 +97,7 @@ import {
   type RoadLayers,
 } from "./street-road-material";
 import {
+  matchPlacedCanopyOrdinals,
   sameVegetationAffinesByOrdinal,
   uncoveredVegetationRanges,
   vegetationDistance,
@@ -272,6 +273,8 @@ type VisibilityPlan = {
   skylineChildren: Map<Chunk, Chunk[]>;
   skylineCoverage: Map<Chunk, { read: number; write: number }>;
   pairedCanopyChildren: Set<Chunk>;
+  placedCanopyChildren: Set<Chunk>;
+  placedCanopyReplacements: Map<Chunk, Map<Chunk, ReturnType<typeof matchPlacedCanopyOrdinals>>>;
   drawOrder?: { selected: Chunk[]; sorted: Chunk[]; ready: Set<Chunk> };
 };
 type TexturePlan = { wanted: Set<string>; queue: string[]; foregroundRoad: string[] };
@@ -5208,6 +5211,7 @@ export class StreetWorld {
     const placementIds = new Map<string, Chunk | null>();
     const canopyParents = new Map<string, Chunk | null>();
     const canopyChildren: Chunk[] = [];
+    const placedFoliage = new Map<string, Chunk[]>();
     const pass = ++this.visibilityPass;
     const terrainInView = streetTerrainFrustum({ ...camera, flightTerrain: this.flightTerrain });
     const instanceRanges = new Map<Chunk, InstanceRange[]>();
@@ -5379,6 +5383,17 @@ export class StreetWorld {
         if (canopy?.fallback)
           canopyParents.set(canopy.key, canopyParents.has(canopy.key) ? null : chunk);
         if (canopy?.parent) canopyChildren.push(chunk);
+        if (
+          !canopy &&
+          !mesh.interior &&
+          mesh.modelName &&
+          ((mesh.kind === "foliage" && mesh.instances && !mesh.instances.affine) ||
+            (mesh.kind === "structure" && !mesh.instances && mesh.modelName.startsWith("veg_")))
+        ) {
+          const group = placedFoliage.get(mesh.modelName);
+          if (group) group.push(chunk);
+          else placedFoliage.set(mesh.modelName, [chunk]);
+        }
       }
     if (indexedDetailCells.size)
       for (const chunk of terrainFallbackCandidates)
@@ -5595,6 +5610,35 @@ export class StreetWorld {
         replacements.set(parent, [...(replacements.get(parent) ?? []), child]);
       }
     }
+    const placedCanopyChildren = new Set<Chunk>();
+    const placedCanopyReplacements: VisibilityPlan["placedCanopyReplacements"] = new Map();
+    for (const parent of canopyParents.values()) {
+      if (!parent || replacements.has(parent) || !parent.mesh.vegetationLod?.instanceSlots)
+        continue;
+      const name = parent.mesh.modelName,
+        instances = parent.mesh.instances,
+        ranges = instanceRanges.get(parent);
+      if (!name || !instances || !ranges) continue;
+      const candidates = placedFoliage.get(name);
+      if (!candidates) continue;
+      // A vegetation impostor can back a rigid batch or a standalone drawable.
+      // Join only matching model pivots in the current world coordinates.
+      const matches = new Map<Chunk, ReturnType<typeof matchPlacedCanopyOrdinals>>();
+      for (const child of candidates) {
+        const pivots =
+          child.mesh.instances?.poses ??
+          child.mesh.origin.map((value, axis) => value - this.origin[axis]);
+        const ordinals = matchPlacedCanopyOrdinals(instances, pivots, ranges);
+        if (ordinals.length) {
+          matches.set(child, ordinals);
+          placedCanopyChildren.add(child);
+        }
+      }
+      if (matches.size) {
+        placedCanopyReplacements.set(parent, matches);
+        replacements.set(parent, [...matches.keys()]);
+      }
+    }
     const bridgeFallbacks = new Map<Chunk, Chunk>(),
       bridgeParents = new Set<Chunk>();
     for (const [parent, children] of families.bridges) {
@@ -5628,6 +5672,8 @@ export class StreetWorld {
       skylineChildren,
       skylineCoverage,
       pairedCanopyChildren,
+      placedCanopyChildren,
+      placedCanopyReplacements,
       interiorClips,
     });
   }
@@ -5788,6 +5834,8 @@ export class StreetWorld {
       skylineChildren,
       skylineCoverage,
       pairedCanopyChildren,
+      placedCanopyChildren,
+      placedCanopyReplacements,
     } = visibility;
     let visible = visibility.visible.filter((chunk) => {
       const parent = bridgeFallbacks.get(chunk);
@@ -6389,6 +6437,19 @@ export class StreetWorld {
           const covered = new Set<number>();
           let allCovered = false;
           for (const child of children) {
+            const placed = placedCanopyReplacements.get(chunk)?.get(child);
+            if (placed) {
+              const detail = drawableCanopy.get(child);
+              if (detail && !detail.missing.size)
+                for (const { ordinal, instance } of placed)
+                  if (
+                    detail.ranges.some(
+                      ({ first, count }) => instance >= first && instance < first + count,
+                    )
+                  )
+                    covered.add(ordinal);
+              continue;
+            }
             const detail = ready(child),
               lod = child.mesh.vegetationLod!,
               instances = child.mesh.instances;
@@ -6608,9 +6669,9 @@ export class StreetWorld {
           ? visibleIndoorFoliage(ranges, chunk.tiles, chunk.bounds, gpu.instances, hiddenFoliage)
           : ranges;
       const priorVegetationDraws = vegetationDraws;
-      const missingCanopyMaterials = chunk.mesh.vegetationLod?.parent
-        ? new Set<string>()
-        : undefined;
+      const placedCanopy = placedCanopyChildren.has(chunk);
+      const missingCanopyMaterials =
+        chunk.mesh.vegetationLod?.parent || placedCanopy ? new Set<string>() : undefined;
       const coverSamples =
         canopySampleCoverage &&
         foliage &&
@@ -6657,6 +6718,7 @@ export class StreetWorld {
       const trackNativeDetail = Boolean(preview && detailedCell);
       let nativeDetailIndices = 0;
       let drawnOpaque = false,
+        drawnPlacedCanopy = false,
         missingCoverage = false,
         nativeSkylineDrawn = false,
         nativeSkylineIncomplete = false;
@@ -6772,6 +6834,7 @@ export class StreetWorld {
                     projected,
                   );
         if (trackNativeDetail && native) nativeDetailIndices += count;
+        if (placedCanopy && texture && native) drawnPlacedCanopy = true;
         if (drawNativeSkyline) {
           nativeSkylineDrawn ||= Boolean(native);
           nativeSkylineIncomplete ||= !native;
@@ -6802,6 +6865,7 @@ export class StreetWorld {
           cullBackFaces(insideProxy || (singleSided && !gpu.instanceMode));
           if (coverSamples) legacyGl?.enable(legacyGl.SAMPLE_ALPHA_TO_COVERAGE);
           this.drawTriangles(gpu, first, count, colorRanges);
+          if (placedCanopy && texture) drawnPlacedCanopy = true;
           if (coverSamples) legacyGl?.disable(legacyGl.SAMPLE_ALPHA_TO_COVERAGE);
         }
         drawnOpaque = true;
@@ -7634,7 +7698,7 @@ export class StreetWorld {
           const replacement =
             span.fallback && !primary ? (this.groundTextures.get(span.fallback) ?? null) : null;
           const texture = primary ?? replacement;
-          if (foliage && span.count && span.texture && !texture)
+          if ((foliage || placedCanopy) && span.count && span.texture && !texture)
             missingCanopyMaterials?.add(span.texture);
           if (parentReady && span.texture && !texture) {
             flush();
@@ -7691,6 +7755,7 @@ export class StreetWorld {
               )
             ) {
               if (trackNativeDetail) nativeDetailIndices += span.count;
+              if (placedCanopy) drawnPlacedCanopy = true;
               drawnOpaque = true;
               textured++;
               continue;
@@ -7793,8 +7858,22 @@ export class StreetWorld {
       if (skylineMesh && drawnOpaque && !missingCoverage) drawableSkyline.add(chunk);
       if (nativeSkylineDrawn && !nativeSkylineIncomplete && !missingCoverage)
         nativeDrawableSkyline.add(chunk);
-      if (missingCanopyMaterials && ranges && vegetationDraws > priorVegetationDraws)
-        drawableCanopy.set(chunk, { missing: missingCanopyMaterials, ranges });
+      if (missingCanopyMaterials && (drawnPlacedCanopy || vegetationDraws > priorVegetationDraws)) {
+        const canopyDrawRanges =
+          colorRanges ??
+          (placedCanopy
+            ? [
+                {
+                  first: 0,
+                  count: chunk.mesh.instances
+                    ? chunk.mesh.instances.poses.length / streetRigidInstanceLayout.strideFloats
+                    : 1,
+                },
+              ]
+            : undefined);
+        if (canopyDrawRanges)
+          drawableCanopy.set(chunk, { missing: missingCanopyMaterials, ranges: canopyDrawRanges });
+      }
       draws++;
       if (chunk.mesh.replaces) {
         detailDraws++;

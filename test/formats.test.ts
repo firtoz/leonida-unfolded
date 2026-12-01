@@ -72,6 +72,7 @@ import {
   readVegetationGraphics,
   readVegetationSource,
   scanVegetation,
+  matchPlacedCanopyOrdinals,
   sameVegetationAffinesByOrdinal,
   uncoveredVegetationRanges,
   vegetationBatchId,
@@ -653,6 +654,27 @@ test("whole-batch canopy handoff requires identical affine transforms by ordinal
   );
   b.poses[3] = 2;
   expect(sameVegetationAffinesByOrdinal(a, b, 2)).toBe(false);
+});
+
+test("placed foliage replaces only matching impostor pivots in the selected range", () => {
+  const affine = [1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1, 1];
+  const rigid = [0, 0, 0, 1, 1, 1];
+  const parent = {
+    affine: true as const,
+    ids: ["far", "same", "near"],
+    ordinals: Uint16Array.of(8, 3, 10),
+    poses: Float32Array.of(10, 0, 1, ...affine, 5, 0, 1, ...affine, 5.1, 0, 1, ...affine),
+  };
+  const detail = {
+    ids: ["same", "far"],
+    poses: Float32Array.of(5, 0, 1, ...rigid, 10, 0, 1, ...rigid),
+  };
+  expect(matchPlacedCanopyOrdinals(parent, detail.poses, [{ first: 1, count: 2 }])).toEqual([
+    { ordinal: 3, instance: 0 },
+  ]);
+  expect(matchPlacedCanopyOrdinals(parent, [5, 0, 1], [{ first: 1, count: 2 }])).toEqual([
+    { ordinal: 3, instance: 0 },
+  ]);
 });
 
 test("distant broadleaf slots prefer denser authored stands within the same projected size", () => {
