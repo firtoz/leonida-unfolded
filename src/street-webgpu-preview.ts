@@ -24,6 +24,10 @@ import { streetWebgpuInstancePaletteShader } from "./street-webgpu-instance-pale
 import type { StreetTextureHandle } from "./street-texture-handle";
 import { nativeCanopyAtlasPrefix, type StreetCanopyShadowMip } from "./street-canopy-atlas";
 import type { StreetWebgpuQualityOptions } from "./street-webgpu-quality";
+import {
+  StreetWebgpuDirectionalAmbient,
+  streetDirectionalAmbientShader,
+} from "./street-webgpu-directional-ambient";
 import { StreetWebgpuContactShadows } from "./street-webgpu-contact-shadows";
 import { streetFoliageCoverage } from "./street-foliage-coverage-constants";
 import {
@@ -71,6 +75,7 @@ import {
 } from "./street-webgpu-shadows";
 import type { StreetShadowSample, StreetShadowTarget } from "./street-shadows";
 import {
+  streetDirectionalAmbient,
   streetLocalShadow,
   streetPackedCanopyShadowInputFlag,
   streetWebgpuShadowMasks,
@@ -270,6 +275,7 @@ const shader = (
   bindless = false,
   foliageCoverage = false,
   localShadows = false,
+  directionalAmbient = false,
 ) => `
 ${bindless ? `enable ${streetWebgpuBindless.wgslExtension};` : ""}
 ${foliageCoverage ? streetFoliageCoverageShader : ""}
@@ -516,6 +522,7 @@ fn surfaceNormalOf(v: Vertex) -> vec3<f32> {
   return safeNormalize(select(face, v.normal, dot(v.normal, v.normal) > .001));
 }
 ${visibilityShader(receiveShadows, bindless ? streetWebgpuBindless.shadowBindGroup : undefined, localShadows)}
+${directionalAmbient ? streetDirectionalAmbientShader : ""}
 fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: bool, normalOverride: vec3<f32>,
     useNormalForShade: bool, interior: vec4<f32>) -> vec4<f32> {
   var n = surfaceNormalOf(v);
@@ -552,7 +559,13 @@ fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: 
   if (frame.eye.w != 0.0) {
     n = select(n, normalOverride, dot(normalOverride, normalOverride) > 0.0);
     n = select(n, -n, dot(n, toward) < 0.0);
-    var ambient = mix(frame.groundLight.xyz, frame.skyLight.xyz, n.z * .5 + .5);
+    let skyWeight = n.z * .5 + .5;
+    var ambient = mix(frame.groundLight.xyz, frame.skyLight.xyz, skyWeight);
+    ${
+      directionalAmbient
+        ? "ambient -= frame.skyLight.xyz * (skyWeight - indirectSkyWeight(v.position,skyWeight));"
+        : ""
+    }
     ${foliageCoverage ? "if (!alphaCutout && interior.a <= 0.0) { ambient *= 1.0 - groundFoliageObscurance(v.world, n); }" : ""}
     let incidence = dot(n, frame.sunDirection.xyz);
     let sunlit = shadowVisibility(v.world,n,frame.sunDirection.xyz)*cloudSunVisibility(v.world);
@@ -997,6 +1010,7 @@ export class StreetWebgpuPreview {
     private readonly cameraLayout: GPUBindGroupLayout,
     private readonly foliageCoverage: StreetWebgpuFoliageCoverage | undefined,
     private readonly ambientOcclusion: StreetWebgpuQualityOptions["ambientOcclusion"],
+    private readonly directionalAmbient: StreetWebgpuDirectionalAmbient | undefined,
     private readonly textureLayout: GPUBindGroupLayout,
     private readonly propTextureLayout: GPUBindGroupLayout,
     private readonly propPaletteLayout: GPUBindGroupLayout,
@@ -1077,7 +1091,9 @@ export class StreetWebgpuPreview {
     residency: StreetWebgpuResidency,
     adapter: GPUAdapter,
     enableBindless: boolean,
-    quality?: StreetWebgpuQualityOptions,
+    quality?: StreetWebgpuQualityOptions & {
+      directionalAmbientOcclusion?: boolean;
+    },
   ) {
     const context = canvas.getContext("webgpu");
     if (!context) throw Error("The WebGPU canvas is unavailable.");
@@ -1111,9 +1127,12 @@ export class StreetWebgpuPreview {
       const foliageCoverage = quality?.foliageCoverage
         ? new StreetWebgpuFoliageCoverage(device)
         : undefined;
+      const directionalAmbient = quality?.directionalAmbientOcclusion
+        ? new StreetWebgpuDirectionalAmbient(device)
+        : undefined;
       const module = (opaqueModule = device.createShaderModule({
         label: "Explore opaque preview",
-        code: shader(receiveShadows, false, !!foliageCoverage, localShadows),
+        code: shader(receiveShadows, false, !!foliageCoverage, localShadows, !!directionalAmbient),
       }));
       const camera = device.createBuffer({
         size: streetWebgpuFrameFloats * Float32Array.BYTES_PER_ELEMENT,
@@ -1143,6 +1162,20 @@ export class StreetWebgpuPreview {
                   binding: streetFoliageCoverage.frameBinding,
                   visibility: GPUShaderStage.FRAGMENT,
                   buffer: { type: "read-only-storage" as const },
+                },
+              ]
+            : []),
+          ...(directionalAmbient
+            ? [
+                {
+                  binding: streetDirectionalAmbient.fieldBinding,
+                  visibility: GPUShaderStage.FRAGMENT,
+                  buffer: { type: "read-only-storage" as const },
+                },
+                {
+                  binding: streetDirectionalAmbient.controlBinding,
+                  visibility: GPUShaderStage.FRAGMENT,
+                  buffer: { type: "uniform" as const },
                 },
               ]
             : []),
@@ -1850,7 +1883,13 @@ export class StreetWebgpuPreview {
           if (!table) throw Error("The WebGPU texture table is unavailable.");
           const bindlessModule = device.createShaderModule({
             label: "Explore bindless opaque",
-            code: shader(receiveShadows, true, !!foliageCoverage, localShadows),
+            code: shader(
+              receiveShadows,
+              true,
+              !!foliageCoverage,
+              localShadows,
+              !!directionalAmbient,
+            ),
           });
           const bindlessLayoutDescriptor = {
             bindGroupLayouts: shadows ? [cameraLayout, shadows.samplingLayout] : [cameraLayout],
@@ -1946,6 +1985,7 @@ export class StreetWebgpuPreview {
         cameraLayout,
         foliageCoverage,
         quality?.ambientOcclusion,
+        directionalAmbient,
         textureLayout,
         propTextureLayout,
         propPaletteLayout,
@@ -2010,6 +2050,7 @@ export class StreetWebgpuPreview {
     atlasCapacity = 1,
     interiorClips?: Iterable<Float32Array>,
     sceneReady = false,
+    stationary = true,
   ) {
     this.ready = false;
     this.drewWater = false;
@@ -2074,6 +2115,11 @@ export class StreetWebgpuPreview {
     }
     uniform.set([width, height], 48);
     const encoder = device.createCommandEncoder();
+    this.directionalAmbient?.prepare(
+      this.depth,
+      camera,
+      Boolean(lighting && sceneReady && stationary),
+    );
     if (lighting) this.foliageCoverage?.prepare(encoder, camera.eye);
     this.sky.prepare(encoder, camera, lighting, origin, this.skyMotion);
     uniform[55] = 0;
@@ -2224,10 +2270,24 @@ export class StreetWebgpuPreview {
       depthChanged || this.geometryUploadBytes > 0 || this.textureUploadBytes > 0,
       this.ambientOcclusion,
     );
-    if (!parameters) return false;
+    const directionalAmbient = this.directionalAmbient;
+    const gather = directionalAmbient?.shouldGather(
+      revision,
+      depthChanged || this.geometryUploadBytes > 0 || this.textureUploadBytes > 0,
+    );
+    if (!parameters && !gather) return false;
     this.pass.end();
-    this.pass = this.contactShadows.paint(this.encoder, frame.color, parameters);
+    if (gather && directionalAmbient) directionalAmbient.gather(this.encoder, this.depth, revision);
+    this.pass = parameters
+      ? this.contactShadows.paint(this.encoder, frame.color, parameters)
+      : this.encoder.beginRenderPass({
+          colorAttachments: [{ view: frame.color.createView(), loadOp: "load", storeOp: "store" }],
+        });
     return true;
+  }
+
+  get needsDirectionalAmbientFrame() {
+    return this.directionalAmbient?.needsFrame === true;
   }
 
   get usesFoliageRayShadows() {
@@ -2676,6 +2736,18 @@ export class StreetWebgpuPreview {
               {
                 binding: streetFoliageCoverage.frameBinding,
                 resource: { buffer: this.foliageCoverage.field },
+              },
+            ]
+          : []),
+        ...(this.directionalAmbient
+          ? [
+              {
+                binding: streetDirectionalAmbient.fieldBinding,
+                resource: { buffer: this.directionalAmbient.field },
+              },
+              {
+                binding: streetDirectionalAmbient.controlBinding,
+                resource: { buffer: this.directionalAmbient.control },
               },
             ]
           : []),

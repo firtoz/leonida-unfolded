@@ -104,3 +104,21 @@ export const streetWebgpuAmbientQuality = {
   lowGainMaxHeightMeters: 0.32,
   lowOcclusionGain: 1.6,
 } as const;
+
+export const streetDirectionalAmbient = {
+  fieldBinding: 5,
+  controlBinding: 6,
+  workgroupSide: 8,
+  maskDivisor: 2,
+  maxWidth: 640,
+  maxHeight: 360,
+  reachMeters: 3,
+  maximumRadiusPixels: 128,
+  fadeStartMeters: 15,
+  fadeEndMeters: 35,
+  receiverDepthToleranceMeters: 0.035,
+  receiverDepthToleranceScale: 0.004,
+  directionCount: 8,
+  ringCount: 4,
+  strength: 0.85,
+} as const;
