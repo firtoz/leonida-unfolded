@@ -21,16 +21,17 @@ export const streetDirectionalAmbientShader = `
 ${controls}
 @group(0) @binding(${ao.fieldBinding}) var<storage,read> directionalAmbientField: array<vec2u>;
 @group(0) @binding(${ao.controlBinding}) var<uniform> directionalAmbient: DirectionalAmbientControl;
-fn indirectSkyWeight(pixel: vec4f, skyWeight: f32) -> f32 {
-  if (directionalAmbient.available == 0.0) { return skyWeight; }
+fn directionalAmbientWeights(pixel: vec4f, skyWeight: f32) -> vec2f {
+  let hemisphere = vec2f(skyWeight,1.0-skyWeight);
+  if (directionalAmbient.available == 0.0) { return hemisphere; }
   let d = directionalAmbient;
   let depth = directionalAmbientDepth(pixel.z, d.inverseFar);
-  if (depth >= ${ao.fadeEndMeters}.0) { return skyWeight; }
+  if (depth >= ${ao.fadeEndMeters}.0) { return hemisphere; }
   let at = pixel.xy/d.viewport*vec2f(d.size)-.5;
   let fraction = fract(at);
   let first = vec2i(floor(at));
   let tolerance = ${ao.receiverDepthToleranceMeters} + depth * ${ao.receiverDepthToleranceScale};
-  var sum = 0.0;
+  var sum = vec2f(0.0);
   var weight = 0.0;
   for (var i=0; i<4; i++) {
     let offset = vec2i(i&1,i>>1);
@@ -42,11 +43,13 @@ fn indirectSkyWeight(pixel: vec4f, skyWeight: f32) -> f32 {
     let cone = unpack4x8snorm(stored.x);
     let sky = clamp(.5+.5*dot(cone.xyz,d.worldUp.xyz),0.0,1.0);
     let visibility = clamp(cone.w,0.0,1.0);
-    sum += w * min(skyWeight, mix(sky,skyWeight,visibility)) * visibility;
+    let bent = vec2f(sky,1.0-sky);
+    sum += w * min(hemisphere,mix(bent,hemisphere,visibility)) * visibility;
     weight += w;
   }
-  // Missing or incompatible previous-frame depth contributes the original sky weight.
-  return mix(skyWeight,sum/max(weight,.001),clamp(weight,0.0,1.0));
+  // If depth is incompatible, keep the original hemisphere weights.
+  let occluded = mix(hemisphere,sum/max(weight,.001),clamp(weight,0.0,1.0));
+  return vec2f(occluded.x,mix(hemisphere.y,occluded.y,d.worldUp.w));
 }
 `;
 
@@ -128,9 +131,17 @@ export class StreetWebgpuDirectionalAmbient {
   private inputs?: { depth: GPUTexture; group: GPUBindGroup };
   private snapshot?: { key: string; revision: number };
   private key?: string;
+  private preparedWithSample = false;
   needsFrame = false;
 
-  constructor(private readonly device: GPUDevice) {
+  get applied() {
+    return this.preparedWithSample;
+  }
+
+  constructor(
+    private readonly device: GPUDevice,
+    private readonly occludeGround: boolean,
+  ) {
     this.control = device.createBuffer({
       label: "Explore directional ambient controls",
       size: this.values.byteLength,
@@ -162,6 +173,7 @@ export class StreetWebgpuDirectionalAmbient {
     this.needsFrame = false;
     if (!key) this.snapshot = undefined;
     const valid = key !== undefined && this.snapshot?.key === key;
+    this.preparedWithSample = valid;
     const sx = Math.min(ao.maxWidth, Math.max(1, Math.floor(width / ao.maskDivisor)));
     const sy = Math.min(ao.maxHeight, Math.max(1, Math.floor(height / ao.maskDivisor)));
     const projection = streetProjection(fov);
@@ -176,7 +188,7 @@ export class StreetWebgpuDirectionalAmbient {
         0,
         Math.cos(pitch),
         Math.sin(pitch),
-        0,
+        Number(this.occludeGround),
       ],
       4,
     );

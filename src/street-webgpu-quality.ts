@@ -1,9 +1,11 @@
 export const streetWebgpuAmbientOcclusionModes = ["off", "standard", "low-height"] as const;
 export const streetWebgpuShadowDetailModes = ["standard", "detail"] as const;
 const directionalSkyAo = "directional-sky";
+const directionalSkyGroundAo = "directional-sky-ground";
 const streetWebgpuAmbientOcclusionPreferences = [
   ...streetWebgpuAmbientOcclusionModes,
   directionalSkyAo,
+  directionalSkyGroundAo,
 ] as const;
 const streetWebgpuFoliageShadingModes = ["off", "coverage", "rays"] as const;
 
@@ -13,6 +15,7 @@ export type StreetWebgpuShadowDetail = (typeof streetWebgpuShadowDetailModes)[nu
 export type StreetWebgpuQualityOptions = {
   ambientOcclusion?: StreetWebgpuAmbientOcclusionMode;
   directionalAmbientOcclusion?: boolean;
+  directionalGroundOcclusion?: boolean;
   subtleRoadWear?: boolean;
   foliageCoverage?: boolean;
   foliageRayShadows?: boolean;
@@ -47,9 +50,12 @@ export function streetWebgpuQualityOptions(
   preference: StreetWebgpuQualityPreference,
 ): StreetWebgpuQualityOptions {
   const { ambientOcclusion, foliageShading, shadowDetail } = preference;
+  const directional =
+    ambientOcclusion === directionalSkyAo || ambientOcclusion === directionalSkyGroundAo;
   return {
-    ambientOcclusion: ambientOcclusion === directionalSkyAo ? "off" : ambientOcclusion,
-    directionalAmbientOcclusion: ambientOcclusion === directionalSkyAo,
+    ambientOcclusion: directional ? "off" : ambientOcclusion,
+    directionalAmbientOcclusion: directional,
+    directionalGroundOcclusion: ambientOcclusion === directionalSkyGroundAo,
     foliageCoverage: foliageShading === "coverage",
     foliageRayShadows: foliageShading === "rays",
     shadowDetail,

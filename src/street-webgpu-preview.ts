@@ -566,7 +566,7 @@ fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: 
     var ambient = mix(frame.groundLight.xyz, frame.skyLight.xyz, skyWeight);
     ${
       directionalAmbient
-        ? "ambient -= frame.skyLight.xyz * (skyWeight - indirectSkyWeight(v.position,skyWeight));"
+        ? "let hemisphere = directionalAmbientWeights(v.position,skyWeight); ambient = frame.skyLight.xyz * hemisphere.x + frame.groundLight.xyz * hemisphere.y;"
         : ""
     }
     ${foliageCoverage ? "if (!alphaCutout && interior.a <= 0.0) { ambient *= 1.0 - groundFoliageObscurance(v.world, n); }" : ""}
@@ -1133,7 +1133,7 @@ export class StreetWebgpuPreview {
         ? new StreetWebgpuFoliageCoverage(device)
         : undefined;
       const directionalAmbient = quality?.directionalAmbientOcclusion
-        ? new StreetWebgpuDirectionalAmbient(device)
+        ? new StreetWebgpuDirectionalAmbient(device, quality.directionalGroundOcclusion === true)
         : undefined;
       const module = (opaqueModule = device.createShaderModule({
         label: "Explore opaque preview",
@@ -2294,6 +2294,10 @@ export class StreetWebgpuPreview {
 
   get needsDirectionalAmbientFrame() {
     return this.directionalAmbient?.needsFrame === true;
+  }
+
+  get directionalAmbientApplied() {
+    return this.directionalAmbient?.applied === true;
   }
 
   get usesFoliageRayShadows() {

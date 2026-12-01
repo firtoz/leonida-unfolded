@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { readFile, readdir, writeFile, mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { streetWebgpuQualityStorageKey } from "../../src/app-storage-constants";
-import { normalizeStreetWebgpuQuality } from "../../src/street-webgpu-quality";
+import {
+  normalizeStreetWebgpuQuality,
+  streetWebgpuQualityOptions,
+} from "../../src/street-webgpu-quality";
 
 const [profile, build, game, poses, output, expectedGpu] = Bun.argv.slice(2);
 assert(
@@ -228,17 +231,26 @@ try {
     "!replayView.world.loading && replayView.world.visibilityPlan && replayView.world.webgpuPreview.ready",
     120000,
   );
+  const requireDirectionalAmbient =
+    lighting && quality && streetWebgpuQualityOptions(quality).directionalAmbientOcclusion === true;
   await evaluate(`(() => {
     const gpu=replayView.world.webgpuPreview;
     window.validationErrors=[];
+    window.replayAmbientSamples=[];
     gpu.device.addEventListener("uncapturederror",event=>validationErrors.push(event.error.message));
     const original=gpu.present;
     gpu.present=function(...args){
       const submitting=Boolean(this.pass&&this.encoder);
       const result=original.apply(this,args);
       if(submitting&&window.pendingReplayCapture&&!replayView.world.loading&&replayView.world.visibilityPlan){
+        const ambientApplied=gpu.directionalAmbientApplied;
+        if(${Boolean(requireDirectionalAmbient)}&&!ambientApplied){
+          replayView.redraw();
+          return result;
+        }
         const resolve=window.pendingReplayCapture;
         window.pendingReplayCapture=undefined;
+        replayAmbientSamples.push(ambientApplied);
         resolve(this.canvas);
       }
       return result;
@@ -318,10 +330,23 @@ try {
     await writeFile(join(output, `${row.id}.jpg`), Buffer.from(jpeg, "base64"), { flag: "wx" });
   }
   const result = await diagnostics();
+  const directionalAmbientApplied = await evaluate<boolean[]>("replayAmbientSamples");
+  assert.equal(directionalAmbientApplied.length, rows.length);
   await writeFile(
     join(output, "verification.json"),
     JSON.stringify(
-      { renderer, adapter, quality, lighting: lightingState, settled, result, errors },
+      {
+        renderer,
+        adapter,
+        quality,
+        lighting: lightingState,
+        settled: settled.map((row, index) => ({
+          ...row,
+          directionalAmbientApplied: directionalAmbientApplied[index],
+        })),
+        result,
+        errors,
+      },
       null,
       2,
     ),
