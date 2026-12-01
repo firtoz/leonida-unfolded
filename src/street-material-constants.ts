@@ -8,6 +8,16 @@ export const dirtBindingHash = 0x7485dafb;
 export const detailArrayBindingHash = 0x0cd27763;
 export const normalBindingHash = 0x1e77bf4c;
 export const signGlyphBindingHash = 0xcdab98a0;
+export const squareSignGlyphAtlasAddressBits = {
+  256: [
+    [0, 1, 4, 7, 9, 11, 13, 14],
+    [2, 3, 5, 6, 8, 10, 12, 15],
+  ],
+  512: [
+    [0, 1, 4, 7, 9, 11, 13, 14, 15],
+    [2, 3, 5, 6, 8, 10, 12, 16, 17],
+  ],
+} as const;
 export const waterCausticsTexture = "0xaa3eeff23a15dc75";
 
 export const projectedRoadEffect = 0x360e396b;

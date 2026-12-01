@@ -31,6 +31,7 @@ export const streetTextureCacheVersions = {
   terrainLayerBlocks: 1,
   groundAuthoredMips: 1,
   materialRGBA: 3,
+  signGlyphAtlas: 1,
   closeColorBlocks: 1,
   dynamicTerrainPage: 3,
 } as const;

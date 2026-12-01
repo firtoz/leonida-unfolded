@@ -1,4 +1,7 @@
-import { streetTextureAlphaCutout } from "./street-material-constants";
+import {
+  squareSignGlyphAtlasAddressBits,
+  streetTextureAlphaCutout,
+} from "./street-material-constants";
 import {
   bc7Order,
   bc7LinearOrder,
@@ -815,17 +818,14 @@ async function readSignGlyph(pack: Pack, texture: Texture): Promise<StreetTextur
             ]
           : undefined
       : mode === 0xe1 && tileMode === 0 && width === height && (width === 256 || width === 512)
-        ? [
-            [0, 1, 4, 7, 9, 11, 13, 14, ...(width === 512 ? [16] : [])],
-            [2, 3, 5, 6, 8, 10, 12, 15, ...(height === 512 ? [17] : [])],
-          ]
+        ? squareSignGlyphAtlasAddressBits[width]
         : undefined;
   if (!layout) return null;
   const size = width * height * 4;
   if (textureChunkSize(pack, start) !== size) return null;
   const raw = await readTextureChunk(pack, start, size);
   if (!raw) return null;
-  const offsets = (length: number, bits: number[]) =>
+  const offsets = (length: number, bits: readonly number[]) =>
     Uint32Array.from({ length }, (_, coordinate) =>
       bits.reduce((offset, bit, index) => offset | (((coordinate >> index) & 1) << bit), 0),
     );

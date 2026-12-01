@@ -15,6 +15,7 @@ import {
   dynamicTerrainPrefix,
   isTerrainBlockChain,
   roomGlassTexturePrefix,
+  signGlyphPrefix,
   streetBlueNoiseId,
   terrainTexturePrefix,
   terrainWeightPrefix,
@@ -339,7 +340,9 @@ export class StreetMaterialLoader {
                 ? `terrain-authored-mips:${id}`
                 : id.startsWith(terrainTexturePrefix + "material-mask:")
                   ? `material-mask-mips:${id}`
-                  : `material-rgba-v${streetTextureCacheVersions.materialRGBA}:${id}`;
+                  : id.startsWith(signGlyphPrefix)
+                    ? `sign-glyph-atlas-v${streetTextureCacheVersions.signGlyphAtlas}:${id}`
+                    : `material-rgba-v${streetTextureCacheVersions.materialRGBA}:${id}`;
     let image: StreetTextureImage | null = null,
       compressed: StreetBlockTexture | null = null,
       cached = false;
