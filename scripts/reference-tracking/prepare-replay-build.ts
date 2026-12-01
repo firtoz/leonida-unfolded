@@ -27,6 +27,40 @@ await replace(
   "",
 );
 await replace(
+  "app.ts",
+  "const textureJob = (id: string, ground: boolean) => ",
+  `let replayVegetationSerial: number | undefined;
+(globalThis as any).referenceReplayStreamState = () => ({
+  vegetation: replayVegetationSerial ?? null,
+  nearbyTextures: pendingTextures.size,
+});
+const textureJob = (id: string, ground: boolean) => `,
+);
+await replace(
+  "app.ts",
+  "  if (!target) return;\n  switch (message.kind) {",
+  `  if (!target) return;
+  if (message.kind === "streetVegetation")
+    replayVegetationSerial = message.point ? message.serial : undefined;
+  else if (message.kind === "cancelStreetRegion") replayVegetationSerial = undefined;
+  switch (message.kind) {`,
+);
+await replace(
+  "app.ts",
+  '    case "streetVegetation":\n      if (worldEntry && event.serial === vegetationSerial) {',
+  `    case "streetVegetation":
+      if (event.serial === replayVegetationSerial && event.wanted !== null &&
+        !("referenceReplayVegetationInterim" in event)) replayVegetationSerial = undefined;
+      if (worldEntry && event.serial === vegetationSerial) {`,
+);
+await replace(
+  "street-worker.ts",
+  "              nativeGrass: nativeGrassPlaced,\n              nativeWoody: nativeWoodyPlaced,",
+  `              nativeGrass: nativeGrassPlaced,
+              nativeWoody: nativeWoodyPlaced,
+              ...(includeDistant ? { referenceReplayVegetationInterim: true } : {}),`,
+);
+await replace(
   "street-camera-projection.ts",
   "  const { right, up, forward } = streetCameraAxes(view);\n  const { scale: depthScale }",
   `  const axes = streetCameraAxes(view);

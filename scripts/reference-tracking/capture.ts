@@ -163,6 +163,10 @@ try {
     await evaluate(
       `localStorage.setItem(${JSON.stringify(streetWebgpuQualityStorageKey)},${JSON.stringify(JSON.stringify(quality))});true`,
     );
+  assert(
+    await evaluate('typeof referenceReplayStreamState === "function"'),
+    "Rebuild the replay viewer with the current build-replay.sh",
+  );
   await evaluate(`(() => {
     window.referenceReplayAttach=v=>window.replayView=v;
     const request=navigator.gpu.requestAdapter.bind(navigator.gpu);
@@ -272,15 +276,44 @@ try {
     pose:replayView.destination(), loading:replayView.world.loading, error:validationErrors,
     stopped:document.querySelector("#street-webgpu-failure")?.hidden===false})`);
   const settleMilliseconds = Number(Bun.env.REPLAY_SETTLE_MS ?? 1500);
+  const streamTimeout = Number(Bun.env.REPLAY_STREAM_TIMEOUT_MS ?? 120_000);
   assert(Number.isFinite(settleMilliseconds) && settleMilliseconds >= 0);
-  for (const [i, row] of rows.entries()) {
+  assert(Number.isFinite(streamTimeout) && streamTimeout > settleMilliseconds);
+  const readStreamState = () =>
+    evaluate<{ world: boolean; vegetation: number | null; nearbyTextures: number }>(
+      `({
+        world: !replayView.world.loading && !!replayView.world.visibilityPlan &&
+          replayView.world.webgpuPreview.ready,
+        ...referenceReplayStreamState(),
+      })`,
+    );
+  const settled: { id: string; milliseconds: number }[] = [];
+  for (const row of rows) {
     await evaluate(`poseReplay(${JSON.stringify(row.pose)});
       new Promise(resolve=>requestAnimationFrame(()=>resolve(true)))`);
-    await wait(
-      "!replayView.world.loading && replayView.world.visibilityPlan && replayView.world.webgpuPreview.ready",
-      120000,
-    );
-    await Bun.sleep(i === 0 ? Math.max(settleMilliseconds, 12000) : settleMilliseconds);
+    const started = performance.now();
+    let idleSince: number | undefined;
+    while (true) {
+      const state = await readStreamState();
+      const now = performance.now();
+      const idle = state.world && state.vegetation === null && state.nearbyTextures === 0;
+      idleSince = idle ? (idleSince ?? now) : undefined;
+      if (idleSince !== undefined && now - idleSince >= settleMilliseconds) {
+        settled.push({ id: row.id, milliseconds: Math.round(now - started) });
+        break;
+      }
+      if (now - started >= streamTimeout) {
+        await writeFile(
+          join(output, "settling-timeout.json"),
+          JSON.stringify({ frame: row.id, time: row.time, state, settled }, null, 2),
+          { flag: "wx" },
+        );
+        throw Error(
+          `Timed out waiting for settled Explore streams at ${row.id}: ${JSON.stringify(state)}`,
+        );
+      }
+      await Bun.sleep(200);
+    }
     const jpeg = await evaluate<string>(`grabReplay(${JSON.stringify(row.pose)})`);
     await writeFile(join(output, `${row.id}.jpg`), Buffer.from(jpeg, "base64"), { flag: "wx" });
   }
@@ -288,7 +321,7 @@ try {
   await writeFile(
     join(output, "verification.json"),
     JSON.stringify(
-      { renderer, adapter, quality, lighting: lightingState, result, errors },
+      { renderer, adapter, quality, lighting: lightingState, settled, result, errors },
       null,
       2,
     ),

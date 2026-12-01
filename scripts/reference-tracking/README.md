@@ -111,7 +111,7 @@ untracked samples. Review the source for any unmarked cuts first. Compare indepe
 between anchors as well as at the endpoints, especially during a fast turn. Keep these ranges
 labelled as draft until the intermediate motion is verified.
 
-The capture runner expects a dedicated hardware-backed Chromium profile with remote debugging enabled on loopback and one blank tab. It opens a capture tab and closes that tab at the end. After each move it waits for the viewer to process the new pose and captures a submitted frame once the world reports ready. Inspect the captured geometry and materials separately. Prepare the replay build in a new local output directory. This build adds a temporary camera hook for precise positions and roll while keeping the original checkout intact.
+The capture runner expects a dedicated hardware-backed Chromium profile with remote debugging enabled on loopback and one blank tab. It opens a capture tab and closes that tab at the end. After each move it waits for nearby geometry, vegetation and textures to settle before capturing a submitted frame. The quiet interval defaults to 1,500 ms and the maximum wait per pose is two minutes. Override these with `REPLAY_SETTLE_MS` and `REPLAY_STREAM_TIMEOUT_MS`. A timeout records the pending stream and source frame in `settling-timeout.json` and stops the capture. Inspect the captured geometry and materials separately. Prepare the replay build in a new local output directory. This build adds a temporary camera hook for precise positions and roll while keeping the original checkout intact.
 
 ```sh
 bun scripts/reference-tracking/track.ts replay "$WORK/track.jsonl" "$WORK/poses.json" \
