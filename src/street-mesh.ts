@@ -33,6 +33,7 @@ import {
   layerTwoMaterialBBindingHash,
   layerControlBindingHash,
   opaqueMaterialBTexture,
+  neutralSurfaceNormalTexture,
   decalBlendEffect,
   propDecalBlendEffect,
   layeredPropDecalEffect,
@@ -5062,7 +5063,7 @@ function appendDrawable(
         uv?.offset === primaryUV?.offset
       ) {
         const normal = reflectedColorBinding(data, binding, normalBindingHash);
-        if (normal && normal !== "0x984614f3ca6c6fd5" && normal !== texture) {
+        if (normal && normal !== neutralSurfaceNormalTexture && normal !== texture) {
           const tangent = terrainTangentStream(gpu, v, vertexCount, placement);
           if (tangent) {
             (appearance.terrainTangents ??= []).push({ first: base, values: tangent });

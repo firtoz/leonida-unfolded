@@ -8,7 +8,7 @@ import {
   bc7Tile64KOffsets,
   streetColorBlockLayouts,
 } from "./street-color-block-layout";
-import { opaqueMaterialBTexture } from "./street-material-constants";
+import { neutralSurfaceNormalTexture, opaqueMaterialBTexture } from "./street-material-constants";
 import { inflate, view, type Archive } from "./archive";
 import { decodeBcpackBc1 } from "./bcpack";
 import {
@@ -1794,8 +1794,9 @@ export class StreetTextures {
       }
       if (
         !source &&
-        (role === "weights" || materialMask || role === "layer-control") &&
-        compactMaskKeys.has(resolvedKey)
+        (((role === "weights" || materialMask || role === "layer-control") &&
+          compactMaskKeys.has(resolvedKey)) ||
+          (role === "normal" && resolvedKey === neutralSurfaceNormalTexture))
       ) {
         const archive = this.archives.get(compactMaskPackPath);
         if (archive) {

@@ -13,6 +13,7 @@ export const layerTwoMaterialABindingHash = 0x4d56d7fe;
 export const dirtBindingHash = 0x7485dafb;
 export const detailArrayBindingHash = 0x0cd27763;
 export const normalBindingHash = 0x1e77bf4c;
+export const neutralSurfaceNormalTexture = "0x984614f3ca6c6fd5";
 export const signGlyphBindingHash = 0xcdab98a0;
 export const squareSignGlyphAtlasAddressBits = {
   256: [
