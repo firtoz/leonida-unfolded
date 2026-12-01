@@ -4097,6 +4097,7 @@ export class StreetWebgpuPreview {
         noise,
       ],
       undefined,
+      true,
     );
     if (!bound) return false;
     const mode = [
@@ -4268,9 +4269,20 @@ export class StreetWebgpuPreview {
   private layeredViews(
     handles: readonly (StreetTextureHandle | undefined)[],
     details: readonly StreetTextureHandle[] | undefined,
+    recoverVisible = false,
   ) {
     let ready = true;
-    for (const handle of handles) if (handle && !this.useTextureInput(handle)) ready = false;
+    for (const handle of handles) {
+      if (!handle) continue;
+      if (!this.useTextureInput(handle)) {
+        ready = false;
+        if (recoverVisible) this.missingVisibleColorInputs.add(handle);
+      } else if (recoverVisible) {
+        // Keep a recovered layer in use while the remaining inputs arrive.
+        const source = this.textureSources.get(handle);
+        if (source) source.frame = this.frame;
+      }
+    }
     if (!ready) return;
     const detailIndex = Math.min(streetWebgpuRoadDetailArrayBinding - 1, handles.length);
     const views = new Array<GPUTextureView>(handles.length + 1);
