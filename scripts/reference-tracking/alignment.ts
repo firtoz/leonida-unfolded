@@ -1,5 +1,7 @@
 const panelWidth = 192;
 const panelHeight = 108;
+
+export type ComparisonLayout = "stacked" | "side-by-side";
 const minimumGradient = 44;
 const gradientScale = 140;
 const sampleInsetX = 14;
@@ -102,8 +104,14 @@ export async function alignmentAudit(
   start: number,
   fps: number,
   masks: readonly Mask[],
+  layout: ComparisonLayout,
 ) {
   const points = samplePoints(masks);
+  const scale = `scale=${panelWidth}:${panelHeight * 2}:flags=area,format=gray`;
+  const filter =
+    layout === "side-by-side"
+      ? `[0:v]split=2[a][b];[a]crop=iw/2:ih:0:0[left];[b]crop=iw/2:ih:iw/2:0[right];[left][right]vstack,${scale}[out]`
+      : `[0:v]${scale}[out]`;
   const decoder = Bun.spawn(
     [
       "ffmpeg",
@@ -114,8 +122,12 @@ export async function alignmentAudit(
       "2",
       "-i",
       video,
-      "-vf",
-      `scale=${panelWidth}:${panelHeight * 2}:flags=area,format=gray`,
+      "-filter_complex_threads",
+      "2",
+      "-filter_complex",
+      filter,
+      "-map",
+      "[out]",
       "-fps_mode",
       "passthrough",
       "-f",

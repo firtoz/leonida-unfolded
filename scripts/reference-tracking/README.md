@@ -127,17 +127,17 @@ For a lighting comparison, use the same poses in two output directories. Set `RE
 
 ```sh
 bun scripts/reference-tracking/track.ts compare "$REFERENCE" \
-  "$WORK/frames/frame-%05d.jpg" "$WORK/comparison.mp4" --start 2.6 --fps 10
+  "$WORK/frames/frame-%05d.jpg" "$WORK/comparison.mp4" --start 2.6 --fps 10 --layout side-by-side
 ```
 
-The MP4 puts the source above the viewer. Inspect the beginning, end, turns and nearby depth changes, especially where a missed anchor could keep the track smooth but offset. For a longer audit at one capture every two seconds, use `compare --fps 0.5` with viewer frames sampled on that same grid. Supply both `--width` and `--height` to resize each panel.
+With `--layout side-by-side`, the MP4 puts the source on the left and the viewer on the right. The default stacked layout puts the source above the viewer. Inspect the beginning, end, turns and nearby depth changes, especially where a missed anchor could keep the track smooth but offset. For a longer audit at one capture every two seconds, use `compare --fps 0.5` with viewer frames sampled on that same grid. Supply both `--width` and `--height` to resize each panel.
 
 ```sh
 bun scripts/reference-tracking/track.ts audit "$WORK/comparison.mp4" "$WORK/audit.json" \
-  --start 40 --fps 0.5 --exclude .35,.45,.25,.55
+  --start 40 --fps 0.5 --layout side-by-side --exclude .35,.45,.25,.55
 ```
 
-Use the same start time and rate as the comparison. The audit rates edge agreement at the recorded pose and after translating one panel over the other. It reports that translation in pixels of its reduced panel. A large improvement suggests a frame worth inspecting. Shadows, foliage, moving characters and missing props can also change the score. Use `--exclude` to mask the player in the source and check suspect frames on rigid landmarks before refitting.
+Use the same start time, rate and layout as the comparison. The audit rates edge agreement at the recorded pose and after translating one panel over the other. It reports that translation in pixels of its reduced panel. A large improvement suggests a frame worth inspecting. Shadows, foliage, moving characters and missing props can also change the score. Use `--exclude` to mask the player in the source and check suspect frames on rigid landmarks before refitting.
 
 ## Save references
 

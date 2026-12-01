@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
-import { alignmentAudit } from "./alignment";
+import { alignmentAudit, type ComparisonLayout } from "./alignment";
 import { meshProfiles, pickLandmarks, pixelGrid } from "./landmarks";
 import { trackSkyHeading } from "./sky-heading";
 import { stitchTracks } from "./stitch";
@@ -30,8 +30,9 @@ const help = `Usage: bun scripts/reference-tracking/track.ts COMMAND ...
   landmark-track VIDEO OUTPUT --landmarks FILE --start SECONDS --end SECONDS [--fps 20]
   replay TRACK.jsonl OUTPUT --start SECONDS --end SECONDS
   stitch MANIFEST.json OUTPUT
-  compare VIDEO FRAME_PATTERN OUTPUT --start SECONDS [--fps 20]
-  audit COMPARISON.mp4 OUTPUT.json --start SECONDS --fps RATE [--exclude LEFT,TOP,WIDTH,HEIGHT]
+  compare VIDEO FRAME_PATTERN OUTPUT --start SECONDS [--fps 20] [--layout side-by-side]
+  audit COMPARISON.mp4 OUTPUT.json --start SECONDS --fps RATE [--layout side-by-side]
+    [--exclude LEFT,TOP,WIDTH,HEIGHT]
   sky-heading VIDEO OUTPUT.json --start SECONDS --end SECONDS --heading DEGREES --vfov DEGREES
 
 Survey and fit accept repeatable --exclude LEFT,TOP,WIDTH,HEIGHT masks in normalized
@@ -338,7 +339,9 @@ function compare(
   width: number,
   height: number,
   first: number,
+  layout: ComparisonLayout,
 ) {
+  const stack = layout === "side-by-side" ? "hstack" : "vstack";
   run([
     "ffmpeg",
     "-nostdin",
@@ -360,7 +363,7 @@ function compare(
     "2",
     "-filter_complex",
     `[0:v]fps=fps=${fps}:start_time=0:round=up,scale=${width}:${height},setsar=1[a];` +
-      `[1:v]scale=${width}:${height},setsar=1[b];[a][b]vstack=shortest=1[v]`,
+      `[1:v]scale=${width}:${height},setsar=1[b];[a][b]${stack}=shortest=1[v]`,
     "-map",
     "[v]",
     "-an",
@@ -464,6 +467,7 @@ async function main() {
       "holdout-limit": { type: "string" },
       width: { type: "string" },
       height: { type: "string" },
+      layout: { type: "string" },
       worker: { type: "string" },
       first: { type: "string" },
       "max-unanchored": { type: "string" },
@@ -513,6 +517,9 @@ async function main() {
     await replay(input, second, start, end);
     return;
   }
+  const layout = values.layout ?? "stacked";
+  if (layout !== "stacked" && layout !== "side-by-side")
+    throw Error("Expected --layout stacked or side-by-side");
   if (command === "compare") {
     compare(
       input,
@@ -523,6 +530,7 @@ async function main() {
       Number(values.width ?? 1280),
       Number(values.height ?? 720),
       Number(values.first ?? 0),
+      layout,
     );
     return;
   }
@@ -530,7 +538,7 @@ async function main() {
     if (values.fps === undefined) throw Error("Supply the comparison video's sample rate");
     await jsonOutput(
       second,
-      await alignmentAudit(input, start, fps, (values.exclude ?? []).map(normalizedMask)),
+      await alignmentAudit(input, start, fps, (values.exclude ?? []).map(normalizedMask), layout),
     );
     return;
   }
