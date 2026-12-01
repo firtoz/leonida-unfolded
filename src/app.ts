@@ -2648,6 +2648,7 @@ const streetQuality = get("street-webgpu-quality");
 const streetQualityAo = get<HTMLSelectElement>("street-quality-ao");
 const streetQualityFoliage = get<HTMLSelectElement>("street-quality-foliage");
 const streetQualityShadow = get<HTMLSelectElement>("street-quality-shadow");
+const streetQualityTerrain = input("street-quality-terrain-detail");
 const streetQualityRoadWear = input("street-quality-road-wear");
 let selectedStreetQuality: StreetWebgpuQualityPreference | undefined;
 function streetQualityPreference() {
@@ -2670,6 +2671,7 @@ function showStreetQuality(preview: StreetWebgpuPreview, quality: StreetWebgpuQu
   streetQualityAo.value = quality.ambientOcclusion;
   streetQualityFoliage.value = quality.foliageShading;
   streetQualityShadow.value = quality.shadowDetail;
+  streetQualityTerrain.checked = quality.authoredTerrainDetail;
   streetQualityRoadWear.checked = quality.subtleRoadWear;
   get("street-quality-shadow-option").hidden = !preview.supportsLocalShadowDetail;
   streetQuality.hidden = false;
@@ -2817,6 +2819,7 @@ async function openStreetWebgpuPreview(
         quality.ambientOcclusion !== "off" ||
         quality.foliageShading !== "off" ||
         quality.shadowDetail !== "standard" ||
+        quality.authoredTerrainDetail ||
         quality.subtleRoadWear,
     };
     if (streetDialog.open) showStreetWebgpuFailure();
@@ -2986,6 +2989,7 @@ streetQuality.onchange = () => {
       ambientOcclusion: streetQualityAo.value,
       foliageShading: streetQualityFoliage.value,
       shadowDetail: streetQualityShadow.value,
+      authoredTerrainDetail: streetQualityTerrain.checked,
       subtleRoadWear: streetQualityRoadWear.checked,
     }),
   );

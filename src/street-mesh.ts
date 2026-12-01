@@ -5109,6 +5109,34 @@ function appendDrawable(
           high = Math.max(high, z);
         }
         textureBounds = [left, bottom, low, right, top, high];
+        if (
+          terrain &&
+          ground === false &&
+          effect === dpmUberGroundEffect &&
+          ordinal !== undefined &&
+          normals &&
+          fullTerrainSectorProjection(data, gpu, binding, v, vertexCount, normals)
+        ) {
+          const name = typeof drawable === "string" ? drawable : drawable.name;
+          const source = sectorTerrainPage(
+            name,
+            ordinal,
+            part,
+            [left + origin[0], bottom + origin[1], right + origin[0], top + origin[1]],
+            true,
+          );
+          if (source) {
+            const pages = (appearance.dynamic ??= []);
+            const existing = pages.find(
+              (page) =>
+                page.sectorOnly &&
+                page.localDetail &&
+                page.bounds.every((value, axis) => value === source.bounds[axis]),
+            );
+            if (!existing) pages.push(source);
+            terrain.sectorPage = (existing ?? source).control.id;
+          }
+        }
       }
       // Open landscape surfaces can cross the skyline through their backs.
       // Paired translucent faces need just one contribution at each pixel.
@@ -5360,6 +5388,42 @@ function roadControlOrigin(
     if (!(Math.abs(dx) < 0.125 && Math.abs(dy) < 0.125)) return;
   }
   return [east, north] as [number, number];
+}
+
+function fullTerrainSectorProjection(
+  data: DataView,
+  gpu: DataView,
+  binding: number,
+  vertex: number,
+  count: number,
+  normals: Int16Array,
+) {
+  const table = systemReference(data, binding + 8, 16);
+  const constants = table < 0 ? -1 : systemReference(data, table + 8, 0x80);
+  const { vertexDescriptor, blueByte, packedColorBytes, nibbleShift, fullWeight } =
+    terrainSectorWeightChannel;
+  const auxiliary = packedVertexColor(gpu, vertex, count, vertexDescriptor);
+  if (constants < 0 || auxiliary === undefined) return false;
+  const rerouteWeightsOffset = 0x30;
+  const projectionOffset = 0x70;
+  const topProjection = [1, 0, 1, 2];
+  const topProjectionNormalMin = 0.7001;
+  if (
+    topProjection.some((value, i) => {
+      const offset = i * Float32Array.BYTES_PER_ELEMENT;
+      return (
+        data.getFloat32(constants + rerouteWeightsOffset + offset, true) !== 0 ||
+        data.getFloat32(constants + projectionOffset + offset, true) !== value
+      );
+    })
+  )
+    return false;
+  for (let i = 0; i < count; i++) {
+    const blue = gpu.getUint8(auxiliary + i * packedColorBytes + blueByte);
+    if (blue >>> nibbleShift !== fullWeight || normals[i * 3 + 2] <= topProjectionNormalMin * 32767)
+      return false;
+  }
+  return true;
 }
 
 function appendSectorTerrainPage(

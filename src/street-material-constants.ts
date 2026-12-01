@@ -4,6 +4,8 @@ export const terrainSectorWeightChannel = {
   blueByte: 2,
   packedColorBytes: 4,
   firstNonzeroWeight: 0x10,
+  nibbleShift: 4,
+  fullWeight: 15,
 } as const;
 export const sectorBlendedGroundEffect = 0x388f8fb6;
 export const uberGroundEffect = 0x4a579bbf;

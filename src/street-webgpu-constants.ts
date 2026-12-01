@@ -122,6 +122,12 @@ export const streetWebgpuInstancePaletteLayout = {
   variantShiftBase: 8,
   variantShiftMask: 7,
 } as const;
+// Slots in the shared layered material uniform used by the sector-only pass.
+export const streetWebgpuTerrainSectorPageUniform = {
+  projection: 0, // primary.xy = origin, primary.zw = inverse span size
+  active: 8 * 4 + 3, // flags.w
+  floats: 9 * 4,
+} as const;
 export const streetWebgpuTerrainMaterialFloats = 31 * 4;
 export const streetWebgpuStaticMaterialFloats = 38 * 4;
 export const streetWebgpuLayeredMaterialFloats = 39 * 4;

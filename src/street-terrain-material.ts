@@ -29,6 +29,7 @@ export type TerrainLayers = {
   projectedDetail?: true;
   nativeLocalBlend?: true;
   sectorHeightBlend?: true;
+  sectorPage?: string;
   detail?: RoadLayers["detail"];
   maskUV?: 3;
   heightGain: Vec4;

@@ -60,10 +60,14 @@ export function dynamicTerrainControl(
   };
 }
 
+const nativeTerrainPageSamplesPerMeter = 64;
+const closeTerrainPageMaximumSide = 768;
+
 type TerrainPageSource = {
   control: { id: string; sector: { origin: readonly [number, number] } };
   bounds: [number, number, number, number];
   sectorOnly: true;
+  localDetail?: true;
 };
 
 export type ComposedTerrainSource = {
@@ -104,6 +108,7 @@ export function sectorTerrainPage(
   ordinal: number,
   part: number,
   bounds: TerrainPageSource["bounds"],
+  localDetail?: true,
 ): TerrainPageSource | undefined {
   const match = /^([ns]\d{2})_([ew]\d{2})_\d{3}_hd$/.exec(drawable);
   if (!match) return;
@@ -120,9 +125,10 @@ export function sectorTerrainPage(
     return;
   return {
     sectorOnly: true,
+    localDetail,
     bounds,
     control: {
-      id: `${dynamicTerrainPrefix}${drawable}:page-v${streetTextureCacheVersions.dynamicTerrainPage}:${ordinal}:${part.toString(16)}`,
+      id: `${dynamicTerrainPrefix}${drawable}:page-v${streetTextureCacheVersions.dynamicTerrainPage}${localDetail ? "-close" : ""}:${ordinal}:${part.toString(16)}`,
       sector: { origin: [x, y] },
     },
   };
@@ -791,9 +797,14 @@ async function bakeSectorTerrainPage(
     scratch = sectorPageScratch();
   const { ids, weights, native, normal } = scratch;
   // Preserve close detail in the sector crop independently of its aspect ratio.
-  const samplesPerMetre = 64;
-  const width = Math.ceil((right - left) * samplesPerMetre);
-  const height = Math.ceil((top - bottom) * samplesPerMetre);
+  const density = source.localDetail
+    ? Math.min(
+        nativeTerrainPageSamplesPerMeter,
+        closeTerrainPageMaximumSide / Math.max(right - left, top - bottom),
+      )
+    : nativeTerrainPageSamplesPerMeter;
+  const width = Math.ceil((right - left) * density);
+  const height = Math.ceil((top - bottom) * density);
   const u = Float64Array.from(
     { length: width },
     (_, column) => (left + ((column + 0.5) / width) * (right - left) - x) / 512,

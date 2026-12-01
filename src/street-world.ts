@@ -237,6 +237,7 @@ type Chunk = {
   mesh: StreetChunk;
   bounds: Bounds;
   tiles?: InstanceTile[];
+  sectorPageBounds?: Map<string, Bounds>;
   fullTileRange?: { bounds: Bounds; ranges: InstanceRange[] };
   textureBounds?: Map<string, Bounds>;
   visibilityCell?: VisibilityCell;
@@ -527,6 +528,7 @@ const distantShadowCaster = (mesh: StreetChunk) =>
 export class StreetWorld {
   shadowRevision = 0;
   private lightingMaterials = false;
+  private readonly sectorTerrainDetail: boolean;
   private shadowMaterials?: Map<string, number>;
   private flightTerrain = false;
   private distantCanopy = false;
@@ -703,6 +705,7 @@ export class StreetWorld {
     private readonly webgpuPreview?: StreetWebgpuPreview,
     private reportDepth?: (depth?: { camera: StreetStreamView; tiles: StreetDepthTiles }) => void,
   ) {
+    this.sectorTerrainDetail = webgpuPreview?.authoredTerrainDetail === true;
     webgpuPreview?.setTextureReloadRecipe((handle) => {
       const recipe = this.nativeTextureRecipes.get(handle);
       return recipe?.kind === "color" && !recipe.ground ? recipe : undefined;
@@ -1113,6 +1116,7 @@ export class StreetWorld {
       z1 + dz,
     ];
     let textureBounds: Map<string, Bounds> | undefined,
+      sectorPageBounds: Chunk["sectorPageBounds"],
       terrainLayers: Chunk["terrainLayers"],
       groundRoads: Chunk["groundRoads"];
     let groundDemand: TextureCandidate[] | undefined,
@@ -1126,6 +1130,8 @@ export class StreetWorld {
       const span = spans[index];
       if (span.texture?.startsWith(dynamicTerrainPrefix) && span.textureBounds)
         (textureBounds ??= new Map()).set(span.texture, local(span.textureBounds));
+      if (this.sectorTerrainDetail && span.terrain?.sectorPage && span.textureBounds)
+        (sectorPageBounds ??= new Map()).set(span.terrain.sectorPage, local(span.textureBounds));
       if (span.terrain)
         (terrainLayers ??= []).push({
           terrain: span.terrain,
@@ -1190,6 +1196,7 @@ export class StreetWorld {
       tiles,
       fullTileRange,
       textureBounds,
+      sectorPageBounds,
       terrainLayers,
       groundRoads,
       groundDemand,
@@ -2754,8 +2761,18 @@ export class StreetWorld {
       for (const { texture } of mesh.appearance?.spans ?? [])
         if (texture?.startsWith(canopyAtlasPrefix)) this.canopyWanted.add(texture);
     }
+    const roadDetailVisible = streetFrustum(camera, 1, roadDetailFarDepth);
     const dynamic = new Map<string, number>();
-    for (const { textureBounds } of ordered) {
+    const visibleSectorPages =
+      nativeRenderer && this.sectorTerrainDetail ? new Set<string>() : undefined;
+    for (const { textureBounds, sectorPageBounds } of ordered) {
+      if (visibleSectorPages && sectorPageBounds)
+        for (const [id, bounds] of sectorPageBounds) {
+          if (this.textures.get(id) === null || !roadDetailVisible(bounds)) continue;
+          const near = streetDistance(bounds, camera.eye);
+          visibleSectorPages.add(id);
+          if (near < (dynamic.get(id) ?? Infinity)) dynamic.set(id, near);
+        }
       if (!textureBounds) continue;
       for (const [id, bounds] of textureBounds) {
         if (this.textures.get(id) === null || !inView(bounds, streetHorizon)) continue;
@@ -2811,10 +2828,14 @@ export class StreetWorld {
         (visible ? 1 + 0.9 / (1 + range / 1024) : 0.12)
       );
     }
-    const roadDetailVisible = streetFrustum(camera, 1, roadDetailFarDepth);
     const roadNormalVisible = streetFrustum(camera, 1, 32);
     const nativeSurfaceSources = this.webgpuPreview ? new Set<string>() : undefined;
     const nativeEarlySurfaceSources = nativeSurfaceSources && new Set<string>();
+    for (const id of nearbyDynamic)
+      if (visibleSectorPages?.has(id)) {
+        nativeSurfaceSources?.add(id);
+        nativeEarlySurfaceSources?.add(id);
+      }
     const nativeRoadDecalMaskGroups =
       nativeSurfaceSources && new Map<string, { ids: [string, string]; score: number }>();
     const nativeVisibleRoadDecals =
@@ -3964,8 +3985,10 @@ export class StreetWorld {
       ...this.nativeReloadWanted,
     ]);
     for (const { mesh } of this.chunks.values())
-      for (const { texture, fallback, decalLayers, road } of mesh.appearance?.spans ?? []) {
+      for (const { texture, fallback, decalLayers, road, terrain } of mesh.appearance?.spans ??
+        []) {
         if (texture) referenced.add(texture);
+        if (this.sectorTerrainDetail && terrain?.sectorPage) referenced.add(terrain.sectorPage);
         if (fallback) referenced.add(fallback);
         for (const id of decalLayers ?? []) if (id) referenced.add(id);
         if (!road) continue;
@@ -6940,6 +6963,31 @@ export class StreetWorld {
           }
           if (span.terrain) {
             const material = span.terrain;
+            const sectorBounds = this.sectorTerrainDetail && span.textureBounds;
+            const sectorPage =
+              sectorBounds && material.sectorPage && this.textures.get(material.sectorPage);
+            const sectorNormal = sectorPage && this.detailNormals.get(sectorPage);
+            if (sectorPage && sectorNormal && previewChunk) {
+              flush();
+              if (
+                previewChunk.drawTerrainSectorPage(
+                  chunk.mesh,
+                  span.first,
+                  span.count,
+                  Boolean(span.singleSided),
+                  nativeSurface,
+                  sectorPage,
+                  sectorBounds,
+                  sectorNormal,
+                )
+              ) {
+                if (trackNativeDetail) nativeDetailIndices += span.count;
+                drawnOpaque = true;
+                terrainDraws++;
+                groundDraws++;
+                continue;
+              }
+            }
             const layers = material.textures.map((id) => this.terrainTextures.get(id));
             const tint = material.tint,
               tintTexture = tint && this.terrainTextures.get(tint.texture);

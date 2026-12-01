@@ -16,6 +16,7 @@ export type StreetWebgpuQualityOptions = {
   ambientOcclusion?: StreetWebgpuAmbientOcclusionMode;
   directionalAmbientOcclusion?: boolean;
   directionalGroundOcclusion?: boolean;
+  authoredTerrainDetail?: boolean;
   subtleRoadWear?: boolean;
   foliageCoverage?: boolean;
   foliageRayShadows?: boolean;
@@ -26,6 +27,7 @@ export type StreetWebgpuQualityPreference = {
   ambientOcclusion: (typeof streetWebgpuAmbientOcclusionPreferences)[number];
   foliageShading: (typeof streetWebgpuFoliageShadingModes)[number];
   shadowDetail: StreetWebgpuShadowDetail;
+  authoredTerrainDetail: boolean;
   subtleRoadWear: boolean;
 };
 
@@ -42,6 +44,7 @@ export function normalizeStreetWebgpuQuality(value: unknown): StreetWebgpuQualit
       ) ?? "off",
     shadowDetail:
       streetWebgpuShadowDetailModes.find((mode) => mode === quality.shadowDetail) ?? "standard",
+    authoredTerrainDetail: quality.authoredTerrainDetail === true,
     subtleRoadWear: quality.subtleRoadWear === true,
   };
 }
@@ -59,6 +62,7 @@ export function streetWebgpuQualityOptions(
     foliageCoverage: foliageShading === "coverage",
     foliageRayShadows: foliageShading === "rays",
     shadowDetail,
+    authoredTerrainDetail: preference.authoredTerrainDetail,
     subtleRoadWear: preference.subtleRoadWear,
   };
 }

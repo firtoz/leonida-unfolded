@@ -45,6 +45,16 @@ fn unpackTerrainNormal(rg: vec2<f32>, strength: f32) -> vec3<f32> {
   return safeNormalize(vec3(xy,sqrt(max(.0001,1.0-dot(xy,xy)))));
 }
 @fragment fn fragmentTerrain(v: Vertex) -> @location(0) vec4<f32> {
+  if (road.flags.w != 0.0) {
+    let uv = (v.world.xy - road.primary.xy) * road.primary.zw;
+    let color = textureSample(roadColor0,terrainMaskSampler,uv);
+    let detail = unpackTerrainNormal(textureSample(roadNormal0,terrainMaskSampler,uv).rg,1.0);
+    let base = surfaceNormalOf(v);
+    let east = safeNormalize(vec3(1.0,0.0,0.0)-base*base.x);
+    let north = cross(base,east);
+    let normal = safeNormalize(east*detail.x+north*detail.y+base*detail.z);
+    return shadeSurface(v,vec4(color.rgb,1.0),true,true,normal,true);
+  }
   let vertexWeights = road.flags.y != 0.0;
   let maskUv = select(v.uv, v.thirdUv, road.flags.x == 3.0);
   let mask = select(textureSample(roadMask, terrainMaskSampler, maskUv).rgb, v.roadWeights.rgb, vertexWeights);

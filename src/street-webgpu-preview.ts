@@ -1,3 +1,4 @@
+import type { Bounds } from "./native-spatial";
 import { StreetWebgpuMeshMap, type StreetMeshMapItem } from "./street-webgpu-mesh-map";
 import {
   streetImposterBandGeometry as canopyBand,
@@ -172,6 +173,7 @@ import {
   streetWebgpuTextureReturnReclaimBytes,
   streetWebgpuInstancePaletteLayout,
   streetWebgpuLayeredMaterialFloats,
+  streetWebgpuTerrainSectorPageUniform,
   streetWebgpuLayeredPlacementAttributes,
   streetWebgpuStaticMaterialFloats,
   streetWebgpuTerrainMaterialFloats,
@@ -1017,6 +1019,7 @@ export class StreetWebgpuPreview {
     private readonly foliageCoverage: StreetWebgpuFoliageCoverage | undefined,
     private readonly ambientOcclusion: StreetWebgpuQualityOptions["ambientOcclusion"],
     private readonly subtleRoadWear: boolean,
+    readonly authoredTerrainDetail: boolean,
     private readonly directionalAmbient: StreetWebgpuDirectionalAmbient | undefined,
     private readonly textureLayout: GPUBindGroupLayout,
     private readonly propTextureLayout: GPUBindGroupLayout,
@@ -1991,6 +1994,7 @@ export class StreetWebgpuPreview {
         foliageCoverage,
         quality?.ambientOcclusion,
         quality?.subtleRoadWear === true,
+        quality?.authoredTerrainDetail === true,
         directionalAmbient,
         textureLayout,
         propTextureLayout,
@@ -3875,6 +3879,63 @@ export class StreetWebgpuPreview {
       surface,
       Boolean(atlas),
       group,
+    );
+  }
+
+  drawTerrainSectorPage(
+    mesh: StreetChunk,
+    first: number,
+    count: number,
+    singleSided: boolean,
+    surface: StreetWebgpuSurface,
+    color: StreetTextureHandle,
+    bounds: Bounds,
+    normal: StreetTextureHandle,
+  ) {
+    if (!this.pass || !this.terrainPipelines.has(surface)) return false;
+    const bound = this.layeredViews(
+      [
+        undefined,
+        color,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        normal,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+      ],
+      undefined,
+    );
+    if (!bound) return false;
+    const group = this.layeredGroup(bounds, "sector-page", bound.views, true, true, () => {
+      const layout = streetWebgpuTerrainSectorPageUniform;
+      const values = Array<number>(layout.floats).fill(0);
+      const offset = layout.projection;
+      values[offset] = bounds[0] + mesh.origin[0] - this.worldOrigin[0];
+      values[offset + 1] = bounds[1] + mesh.origin[1] - this.worldOrigin[1];
+      values[offset + 2] = 1 / (bounds[3] - bounds[0]);
+      values[offset + 3] = 1 / (bounds[4] - bounds[1]);
+      values[layout.active] = 1;
+      return values;
+    });
+    return this.draw(
+      mesh,
+      first,
+      count,
+      null,
+      singleSided,
+      false,
+      surface,
+      false,
+      group,
+      undefined,
+      true,
     );
   }
 
