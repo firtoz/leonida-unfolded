@@ -11,7 +11,7 @@ snapshot="$(mktemp -d)"
 trap 'rm -rf -- "$snapshot"' EXIT
 cd "$repo"
 git archive HEAD | tar -xf - -C "$snapshot"
-git diff --binary HEAD -- src | git -C "$snapshot" apply --allow-empty
+git diff --binary HEAD -- src index.html | git -C "$snapshot" apply --allow-empty
 ln -s "$repo/node_modules" "$snapshot/node_modules"
 bun "$here/prepare-replay-build.ts" "$snapshot"
 cd "$snapshot"

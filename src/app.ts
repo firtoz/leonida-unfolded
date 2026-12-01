@@ -2645,7 +2645,8 @@ const streetBindlessOption = get("street-bindless-option");
 const streetBindlessCheckbox = input("street-bindless-textures");
 const streetRetryWebgpu = button("street-retry-webgpu");
 const streetQuality = get("street-webgpu-quality");
-const streetQualityGround = get<HTMLSelectElement>("street-quality-ground");
+const streetQualityAo = get<HTMLSelectElement>("street-quality-ao");
+const streetQualityFoliage = get<HTMLSelectElement>("street-quality-foliage");
 const streetQualityShadow = get<HTMLSelectElement>("street-quality-shadow");
 let selectedStreetQuality: StreetWebgpuQualityPreference | undefined;
 function streetQualityPreference() {
@@ -2665,7 +2666,8 @@ function saveStreetQualityPreference(quality: StreetWebgpuQualityPreference) {
   } catch {}
 }
 function showStreetQuality(preview: StreetWebgpuPreview, quality: StreetWebgpuQualityPreference) {
-  streetQualityGround.value = quality.groundShading;
+  streetQualityAo.value = quality.ambientOcclusion;
+  streetQualityFoliage.value = quality.foliageShading;
   streetQualityShadow.value = quality.shadowDetail;
   get("street-quality-shadow-option").hidden = !preview.supportsLocalShadowDetail;
   streetQuality.hidden = false;
@@ -2809,7 +2811,10 @@ async function openStreetWebgpuPreview(
       resumePose: streetResumePose(),
       message,
       bindless: activeBindless,
-      advancedLighting: quality.groundShading !== "off" || quality.shadowDetail !== "standard",
+      advancedLighting:
+        quality.ambientOcclusion !== "off" ||
+        quality.foliageShading !== "off" ||
+        quality.shadowDetail !== "standard",
     };
     if (streetDialog.open) showStreetWebgpuFailure();
   };
@@ -2975,7 +2980,8 @@ streetQuality.onchange = () => {
   if (streetQuality.hidden || !street || !streetDialog.open) return;
   saveStreetQualityPreference(
     normalizeStreetWebgpuQuality({
-      groundShading: streetQualityGround.value,
+      ambientOcclusion: streetQualityAo.value,
+      foliageShading: streetQualityFoliage.value,
       shadowDetail: streetQualityShadow.value,
     }),
   );

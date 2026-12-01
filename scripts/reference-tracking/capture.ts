@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFile, readdir, writeFile, mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
+import { streetWebgpuQualityStorageKey } from "../../src/app-storage-constants";
+import { normalizeStreetWebgpuQuality } from "../../src/street-webgpu-quality";
 
 const [profile, build, game, poses, output, expectedGpu] = Bun.argv.slice(2);
 assert(
@@ -8,6 +10,10 @@ assert(
   "Usage: bun capture.ts PROFILE BUILD GAME POSES OUTPUT EXPECTED_GPU",
 );
 const gameDirectory = await realpath(game);
+const quality = Bun.env.REPLAY_WEBGPU_QUALITY
+  ? normalizeStreetWebgpuQuality(JSON.parse(Bun.env.REPLAY_WEBGPU_QUALITY))
+  : undefined;
+const lighting = Bun.env.REPLAY_LIGHTING === "1";
 const rows: { id: string; time: number; pose: number[] }[] = JSON.parse(
   await readFile(poses, "utf8"),
 );
@@ -147,6 +153,10 @@ try {
   await wait(
     "document.readyState==='complete'&&typeof document.querySelector('#folder')?.onchange==='function'",
   );
+  if (quality)
+    await evaluate(
+      `localStorage.setItem(${JSON.stringify(streetWebgpuQualityStorageKey)},${JSON.stringify(JSON.stringify(quality))});true`,
+    );
   await evaluate(`(() => {
     window.referenceReplayAttach=v=>window.replayView=v;
     const request=navigator.gpu.requestAdapter.bind(navigator.gpu);
@@ -187,6 +197,12 @@ try {
   );
   if (/nvidia/i.test(renderer)) assert.match(adapter.vendor, /nvidia/i);
   console.log("WebGPU adapter", adapter);
+  if (lighting)
+    await evaluate(`(() => {
+      const toggle = document.querySelector("#street-lighting");
+      if (toggle.getAttribute("aria-pressed") !== "true") toggle.click();
+      return true;
+    })()`);
   await evaluate(`replayView.flying=true;poseReplay(${JSON.stringify(first)});true`);
   await wait(
     "!replayView.world.loading && replayView.world.visibilityPlan && replayView.world.webgpuPreview.ready",
@@ -255,7 +271,7 @@ try {
   const result = await diagnostics();
   await writeFile(
     join(output, "verification.json"),
-    JSON.stringify({ renderer, adapter, result, errors }, null, 2),
+    JSON.stringify({ renderer, adapter, quality, lighting, result, errors }, null, 2),
     { flag: "wx" },
   );
   assert.deepEqual(result.error, []);

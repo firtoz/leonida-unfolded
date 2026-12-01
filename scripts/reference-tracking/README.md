@@ -123,6 +123,8 @@ bun scripts/reference-tracking/capture.ts "$PROFILE" "$WORK/viewer" "$GAME_FOLDE
 
 Use the development skill's GPU launcher on hybrid machines. The capture runner names each image from its pose ID. Use `frame-%05d.jpg` with the padded IDs from `replay` and `stitch`, or `frame-%d.jpg` with manually numbered IDs such as `frame-0`. Choose only contiguous supported samples for comparison. Set the first exact source timestamp and use the same analysis rate.
 
+For a lighting comparison, use the same poses in two output directories. Set `REPLAY_LIGHTING=1` to enable lighting and pass a JSON graphics preference in `REPLAY_WEBGPU_QUALITY`, for example `{"ambientOcclusion":"standard","shadowDetail":"detail"}`. Each capture records the requested preference and lighting switch in `verification.json`.
+
 ```sh
 bun scripts/reference-tracking/track.ts compare "$REFERENCE" \
   "$WORK/frames/frame-%05d.jpg" "$WORK/comparison.mp4" --start 2.6 --fps 10
