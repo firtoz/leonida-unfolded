@@ -1091,9 +1091,7 @@ export class StreetWebgpuPreview {
     residency: StreetWebgpuResidency,
     adapter: GPUAdapter,
     enableBindless: boolean,
-    quality?: StreetWebgpuQualityOptions & {
-      directionalAmbientOcclusion?: boolean;
-    },
+    quality?: StreetWebgpuQualityOptions,
   ) {
     const context = canvas.getContext("webgpu");
     if (!context) throw Error("The WebGPU canvas is unavailable.");

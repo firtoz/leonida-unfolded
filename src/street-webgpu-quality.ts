@@ -1,5 +1,10 @@
 export const streetWebgpuAmbientOcclusionModes = ["off", "standard", "low-height"] as const;
 export const streetWebgpuShadowDetailModes = ["standard", "detail"] as const;
+const directionalSkyAo = "directional-sky";
+const streetWebgpuAmbientOcclusionPreferences = [
+  ...streetWebgpuAmbientOcclusionModes,
+  directionalSkyAo,
+] as const;
 const streetWebgpuFoliageShadingModes = ["off", "coverage", "rays"] as const;
 
 export type StreetWebgpuAmbientOcclusionMode = (typeof streetWebgpuAmbientOcclusionModes)[number];
@@ -7,13 +12,14 @@ export type StreetWebgpuShadowDetail = (typeof streetWebgpuShadowDetailModes)[nu
 
 export type StreetWebgpuQualityOptions = {
   ambientOcclusion?: StreetWebgpuAmbientOcclusionMode;
+  directionalAmbientOcclusion?: boolean;
   foliageCoverage?: boolean;
   foliageRayShadows?: boolean;
   shadowDetail?: StreetWebgpuShadowDetail;
 };
 
 export type StreetWebgpuQualityPreference = {
-  ambientOcclusion: StreetWebgpuAmbientOcclusionMode;
+  ambientOcclusion: (typeof streetWebgpuAmbientOcclusionPreferences)[number];
   foliageShading: (typeof streetWebgpuFoliageShadingModes)[number];
   shadowDetail: StreetWebgpuShadowDetail;
 };
@@ -22,7 +28,7 @@ export function normalizeStreetWebgpuQuality(value: unknown): StreetWebgpuQualit
   const quality = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
   return {
     ambientOcclusion:
-      streetWebgpuAmbientOcclusionModes.find(
+      streetWebgpuAmbientOcclusionPreferences.find(
         (mode) => mode === (quality.ambientOcclusion ?? quality.groundShading),
       ) ?? "off",
     foliageShading:
@@ -39,7 +45,8 @@ export function streetWebgpuQualityOptions(
 ): StreetWebgpuQualityOptions {
   const { ambientOcclusion, foliageShading, shadowDetail } = preference;
   return {
-    ambientOcclusion,
+    ambientOcclusion: ambientOcclusion === directionalSkyAo ? "off" : ambientOcclusion,
+    directionalAmbientOcclusion: ambientOcclusion === directionalSkyAo,
     foliageCoverage: foliageShading === "coverage",
     foliageRayShadows: foliageShading === "rays",
     shadowDetail,
