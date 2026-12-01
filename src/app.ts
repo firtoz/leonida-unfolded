@@ -190,7 +190,7 @@ let streetWebgpuFailure:
       resumePose: StreetResumePose | null;
       message: string;
       bindless: boolean;
-      advancedLighting: boolean;
+      advancedGraphics: boolean;
     }
   | undefined;
 let selectedStreetRenderer: StreetRendererPreference | undefined;
@@ -2648,6 +2648,7 @@ const streetQuality = get("street-webgpu-quality");
 const streetQualityAo = get<HTMLSelectElement>("street-quality-ao");
 const streetQualityFoliage = get<HTMLSelectElement>("street-quality-foliage");
 const streetQualityShadow = get<HTMLSelectElement>("street-quality-shadow");
+const streetQualityRoadWear = input("street-quality-road-wear");
 let selectedStreetQuality: StreetWebgpuQualityPreference | undefined;
 function streetQualityPreference() {
   if (selectedStreetQuality) return selectedStreetQuality;
@@ -2669,6 +2670,7 @@ function showStreetQuality(preview: StreetWebgpuPreview, quality: StreetWebgpuQu
   streetQualityAo.value = quality.ambientOcclusion;
   streetQualityFoliage.value = quality.foliageShading;
   streetQualityShadow.value = quality.shadowDetail;
+  streetQualityRoadWear.checked = quality.subtleRoadWear;
   get("street-quality-shadow-option").hidden = !preview.supportsLocalShadowDetail;
   streetQuality.hidden = false;
 }
@@ -2811,10 +2813,11 @@ async function openStreetWebgpuPreview(
       resumePose: streetResumePose(),
       message,
       bindless: activeBindless,
-      advancedLighting:
+      advancedGraphics:
         quality.ambientOcclusion !== "off" ||
         quality.foliageShading !== "off" ||
-        quality.shadowDetail !== "standard",
+        quality.shadowDetail !== "standard" ||
+        quality.subtleRoadWear,
     };
     if (streetDialog.open) showStreetWebgpuFailure();
   };
@@ -2932,9 +2935,9 @@ function showStreetWebgpuFailure() {
   get("street-webgpu-failure").hidden = false;
   get("street-canvas").inert = true;
   get("street-sidebar").inert = true;
-  const canRetry = failure.bindless || failure.advancedLighting;
+  const canRetry = failure.bindless || failure.advancedGraphics;
   streetRetryWebgpu.hidden = !canRetry;
-  streetRetryWebgpu.textContent = failure.advancedLighting
+  streetRetryWebgpu.textContent = failure.advancedGraphics
     ? "Retry WebGPU with standard settings"
     : "Retry WebGPU without bindless";
   const switchToWebgl = button("street-switch-webgl");
@@ -2983,15 +2986,16 @@ streetQuality.onchange = () => {
       ambientOcclusion: streetQualityAo.value,
       foliageShading: streetQualityFoliage.value,
       shadowDetail: streetQualityShadow.value,
+      subtleRoadWear: streetQualityRoadWear.checked,
     }),
   );
   restartStreetRenderer();
 };
 streetRetryWebgpu.onclick = () => {
   const failure = streetWebgpuFailure;
-  if (!failure || !(failure.bindless || failure.advancedLighting) || !streetDialog.open) return;
+  if (!failure || !(failure.bindless || failure.advancedGraphics) || !streetDialog.open) return;
   if (failure.bindless) saveStreetBindlessPreference(false);
-  if (failure.advancedLighting) saveStreetQualityPreference(normalizeStreetWebgpuQuality(null));
+  if (failure.advancedGraphics) saveStreetQualityPreference(normalizeStreetWebgpuQuality(null));
   restartStreetRenderer();
 };
 

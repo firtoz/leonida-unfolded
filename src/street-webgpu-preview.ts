@@ -96,6 +96,8 @@ import { streetWebgpuRoadShader, type StreetWebgpuRoadInputs } from "./street-we
 import {
   roadParallaxFadeStartMeters,
   roadParallaxFadeSpanMeters,
+  roadWearDecalTextures,
+  subtleRoadWearOpacityScale,
   type RoadHeightMip,
 } from "./street-road-material";
 import { CELL } from "./recover";
@@ -181,6 +183,7 @@ import {
   streetWebgpuTerrainMaskSamplerBinding,
   streetWebgpuRoadVertexLayout,
   streetWebgpuSurfaceMaterialBytes,
+  streetWebgpuSurfaceDecalOpacityReductionWord,
   streetWebgpuPropNormalMode,
   streetWebgpuPropTangentStrideBytes,
   streetWebgpuVertexFlags,
@@ -286,7 +289,7 @@ ${streetWebgpuInteriorShader}
 struct SurfaceMaterial {
   flags: vec4<u32>,
   alternate: vec4<f32>,
-  normal: vec4<f32>,
+  normal: vec4<f32>, // x: normal strength; w: decal opacity reduction
   vegetation: vec4<f32>,
 }
 ${
@@ -588,7 +591,8 @@ fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: 
     }
   }
   if(interiorPortalEnabled&&!insideInteriorPortal(v.position.xy,frame.viewport.xy)){discard;}
-  return vec4(mix(shaded, fogColor, fog), select(1.0, sampled.a * v.decalOpacity, alphaBlend));
+  let opacity = sampled.a * v.decalOpacity * (1.0 - surfaceMaterial.normal.w);
+  return vec4(mix(shaded, fogColor, fog), select(1.0, opacity, alphaBlend));
 }
 fn shadeSurface(v: Vertex, sampled: vec4<f32>, textured: bool, layered: bool, normalOverride: vec3<f32>, useNormalForShade: bool) -> vec4<f32> {
   return shadeSurfaceWithRoom(v,sampled,textured,layered,normalOverride,useNormalForShade,vec4(0.0));
@@ -768,6 +772,7 @@ type GpuGeometry = {
 };
 type GpuInstancePalette = { table: GPUBuffer; mask: GPUTextureView; group: GPUBindGroup };
 type AlternateTint = readonly [number, number, number, number];
+const untintedWear = [0, 0, 0, 0] as const satisfies AlternateTint;
 type GpuDiffuse = {
   texture: GPUTexture;
   view: GPUTextureView;
@@ -780,6 +785,7 @@ type GpuDiffuse = {
   coarseProp?: true;
   ordinaryDirect?: true;
   alternateGroups?: WeakMap<AlternateTint, GPUBindGroup>;
+  subtleWearGroups?: WeakMap<AlternateTint, GPUBindGroup>;
   propGroups?: WeakMap<GPUTextureView, Map<string, GPUBindGroup>>;
 };
 type PropVertexMode =
@@ -1010,6 +1016,7 @@ export class StreetWebgpuPreview {
     private readonly cameraLayout: GPUBindGroupLayout,
     private readonly foliageCoverage: StreetWebgpuFoliageCoverage | undefined,
     private readonly ambientOcclusion: StreetWebgpuQualityOptions["ambientOcclusion"],
+    private readonly subtleRoadWear: boolean,
     private readonly directionalAmbient: StreetWebgpuDirectionalAmbient | undefined,
     private readonly textureLayout: GPUBindGroupLayout,
     private readonly propTextureLayout: GPUBindGroupLayout,
@@ -1983,6 +1990,7 @@ export class StreetWebgpuPreview {
         cameraLayout,
         foliageCoverage,
         quality?.ambientOcclusion,
+        quality?.subtleRoadWear === true,
         directionalAmbient,
         textureLayout,
         propTextureLayout,
@@ -3110,12 +3118,17 @@ export class StreetWebgpuPreview {
         ? bindless.textures.slot(material.texture, this.frame)
         : undefined;
     const usesTable = slot !== undefined;
+    const subtleWear =
+      this.subtleRoadWear &&
+      (surface === "groundDecal" || surface === "groundPaletteDecal") &&
+      !!material.sourceKey &&
+      roadWearDecalTextures.has(material.sourceKey);
     const group = usesTable
       ? this.waterFrame?.shadowGroup
       : customProp
         ? this.propGroup(material, normal, prop!, filterVegetation)
-        : alternate
-          ? this.alternateGroup(material, alternate)
+        : alternate || subtleWear
+          ? this.decalColorGroup(material, alternate, subtleWear)
           : material.group;
     const pipeline = usesTable
       ? bindless!.pipelines[Number(singleSided)]
@@ -3729,13 +3742,19 @@ export class StreetWebgpuPreview {
     return coverage.group;
   }
 
-  private alternateGroup(material: GpuDiffuse, tint: AlternateTint) {
-    const groups = (material.alternateGroups ??= new WeakMap());
-    const resident = groups.get(tint);
+  private decalColorGroup(material: GpuDiffuse, tint: AlternateTint | undefined, subtle: boolean) {
+    const groups = subtle
+      ? (material.subtleWearGroups ??= new WeakMap())
+      : (material.alternateGroups ??= new WeakMap());
+    const key = tint ?? untintedWear;
+    const resident = groups.get(key);
     if (resident) return resident;
     const data = new ArrayBuffer(streetWebgpuSurfaceMaterialBytes);
-    new Uint32Array(data).set([1, 1]);
-    new Float32Array(data).set(tint, 4);
+    new Uint32Array(data).set([1, Number(Boolean(tint))]);
+    const values = new Float32Array(data);
+    if (tint) values.set(tint, 4);
+    if (subtle)
+      values[streetWebgpuSurfaceDecalOpacityReductionWord] = 1 - subtleRoadWearOpacityScale;
     const device = this.device;
     const buffer = device.createBuffer({
       size: data.byteLength,
@@ -3750,7 +3769,7 @@ export class StreetWebgpuPreview {
         { binding: 2, resource: { buffer } },
       ],
     });
-    groups.set(tint, group);
+    groups.set(key, group);
     return group;
   }
 

@@ -104,6 +104,7 @@ export const streetWebgpuRoadTextureBindings = 15;
 export const streetWebgpuRoadDetailArrayBinding = 10;
 export const streetWebgpuRoadTintSamplerBinding = 16;
 export const streetWebgpuSurfaceMaterialBytes = 64;
+export const streetWebgpuSurfaceDecalOpacityReductionWord = 11;
 export const streetWebgpuTerrainMaskSamplerBinding = 17;
 export const streetWebgpuRoadSurfaceSamplerBinding = 21;
 export const streetWebgpuRoadSurfaceAnisotropy = 4;

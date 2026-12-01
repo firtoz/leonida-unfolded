@@ -13,6 +13,7 @@ export type StreetWebgpuShadowDetail = (typeof streetWebgpuShadowDetailModes)[nu
 export type StreetWebgpuQualityOptions = {
   ambientOcclusion?: StreetWebgpuAmbientOcclusionMode;
   directionalAmbientOcclusion?: boolean;
+  subtleRoadWear?: boolean;
   foliageCoverage?: boolean;
   foliageRayShadows?: boolean;
   shadowDetail?: StreetWebgpuShadowDetail;
@@ -22,6 +23,7 @@ export type StreetWebgpuQualityPreference = {
   ambientOcclusion: (typeof streetWebgpuAmbientOcclusionPreferences)[number];
   foliageShading: (typeof streetWebgpuFoliageShadingModes)[number];
   shadowDetail: StreetWebgpuShadowDetail;
+  subtleRoadWear: boolean;
 };
 
 export function normalizeStreetWebgpuQuality(value: unknown): StreetWebgpuQualityPreference {
@@ -37,6 +39,7 @@ export function normalizeStreetWebgpuQuality(value: unknown): StreetWebgpuQualit
       ) ?? "off",
     shadowDetail:
       streetWebgpuShadowDetailModes.find((mode) => mode === quality.shadowDetail) ?? "standard",
+    subtleRoadWear: quality.subtleRoadWear === true,
   };
 }
 
@@ -50,5 +53,6 @@ export function streetWebgpuQualityOptions(
     foliageCoverage: foliageShading === "coverage",
     foliageRayShadows: foliageShading === "rays",
     shadowDetail,
+    subtleRoadWear: preference.subtleRoadWear,
   };
 }

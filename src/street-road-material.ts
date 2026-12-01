@@ -5,6 +5,14 @@ export const readableRoadMasks = new Set([
   "0x8fe1923a1292d897",
 ]);
 export const roadDecalControl = "0x3afee8bacbdbc1d6";
+// These wear overlays are excessively dark in the forward color blend.
+export const roadWearDecalTextures = new Set([
+  "0xb761b87250d04b9d",
+  "0xc3adbdaa6e89d6fe",
+  "0xb90a5653fca5c56c",
+  "0x4bf65e927b272a5b",
+]);
+export const subtleRoadWearOpacityScale = 0.25;
 export const retroDecalControls = new Set(["0xbb415f79decfa9cb", "0x6d4a52f89b2db258"]);
 export const roadWeightPrefix = "road-weights:";
 export const elevatedRoadWeightPrefix = roadWeightPrefix + "elevated:";
