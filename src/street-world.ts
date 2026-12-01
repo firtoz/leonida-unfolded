@@ -6948,6 +6948,10 @@ export class StreetWorld {
               legacyGl?.uniform1i(uniform("terrainEnabled"), 1);
               legacyGl?.uniform1i(uniform("terrainProjectedDetail"), Number(Boolean(atlas)));
               legacyGl?.uniform1i(uniform("terrainHasHeightLayers"), Number(hasHeights));
+              legacyGl?.uniform1i(
+                uniform("terrainSectorHeightBlend"),
+                Number(Boolean(material.sectorHeightBlend)),
+              );
               legacyGl?.uniform1i(uniform("terrainNativeLocalBlend"), Number(nativeBlend));
               if (this.terrainDetailSupported) {
                 legacyGl?.uniform1i(uniform("terrainLocalDetail"), Number(Boolean(readyDetails)));

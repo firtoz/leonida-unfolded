@@ -3889,7 +3889,7 @@ export class StreetWebgpuPreview {
         Number(Boolean(material.vertexBlend)),
         Number(Boolean(material.nativeLocalBlend)),
         Number(Boolean(atlas)),
-        0,
+        Number(Boolean(material.sectorHeightBlend)),
         Number(Boolean(sector)),
         sector?.uv ?? 1,
         Number(Boolean(sector?.inset)),

@@ -31,8 +31,8 @@ export const streetWebgpuTerrainShader = `
 
 fn terrainLayerDetail(source: texture_2d<f32>, uv: vec2<f32>) -> f32 {
   let luminance = vec3(.2126,.7152,.0722);
-  let fine = dot(linearColor(textureSample(source, baseSampler, uv).rgb), luminance);
-  let coarse = dot(linearColor(textureSampleBias(source, baseSampler, uv, ${terrainProjectedDetailMipBias}.0).rgb), luminance);
+  let fine = dot(linearColor(textureSample(source, roadSurfaceSampler, uv).rgb), luminance);
+  let coarse = dot(linearColor(textureSampleBias(source, roadSurfaceSampler, uv, ${terrainProjectedDetailMipBias}.0).rgb), luminance);
   return (fine+${terrainProjectedDetailFloor})/(coarse+${terrainProjectedDetailFloor})-1.0;
 }
 fn applyTerrainTint(base: vec3<f32>, tint: vec3<f32>, mode: f32, scale: f32, amount: f32) -> vec3<f32> {
@@ -69,11 +69,12 @@ fn unpackTerrainNormal(rg: vec2<f32>, strength: f32) -> vec3<f32> {
     let h2 = textureSample(roadHeight2,baseSampler,uv2).rg;
     let h3 = textureSample(roadHeight3,baseSampler,uv3).rg;
     packedAlpha = vec4(h0.y,h1.y,h2.y,h3.y);
-    let height = vec4(h0.x,h1.x,h2.x,h3.x);
+    // The upload packs authored blue and alpha into RG.
+    let height = vec4(h0.r,h1.r,h2.r,h3.r);
     weights = clamp(weights*max(vec4(${roadHeightMinimumContribution}),(height-road.cutoff)*road.gain),vec4(0.0),vec4(1.0));
     weights /= max(max(max(weights.x,weights.y),max(weights.z,weights.w)),${roadWeightDenominatorMinimum});
     weights = pow(weights,road.powers)-${roadWeightBaseline};
-    if (vertexWeights || localBlend) {
+    if (vertexWeights || localBlend || road.terrainFlags.w != 0.0) {
       weights = clamp(weights/max(dot(weights,vec4(1.0))-${roadWeightBaseline},${roadWeightDenominatorMinimum}),vec4(0.0),vec4(1.0));
     } else {
       weights = max(vec4(0.0),weights);
@@ -116,10 +117,10 @@ fn unpackTerrainNormal(rg: vec2<f32>, strength: f32) -> vec3<f32> {
     return shadeSurface(v,vec4(color,1.0),true,true,resolvedNormal,true);
   }
   let decode = !vertexWeights && !localBlend;
-  let raw0 = textureSample(roadColor0,baseSampler,uv0).rgb;
-  let raw1 = textureSample(roadColor1,baseSampler,uv1).rgb;
-  let raw2 = textureSample(roadColor2,baseSampler,uv2).rgb;
-  let raw3 = textureSample(roadColor3,baseSampler,uv3).rgb;
+  let raw0 = textureSample(roadColor0,roadSurfaceSampler,uv0).rgb;
+  let raw1 = textureSample(roadColor1,roadSurfaceSampler,uv1).rgb;
+  let raw2 = textureSample(roadColor2,roadSurfaceSampler,uv2).rgb;
+  let raw3 = textureSample(roadColor3,roadSurfaceSampler,uv3).rgb;
   var c0 = select(raw0,linearColor(raw0),decode);
   var c1 = select(raw1,linearColor(raw1),decode);
   var c2 = select(raw2,linearColor(raw2),decode);

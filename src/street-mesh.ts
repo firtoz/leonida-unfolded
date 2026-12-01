@@ -76,6 +76,7 @@ import {
   reflectedGroundDecals,
   roadDiffuseDecals,
   vertexBlendedGroundEffect,
+  terrainSectorWeightChannel,
   sectorBlendedGroundEffect,
   uberGroundEffect,
   dpmUberGroundEffect,
@@ -286,6 +287,7 @@ type AppearanceBuilder = {
   placementLayer?: PlacementLayer;
   dynamic?: DynamicTerrainSource[];
   terrainColors?: { first: number; values: Uint8Array }[];
+  terrainSectorFallbacks?: Set<string>;
   terrainTintUV?: { first: number; values: Float32Array }[];
   terrainTangents?: { first: number; values: Int16Array }[];
   terrainSecondaryTangents?: { first: number; values: Int16Array }[];
@@ -796,6 +798,11 @@ export async function loadStreetRegion(
       }
     }
     if (!indices.length) return;
+    const sectorFallbacks = appearance.terrainSectorFallbacks;
+    if (sectorFallbacks)
+      for (const { terrain, fallback } of appearance.spans)
+        if (terrain?.sectorHeightBlend && fallback && sectorFallbacks.has(fallback))
+          terrain.projectedDetail = true;
     const result = chunk(
       detail ? `${id}:detail` : id,
       "terrain",
@@ -2974,6 +2981,8 @@ function terrainLayers(
   )
     return;
   const secondary = selectors.map((value) => value - 1) as TerrainLayers["primary"];
+  const sectorHeightBlend =
+    !vertexWeights && (effect === dpmUberGroundEffect || effect === vertexBlendedGroundEffect);
   return {
     textures,
     primary: vertexWeights ? [128, 128, 0, 0] : primary,
@@ -2987,6 +2996,7 @@ function terrainLayers(
     layerUV: vertexBlend ? secondary : undefined,
     projectedDetail: projectedDetail ? true : undefined,
     nativeLocalBlend: nativeBlend ? true : undefined,
+    sectorHeightBlend: sectorHeightBlend ? true : undefined,
     detail,
     vertexBlend: vertexBlend ? true : undefined,
     maskUV: vertexBlend && maskUV === 3 ? 3 : undefined,
@@ -4610,6 +4620,16 @@ function appendDrawable(
         terrain?.tint?.uv === 3 || terrain?.maskUV === 3
           ? materialUVCoordinates(gpu, v, vertexCount, 0x38)
           : undefined;
+      if (
+        terrain?.sectorHeightBlend &&
+        groundFallback &&
+        !appearance.terrainSectorFallbacks?.has(groundFallback) &&
+        hasTerrainSectorWeight(gpu, v, vertexCount)
+      ) {
+        // The auxiliary layer can supply broad color across material boundaries.
+        // Preserve that continuity with the shared atlas and each span's local detail.
+        (appearance.terrainSectorFallbacks ??= new Set()).add(groundFallback);
+      }
       if (terrain?.vertexBlend && (!terrainChannels || (terrain.maskUV === 3 && !tintCoordinates)))
         terrain = undefined;
       if (terrain?.nativeLocalBlend) {
@@ -6604,6 +6624,17 @@ function materialVertexChannels(gpu: DataView, vertex: number, count: number) {
   if (!coordinates) return;
   const weights = new Uint8Array(gpu.buffer, gpu.byteOffset + weightOffset, count * 4).slice();
   return { coordinates, weights };
+}
+
+function hasTerrainSectorWeight(gpu: DataView, vertex: number, count: number) {
+  const { vertexDescriptor, blueByte, packedColorBytes, firstNonzeroWeight } =
+    terrainSectorWeightChannel;
+  const offset = packedVertexColor(gpu, vertex, count, vertexDescriptor);
+  if (offset === undefined) return false;
+  const end = offset + count * packedColorBytes;
+  for (let at = offset + blueByte; at < end; at += packedColorBytes)
+    if (gpu.getUint8(at) >= firstNonzeroWeight) return true;
+  return false;
 }
 
 function packedNormalOffset(gpu: DataView, vertex: number, count: number) {

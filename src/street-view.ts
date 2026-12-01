@@ -683,6 +683,7 @@ uniform sampler2D terrainDetailMaps[3];
 #endif
 uniform bool terrainNativeLocalBlend;
 uniform bool terrainHasHeightLayers;
+uniform bool terrainSectorHeightBlend;
 uniform vec2 propLayerState;
 uniform vec2 staticLayerState;
 uniform vec4 staticDetail0;
@@ -1047,11 +1048,12 @@ vec3 terrainColor(inout vec3 normal){
   if(terrainHasHeightLayers){
     packed0=texture(terrainHeights[0],uv0).rg;packed1=texture(terrainHeights[1],uv1).rg;
     packed2=texture(terrainHeights[2],uv2).rg;packed3=texture(terrainHeights[3],uv3).rg;
+    // The upload packs authored blue and alpha into RG.
     vec4 h=vec4(packed0.r,packed1.r,packed2.r,packed3.r);
     weights=clamp(weights*max(vec4(${roadHeightMinimumContribution}),(h-terrainHeightBias)*terrainHeightGain),0.0,1.0);
     weights/=max(max(max(weights.x,weights.y),max(weights.z,weights.w)),${roadWeightDenominatorMinimum});
     weights=pow(weights,roadPowers)-${roadWeightBaseline};
-    if(terrainUsesVertexWeights||terrainNativeLocalBlend){
+    if(terrainUsesVertexWeights||terrainNativeLocalBlend||terrainSectorHeightBlend){
       // The original denominator includes the zero-weight fifth lane.
       weights=clamp(weights/max(dot(weights,vec4(1.0))-${roadWeightBaseline},${roadWeightDenominatorMinimum}),0.0,1.0);
     }else{

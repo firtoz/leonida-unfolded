@@ -1,4 +1,10 @@
 export const vertexBlendedGroundEffect = 0x61e09df7;
+export const terrainSectorWeightChannel = {
+  vertexDescriptor: 0x34,
+  blueByte: 2,
+  packedColorBytes: 4,
+  firstNonzeroWeight: 0x10,
+} as const;
 export const sectorBlendedGroundEffect = 0x388f8fb6;
 export const uberGroundEffect = 0x4a579bbf;
 export const dpmUberGroundEffect = 0x61fad45c;
@@ -76,7 +82,12 @@ export const tintedClothEffect = 0x05e643cb;
 // Foliage materials also occur on standalone drawables such as planters and driftwood.
 export const reflectedDiffuseEffects = new Set([0x28d751f1, 0x578bb142, 0x40be6a4d]);
 export const groundBlendDecalEffect = 0xec8e6107;
-export const surfaceOpacityEffects = new Set([0x0ca0d9a0, groundBlendDecalEffect]);
+export const terrainGroundDecalEffect = 0xa36cf645; // terrain_decal_ground
+export const surfaceOpacityEffects = new Set([
+  0x0ca0d9a0,
+  groundBlendDecalEffect,
+  terrainGroundDecalEffect,
+]);
 export const objectDecalEffects = new Set([
   decalBlendEffect,
   layeredObjectDecalEffect,
