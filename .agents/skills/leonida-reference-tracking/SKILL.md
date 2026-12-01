@@ -1,0 +1,16 @@
+---
+name: leonida-reference-tracking
+description: Track a local gameplay video against Leonida Unfolded Explore camera coordinates. Use for matching reference footage, extending a saved camera path, recovering after a cut, and exporting synchronized viewer comparisons.
+---
+
+# Reference video tracking
+
+Use [the tracking CLI](../../../scripts/reference-tracking/README.md). Keep the original media, source links, feature tracks, render captures, and evidence in a private local directory. Keep reusable code and ordinary bookmarks in the repository.
+
+1. Open the reference at a distinctive static landmark. Choose several world points on the same geometry in the viewer and the source. Spread them across the frame and include more than one depth. Doors, curb corners, and rigid branch forks work well. Save the timestamp and the Explore bookmark. Verify the lens and fit on separate landmarks before naming a pose an anchor.
+2. Use `landmark-track` to extend reviewed 3D-to-2D marks around one anchor with the lens locked. Check the alignment of independent nearby geometry before accepting the track. For source-only feature tracking, supply at least two anchors with measurable translation and overlapping detail in each continuous shot. Mask the player, HUD, unrelated overlays, and wide water or sky areas that dominate tracked features. Track at a higher sample rate during quick turns. Specify the crop if fitting cropped footage by preparing a local clip with the content viewport first.
+3. Inspect frames around transitions and unsupported intervals. At a cut, locate the next distinctive landmark and start again. Long segments with only moving or featureless surfaces may remain unresolved. Summarize anchored, propagated, and unsupported coverage as separate measures.
+4. Use the [development skill](../leonida-development/SKILL.md) for settled hardware renders and reserve the shared workstation slot where available. Compare exact source times with the viewer, check landmarks that were never fitted, and keep water and lighting fixed when testing camera alignment. A smooth track or low optical residual can still drift in world coordinates. For a long comparison, use `audit` to find suspect frames and inspect each on static geometry before changing the track.
+5. Keep a local catalogue with source identifier, start timestamp, bookmark, landmarks, playback path, and verified intervals. Update it after each successful re-anchor. Use `stitch` to join reviewed ranges at their exact sample times. Keep gaps and cuts visible in the catalogue.
+
+Try a one-off probe when it can distinguish candidates or recover a lost shot. Useful probes include map labels and minimap orientation, comparing candidate deck or shoreline silhouettes, original-pixel grids, and ray-picking static mesh landmarks. Use `sky-heading` from a known orientation to narrow a search when the sky remains visible between world anchors. Once an experiment demonstrably helps, persist the portable part in the CLI or a helper and document when to use it, its inputs, and a check in the [tracking guide](../../../scripts/reference-tracking/README.md#build-a-world-anchor-from-landmarks). Keep scene-specific guesses and private evidence with the local catalogue.
