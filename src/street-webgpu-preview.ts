@@ -12,6 +12,8 @@ import {
   type StreetTerrainIndexRange,
   type StreetTerrainRoadRow,
 } from "./street-webgpu-terrain-batch";
+import { StreetFrameInspector, type StreetInspectionView } from "./street-frame-inspector";
+import { StreetFrameInspectorTextureReader } from "./street-frame-inspector-texture";
 import { StreetWebgpuMeshMap, type StreetMeshMapItem } from "./street-webgpu-mesh-map";
 import {
   streetImposterBandGeometry as canopyBand,
@@ -945,6 +947,7 @@ type ResidentTerrainBatch = StreetTerrainCellBatch & {
   indexCount: number;
   geometryBytes: number;
   textureBytes: number;
+  texturesForInspection: readonly GPUTexture[];
   roadViews: (GPUTextureView | undefined)[];
   roadTextures: Set<GPUTexture>;
   roadBindingsDirty?: true;
@@ -1257,6 +1260,42 @@ export class StreetWebgpuPreview {
     StreetChunk,
     { frame: number; mip: number }
   >();
+  private inspection?: StreetFrameInspector;
+  private inspectionReader?: StreetFrameInspectorTextureReader;
+  private inspectionDescriptors?: WeakMap<GPURenderPipeline, GPURenderPipelineDescriptor>;
+  private readonly inspectionLayers = new WeakMap<GPUBindGroup, readonly GPUTexture[]>();
+
+  private frameInspection() {
+    return (this.inspection ??= new StreetFrameInspector(this.device, (pipeline) =>
+      this.inspectionDescriptors?.get(pipeline),
+    ));
+  }
+
+  captureFrameInspection(listener: Parameters<StreetFrameInspector["capture"]>[0]) {
+    this.frameInspection().capture(listener);
+  }
+
+  setFrameInspectionView(view: StreetInspectionView, onUnavailable?: () => void) {
+    this.frameInspection().setView(view, onUnavailable);
+  }
+
+  clearFrameInspection() {
+    this.inspection?.clear();
+  }
+
+  async previewFrameTexture(
+    id: string,
+    layer: number,
+    mip: number,
+    aspect: "color" | "alpha" = "color",
+  ) {
+    const texture = this.inspection?.source(id);
+    if (!texture || this.disposed)
+      throw Error("Texture is no longer resident. Capture the frame again.");
+    this.inspectionReader ??= new StreetFrameInspectorTextureReader(this.device);
+    return this.inspectionReader.read(texture, { layer, mip, aspect });
+  }
+
   private antialiasingPass?: StreetWebgpuAntialiasingPass;
   private antialiasingFrame?: {
     destination: GPUTexture;
@@ -2563,6 +2602,7 @@ export class StreetWebgpuPreview {
         streetWebgpuResidency[residency],
         onError,
       );
+      preview.inspectionDescriptors = descriptors;
       preview.terrainCellBatchPipeline = { layout: arrayLayout, variants: terrainCellVariants };
       if (unifiedVariants && !unifiedValidation)
         preview.unifiedTerrainPipeline = { layout: unifiedLayout, variants: unifiedVariants };
@@ -2848,7 +2888,21 @@ export class StreetWebgpuPreview {
     uniform[quality.directFoliageRaysWord] = this.foliageRaySampleApplied
       ? this.foliageRayMaterialMode
       : 0;
-    const encoder = device.createCommandEncoder();
+    const inspection = this.inspection?.active ? this.inspection : undefined;
+    if (inspection) {
+      inspection.begin();
+      for (const [mesh, geometry] of this.geometry) inspection.registerMesh(geometry.indices, mesh);
+      if (inspection.capturing) {
+        for (const entry of this.textures.values())
+          inspection.registerTexture(entry.texture, entry.sourceKey);
+        for (const entry of this.detailArrays.values())
+          inspection.registerTexture(entry.texture, "Material detail atlas");
+        for (const entry of this.packedCanopies.values())
+          inspection.registerTexture(entry.texture, "Packed canopy coverage");
+      }
+    }
+    const sceneEncoder = device.createCommandEncoder();
+    const encoder = inspection?.wrap(sceneEncoder) ?? sceneEncoder;
     this.directionalAmbient?.prepare(
       this.depth,
       camera,
@@ -2886,6 +2940,7 @@ export class StreetWebgpuPreview {
     );
     this.waterFrame = { color, camera, lighting, shadowGroup };
     const attachments: GPURenderPassDescriptor & { resourceTable?: StreetGpuResourceTable } = {
+      label: "Scene · Opaque and decals",
       resourceTable: this.activeBindless?.textures.table,
       colorAttachments: [
         {
@@ -3034,6 +3089,7 @@ export class StreetWebgpuPreview {
     this.pass = parameters
       ? this.contactShadows.paint(this.encoder, frame.color, parameters)
       : this.encoder.beginRenderPass({
+          label: "Scene · After ambient occlusion",
           colorAttachments: [{ view: frame.color.createView(), loadOp: "load", storeOp: "store" }],
         });
     return true;
@@ -3194,9 +3250,10 @@ export class StreetWebgpuPreview {
     if (!this.opaqueOcclusion.available) return;
     pass.end();
     this.opaqueOcclusion.sample(encoder, depth, (tiles) => {
-      if (!this.disposed) receive(tiles);
+      if (!this.disposed && !this.inspection?.filtersScene) receive(tiles);
     });
     const attachments: GPURenderPassDescriptor & { resourceTable?: StreetGpuResourceTable } = {
+      label: "Scene · After depth sampling",
       resourceTable: this.activeBindless?.textures.table,
       colorAttachments: [{ view: waterFrame.color.createView(), loadOp: "load", storeOp: "store" }],
       depthStencilAttachment: {
@@ -3431,6 +3488,7 @@ export class StreetWebgpuPreview {
   private releasePackedCanopy(handle: StreetTextureHandle) {
     const packed = this.packedCanopies.get(handle);
     if (!packed) return;
+    this.inspection?.removeTexture(packed.texture);
     packed.texture.destroy();
     this.packedCanopies.delete(handle);
     this.packedCanopyBytes -= packed.bytes;
@@ -3679,6 +3737,7 @@ export class StreetWebgpuPreview {
       mutableVertices,
     };
     this.geometry.set(mesh, geometry);
+    if (this.inspection?.active) this.inspection.registerMesh(indices, mesh);
     this.accountGeometryUpload(geometry, bytes, placedDecal);
     return geometry;
   }
@@ -3873,7 +3932,15 @@ export class StreetWebgpuPreview {
     }
     pass.setBindGroup(terrainBatchLayout.bindGroup, batch.group);
     pass.setStencilReference(surfacesByKind.terrain.reference);
+    if (this.inspection?.active)
+      this.inspection.describe(
+        { kind: "terrain", id: batch.roadTable ? "unified batch" : "cell batch" },
+        "terrain",
+        batch.texturesForInspection,
+        batch.indexRevision,
+      );
     pass.drawIndexed(batch.indexCount);
+    this.inspection?.endDraw();
     pass.setBindGroup(0, liveCamera);
     batch.lastFrame = this.frame;
     this.pipeline = undefined;
@@ -4129,6 +4196,7 @@ export class StreetWebgpuPreview {
       atlasOrigins,
       roadViews: plan.roadViews,
       roadTextures,
+      texturesForInspection: [...batch.textures, ...roadTextures],
     });
   }
 
@@ -4179,6 +4247,7 @@ export class StreetWebgpuPreview {
     batch.roadTextures = new Set(
       batch.roadViews.flatMap((view) => (view ? (this.layeredViewTextures.get(view) ?? []) : [])),
     );
+    batch.texturesForInspection = [...batch.textures, ...batch.roadTextures];
     batch.roadBindingsDirty = true;
     batch.indexInputsDirty = true;
   }
@@ -4192,6 +4261,7 @@ export class StreetWebgpuPreview {
     batch.roadTable?.destroy();
     batch.atlasOrigins.destroy();
     for (const texture of batch.textures) {
+      this.inspection?.removeTexture(texture);
       texture.destroy();
     }
     this.textureBytes -= batch.textureBytes;
@@ -4598,6 +4668,16 @@ export class StreetWebgpuPreview {
       pass.setStencilReference(reference);
       this.stencilReference = reference;
     }
+    if (this.inspection?.active) {
+      const layers = road && this.inspectionLayers.get(road);
+      this.inspection.describe(
+        mesh,
+        [surfaceLayer ?? surface, prop && propMode, cutout && "cutout"].filter(Boolean).join(" / "),
+        layers
+          ? [...layers, texture ? sourceMaterial.texture : undefined, normal?.texture]
+          : [texture ? sourceMaterial.texture : undefined, normal?.texture],
+      );
+    }
     if (poses) {
       if (prop?.ranges)
         for (const range of prop.ranges)
@@ -4611,10 +4691,12 @@ export class StreetWebgpuPreview {
           first,
         );
     } else if (packedIndices) {
+      if (this.inspection?.active) this.inspection.registerMesh(packedIndices, mesh);
       pass.setIndexBuffer(packedIndices, geometry.indexFormat);
       pass.drawIndexed(count, 1, 0, 0, atlasIndex);
       pass.setIndexBuffer(geometry.indices, geometry.indexFormat);
     } else pass.drawIndexed(count, 1, first, 0, slot ?? atlasIndex);
+    this.inspection?.endDraw();
     if (mesh.kind === "terrain" && count) this.terrainDebugDraws?.encoding.add(mesh);
     if (this.meshDebugDraws && mesh.kind !== "terrain" && count)
       this.recordMeshDebugDraw(mesh, {
@@ -4833,10 +4915,12 @@ export class StreetWebgpuPreview {
     this.roadGroup = undefined;
     material.objectFrame = this.frame;
     const indexCount = bands ? canopyExtent.bands * canopyBand.indicesPerBand : count;
+    if (this.inspection?.active) this.inspection.describe(mesh, "Canopy atlas", [material.texture]);
     if (ranges)
       for (const range of ranges) pass.drawIndexed(indexCount, range.count, first, 0, range.first);
     else
       pass.drawIndexed(indexCount, poses.length / streetAffineInstanceLayout.strideFloats, first);
+    this.inspection?.endDraw();
     if (this.meshDebugDraws && indexCount)
       this.recordMeshDebugDraw(mesh, {
         first,
@@ -5879,12 +5963,14 @@ export class StreetWebgpuPreview {
     if (!ready) return;
     const detailIndex = Math.min(streetWebgpuRoadDetailArrayBinding - 1, handles.length);
     const views = new Array<GPUTextureView>(handles.length + 1);
+    const inspectionLayers = this.inspection?.active ? ([] as GPUTexture[]) : undefined;
     for (let i = 0; i < handles.length; i++) {
       const handle = handles[i];
       const texture = handle ? this.textureForDraw(handle) : this.fallback;
       if (!texture) return;
       if (handle) {
         texture.surfaceFrame = this.frame;
+        inspectionLayers?.push(texture.texture);
       }
       const view =
         colorMip?.firstMip && colorMip.slots.includes(i)
@@ -5896,8 +5982,10 @@ export class StreetWebgpuPreview {
     const detailArray = details ? this.roadDetailArray(details, preserveAtlasOrder) : undefined;
     if (details && !detailArray) return;
     views[detailIndex] = detailArray?.entry.view ?? this.emptyDetailArray;
+    if (detailArray) inspectionLayers?.push(detailArray.entry.texture);
     return {
       views,
+      inspectionLayers,
       firstMip: colorMip?.firstMip ?? 0,
       detailLayers: detailArray?.layers ?? [0, 0, 0, 0],
     };
@@ -5909,9 +5997,11 @@ export class StreetWebgpuPreview {
     {
       views,
       firstMip,
+      inspectionLayers,
     }: {
       views: GPUTextureView[];
       firstMip: number;
+      inspectionLayers?: GPUTexture[];
     },
     clampTint: boolean,
     clampMask: boolean,
@@ -5934,6 +6024,7 @@ export class StreetWebgpuPreview {
       views.length === resident.views.length &&
       views.every((view, i) => view === resident.views[i])
     ) {
+      if (inspectionLayers) this.inspectionLayers.set(resident.group, inspectionLayers);
       return resident.group;
     }
     const values = new Float32Array(streetWebgpuLayeredMaterialFloats);
@@ -5965,6 +6056,7 @@ export class StreetWebgpuPreview {
         values,
         views: views.slice(0, streetWebgpuRoadDetailArrayBinding - 1),
       });
+    if (inspectionLayers) this.inspectionLayers.set(group, inspectionLayers);
     return group;
   }
 
@@ -6218,6 +6310,7 @@ export class StreetWebgpuPreview {
     for (const texture of this.retiredTerrainTextures ?? []) texture.destroy();
     this.retiredTerrainTextures = undefined;
     if (this.terrainCellBatch?.invalid) this.releaseTerrainCellBatch();
+    if (this.inspection?.active) this.inspection.finish();
     this.bindless?.textures.releaseSubmitted();
     const terrain = this.terrainDebugDraws;
     if (terrain) [terrain.encoding, terrain.submitted] = [terrain.submitted, terrain.encoding];
@@ -7553,6 +7646,7 @@ export class StreetWebgpuPreview {
   }
 
   private deleteDetailArray(key: string, entry: GpuDetailArray) {
+    this.inspection?.removeTexture(entry.texture);
     entry.texture.destroy();
     this.detailArrays.delete(key);
     this.textureBytes -= entry.bytes;
@@ -7562,6 +7656,7 @@ export class StreetWebgpuPreview {
     const batch = this.terrainCellBatch;
     const owner = batch?.roadTextures.has(diffuse.texture) ? batch : undefined;
     if (owner) this.discardTerrainRoadBindings(owner, diffuse.texture);
+    this.inspection?.removeTexture(diffuse.texture);
     if (diffuse.coarseProp) this.coarsePropBytes -= diffuse.bytes;
     if ("shadowOf" in handle) this.shadowMaskTextureBytes -= diffuse.bytes;
     else if ("skylineOf" in handle) this.skylineAtlasTextureBytes -= diffuse.bytes;
@@ -7585,6 +7680,8 @@ export class StreetWebgpuPreview {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.inspection?.clear();
+    this.inspectionReader?.dispose();
     this.canvas.remove();
     this.wakeFrame = undefined;
     this.textureAdmissionWake = undefined;

@@ -318,7 +318,7 @@ export class StreetWebgpuContactShadows {
       trace.end();
     }
     const composite = encoder.beginRenderPass({
-      label: "Explore contact shadow composite",
+      label: "Setup · Contact shadow composite",
       colorAttachments: [{ view: color.createView(), loadOp: "load", storeOp: "store" }],
     });
     composite.setPipeline(this.composite);

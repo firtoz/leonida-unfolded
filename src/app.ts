@@ -4,6 +4,7 @@ import {
 } from "./street-culling-debug-constants";
 import { streetWheelSteps } from "./street-controls";
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
+import { createStreetFrameInspectorPanel } from "./street-frame-inspector-panel";
 import {
   isStreetRendererPreference,
   isStreetWebgpuResidency,
@@ -273,6 +274,120 @@ function setSidebarOpen(open: boolean) {
 }
 const streetSidebar = get("street-sidebar"),
   streetSidebarButton = button("toggle-street-sidebar");
+const streetFrameButton = button("street-frame-inspector-toggle");
+const streetFrameHost = get("street-frame-inspector-host");
+let disposeStreetFrameInspector: (() => void) | undefined;
+
+function mountStreetFrameInspector(preview: StreetWebgpuPreview) {
+  disposeStreetFrameInspector?.();
+  const streetView = street;
+  const redraw = () => streetView?.redraw();
+  const frameLayout = get("street-frame-layout");
+  const viewport = get("street-frame-viewport");
+  let mounted = true;
+  let captureSerial = 0;
+  let capturedCamera: string | undefined;
+  const cameraKey = () => JSON.stringify(streetView?.destination());
+  const unlockCamera = () => {
+    streetView?.lockInspectionCamera();
+    streetFrameButton.title = "";
+  };
+  const lockCamera = () => {
+    streetView?.lockInspectionCamera(() => {
+      captureSerial++;
+      capturedCamera = undefined;
+      preview.clearFrameInspection();
+      panel.stopStepping("Camera changed. Capture again to step through draws.");
+    });
+    streetFrameButton.title = "Camera locked during frame inspection";
+  };
+  // Scale the complete presentation while retaining the renderer's original
+  // viewport size, aspect, and pixel-dependent draw selection.
+  const fitFrame = () => {
+    if (!mounted || streetFrameHost.hidden) return;
+    const { clientWidth, clientHeight } = frameLayout;
+    if (!clientWidth || !clientHeight) return;
+    const scale = Math.min(
+      viewport.clientWidth / clientWidth,
+      viewport.clientHeight / clientHeight,
+    );
+    frameLayout.style.setProperty("--street-frame-scale", String(scale));
+  };
+  const resize = new ResizeObserver(fitFrame);
+  resize.observe(frameLayout);
+  resize.observe(viewport);
+  const panel = createStreetFrameInspectorPanel({
+    capture: () => {
+      const serial = ++captureSerial;
+      lockCamera();
+      preview.captureFrameInspection((frame, textures) => {
+        if (!mounted || serial !== captureSerial) return;
+        capturedCamera = cameraKey();
+        unlockCamera();
+        panel.setTextureCatalog(textures);
+        panel.setFrame(frame);
+      });
+      redraw();
+    },
+    setView: (view) => {
+      const stepping = view.mode !== "normal" && view.draw !== undefined;
+      if (stepping && capturedCamera !== cameraKey()) {
+        panel.stopStepping("Camera changed. Capture again to step through draws.");
+        return false;
+      }
+      if (stepping) lockCamera();
+      else unlockCamera();
+      preview.setFrameInspectionView(
+        view,
+        stepping
+          ? () => {
+              if (!mounted) return;
+              panel.stopStepping("This draw changed. Capture again to inspect the current frame.");
+            }
+          : undefined,
+      );
+      redraw();
+      return true;
+    },
+    clear: () => {
+      captureSerial++;
+      capturedCamera = undefined;
+      unlockCamera();
+      preview.clearFrameInspection();
+      redraw();
+    },
+    previewTexture: (id, layer, mip, aspect?: "color" | "alpha") =>
+      preview.previewFrameTexture(id, layer, mip, aspect),
+  });
+  streetFrameHost.replaceChildren(panel.element);
+  streetFrameButton.hidden = false;
+  const setOpen = (open: boolean) => {
+    streetFrameHost.hidden = !open;
+    streetFrameButton.setAttribute("aria-expanded", String(open));
+    panel.element.open = open;
+    if (open) fitFrame();
+  };
+  streetFrameButton.onclick = () => setOpen(streetFrameHost.hidden);
+  panel.element.addEventListener("toggle", () => {
+    if (!panel.element.open && !streetFrameHost.hidden) {
+      setOpen(false);
+      streetFrameButton.focus();
+    }
+  });
+  disposeStreetFrameInspector = () => {
+    mounted = false;
+    unlockCamera();
+    resize.disconnect();
+    frameLayout.style.removeProperty("--street-frame-scale");
+    preview.clearFrameInspection();
+    panel.dispose();
+    streetFrameHost.replaceChildren();
+    streetFrameHost.hidden = true;
+    streetFrameButton.hidden = true;
+    streetFrameButton.setAttribute("aria-expanded", "false");
+    streetFrameButton.onclick = null;
+  };
+}
 function setStreetSidebarOpen(open: boolean) {
   streetSidebar.hidden = !open;
   streetSidebarButton.setAttribute("aria-expanded", String(open));
@@ -2478,6 +2593,7 @@ function mountStreet(initialDestination?: StreetDestination, webgpuPreview?: Str
           }
         : undefined,
     );
+    if (webgpuPreview) mountStreetFrameInspector(webgpuPreview);
     updateStreetLighting();
     updateStreetTerrainDebug();
     if (worldEntry && separateMaterials) startMaterialWorker();
@@ -3535,6 +3651,8 @@ function releaseStreet() {
   button("street-navigation").setAttribute("aria-pressed", "false");
   button("street-navigation").hidden = true;
   nextStreetTextureEpoch();
+  disposeStreetFrameInspector?.();
+  disposeStreetFrameInspector = undefined;
   street?.dispose();
   street = null;
   button("street-reset").disabled = true;

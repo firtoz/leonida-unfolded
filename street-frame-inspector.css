@@ -1,0 +1,201 @@
+.frame-inspector {
+  min-width: 0;
+  padding: 0.45rem 0.55rem;
+  border: 1px solid var(--border);
+  border-radius: 0.4rem;
+  font-size: 0.82rem;
+}
+.frame-inspector summary {
+  padding-block: 0.14rem;
+}
+.frame-inspector-body {
+  display: grid;
+  gap: 0.55rem;
+  margin-top: 0.55rem;
+}
+.frame-inspector button,
+.frame-inspector input,
+.frame-inspector select {
+  padding: 0.34rem 0.42rem;
+  min-width: 0;
+}
+.frame-inspector-control {
+  display: grid;
+  min-width: 0;
+  gap: 0.25rem;
+}
+.frame-inspector-control > span,
+.frame-inspector small,
+.frame-inspector dt,
+.frame-inspector-draw-selection {
+  color: var(--muted);
+}
+.frame-inspector-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+.frame-inspector-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.frame-inspector-actions button:first-child {
+  flex: 1 1 auto;
+}
+.frame-inspector-nav {
+  display: flex;
+  gap: 0.35rem;
+  align-items: center;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+.frame-inspector-nav input {
+  flex: 1 1 3rem;
+  width: 3rem;
+}
+.frame-inspector-nav button {
+  text-align: center;
+}
+.frame-inspector-check {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.frame-inspector-status {
+  overflow-wrap: anywhere;
+}
+.frame-inspector-list {
+  display: grid;
+  gap: 0.28rem;
+  max-height: 13rem;
+  overflow: auto;
+  list-style: none;
+  padding: 0.2rem;
+  margin: 0;
+  scrollbar-color: var(--border) transparent;
+}
+.frame-inspector-list li {
+  min-width: 0;
+}
+.frame-inspector-list button {
+  display: grid;
+  gap: 0.15rem;
+  text-align: left;
+  width: 100%;
+}
+.frame-inspector-result-name {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+.frame-inspector-result-name strong,
+.frame-inspector-list small,
+.frame-inspector-bindings button {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.frame-inspector-swatch {
+  flex: 0 0 0.72rem;
+  height: 0.72rem;
+  border: 1px solid #ffffff55;
+  border-radius: 50%;
+}
+.frame-inspector-empty {
+  padding: 0.4rem 0;
+  color: var(--muted);
+}
+.frame-inspector-selection,
+.frame-inspector-texture {
+  display: grid;
+  gap: 0.4rem;
+  padding-top: 0.55rem;
+  border-top: 1px solid var(--border);
+}
+.frame-inspector h4 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.frame-inspector-meta {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.2rem 0.45rem;
+  margin: 0;
+}
+.frame-inspector-meta dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.frame-inspector-bindings {
+  display: grid;
+  gap: 0.28rem;
+}
+.frame-inspector-texture canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 12rem;
+  object-fit: contain;
+  image-rendering: pixelated;
+  background: conic-gradient(#4d4350 25%, #2b242e 0 50%, #4d4350 0 75%, #2b242e 0) 0 0 / 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: 0.35rem;
+}
+
+#street-frame-layout {
+  display: grid;
+  grid-template:
+    "viewport" minmax(0, 1fr)
+    / minmax(0, 1fr);
+  min-width: 0;
+  min-height: 0;
+  container-type: size;
+  background: var(--bg);
+}
+
+#street-frame-viewport {
+  position: relative;
+  grid-area: viewport;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+#street-frame-viewport > .street-stage {
+  width: 100%;
+  height: 100%;
+}
+
+#street-frame-layout:has(> #street-frame-inspector-host:not([hidden])) {
+  grid-template:
+    "inspector viewport" minmax(0, 1fr)
+    / clamp(18rem, 32%, 28rem) minmax(0, 1fr);
+}
+
+#street-frame-layout:has(> #street-frame-inspector-host:not([hidden])) .street-stage {
+  position: absolute;
+  inset: 50% auto auto 50%;
+  width: 100cqw;
+  height: 100cqh;
+  transform: translate(-50%, -50%) scale(var(--street-frame-scale, 1));
+}
+
+#street-frame-inspector-host {
+  grid-area: inspector;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 0.55rem;
+  background: var(--panel);
+}
+
+@media (max-width: 740px) {
+  #street-frame-layout:has(> #street-frame-inspector-host:not([hidden])) {
+    grid-template:
+      "viewport" minmax(0, 1fr)
+      "inspector" minmax(0, 1fr)
+      / minmax(0, 1fr);
+  }
+}

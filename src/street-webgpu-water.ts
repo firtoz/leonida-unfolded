@@ -578,14 +578,14 @@ export class StreetWebgpuWater {
       stencilStoreOp: "store",
     } as const;
     const depth = encoder.beginRenderPass({
-      label: "Explore water depth",
+      label: "Setup · Water depth",
       colorAttachments: [],
       depthStencilAttachment: { ...attach, depthLoadOp: "load", depthStoreOp: "store" },
     });
     this.encode(depth, frame, group, draws, false);
     depth.end();
     const color = encoder.beginRenderPass({
-      label: "Explore water surface",
+      label: "Scene · Water surface",
       colorAttachments: [{ view: frame.color.createView(), loadOp: "load", storeOp: "store" }],
       depthStencilAttachment: { ...attach, depthReadOnly: true },
     });

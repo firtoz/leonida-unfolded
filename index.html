@@ -12,6 +12,7 @@
     <title>Leonida Unfolded</title>
     <link rel="icon" type="image/webp" sizes="128x128" href="./explorer.webp" />
     <link rel="stylesheet" href="./styles.css" />
+    <link rel="stylesheet" href="./street-frame-inspector.css" />
     <script type="module" src="./app.js"></script>
   </head>
   <body>
@@ -316,352 +317,378 @@
           aria-expanded="false"
           >Sidebar</button
         >
+        <button
+          id="street-frame-inspector-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="street-frame-inspector-host"
+          hidden
+          >Frame inspector</button
+        >
         <button id="street-close" type="button">Map <kbd>Esc</kbd></button>
       </header>
-      <div class="street-stage" id="street-loading-host">
-        <canvas
-          id="street-canvas"
-          tabindex="0"
-          aria-label="First-person view of recovered gameplay geometry"
-        ></canvas>
-        <section id="street-webgpu-failure" aria-labelledby="street-webgpu-failure-title" hidden>
-          <div>
-            <h2 id="street-webgpu-failure-title">WebGPU stopped</h2>
-            <p id="street-webgpu-failure-detail"></p>
-            <div class="street-webgpu-failure-actions">
-              <button class="primary" id="street-retry-webgpu" type="button" hidden
-                >Retry WebGPU without bindless</button
-              >
-              <button id="street-switch-webgl" type="button">Switch to WebGL</button>
-            </div>
-          </div>
-        </section>
-        <aside id="street-sidebar" aria-label="Explore settings" hidden>
-          <h3>Explore settings</h3>
-          <button id="street-flight" type="button" aria-pressed="false" disabled
-            >Flight mode</button
-          >
-          <label class="street-speed-control">
-            <span>Movement speed</span>
-            <output id="street-movement-speed-value" for="street-movement-speed">5.2 m/s</output>
-            <input
-              id="street-movement-speed"
-              type="range"
-              min="0"
-              max="1"
-              step="0.005"
-              value="0.5"
-              aria-label="Movement speed"
-            />
-          </label>
-          <button
-            id="street-lighting"
-            type="button"
-            aria-pressed="false"
-            aria-controls="street-clock street-clouds"
-            >Lighting</button
-          >
-          <label id="street-clock" hidden
-            >Time of day <output id="street-time-label" for="street-time">16:30</output>
-            <input
-              id="street-time"
-              type="range"
-              min="0"
-              max="1439"
-              step="5"
-              value="990"
-              aria-label="Time of day"
-              aria-valuetext="16:30"
-            />
-          </label>
-          <label id="street-clouds" hidden
-            >Cloud cover <output id="street-cloud-label" for="street-cloud-cover">55%</output>
-            <input
-              id="street-cloud-cover"
-              type="range"
-              min="0"
-              max="100"
-              step="5"
-              value="55"
-              aria-label="Cloud cover"
-              aria-valuetext="55 percent"
-            />
-          </label>
-          <button id="street-reset" type="button" disabled>Reset view</button>
-          <div id="street-quality-main" hidden>
-            <label class="street-fps-option">
-              <input id="street-quality-distance" type="checkbox" />
-              <span>Quality by distance</span>
-            </label>
-            <label
-              ><span title="Maximum model detail when using quality by distance">Model quality</span
-              ><select id="street-quality-model"></select
-            ></label>
-            <label
-              ><span title="Maximum texture detail when using quality by distance"
-                >Texture quality</span
-              ><select id="street-quality-textures"></select
-            ></label>
-            <label class="street-fps-option">
-              <input id="street-quality-decals" type="checkbox" checked />
-              <span>Decals</span>
-            </label>
-          </div>
-          <details id="street-webgpu-quality" hidden>
-            <summary>Advanced graphics</summary>
-            <label>
-              <span>Full selected quality within (m)</span>
-              <input id="street-quality-near-meters" type="number" min="1" max="1999" step="1" />
-            </label>
-            <label>
-              <span>Standard quality within (m)</span>
-              <input id="street-quality-far-meters" type="number" min="2" max="2000" step="1" />
-            </label>
-            <label
-              ><span>Mesh LOD</span
-              ><select id="street-quality-mesh-lod"></select
-            ></label>
-            <label
-              ><span>Foliage LOD</span
-              ><select id="street-quality-foliage-lod"></select
-            ></label>
-            <label
-              ><span>Mesh textures</span
-              ><select id="street-quality-mesh-textures"></select
-            ></label>
-            <label
-              ><span>Foliage textures</span
-              ><select id="street-quality-foliage-textures"></select
-            ></label>
-            <label>
-              <span>Antialiasing</span>
-              <select id="street-quality-antialiasing">
-                <option value="off">Off</option>
-                <option value="fast">Fast · FXAA</option>
-                <option value="high">High · edge search</option>
-              </select>
-            </label>
-            <label>
-              <span>Ambient occlusion</span>
-              <select id="street-quality-ao">
-                <option value="off">Off</option>
-                <option value="standard">Screen-space AO</option>
-                <option value="low-height">Low foliage contact AO when still</option>
-                <option value="directional-sky">Directional sky AO when still</option>
-                <option value="directional-sky-ground"
-                  >Directional sky and ground AO when still</option
-                >
-              </select>
-            </label>
-            <label>
-              <span>Foliage shading</span>
-              <select id="street-quality-foliage">
-                <option value="off">Off</option>
-                <option value="coverage">Foliage coverage</option>
-                <option value="rays">Ray-cast foliage</option>
-                <option id="street-quality-direct-rays-option" value="direct-rays"
-                  >Ray-cast foliage · direct sunlight when still</option
-                >
-                <option id="street-quality-sky-rays-option" value="sky-rays"
-                  >Ray-cast foliage · terrain skylight when still</option
-                >
-              </select>
-            </label>
-            <label class="street-fps-option">
-              <input id="street-quality-foliage-edges" type="checkbox" />
-              <span>Soft foliage edges</span>
-            </label>
-            <label class="street-fps-option">
-              <input id="street-quality-grass-coverage" type="checkbox" />
-              <span>Dithered grass coverage</span>
-            </label>
-            <label id="street-quality-shadow-option">
-              <span>Close shadow detail</span>
-              <select id="street-quality-shadow">
-                <option value="standard">Standard</option>
-                <option value="detail">High detail</option>
-                <option value="soft-contact">High detail with soft contacts</option>
-                <option value="depth-contact">High detail with depth-aware contacts</option>
-              </select>
-            </label>
-            <label class="street-fps-option">
-              <input id="street-quality-foliage-shadow-handoff" type="checkbox" />
-              Prefer detailed foliage shadows
-            </label>
-            <label class="street-fps-option">
-              <input id="street-quality-terrain-lip-shadows" type="checkbox" />
-              Curb and terrain edge shadows
-            </label>
-            <label class="street-fps-option" id="street-quality-overhead-option">
-              <input id="street-quality-overhead-occlusion" type="checkbox" />
-              Overhead ambient occlusion
-            </label>
-            <label class="street-fps-option">
-              <input id="street-quality-terrain-detail" type="checkbox" />
-              Authored terrain detail
-            </label>
-            <label class="street-fps-option">
-              <input id="street-quality-pavement-detail" type="checkbox" />
-              Authored pavement detail
-            </label>
-            <label class="street-fps-option">
-              <input id="street-quality-ground-normals" type="checkbox" />
-              Authored ground normals
-            </label>
-            <label class="street-fps-option">
-              <input id="street-quality-prop-materials" type="checkbox" />
-              Authored prop materials
-            </label>
-            <label class="street-fps-option">
-              <input id="street-quality-bridge-materials" type="checkbox" />
-              Authored bridge materials
-            </label>
-            <label class="street-fps-option">
-              <input id="street-quality-bridge-coverage" type="checkbox" />
-              Precise bridge LOD coverage
-            </label>
-            <label class="street-fps-option">
-              <input id="street-quality-tree-normals" type="checkbox" />
-              Authored tree normals
-            </label>
-            <label class="street-fps-option">
-              <input id="street-quality-road-wear" type="checkbox" />
-              Subtle asphalt wear
-            </label>
-            <label class="street-fps-option">
-              <input id="street-quality-smoother-asphalt" type="checkbox" />
-              Smoother asphalt textures
-            </label>
-            <label class="street-fps-option">
-              <input id="street-quality-cloud-contrast" type="checkbox" />
-              High-contrast clouds
-            </label>
-            <label class="street-fps-option">
-              <input id="street-quality-full-sky-scattering" type="checkbox" />
-              Full atmospheric scattering
-            </label>
-            <small
-              >Turn on Lighting to see ambient occlusion and shadows. Optional surface textures
-              stream in as needed.</small
+      <div id="street-frame-layout">
+        <div id="street-frame-viewport">
+          <div class="street-stage" id="street-loading-host">
+            <canvas
+              id="street-canvas"
+              tabindex="0"
+              aria-label="First-person view of recovered gameplay geometry"
+            ></canvas>
+            <section
+              id="street-webgpu-failure"
+              aria-labelledby="street-webgpu-failure-title"
+              hidden
             >
-          </details>
-          <div id="street-bindless-option" hidden>
-            <label class="street-fps-option">
-              <input
-                id="street-bindless-textures"
-                type="checkbox"
-                aria-describedby="street-bindless-status"
-              />
-              Experimental bindless textures
-            </label>
-            <small id="street-bindless-status" role="status"
-              >Changes restart Explore at the current view.</small
-            >
-          </div>
-          <label class="street-fps-option"
-            ><input id="street-show-fps" type="checkbox" checked /> Show FPS chart</label
-          >
-          <label class="street-fps-option"
-            ><input
-              id="street-show-terrain-frustum"
-              type="checkbox"
-              aria-controls="street-terrain-debug"
-            />
-            Frustum and culling</label
-          >
-          <button id="street-navigation" type="button" aria-pressed="false" hidden
-            >Navigation</button
-          >
-          <button
-            id="street-go-to"
-            type="button"
-            aria-expanded="false"
-            aria-controls="street-destination"
-            disabled
-            >Go to XYZ</button
-          >
-        </aside>
-        <span id="street-road-name" class="location-chip" hidden></span>
-        <aside id="street-fps" class="street-fps" aria-label="Frame rate">
-          <span id="street-fps-idle" hidden>Idle</span>
-        </aside>
-        <aside id="street-terrain-debug" aria-label="Frustum and culling" hidden>
-          <figure class="terrain-debug-map">
-            <figcaption>
-              <label for="street-culling-layer">Show</label>
-              <select id="street-culling-layer">
-                <option value="terrain">Nearby terrain</option>
-                <option value="meshes">Scene meshes · Top-down</option>
-                <option value="mesh-closeup">Scene meshes · Close-up</option>
-              </select>
-            </figcaption>
-            <div id="street-debug-content" class="terrain-debug-content">
-              <div class="terrain-debug-viewport">
-                <canvas
-                  id="street-mesh-debug-geometry"
-                  width="384"
-                  height="384"
-                  aria-hidden="true"
-                  hidden
-                ></canvas>
-                <canvas
-                  id="street-terrain-debug-nearby"
-                  width="384"
-                  height="384"
-                  role="img"
-                  aria-label="Nearby terrain, terrain loading range, and the camera frustum clipped to the map"
-                ></canvas>
+              <div>
+                <h2 id="street-webgpu-failure-title">WebGPU stopped</h2>
+                <p id="street-webgpu-failure-detail"></p>
+                <div class="street-webgpu-failure-actions">
+                  <button class="primary" id="street-retry-webgpu" type="button" hidden
+                    >Retry WebGPU without bindless</button
+                  >
+                  <button id="street-switch-webgl" type="button">Switch to WebGL</button>
+                </div>
               </div>
-              <div id="street-mesh-zoom-control" class="mesh-debug-zoom" hidden>
+            </section>
+            <aside id="street-sidebar" aria-label="Explore settings" hidden>
+              <h3>Explore settings</h3>
+              <button id="street-flight" type="button" aria-pressed="false" disabled
+                >Flight mode</button
+              >
+              <label class="street-speed-control">
+                <span>Movement speed</span>
+                <output id="street-movement-speed-value" for="street-movement-speed"
+                  >5.2 m/s</output
+                >
                 <input
-                  id="street-mesh-zoom"
+                  id="street-movement-speed"
                   type="range"
                   min="0"
                   max="1"
-                  step="0.001"
+                  step="0.005"
                   value="0.5"
-                  aria-label="Mesh map zoom"
-                  title="Mesh map zoom"
+                  aria-label="Movement speed"
                 />
+              </label>
+              <button
+                id="street-lighting"
+                type="button"
+                aria-pressed="false"
+                aria-controls="street-clock street-clouds"
+                >Lighting</button
+              >
+              <label id="street-clock" hidden
+                >Time of day <output id="street-time-label" for="street-time">16:30</output>
+                <input
+                  id="street-time"
+                  type="range"
+                  min="0"
+                  max="1439"
+                  step="5"
+                  value="990"
+                  aria-label="Time of day"
+                  aria-valuetext="16:30"
+                />
+              </label>
+              <label id="street-clouds" hidden
+                >Cloud cover <output id="street-cloud-label" for="street-cloud-cover">55%</output>
+                <input
+                  id="street-cloud-cover"
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="5"
+                  value="55"
+                  aria-label="Cloud cover"
+                  aria-valuetext="55 percent"
+                />
+              </label>
+              <button id="street-reset" type="button" disabled>Reset view</button>
+              <div id="street-quality-main" hidden>
+                <label class="street-fps-option">
+                  <input id="street-quality-distance" type="checkbox" />
+                  <span>Quality by distance</span>
+                </label>
+                <label
+                  ><span title="Maximum model detail when using quality by distance"
+                    >Model quality</span
+                  ><select id="street-quality-model"></select
+                ></label>
+                <label
+                  ><span title="Maximum texture detail when using quality by distance"
+                    >Texture quality</span
+                  ><select id="street-quality-textures"></select
+                ></label>
+                <label class="street-fps-option">
+                  <input id="street-quality-decals" type="checkbox" checked />
+                  <span>Decals</span>
+                </label>
               </div>
+              <details id="street-webgpu-quality" hidden>
+                <summary>Advanced graphics</summary>
+                <label>
+                  <span>Full selected quality within (m)</span>
+                  <input
+                    id="street-quality-near-meters"
+                    type="number"
+                    min="1"
+                    max="1999"
+                    step="1"
+                  />
+                </label>
+                <label>
+                  <span>Standard quality within (m)</span>
+                  <input id="street-quality-far-meters" type="number" min="2" max="2000" step="1" />
+                </label>
+                <label
+                  ><span>Mesh LOD</span
+                  ><select id="street-quality-mesh-lod"></select
+                ></label>
+                <label
+                  ><span>Foliage LOD</span
+                  ><select id="street-quality-foliage-lod"></select
+                ></label>
+                <label
+                  ><span>Mesh textures</span
+                  ><select id="street-quality-mesh-textures"></select
+                ></label>
+                <label
+                  ><span>Foliage textures</span
+                  ><select id="street-quality-foliage-textures"></select
+                ></label>
+                <label>
+                  <span>Antialiasing</span>
+                  <select id="street-quality-antialiasing">
+                    <option value="off">Off</option>
+                    <option value="fast">Fast · FXAA</option>
+                    <option value="high">High · edge search</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Ambient occlusion</span>
+                  <select id="street-quality-ao">
+                    <option value="off">Off</option>
+                    <option value="standard">Screen-space AO</option>
+                    <option value="low-height">Low foliage contact AO when still</option>
+                    <option value="directional-sky">Directional sky AO when still</option>
+                    <option value="directional-sky-ground"
+                      >Directional sky and ground AO when still</option
+                    >
+                  </select>
+                </label>
+                <label>
+                  <span>Foliage shading</span>
+                  <select id="street-quality-foliage">
+                    <option value="off">Off</option>
+                    <option value="coverage">Foliage coverage</option>
+                    <option value="rays">Ray-cast foliage</option>
+                    <option id="street-quality-direct-rays-option" value="direct-rays"
+                      >Ray-cast foliage · direct sunlight when still</option
+                    >
+                    <option id="street-quality-sky-rays-option" value="sky-rays"
+                      >Ray-cast foliage · terrain skylight when still</option
+                    >
+                  </select>
+                </label>
+                <label class="street-fps-option">
+                  <input id="street-quality-foliage-edges" type="checkbox" />
+                  <span>Soft foliage edges</span>
+                </label>
+                <label class="street-fps-option">
+                  <input id="street-quality-grass-coverage" type="checkbox" />
+                  <span>Dithered grass coverage</span>
+                </label>
+                <label id="street-quality-shadow-option">
+                  <span>Close shadow detail</span>
+                  <select id="street-quality-shadow">
+                    <option value="standard">Standard</option>
+                    <option value="detail">High detail</option>
+                    <option value="soft-contact">High detail with soft contacts</option>
+                    <option value="depth-contact">High detail with depth-aware contacts</option>
+                  </select>
+                </label>
+                <label class="street-fps-option">
+                  <input id="street-quality-foliage-shadow-handoff" type="checkbox" />
+                  Prefer detailed foliage shadows
+                </label>
+                <label class="street-fps-option">
+                  <input id="street-quality-terrain-lip-shadows" type="checkbox" />
+                  Curb and terrain edge shadows
+                </label>
+                <label class="street-fps-option" id="street-quality-overhead-option">
+                  <input id="street-quality-overhead-occlusion" type="checkbox" />
+                  Overhead ambient occlusion
+                </label>
+                <label class="street-fps-option">
+                  <input id="street-quality-terrain-detail" type="checkbox" />
+                  Authored terrain detail
+                </label>
+                <label class="street-fps-option">
+                  <input id="street-quality-pavement-detail" type="checkbox" />
+                  Authored pavement detail
+                </label>
+                <label class="street-fps-option">
+                  <input id="street-quality-ground-normals" type="checkbox" />
+                  Authored ground normals
+                </label>
+                <label class="street-fps-option">
+                  <input id="street-quality-prop-materials" type="checkbox" />
+                  Authored prop materials
+                </label>
+                <label class="street-fps-option">
+                  <input id="street-quality-bridge-materials" type="checkbox" />
+                  Authored bridge materials
+                </label>
+                <label class="street-fps-option">
+                  <input id="street-quality-bridge-coverage" type="checkbox" />
+                  Precise bridge LOD coverage
+                </label>
+                <label class="street-fps-option">
+                  <input id="street-quality-tree-normals" type="checkbox" />
+                  Authored tree normals
+                </label>
+                <label class="street-fps-option">
+                  <input id="street-quality-road-wear" type="checkbox" />
+                  Subtle asphalt wear
+                </label>
+                <label class="street-fps-option">
+                  <input id="street-quality-smoother-asphalt" type="checkbox" />
+                  Smoother asphalt textures
+                </label>
+                <label class="street-fps-option">
+                  <input id="street-quality-cloud-contrast" type="checkbox" />
+                  High-contrast clouds
+                </label>
+                <label class="street-fps-option">
+                  <input id="street-quality-full-sky-scattering" type="checkbox" />
+                  Full atmospheric scattering
+                </label>
+                <small
+                  >Turn on Lighting to see ambient occlusion and shadows. Optional surface textures
+                  stream in as needed.</small
+                >
+              </details>
+              <div id="street-bindless-option" hidden>
+                <label class="street-fps-option">
+                  <input
+                    id="street-bindless-textures"
+                    type="checkbox"
+                    aria-describedby="street-bindless-status"
+                  />
+                  Experimental bindless textures
+                </label>
+                <small id="street-bindless-status" role="status"
+                  >Changes restart Explore at the current view.</small
+                >
+              </div>
+              <label class="street-fps-option"
+                ><input id="street-show-fps" type="checkbox" checked /> Show FPS chart</label
+              >
+              <label class="street-fps-option"
+                ><input
+                  id="street-show-terrain-frustum"
+                  type="checkbox"
+                  aria-controls="street-terrain-debug"
+                />
+                Frustum and culling</label
+              >
+              <button id="street-navigation" type="button" aria-pressed="false" hidden
+                >Navigation</button
+              >
+              <button
+                id="street-go-to"
+                type="button"
+                aria-expanded="false"
+                aria-controls="street-destination"
+                disabled
+                >Go to XYZ</button
+              >
+            </aside>
+            <span id="street-road-name" class="location-chip" hidden></span>
+            <aside id="street-fps" class="street-fps" aria-label="Frame rate">
+              <span id="street-fps-idle" hidden>Idle</span>
+            </aside>
+            <aside id="street-terrain-debug" aria-label="Frustum and culling" hidden>
+              <figure class="terrain-debug-map">
+                <figcaption>
+                  <label for="street-culling-layer">Show</label>
+                  <select id="street-culling-layer">
+                    <option value="terrain">Nearby terrain</option>
+                    <option value="meshes">Scene meshes · Top-down</option>
+                    <option value="mesh-closeup">Scene meshes · Close-up</option>
+                  </select>
+                </figcaption>
+                <div id="street-debug-content" class="terrain-debug-content">
+                  <div class="terrain-debug-viewport">
+                    <canvas
+                      id="street-mesh-debug-geometry"
+                      width="384"
+                      height="384"
+                      aria-hidden="true"
+                      hidden
+                    ></canvas>
+                    <canvas
+                      id="street-terrain-debug-nearby"
+                      width="384"
+                      height="384"
+                      role="img"
+                      aria-label="Nearby terrain, terrain loading range, and the camera frustum clipped to the map"
+                    ></canvas>
+                  </div>
+                  <div id="street-mesh-zoom-control" class="mesh-debug-zoom" hidden>
+                    <input
+                      id="street-mesh-zoom"
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.001"
+                      value="0.5"
+                      aria-label="Mesh map zoom"
+                      title="Mesh map zoom"
+                    />
+                  </div>
+                </div>
+              </figure>
+              <div id="street-terrain-legend" class="terrain-debug-legend">
+                <span class="terrain-debug-rendered">Rendered</span>
+                <span class="terrain-debug-loaded">Loaded, not drawn</span>
+                <span class="terrain-debug-unloaded">Not loaded</span>
+                <span class="terrain-debug-visible">In frustum</span>
+                <span class="terrain-debug-range">Terrain loading range</span>
+              </div>
+              <div id="street-mesh-legend" class="terrain-debug-legend" hidden>
+                <span class="mesh-debug-geometry"
+                  >Camera-visible surfaces are bright. Context is dim.</span
+                >
+                <output id="street-mesh-culling-status" class="mesh-debug-status"></output>
+              </div>
+            </aside>
+            <form id="street-destination" hidden>
+              <label for="street-xyz">X, Y, Z, heading°, pitch°, vertical FOV°</label>
+              <input
+                id="street-xyz"
+                value="-2312.9, 758.7, 2.4"
+                required
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button class="primary" type="submit">Go</button>
+            </form>
+            <div class="street-minimap">
+              <canvas
+                id="street-minimap"
+                width="320"
+                height="320"
+                role="img"
+                aria-label="North-up minimap centered on your position"
+              ></canvas>
+              <span class="street-minimap-north" aria-hidden="true">N</span>
+              <span id="street-minimap-marker" aria-hidden="true"></span>
             </div>
-          </figure>
-          <div id="street-terrain-legend" class="terrain-debug-legend">
-            <span class="terrain-debug-rendered">Rendered</span>
-            <span class="terrain-debug-loaded">Loaded, not drawn</span>
-            <span class="terrain-debug-unloaded">Not loaded</span>
-            <span class="terrain-debug-visible">In frustum</span>
-            <span class="terrain-debug-range">Terrain loading range</span>
           </div>
-          <div id="street-mesh-legend" class="terrain-debug-legend" hidden>
-            <span class="mesh-debug-geometry"
-              >Camera-visible surfaces are bright. Context is dim.</span
-            >
-            <output id="street-mesh-culling-status" class="mesh-debug-status"></output>
-          </div>
-        </aside>
-        <form id="street-destination" hidden>
-          <label for="street-xyz">X, Y, Z, heading°, pitch°, vertical FOV°</label>
-          <input
-            id="street-xyz"
-            value="-2312.9, 758.7, 2.4"
-            required
-            autocomplete="off"
-            spellcheck="false"
-          />
-          <button class="primary" type="submit">Go</button>
-        </form>
-        <div class="street-minimap">
-          <canvas
-            id="street-minimap"
-            width="320"
-            height="320"
-            role="img"
-            aria-label="North-up minimap centered on your position"
-          ></canvas>
-          <span class="street-minimap-north" aria-hidden="true">N</span>
-          <span id="street-minimap-marker" aria-hidden="true"></span>
         </div>
+        <aside id="street-frame-inspector-host" aria-label="WebGPU frame inspector" hidden></aside>
       </div>
       <footer>
         <span id="street-status" role="status"></span>

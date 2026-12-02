@@ -2084,6 +2084,7 @@ export class StreetView {
   private walkSpeed: number = streetWalkingSpeeds.standard;
   private lastSpace = -Infinity;
   private drag = false;
+  private inspectionCameraLock?: () => void;
   private initialRegion = true;
   private hasStreetInput = false;
   private resize: ResizeObserver;
@@ -2309,7 +2310,7 @@ export class StreetView {
     canvas.addEventListener(
       "pointerdown",
       (event) => {
-        if (event.button !== 0) return;
+        if (event.button !== 0 || this.inspectionCameraLock) return;
         canvas.focus();
         this.drag = true;
         canvas.setPointerCapture(event.pointerId);
@@ -2397,6 +2398,7 @@ export class StreetView {
   private keyDown(event: KeyboardEvent) {
     if (!/^(Key[WASD]|Arrow(Up|Down|Left|Right)|Shift(Left|Right)|Space)$/.test(event.code)) return;
     event.preventDefault();
+    if (this.inspectionCameraLock) return;
     if (this.keys.has(event.code)) return;
     this.hasStreetInput = true;
     if (event.code === "Space" && !event.repeat) this.pressSpace(event.timeStamp);
@@ -2459,7 +2461,17 @@ export class StreetView {
     };
   }
 
+  lockInspectionCamera(onNavigate?: () => void) {
+    this.inspectionCameraLock = onNavigate;
+    if (!onNavigate) return;
+    this.keys.clear();
+    this.drag = false;
+    this.lastSpace = -Infinity;
+    this.lastMotion = -Infinity;
+  }
+
   restorePose(pose: StreetPose) {
+    this.inspectionCameraLock?.();
     this.world?.resetInteriorCamera();
     const relocated =
       Math.hypot(this.x - pose.position[0], this.y - pose.position[1], this.z - pose.position[2]) >
@@ -2804,6 +2816,7 @@ export class StreetView {
   }
 
   reset(initialDestination?: StreetDestination) {
+    this.inspectionCameraLock?.();
     this.world?.resetInteriorCamera();
     this.flying = false;
     this.airborne = false;
@@ -3351,14 +3364,14 @@ export class StreetView {
         }
       }
     }
-    const movingVertically = this.moveVertical(dt);
+    const movingVertically = !this.inspectionCameraLock && this.moveVertical(dt);
     const camera = [this.x, this.y, this.z, this.yaw, this.pitch] as const,
       previous = this.lastCamera;
     const cameraMoved = previous !== undefined && camera.some((value, i) => value !== previous[i]);
     this.lastCamera = camera;
     if (cameraMoved) this.lastMotion = now;
     const remaining = motionSettleTime - (now - this.lastMotion),
-      moving = remaining > 0;
+      moving = !this.inspectionCameraLock && remaining > 0;
     const sceneChanged = this.sceneDirty || cameraMoved || moving !== this.moving;
     const waterAnimating =
       Number.isFinite(this.nextWaterFrame) && !this.reducedMotion.matches && !document.hidden;

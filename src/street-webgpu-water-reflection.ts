@@ -209,7 +209,7 @@ export class StreetWebgpuWaterReflection {
     this.parameters[16] = plane;
     device.queue.writeBuffer(this.uniform, 0, this.parameters);
     const pass = encoder.beginRenderPass({
-      label: "Explore near-shore reflection",
+      label: "Setup · Near-shore reflection",
       colorAttachments: [
         { view: surface, clearValue: [0, 0, 0, 0], loadOp: "clear", storeOp: "store" },
       ],
