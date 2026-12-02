@@ -6686,8 +6686,27 @@ export class StreetWorld {
     const nativeDrawableSkyline = new Set<Chunk>();
     const nativeSkyline = preview?.acceptsStreamingSources ? preview : undefined;
     const drawableCanopy = new Map<Chunk, { missing: Set<string>; ranges: InstanceRange[] }>();
+    preview?.beginTerrainCellBatch(!moving && !this.loading);
+    const finishTerrainCellBatch = () => {
+      const reduction = preview?.endTerrainCellBatch();
+      if (!reduction) return;
+      groundDraws -= reduction.ground;
+      roadDraws -= reduction.roads;
+      textured -= reduction.roads;
+    };
+    let collectingTerrain = Boolean(preview);
     for (const chunk of visible) {
       if (reviewCoarse?.has(chunk)) continue;
+      if (
+        collectingTerrain &&
+        (chunk.mesh.kind !== "terrain" ||
+          fallbackTerrain.has(chunk) ||
+          chunk.mesh.overview ||
+          visibility.interiorClips.has(chunk))
+      ) {
+        finishTerrainCellBatch();
+        collectingTerrain = false;
+      }
       const skylineMesh = chunk.mesh.kind === "skyline";
       const lodFill = skylineMesh && readyParents.has(chunk);
       const aggregate = skylineMesh && aggregateFallback.has(chunk);
@@ -7240,7 +7259,12 @@ export class StreetWorld {
         let currentBumpStrength: number | undefined;
         let currentDiffuseCutout: StreetDiffuseCutout | undefined;
         let currentGrassCoverageGain: number | undefined;
-        const flush = () => {
+        const compactGround =
+          ground && !fallback && !drawLegacyOpaque && chunk.mesh.kind === "terrain"
+            ? previewChunk
+            : undefined;
+        let indexRanges: { first: number; count: number }[] | undefined;
+        const drawRange = (first: number, count: number) => {
           draw(
             first,
             count,
@@ -7256,7 +7280,27 @@ export class StreetWorld {
             currentDiffuseCutout,
             currentGrassCoverageGain,
           );
+        };
+        const flush = () => {
+          if (!indexRanges) drawRange(first, count);
+          else if (
+            current &&
+            compactGround?.drawTerrainRanges(
+              chunk.mesh,
+              indexRanges,
+              current,
+              singleSided,
+              projected,
+            )
+          ) {
+            if (trackNativeDetail) nativeDetailIndices += count;
+            drawnOpaque = true;
+            groundDraws++;
+          } else {
+            for (const range of indexRanges) drawRange(range.first, range.count);
+          }
           count = 0;
+          indexRanges = undefined;
         };
         // A contained cell encloses its member chunks, so its plane test
         // also proves containment for the individual chunk.
@@ -7268,7 +7312,7 @@ export class StreetWorld {
           const span = spans[spanIndex];
           const spanBounds = cullSpans && chunk.spanBounds?.[spanIndex];
           if (spanBounds && !inView(spanBounds, Infinity)) {
-            flush();
+            if (!compactGround) flush();
             continue;
           }
           if (span.vertexPalette) {
@@ -7980,7 +8024,7 @@ export class StreetWorld {
           }
           if (span.overlay) {
             if (span.noDecalColor) continue;
-            flush();
+            if (!compactGround) flush();
             if (stencil && span.groundBlend)
               fills.push({
                 gpu,
@@ -8229,10 +8273,19 @@ export class StreetWorld {
             legacyGl?.uniform1i(uniform("decalPaletteEnabled"), 0);
             continue;
           }
-          // Skipped decal spans can leave gaps in the opaque index ranges.
+          const tail = indexRanges?.at(-1);
+          const adjacent = (tail ? tail.first + tail.count : first + count) === span.first;
+          const canCompact =
+            compactGround &&
+            texture &&
+            !bump &&
+            !alphaMasked &&
+            !diffuseCutout &&
+            !grassCoverageGain &&
+            (!chunk.mesh.terrainTangents || !this.detailNormals.has(texture));
           if (
             !count ||
-            first + count !== span.first ||
+            (!adjacent && !canCompact) ||
             current !== texture ||
             currentBump !== bump ||
             currentBumpStrength !== strength ||
@@ -8252,6 +8305,10 @@ export class StreetWorld {
             projected = Boolean(replacement);
             masked = alphaMasked;
             singleSided = Boolean(span.singleSided);
+          } else if (!adjacent) {
+            (indexRanges ??= [{ first, count }]).push({ first: span.first, count: span.count });
+          } else if (tail) {
+            tail.count += span.count;
           }
           count += span.count;
         }
@@ -8293,6 +8350,7 @@ export class StreetWorld {
         }
       }
     }
+    finishTerrainCellBatch();
     useInteriorClip();
     cullBackFaces(false);
     useFoliageLighting(false);

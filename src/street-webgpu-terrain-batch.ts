@@ -1,0 +1,336 @@
+import type { StreetChunk } from "./street-mesh";
+import {
+  streetWebgpuTerrainCellBatch as layout,
+  streetWebgpuUnifiedTerrain as unified,
+  streetWebgpuLayeredMaterialFloats,
+  streetWebgpuVertexLayout,
+} from "./street-webgpu-constants";
+
+export type StreetTerrainIndexRange = { first: number; count: number };
+export type StreetTerrainRoadRow = {
+  values: Float32Array;
+  views: readonly GPUTextureView[];
+};
+export type StreetTerrainBatchInput = {
+  mesh: StreetChunk;
+  vertices: GPUBuffer;
+  texture: GPUTexture;
+  mip: number;
+  atlasIndex: number;
+  singleSided: boolean;
+  ranges: readonly StreetTerrainIndexRange[];
+  road?: StreetTerrainRoadRow;
+};
+
+type TextureArrayPlan = {
+  width: number;
+  height: number;
+  mips: number;
+  format: GPUTextureFormat;
+  sources: { texture: GPUTexture; mip: number }[];
+};
+
+export function terrainBatchMatches(
+  a: readonly StreetTerrainBatchInput[],
+  b: readonly StreetTerrainBatchInput[],
+) {
+  return (
+    a.length === b.length &&
+    a.every((item, i) => {
+      const other = b[i];
+      return (
+        item.mesh === other.mesh &&
+        item.vertices === other.vertices &&
+        item.texture === other.texture &&
+        item.road === other.road &&
+        item.mip === other.mip &&
+        Boolean(item.atlasIndex) === Boolean(other.atlasIndex) &&
+        item.singleSided === other.singleSided &&
+        item.ranges.length === other.ranges.length &&
+        item.ranges.every(
+          (range, j) =>
+            range.first === other.ranges[j].first && range.count === other.ranges[j].count,
+        )
+      );
+    })
+  );
+}
+
+export function planTerrainCellBatch(inputs: readonly StreetTerrainBatchInput[]) {
+  const arrays: TextureArrayPlan[] = [];
+  const roadRows = new Map<StreetTerrainRoadRow, number>();
+  const roadViews: GPUTextureView[] = [];
+  const vertexBlocks: {
+    input: StreetTerrainBatchInput;
+    material: number;
+    offset: number;
+    first: number;
+    count: number;
+  }[] = [];
+  const draws: { base: number; input: StreetTerrainBatchInput }[] = [];
+  let vertexCount = 0,
+    indexCount = 0;
+  for (const input of inputs) {
+    const { texture, mip, vertices, atlasIndex } = input;
+    if (
+      input.singleSided !== inputs[0].singleSided ||
+      (texture.format !== "rgba8unorm" && texture.format !== "rgba8unorm-srgb") ||
+      !(texture.usage & GPUTextureUsage.COPY_SRC) ||
+      !(vertices.usage & GPUBufferUsage.COPY_SRC)
+    )
+      return;
+    const width = Math.max(1, texture.width >> mip);
+    const height = Math.max(1, texture.height >> mip);
+    const mips = texture.mipLevelCount - mip;
+    let group = arrays.findIndex(
+      (array) =>
+        array.width === width &&
+        array.height === height &&
+        array.mips === mips &&
+        array.format === texture.format,
+    );
+    if (group < 0) {
+      if (arrays.length === 2) return;
+      group = arrays.length;
+      arrays.push({ width, height, mips, format: texture.format, sources: [] });
+    }
+    const array = arrays[group];
+    let layer = array.sources.findIndex(
+      (source) => source.texture === texture && source.mip === mip,
+    );
+    if (layer < 0) {
+      layer = array.sources.length;
+      array.sources.push({ texture, mip });
+    }
+    let material = (layer << layout.layerShift) | (group ? layout.arrayFlag : 0);
+    if (input.road) {
+      let row = roadRows.get(input.road);
+      if (row === undefined) {
+        row = roadRows.size + 1;
+        roadRows.set(input.road, row);
+        for (const view of input.road.views) if (!roadViews.includes(view)) roadViews.push(view);
+      }
+      material |= row << unified.materialShift;
+    }
+    let first = 0;
+    let count = vertices.size / streetWebgpuVertexLayout.strideBytes;
+    if (input.road) {
+      first = count;
+      let last = 0;
+      // Projected layers often use small spans of a much larger terrain cell.
+      for (const range of input.ranges)
+        for (let i = range.first; i < range.first + range.count; i++) {
+          const index = input.mesh.indices[i];
+          first = Math.min(first, index);
+          last = Math.max(last, index);
+        }
+      count = last - first + 1;
+    }
+    let block = vertexBlocks.find(
+      (row) =>
+        row.input.vertices === vertices &&
+        row.material === material &&
+        row.input.atlasIndex === atlasIndex &&
+        row.first === first &&
+        row.count === count,
+    );
+    if (!block) {
+      block = { input, material, offset: vertexCount, first, count };
+      vertexBlocks.push(block);
+      vertexCount += count;
+    }
+    draws.push({ base: block.offset - block.first, input });
+    for (const range of input.ranges) indexCount += range.count;
+  }
+  const textureBytes = arrays.reduce(
+    (bytes, array) => bytes + terrainArrayLayerBytes(array) * array.sources.length,
+    0,
+  );
+  const vertexBytes = vertexCount * streetWebgpuVertexLayout.strideBytes;
+  if (roadViews.length > unified.textureSlots) return;
+  const materialBytes =
+    vertexCount * (roadRows.size ? unified.vertexStrideBytes : layout.materialStrideBytes);
+  const indexBytes = indexCount * Uint32Array.BYTES_PER_ELEMENT;
+  return {
+    arrays,
+    vertexBlocks,
+    draws,
+    vertexBytes,
+    materialBytes,
+    indexBytes,
+    indexCount,
+    textureBytes,
+    roadRows,
+    roadViews,
+  };
+}
+
+export type StreetTerrainCellBatch = ReturnType<typeof uploadTerrainCellBatch>;
+
+export type TerrainVertexBlock = NonNullable<
+  ReturnType<typeof planTerrainCellBatch>
+>["vertexBlocks"][number];
+export function residentTerrainBlock(
+  blocks: readonly TerrainVertexBlock[],
+  input: StreetTerrainBatchInput,
+) {
+  return blocks.find((block) => {
+    const source = block.input;
+    if (
+      source.mesh !== input.mesh ||
+      source.vertices !== input.vertices ||
+      source.texture !== input.texture ||
+      source.mip !== input.mip ||
+      source.road !== input.road ||
+      Boolean(source.atlasIndex) !== Boolean(input.atlasIndex) ||
+      source.singleSided !== input.singleSided
+    )
+      return false;
+    if (!input.road) return true;
+    // A layered block has a compact vertex slice. Check newly visible ranges
+    // against it before remapping their indices.
+    if (input.ranges === source.ranges) return true;
+    const end = block.first + block.count;
+    return input.ranges.every(({ first, count }) => {
+      for (let i = first; i < first + count; i++) {
+        const index = input.mesh.indices[i];
+        if (index < block.first || index >= end) return false;
+      }
+      return true;
+    });
+  });
+}
+
+export function packTerrainBatchIndices(
+  packed: Uint32Array,
+  draws: readonly { base: number; input: StreetTerrainBatchInput }[],
+) {
+  let next = 0;
+  for (const { base, input } of draws)
+    for (const { first, count } of input.ranges)
+      for (let i = first; i < first + count; i++) packed[next++] = base + input.mesh.indices[i];
+}
+
+export function uploadTerrainCellBatch(
+  device: GPUDevice,
+  encoder: GPUCommandEncoder,
+  plan: NonNullable<ReturnType<typeof planTerrainCellBatch>>,
+  spare: { vertexBytes: number; materialBytes: number; indexBytes: number; layers: number[] },
+) {
+  const vertices = device.createBuffer({
+    size: plan.vertexBytes + spare.vertexBytes,
+    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+  });
+  const materials = device.createBuffer({
+    size: plan.materialBytes + spare.materialBytes,
+    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    mappedAtCreation: true,
+  });
+  const indices = device.createBuffer({
+    size: plan.indexBytes + spare.indexBytes,
+    usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+    mappedAtCreation: true,
+  });
+  const metadataBuffer = materials.getMappedRange();
+  const metadata = new Uint32Array(metadataBuffer);
+  const uv = new Float32Array(metadataBuffer);
+  const weights = new Uint8Array(metadataBuffer);
+  const strideBytes = plan.roadRows.size ? unified.vertexStrideBytes : layout.materialStrideBytes;
+  for (const { input, material, offset, first, count } of plan.vertexBlocks) {
+    const stride = streetWebgpuVertexLayout.strideBytes;
+    encoder.copyBufferToBuffer(
+      input.vertices,
+      first * stride,
+      vertices,
+      offset * stride,
+      count * stride,
+    );
+    const end = offset + count;
+    for (let i = offset; i < end; i++) {
+      const byte = i * strideBytes;
+      const word = byte / Uint32Array.BYTES_PER_ELEMENT;
+      metadata[word] = input.atlasIndex;
+      metadata[word + 1] = material;
+      if (input.road) {
+        const vertex = first + i - offset;
+        const second = word + unified.secondaryUvOffsetBytes / Float32Array.BYTES_PER_ELEMENT;
+        const third = word + unified.thirdUvOffsetBytes / Float32Array.BYTES_PER_ELEMENT;
+        const road = input.mesh.road;
+        uv[second] = road?.uv[vertex * 2] ?? 0;
+        uv[second + 1] = road?.uv[vertex * 2 + 1] ?? 0;
+        uv[third] = input.mesh.terrainTintUV?.[vertex * 2] ?? 0;
+        uv[third + 1] = input.mesh.terrainTintUV?.[vertex * 2 + 1] ?? 0;
+        if (road?.weights)
+          weights.set(
+            road.weights.subarray(vertex * 4, vertex * 4 + 4),
+            byte + unified.weightsOffsetBytes,
+          );
+        else weights[byte + unified.weightsOffsetBytes + 3] = 255;
+      }
+    }
+  }
+  materials.unmap();
+  const packed = new Uint32Array(indices.getMappedRange());
+  packTerrainBatchIndices(packed, plan.draws);
+  indices.unmap();
+  const textures = plan.arrays.map((array, group) => {
+    const texture = device.createTexture({
+      label: `Explore terrain cell array ${group + 1}`,
+      size: [array.width, array.height, array.sources.length + spare.layers[group]],
+      format: array.format,
+      mipLevelCount: array.mips,
+      usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    });
+    for (const [layer, source] of array.sources.entries())
+      copyTerrainArrayLayer(encoder, texture, layer, source);
+    return texture;
+  });
+  let roadTable: GPUBuffer | undefined;
+  if (plan.roadRows.size) {
+    const rowWords = streetWebgpuLayeredMaterialFloats + unified.tableSlotWords;
+    roadTable = device.createBuffer({
+      size: plan.roadRows.size * rowWords * Uint32Array.BYTES_PER_ELEMENT,
+      usage: GPUBufferUsage.STORAGE,
+      mappedAtCreation: true,
+    });
+    const mapped = roadTable.getMappedRange();
+    const coefficients = new Float32Array(mapped);
+    const slots = new Uint32Array(mapped);
+    for (const [row, number] of plan.roadRows) {
+      const start = (number - 1) * rowWords;
+      coefficients.set(row.values, start);
+      // The four colors and four heights follow the mask in the road bindings.
+      slots.set(
+        row.views.slice(1).map((view) => plan.roadViews.indexOf(view)),
+        start + streetWebgpuLayeredMaterialFloats,
+      );
+      slots[start + streetWebgpuLayeredMaterialFloats + 8] = plan.roadViews.indexOf(row.views[0]);
+    }
+    roadTable.unmap();
+  }
+  return { vertices, materials, indices, textures, roadTable, vertexBlocks: plan.vertexBlocks };
+}
+
+export function terrainArrayLayerBytes(array: Pick<TextureArrayPlan, "width" | "height" | "mips">) {
+  let bytes = 0;
+  for (let mip = 0; mip < array.mips; mip++)
+    bytes +=
+      Math.max(1, array.width >> mip) *
+      Math.max(1, array.height >> mip) *
+      Uint32Array.BYTES_PER_ELEMENT;
+  return bytes;
+}
+
+export function copyTerrainArrayLayer(
+  encoder: GPUCommandEncoder,
+  destination: GPUTexture,
+  layer: number,
+  source: TextureArrayPlan["sources"][number],
+) {
+  for (let mip = 0; mip < destination.mipLevelCount; mip++)
+    encoder.copyTextureToTexture(
+      { texture: source.texture, mipLevel: source.mip + mip },
+      { texture: destination, mipLevel: mip, origin: [0, 0, layer] },
+      [Math.max(1, destination.width >> mip), Math.max(1, destination.height >> mip), 1],
+    );
+}

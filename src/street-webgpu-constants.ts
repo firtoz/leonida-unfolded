@@ -99,6 +99,38 @@ export const streetWebgpuDecalVertexLayout = {
   blendOffsetBytes: 8,
 } as const;
 export const streetWebgpuVertexFlags = { projected: 1, mirrored: 2 } as const;
+export const streetWebgpuTerrainCellBatch = {
+  materialLocation: 4,
+  materialStrideBytes: 8,
+  bindGroup: 2,
+  primaryBinding: 0,
+  secondaryBinding: 1,
+  arrayFlag: 4,
+  layerShift: 3,
+} as const;
+export const streetWebgpuTerrainBatchStreaming = {
+  spareVertexBytes: 8 * 1024 * 1024,
+  spareIndexBytes: 2 * 1024 * 1024,
+  spareTextureBytes: 24 * 1024 * 1024,
+  spareLayersPerArray: 4,
+  spareAtlasOrigins: 16,
+  admissionsPerFrame: 1,
+} as const;
+export const streetWebgpuUnifiedTerrain = {
+  tableBinding: 2,
+  samplerBinding: 3,
+  textureBindingStart: 4,
+  textureSlots: 12,
+  materialShift: 16,
+  vertexStrideBytes: 28,
+  secondaryUvLocation: 5,
+  thirdUvLocation: 6,
+  weightsLocation: 7,
+  secondaryUvOffsetBytes: 8,
+  thirdUvOffsetBytes: 16,
+  weightsOffsetBytes: 24,
+  tableSlotWords: 12,
+} as const;
 export const streetWebgpuLayeredPlacementAttributes = {
   secondaryUv: 4,
   position: 5,
