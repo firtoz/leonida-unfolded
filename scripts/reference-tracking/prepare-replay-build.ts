@@ -3,6 +3,8 @@ import { join } from "node:path";
 
 const directory = Bun.argv[2];
 if (!directory) throw Error("Expected a temporary viewer source directory");
+const replayFocusPaddingPixels = 96;
+const replayOmitsWater = "(globalThis as any).referenceReplayOmitWater";
 
 async function replace(file: string, before: string, after: string) {
   const path = join(directory, "src", file);
@@ -79,4 +81,139 @@ await replace(
   const sun = [
     right * Math.cos(roll) + up * Math.sin(roll),
     up * Math.cos(roll) - right * Math.sin(roll),`,
+);
+
+// Focused replays keep the original projection and clip only the main view.
+// The guard band supplies nearby pixels to screen-space effects.
+await replace(
+  "street-webgpu-preview.ts",
+  "  begin(\n",
+  `  private replayScissor(pass: GPURenderPassEncoder) {
+    const focus = (globalThis as any).referenceReplayFocus as number[] | undefined;
+    if (!focus) return;
+    const [x, y, width, height] = focus;
+    const padding = (globalThis as any).referenceReplayFocusPadding ?? ${replayFocusPaddingPixels};
+    const left = Math.max(0, x - padding);
+    const top = Math.max(0, y - padding);
+    const right = Math.min(1280, x + width + padding);
+    const bottom = Math.min(720, y + height + padding);
+    pass.setScissorRect(left, top, right - left, bottom - top);
+  }
+
+  begin(
+`,
+);
+await replace(
+  "street-webgpu-preview.ts",
+  "    const pass = encoder.beginRenderPass(attachments);\n    pass.setBindGroup",
+  "    const pass = encoder.beginRenderPass(attachments);\n    this.replayScissor(pass);\n    pass.setBindGroup",
+);
+await replace(
+  "street-webgpu-preview.ts",
+  "    this.pass = encoder.beginRenderPass(attachments);\n    this.pass.setBindGroup",
+  "    this.pass = encoder.beginRenderPass(attachments);\n    this.replayScissor(this.pass);\n    this.pass.setBindGroup",
+);
+await replace(
+  "street-priority.ts",
+  "  nearDepth = 0,\n) {\n  const cos = Math.cos(yaw)",
+  `  nearDepth = 0,
+  focus?: readonly number[],
+  focusRoll = (globalThis as any).referenceReplayRoll ?? 0,
+  focusPadding = (globalThis as any).referenceReplayFocusPadding ?? ${replayFocusPaddingPixels},
+) {
+  const cos = Math.cos(yaw)`,
+);
+await replace(
+  "street-priority.ts",
+  "  const planes = [\n    makePlane(forward, nearDepth),",
+  `  let focusedPlanes: ReturnType<typeof makePlane>[] | undefined;
+  if (focus) {
+    const [left, top, width, height] = focus;
+    const padding = focusPadding;
+    const bounds = [
+      2 * Math.max(0, left - padding) / 1280 - 1,
+      1 - 2 * Math.min(720, top + height + padding) / 720,
+      2 * Math.min(1280, left + width + padding) / 1280 - 1,
+      1 - 2 * Math.max(0, top - padding) / 720,
+    ];
+    const c = Math.cos(focusRoll), s = Math.sin(focusRoll);
+    const h = right.map((value, i) => value*c + up[i]*s/aspect);
+    const v = up.map((value, i) => value*c - right[i]*s*aspect);
+    const edge = (axis: number[], limit: number, sign: number) =>
+      makePlane(axis.map((value, i) => sign * (value - limit * forward[i])));
+    focusedPlanes = [edge(h, bounds[0], 1), edge(h, bounds[2], -1),
+      edge(v, bounds[1], 1), edge(v, bounds[3], -1)];
+  }
+  const planes = [
+    makePlane(forward, nearDepth),`,
+);
+await replace(
+  "street-priority.ts",
+  "    ...[plane(right, 1), plane(right, -1), plane(up, 1), plane(up, -1)].map((axis) =>\n      makePlane(axis),\n    ),",
+  "    ...(focusedPlanes ?? [plane(right, 1), plane(right, -1), plane(up, 1), plane(up, -1)].map((axis) => makePlane(axis))),",
+);
+await replace(
+  "street-world.ts",
+  "    const onScreen = streetFrustum(camera);\n    const mipTargets",
+  `    const focus = (globalThis as any).referenceReplayFocus;
+    const focused = focus ? streetFrustum(camera, 1, Infinity, 0, focus) : undefined;
+    const onScreen = (globalThis as any).referenceReplayIsolateFocus && focused
+      ? focused : streetFrustum(camera);
+    const mipTargets`,
+);
+await replace(
+  "street-world.ts",
+  "        (Math.max(dx * dy, dx * dz, dy * dz) / (25 + range)) *",
+  "        (focused?.(bounds) ? 8 : 1) * (Math.max(dx * dy, dx * dz, dy * dz) / (25 + range)) *",
+);
+await replace(
+  "street-world.ts",
+  "      inView = streetFrustum(camera);\n    const { gl } = this;",
+  `      inView = streetFrustum(camera, 1, Infinity, 0,
+        (globalThis as any).referenceReplayIsolateFocus
+          ? (globalThis as any).referenceReplayFocus : undefined);
+    const { gl } = this;`,
+);
+await replace(
+  "street-world.ts",
+  '      if (mesh.kind === "water") {\n        if (!onScreen(bounds)) continue;',
+  `      if (mesh.kind === "water") {
+        if (${replayOmitsWater} || !onScreen(bounds)) continue;`,
+);
+await replace(
+  "street-world.ts",
+  "    for (const chunk of visible) {\n      if (reviewCoarse?.has(chunk)) continue;",
+  `    for (const chunk of visible) {
+      if (${replayOmitsWater} && chunk.mesh.kind === "water") continue;
+      if (reviewCoarse?.has(chunk)) continue;`,
+);
+await replace(
+  "street-world.ts",
+  "          if (span.water) {\n            flush();\n            queueWater",
+  `          if (span.water) {
+            flush();
+            if (${replayOmitsWater}) continue;
+            queueWater`,
+);
+await replace(
+  "street-priority.ts",
+  "  distantCanopy?: boolean;\n};",
+  "  distantCanopy?: boolean;\n  replayFocus?: readonly number[];\n  replayRoll?: number;\n  replayPadding?: number;\n};",
+);
+await replace(
+  "street-priority.ts",
+  "  return streetFrustum(view, 1, far, near);\n}",
+  "  return streetFrustum(view, 1, far, near, view.replayFocus, view.replayRoll, view.replayPadding);\n}",
+);
+await replace(
+  "app.ts",
+  '    streamView: (view: StreetStreamView) => send({ kind: "streetStreamView", view }),',
+  `    streamView: (view: StreetStreamView) => send({
+      kind: "streetStreamView",
+      view: (globalThis as any).referenceReplayIsolateFocus
+        ? { ...view, replayFocus: (globalThis as any).referenceReplayFocus,
+          replayRoll: (globalThis as any).referenceReplayRoll ?? 0,
+          replayPadding: (globalThis as any).referenceReplayFocusPadding ?? undefined }
+        : view,
+    }),`,
 );
