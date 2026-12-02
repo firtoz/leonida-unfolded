@@ -32,6 +32,7 @@ export const waterCausticsTexture = "0xaa3eeff23a15dc75";
 export const projectedRoadEffect = 0x360e396b;
 export const standardDecalEffect = 0xe0b4c573;
 export const layeredGroundEffect = 0xcd8ceb5e;
+export const staticTwoLayerEffect = 0x77d8ab27;
 export const emissiveLightmapEffect = 0xf5ba53da;
 export const emissivePaletteEffect = 0xf119f925;
 export const windDecalEffect = 0x8d44f1d6;
@@ -75,6 +76,67 @@ export const windClothEffect = 0xebb2331a; // prop_batch_um_wind
 export const dualLayerPropEffect = 0x89c8fe07; // prop_2lyr_batch
 export const retroreflectionDirtEffect = 0x0ab44d8e; // standard_retroreflection_dirt
 export const layeredPavementEffect = 0x1251cae5; // standard_2lyr_pxm_ground
+export const staticDetailSliceLayout = {
+  indexCount: 16,
+  atlasSlices: 32,
+  bitsPerWordLane: 2,
+  laneMask: 3,
+  remapWordOffsets: [0x38, 0x3c, 0x40],
+  identityWords: [0xe4e4e4e4, 0xffaa5500, 0],
+  normalStrengthOffsets: [0x154, 0x1a4],
+} as const;
+export const pavementDirtLayout = {
+  opacityWidthOffset: 0xe8,
+  defaultGainOffset: 0xb4,
+  heightGainOffsets: [0x2c, 0x68],
+  heightBiasOffsets: [0x30, 0x6c],
+  detailHeightOffsets: [0x18c, 0x1dc],
+  opacityModeOffset: 0xb8,
+  blendModeOffset: 0xc0,
+  directBlendOffset: 0xc4,
+  uvScaleOffsets: [0xd8, 0xdc],
+  uvBiasOffsets: [0xe0, 0xe4],
+  uvDescriptor: 0x10,
+  defaultPlacementByte: 255,
+} as const;
+export const streetStaticDirtMode = {
+  disabled: 0,
+  overlay: 1,
+  direct: 2,
+  pavement: 3,
+  overlayUv1: 4,
+} as const;
+export const streetStaticLayerMode = { standard: 0, pavement: 1, authoredProp: 2 } as const;
+export const staticPropMaterialLayout = {
+  opaqueBucket: 128,
+  fullPlacementByte: 255,
+  primaryUvDescriptor: 0x0c,
+  secondaryUvDescriptor: 0x10,
+  baseColorDescriptor: 0x04,
+  layerWeightDescriptor: 0x30,
+  minimumConstantBytes: 0x114,
+  secondaryUvSelector: 0x6c,
+  secondaryUvScale: [0x70, 0x74],
+  layerTintStrength: [0x34, 0x68],
+  layerWeightPower: 0xb0,
+  unitFields: [0x38, 0x5c, 0x8c, 0x90, 0xa8, 0xb8, 0xc0, 0xc8, 0xd0, 0xdc, 0x110],
+  zeroFields: [0x20, 0x58, 0x88, 0xac, 0xbc, 0xc4, 0xd4, 0xd8, 0xe0, 0xe4],
+  primaryUv: 1,
+  secondaryUv: 2,
+} as const;
+export const layerOneNormalBindingHash = 0x84c69350;
+export const layerTwoNormalBindingHash = 0x58b6e707;
+export const staticGroundNormalLayout = {
+  uvSelectorOffsets: [0x14, 0x48],
+  strengthOffsets: [0x0c, 0x40],
+  primaryUvSelector: 1,
+} as const;
+export const staticGroundDirtLayout = {
+  unitOffsets: [0xa0, 0xac, 0xb0, 0xc4, 0xc8],
+  zeroOffsets: [0xd0, 0xd4],
+  uvDescriptor: 0x10,
+  fullPlacementByte: 255,
+} as const;
 export const signBackingEffect = 0x7f04a63a;
 export const signGlyphEffect = 0x9eedd8db;
 export const layeredSignGlyphEffect = 0x3e933acd;
@@ -160,6 +222,22 @@ export const layerProjectionBindingSlots = [
 ] as const;
 
 export const streetDiffuseCutoutAlpha = 0.5;
+export const grassBatchWindEffect = 0x3b0cbedb;
+export const grassBatchCoverage = {
+  bufferTableOffset: 8,
+  gainOffset: 0xb8,
+} as const;
+export const treeWindCutout = {
+  effect: 0x255417c3,
+  bumpBindingHash: 0xc6f46e79,
+  bufferTableOffset: 8,
+  bumpStrengthOffset: 0x84,
+  coverageGainOffset: 0x8c,
+  baseOffset: 0x9c,
+  angleExponentOffset: 0xa0,
+  capOffset: 0xa4,
+} as const;
+export const treeWindCoverageViewGain = 2;
 export const streetVegetationDither = { x: 0.06711056, y: 0.00583715, scale: 52.9829189 } as const;
 export const streetLeafBacklight = {
   red: 0.63,

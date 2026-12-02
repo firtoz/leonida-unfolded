@@ -5,12 +5,16 @@ import { streetDiffuseCutoutAlpha } from "./street-material-constants";
 import type { InstanceTile, StreetChunk } from "./street-mesh";
 import {
   streetLocalShadow,
+  streetOverheadOcclusion as overhead,
   streetShadowMap,
+  streetTerrainLipShadow,
   streetShadowReceiver as receiver,
+  streetSoftContactShadow as softContact,
   streetWebgpuShadowRangePadding,
 } from "./street-shadow-constants";
 import type { StreetShadowSample, StreetShadowTarget } from "./street-shadows";
 import type { StreetStreamView } from "./street-priority";
+import { sameVegetationAffinesByOrdinal, uncoveredVegetationRanges } from "./street-vegetation";
 import {
   streetWebgpuPropTangentStrideBytes,
   streetWebgpuVertexLayout,
@@ -20,15 +24,25 @@ const shadowFormat = "depth24plus";
 export const streetWebgpuShadowBindGroup = 3;
 export const streetWebgpuShadowMapTextureCount = 2;
 export const streetWebgpuLocalShadowMapTextureCount = 1;
-const depthBindings = { uniform: 0, near: 1, distant: 2, sampler: 3, detail: 4 } as const;
+const depthBindings = {
+  uniform: 0,
+  near: 1,
+  distant: 2,
+  sampler: 3,
+  detail: 4,
+  overhead: 5,
+  terrainLips: 6,
+} as const;
 const projectionFloats = 20;
 const samplingFloats = 40;
-const detailSamplingFloats = 16;
+const auxiliarySamplingFloats = 16;
 export const streetWebgpuRedShadowMaskFlag = 2;
 
 export const streetWebgpuShadowSamplingShader = (
   group = streetWebgpuShadowBindGroup,
   localDetail = false,
+  overheadOcclusion = false,
+  terrainLipShadows = false,
 ) => `
 struct ShadowSampling {
   nearX: vec4<f32>, nearY: vec4<f32>, nearZ: vec4<f32>,
@@ -42,6 +56,14 @@ struct ShadowSampling {
   detailY: vec4<f32>,
   detailZ: vec4<f32>,`
       : ""
+  }${
+    overheadOcclusion
+      ? `
+  overheadActive: vec4f,
+  overheadX: vec4f,
+  overheadY: vec4f,
+  overheadZ: vec4f,`
+      : ""
   }
 }
 @group(${group}) @binding(${depthBindings.uniform}) var<uniform> shadows: ShadowSampling;
@@ -51,6 +73,11 @@ struct ShadowSampling {
 ${
   localDetail
     ? `@group(${group}) @binding(${depthBindings.detail}) var detailShadow: texture_depth_2d;
+`
+    : ""
+}${
+  overheadOcclusion
+    ? `@group(${group}) @binding(${depthBindings.overhead}) var overheadShadow: texture_depth_2d;
 `
     : ""
 }fn shadowCoordinates(point: vec4<f32>, x: vec4<f32>, y: vec4<f32>, z: vec4<f32>) -> vec3<f32> {
@@ -67,38 +94,48 @@ fn sampleNearShadow(uv: vec3<f32>, layer: i32, x: vec4<f32>, z: vec4<f32>, incid
   let bias=texel*mix(${receiver.nearFacingBiasTexels},${receiver.nearGrazingBiasTexels},1.0-incidence)*length(z.xyz)*.5;
   return textureSampleCompareLevel(nearShadow,shadowSampler,uv.xy,layer,uv.z-bias);
 }
+${localDetail ? projectedVisibility("detail") : ""}
 ${
-  localDetail
+  terrainLipShadows
+    ? `@group(${group}) @binding(${depthBindings.terrainLips}) var terrainLipsShadow: texture_depth_2d;
+${projectedVisibility("terrainLips")}`
+    : ""
+}
+${
+  overheadOcclusion
     ? `
-fn detailShadowVisibility(point: vec3f, normal: vec3f, incidence: f32, underlying: f32) -> f32 {
-  if(shadows.detailActive.x==0.0){return underlying;}
-  let detail=shadowCoordinates(vec4(point+normal*${streetLocalShadow.normalOffsetMeters},1.0),
-    shadows.detailX,shadows.detailY,shadows.detailZ);
-  let coverage=nearShadowCoverage(detail);
-  if(coverage<=0.0){return underlying;}
-  let dimensions=vec2f(textureDimensions(detailShadow));
-  let x=shadows.detailX.xyz;
-  let y=shadows.detailY.xyz;
-  let z=shadows.detailZ.xyz;
-  let texel=2.0/(length(x)*dimensions.x);
-  let bias=max(${streetLocalShadow.minimumDepthBias},
-    texel*mix(${receiver.nearFacingBiasTexels},${receiver.nearGrazingBiasTexels},1.0-incidence)*length(z)*.5);
-  let normalZ=dot(normal,normalize(z));
-  let facing=select(-1.0,1.0,normalZ>=0.0)*max(abs(normalZ),${streetLocalShadow.minimumPlaneFacing});
-  let gradient=vec2f(-dot(normal,x)/dot(x,x),dot(normal,y)/dot(y,y))*length(z)/facing;
-  let depth=detail.z-bias;
-  let a=vec2f(${streetLocalShadow.filterOffsetTexels})/dimensions;
-  let b=vec2f(-a.x,a.y);
-  let visibility=(textureSampleCompareLevel(detailShadow,shadowSampler,detail.xy+a,depth+dot(gradient,a))
-    +textureSampleCompareLevel(detailShadow,shadowSampler,detail.xy-a,depth-dot(gradient,a))
-    +textureSampleCompareLevel(detailShadow,shadowSampler,detail.xy+b,depth+dot(gradient,b))
-    +textureSampleCompareLevel(detailShadow,shadowSampler,detail.xy-b,depth-dot(gradient,b)))*.25;
-  // Casters outside the close map can still contribute to the broad shadow.
-  return mix(underlying,min(underlying,visibility),coverage);
+${projectedVisibility("overhead")}
+fn overheadAmbientMultiplier(point: vec3f, normal: vec3f) -> f32 {
+  if (shadows.overheadActive.x == 0.0) { return 1.0; }
+  let uv = shadowCoordinates(vec4f(point,1.0),shadows.overheadX,shadows.overheadY,shadows.overheadZ);
+  if (nearShadowCoverage(uv) <= 0.0) { return 1.0; }
+  let size = vec2i(textureDimensions(overheadShadow));
+  let coordinate = uv.xy*vec2f(size)-.5;
+  let first = vec2i(floor(coordinate));
+  let fraction = fract(coordinate);
+  let gapScale = 2.0/length(shadows.overheadZ.xyz);
+  // Filter the separation test so depth jumps don't blend separate surfaces.
+  var gate = 0.0;
+  for (var i=0; i<4; i++) {
+    let offset = vec2i(i&1,i>>1);
+    let depth = textureLoad(overheadShadow,clamp(first+offset,vec2i(0),size-1),0);
+    let gap = (uv.z-depth)*gapScale;
+    let weight = mix(1.0-fraction,fraction,vec2f(offset));
+    gate += weight.x*weight.y*smoothstep(${overhead.separationStartMeters},${overhead.separationFullMeters},gap);
+  }
+  if (gate <= 0.0) { return 1.0; }
+  let incidence = max(0.0,normal.z);
+  let above = overheadShadowVisibility(point,normal,incidence,1.0);
+  let side = overheadShadowVisibility(point+vec3f(normal.xy*${overhead.sideOffsetMeters},0.0),normal,incidence,1.0);
+  let coverage = (1.0-max(above,side))*gate;
+  let baselineDarkening = ${overhead.strength}*coverage;
+  let sheltered = smoothstep(${overhead.shelteredDarkeningStart},${overhead.shelteredDarkeningFull},baselineDarkening);
+  return 1.0-mix(${overhead.strength},${overhead.shelteredStrength},sheltered)*coverage;
 }
 `
     : ""
-}fn shadowVisibility(position: vec3<f32>, normal: vec3<f32>, light: vec3<f32>) -> f32 {
+}
+fn shadowVisibility(position: vec3<f32>, normal: vec3<f32>, light: vec3<f32>) -> f32 {
   let incidence=max(0.0,dot(normal,light));
   let point=vec4(position+normal*${receiver.nearNormalOffsetMeters},1.0);
   let uv=shadowCoordinates(point,shadows.nearX,shadows.nearY,shadows.nearZ);
@@ -129,6 +166,101 @@ fn detailShadowVisibility(point: vec3f, normal: vec3f, incidence: f32, underlyin
     current=mix(current,prior,smoothstep(0.0,1.0,shadows.flags.z));
   }
   return ${localDetail ? "detailShadowVisibility(position,normal,incidence,current)" : "current"};
+}
+`;
+
+const projectedVisibility = (map: "detail" | "overhead" | "terrainLips") => {
+  const terrainLips = map === "terrainLips";
+  const sampling = terrainLips ? "detail" : map;
+  const enabled = terrainLips ? "y" : "x";
+  const normalOffset = terrainLips
+    ? streetTerrainLipShadow.receiverOffsetMeters
+    : streetLocalShadow.normalOffsetMeters;
+  return `
+fn ${map}ShadowVisibility(point: vec3f, normal: vec3f, incidence: f32, underlying: f32) -> f32 {
+  if(shadows.${sampling}Active.${enabled}==0.0){return underlying;}
+  let detail=shadowCoordinates(vec4(point+normal*${normalOffset},1.0),
+    shadows.${sampling}X,shadows.${sampling}Y,shadows.${sampling}Z);
+  let coverage=nearShadowCoverage(detail);
+  if(coverage<=0.0){return underlying;}
+  let dimensions=vec2f(textureDimensions(${map}Shadow));
+  let x=shadows.${sampling}X.xyz;
+  let y=shadows.${sampling}Y.xyz;
+  let z=shadows.${sampling}Z.xyz;
+  let texel=2.0/(length(x)*dimensions.x);
+  let bias=max(${streetLocalShadow.minimumDepthBias},
+    texel*mix(${receiver.nearFacingBiasTexels},${receiver.nearGrazingBiasTexels},1.0-incidence)*length(z)*.5);
+  let normalZ=dot(normal,normalize(z));
+  let facing=select(-1.0,1.0,normalZ>=0.0)*max(abs(normalZ),${streetLocalShadow.minimumPlaneFacing});
+  let gradient=vec2f(-dot(normal,x)/dot(x,x),dot(normal,y)/dot(y,y))*length(z)/facing;
+  let depth=detail.z-bias;
+  let a=vec2f(${streetLocalShadow.filterOffsetTexels})/dimensions;
+  let b=vec2f(-a.x,a.y);
+  let visibility=(textureSampleCompareLevel(${map}Shadow,shadowSampler,detail.xy+a,depth+dot(gradient,a))
+    +textureSampleCompareLevel(${map}Shadow,shadowSampler,detail.xy-a,depth-dot(gradient,a))
+    +textureSampleCompareLevel(${map}Shadow,shadowSampler,detail.xy+b,depth+dot(gradient,b))
+    +textureSampleCompareLevel(${map}Shadow,shadowSampler,detail.xy-b,depth-dot(gradient,b)))*.25;
+  // Casters outside the close map can still contribute to the broad shadow.
+  return mix(underlying,min(underlying,visibility),coverage);
+}
+`;
+};
+
+export const streetWebgpuSoftContactShadowShader = `
+fn softContactVisibility(point: vec3f, normal: vec3f, visibility: f32, depthAware: bool) -> f32 {
+  if (normal.z <= ${softContact.minimumUpNormal} || visibility <= 0.0
+      || shadows.detailActive.x == 0.0) {
+    return visibility;
+  }
+  let coordinate = shadowCoordinates(vec4f(point, 1.0), shadows.detailX, shadows.detailY, shadows.detailZ);
+  let coverage = nearShadowCoverage(coordinate);
+  if (coverage <= 0.0) { return visibility; }
+  let size = vec2f(textureDimensions(detailShadow));
+  var contact = visibility;
+  for (var y = -${softContact.radiusTexels}; y <= ${softContact.radiusTexels}; y++) {
+    for (var x = -${softContact.radiusTexels}; x <= ${softContact.radiusTexels}; x++) {
+      let distanceSquared = x*x + y*y;
+      if (distanceSquared > ${softContact.radiusTexels ** 2}) { continue; }
+      let offset = vec2f(f32(x), f32(y)) / size;
+      let sample = textureSampleCompareLevel(detailShadow, shadowSampler, coordinate.xy + offset,
+        coordinate.z - ${softContact.depthBias});
+      let weight = exp(-${softContact.falloff} * f32(distanceSquared));
+      contact = min(contact, 1.0 - (1.0 - sample)*weight);
+    }
+  }
+  if (!depthAware || contact <= 0.0) { return mix(visibility, contact, coverage); }
+  let xAxis = shadows.detailX.xyz;
+  let yAxis = shadows.detailY.xyz;
+  let zAxis = shadows.detailZ.xyz;
+  let zScale = length(zAxis);
+  let planeFacing = dot(normal, zAxis/zScale);
+  if (abs(planeFacing) < ${softContact.blocker.minimumPlaneFacing}) {
+    return mix(visibility, contact, coverage);
+  }
+  // Measure separation from the receiver plane at each texel center.
+  let gradient = vec2f(-dot(normal,xAxis)/dot(xAxis,xAxis),
+    dot(normal,yAxis)/dot(yAxis,yAxis))*zScale/planeFacing;
+  let texels = vec2i(size);
+  let center = vec2i(coordinate.xy*size);
+  var support = 0.0;
+  for (var y = -${softContact.blocker.radiusTexels}; y <= ${softContact.blocker.radiusTexels}; y++) {
+    for (var x = -${softContact.blocker.radiusTexels}; x <= ${softContact.blocker.radiusTexels}; x++) {
+      if (x*x + y*y > ${softContact.blocker.radiusTexels ** 2}) { continue; }
+      let texel = center + vec2i(x,y);
+      if (any(texel < vec2i(0)) || any(texel >= texels)) { continue; }
+      let offset = (vec2f(texel)+.5)/size-coordinate.xy;
+      let receiverDepth = coordinate.z + dot(gradient,offset);
+      let blockerDepth = textureLoad(detailShadow,texel,0);
+      let separation = 2.0*(receiverDepth-blockerDepth)/zScale;
+      let nearBlocker = smoothstep(${softContact.blocker.separationStartMeters},${softContact.blocker.separationFullMeters},separation)
+        * (1.0-smoothstep(${softContact.blocker.fadeStartMeters},${softContact.blocker.fadeEndMeters},separation));
+      let texelOffset = offset*size;
+      support += nearBlocker*exp(-${softContact.falloff}*dot(texelOffset,texelOffset));
+    }
+  }
+  let blockerCoverage = smoothstep(${softContact.blocker.supportStart},${softContact.blocker.supportFull},support);
+  contact = min(contact, visibility*(1.0-${softContact.blocker.strength}*blockerCoverage));
+  return mix(visibility, contact, coverage);
 }
 `;
 
@@ -233,6 +365,9 @@ export type StreetWebgpuShadowCaster = {
   canopy?: true;
   shadowFootprint?: number;
 };
+type ResolveShadowCaster = (
+  caster: StreetWebgpuShadowCaster,
+) => { geometry: ShadowGeometry; mask?: GPUBindGroup } | undefined;
 type ShadowCast = {
   target: StreetShadowTarget;
   axes: number[][];
@@ -252,8 +387,11 @@ export class StreetWebgpuShadows {
   private near: DepthTarget;
   private distant: DepthTarget;
   private detail?: DepthTarget;
+  private overhead?: DepthTarget;
+  private terrainLips?: DepthTarget;
   private sampleGroup?: GPUBindGroup;
-  private readonly pending = new Map<boolean | "detail", ShadowCast>();
+  private readonly pending = new Map<boolean | "detail" | "overhead" | "terrainLips", ShadowCast>();
+  private readonly pairedVegetation = new WeakMap<StreetChunk, WeakMap<StreetChunk, boolean>>();
   private readonly sampling: GPUBuffer;
   private readonly values: Float32Array<ArrayBuffer>;
   private readonly projectionStride: number;
@@ -266,14 +404,21 @@ export class StreetWebgpuShadows {
     private readonly pipelines: ReadonlyMap<ShadowInstanceMode, GPURenderPipeline[]>,
     private readonly canopyPipeline: GPURenderPipeline,
     readonly usesLocalDetail: boolean,
+    readonly usesOverheadOcclusion: boolean,
+    readonly supportsTerrainLipShadows: boolean,
   ) {
     const alignment = device.limits.minUniformBufferOffsetAlignment;
     this.projectionStride =
       Math.ceil((projectionFloats * Float32Array.BYTES_PER_ELEMENT) / alignment) * alignment;
     this.near = this.makeDepth(1, false);
     this.distant = this.makeDepth(1, true);
-    this.values = new Float32Array(samplingFloats + (usesLocalDetail ? detailSamplingFloats : 0));
+    this.values = new Float32Array(
+      samplingFloats +
+        (Number(usesLocalDetail) + Number(usesOverheadOcclusion)) * auxiliarySamplingFloats,
+    );
+    if (usesOverheadOcclusion) this.overhead = this.makeDepth(1, true);
     if (usesLocalDetail) this.detail = this.makeDepth(1, true);
+    if (supportsTerrainLipShadows) this.terrainLips = this.makeDepth(1, true);
     this.sampling = device.createBuffer({
       label: "Explore shadow receiver uniforms",
       size: this.values.byteLength,
@@ -286,7 +431,13 @@ export class StreetWebgpuShadows {
     });
   }
 
-  static async create(device: GPUDevice, maskLayout: GPUBindGroupLayout, localDetail = false) {
+  static async create(
+    device: GPUDevice,
+    maskLayout: GPUBindGroupLayout,
+    localDetail = false,
+    overheadOcclusion = false,
+    terrainLipShadows = false,
+  ) {
     const projectionLayout = device.createBindGroupLayout({
       entries: [
         {
@@ -322,15 +473,15 @@ export class StreetWebgpuShadows {
           visibility: GPUShaderStage.FRAGMENT,
           sampler: { type: "comparison" },
         },
-        ...(localDetail
-          ? [
-              {
-                binding: depthBindings.detail,
-                visibility: GPUShaderStage.FRAGMENT,
-                texture: { sampleType: "depth", viewDimension: "2d" },
-              } as GPUBindGroupLayoutEntry,
-            ]
-          : []),
+        ...[
+          ...(localDetail ? [depthBindings.detail] : []),
+          ...(overheadOcclusion ? [depthBindings.overhead] : []),
+          ...(terrainLipShadows ? [depthBindings.terrainLips] : []),
+        ].map((binding): GPUBindGroupLayoutEntry => ({
+          binding,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: "depth", viewDimension: "2d" },
+        })),
       ],
     });
     const module = device.createShaderModule({
@@ -404,11 +555,27 @@ export class StreetWebgpuShadows {
       new Map(resolved),
       canopyPipeline,
       localDetail,
+      overheadOcclusion,
+      terrainLipShadows,
     );
   }
 
   queue(cast: ShadowCast) {
-    this.pending.set(cast.target.detail ? "detail" : cast.target.distant, cast);
+    if (cast.target.terrainLips && cast.casters.length === 0) {
+      this.pending.delete("terrainLips");
+      if (this.terrainLips) this.terrainLips.axes[0] = undefined;
+      return;
+    }
+    this.pending.set(
+      cast.target.terrainLips
+        ? "terrainLips"
+        : cast.target.overhead
+          ? "overhead"
+          : cast.target.detail
+            ? "detail"
+            : cast.target.distant,
+      cast,
+    );
   }
 
   private makeDepth(size: number, distant: boolean): DepthTarget {
@@ -451,16 +618,82 @@ export class StreetWebgpuShadows {
     return (target.projection = { capacity, buffer, group });
   }
 
-  paint(
-    encoder: GPUCommandEncoder,
-    resolve: (
-      caster: StreetWebgpuShadowCaster,
-    ) => { geometry: ShadowGeometry; mask?: GPUBindGroup } | undefined,
-  ) {
+  paint(encoder: GPUCommandEncoder, resolve: ResolveShadowCaster, foliageShadowHandoff: boolean) {
     for (const { target, axes, casters, eye } of this.pending.values()) {
-      this.paintCascade(encoder, target, axes, casters, eye, resolve);
+      this.paintCascade(encoder, target, axes, casters, eye, resolve, foliageShadowHandoff);
     }
     this.pending.clear();
+  }
+
+  private pairedAffines(parent: StreetChunk, child: StreetChunk, count: number) {
+    let matches = this.pairedVegetation.get(child);
+    if (!matches) {
+      matches = new WeakMap();
+      this.pairedVegetation.set(child, matches);
+    }
+    let paired = matches.get(parent);
+    if (paired === undefined) {
+      paired = sameVegetationAffinesByOrdinal(parent.instances, child.instances, count);
+      matches.set(parent, paired);
+    }
+    return paired;
+  }
+
+  private readyVegetationCoverage(
+    casters: readonly StreetWebgpuShadowCaster[],
+    insideRange: (poses: Float32Array, offset: number, limit: number) => boolean,
+    resolve: ResolveShadowCaster,
+  ) {
+    const parents = new Map<string, StreetChunk>();
+    for (const { mesh, canopy } of casters)
+      if (canopy && mesh.vegetationLod?.fallback) parents.set(mesh.vegetationLod.key, mesh);
+    if (!parents.size) return;
+
+    const children = new Map<StreetChunk, StreetWebgpuShadowCaster[]>();
+    for (const caster of casters) {
+      const { mesh, canopy } = caster;
+      const lod = mesh.vegetationLod;
+      if (canopy || mesh.kind !== "foliage" || lod?.parentInstance !== -1 || !lod.parent) continue;
+      const parent = parents.get(lod.parent);
+      if (
+        parent &&
+        lod.level < parent.vegetationLod!.level &&
+        this.pairedAffines(parent, mesh, lod.count)
+      ) {
+        const group = children.get(mesh);
+        if (group) group.push(caster);
+        else children.set(mesh, [caster]);
+      }
+    }
+
+    const coverage = new Map<StreetChunk, Set<number>>();
+    for (const [mesh, group] of children) {
+      const spans = mesh.appearance?.spans;
+      const first = group[0];
+      const expected = spans
+        ?.filter((span) => !span.overlay && !span.water)
+        .reduce((sum, span) => sum + span.count, 0);
+      // Keep the parent if any detailed span or its alpha input is still missing.
+      if (
+        !expected ||
+        group.reduce((sum, caster) => sum + caster.count, 0) !== expected ||
+        !group.every((caster) => caster.ranges === first.ranges && caster.range === first.range) ||
+        !group.every((caster) => Boolean(resolve(caster)))
+      )
+        continue;
+
+      const { poses, ordinals } = mesh.instances!;
+      const range = Math.fround(first.range);
+      const limit = range > 0 ? range * range : Infinity;
+      const parent = parents.get(mesh.vegetationLod!.parent!)!;
+      let covered = coverage.get(parent);
+      if (!covered) coverage.set(parent, (covered = new Set()));
+      for (const { first: start, count } of first.ranges ?? [{ first: 0, count: ordinals!.length }])
+        for (let slot = start; slot < start + count; slot++)
+          if (insideRange(poses, slot * streetAffineInstanceLayout.strideFloats, limit))
+            covered.add(ordinals![slot]);
+    }
+    return coverage;
   }
 
   private paintCascade(
@@ -469,17 +702,29 @@ export class StreetWebgpuShadows {
     axes: number[][],
     casters: StreetWebgpuShadowCaster[],
     eye: StreetStreamView["eye"],
-    resolve: (
-      caster: StreetWebgpuShadowCaster,
-    ) => { geometry: ShadowGeometry; mask?: GPUBindGroup } | undefined,
+    resolve: ResolveShadowCaster,
+    foliageShadowHandoff: boolean,
   ) {
-    let depth = target.detail ? this.detail : target.distant ? this.distant : this.near;
+    let depth = target.terrainLips
+      ? this.terrainLips
+      : target.overhead
+        ? this.overhead
+        : target.detail
+          ? this.detail
+          : target.distant
+            ? this.distant
+            : this.near;
     if (!depth) return;
     if (depth.size !== target.size) {
       depth.texture.destroy();
       depth.projection?.buffer.destroy();
-      depth = this.makeDepth(target.size, target.distant || Boolean(target.detail));
-      if (target.detail) this.detail = depth;
+      depth = this.makeDepth(
+        target.size,
+        target.distant || Boolean(target.detail || target.overhead),
+      );
+      if (target.terrainLips) this.terrainLips = depth;
+      else if (target.overhead) this.overhead = depth;
+      else if (target.detail) this.detail = depth;
       else if (target.distant) this.distant = depth;
       else this.near = depth;
       this.sampleGroup = undefined;
@@ -500,11 +745,15 @@ export class StreetWebgpuShadows {
     }
     this.device.queue.writeBuffer(uniforms.buffer, 0, data);
     const pass = encoder.beginRenderPass({
-      label: target.detail
-        ? "Explore local sun shadow"
-        : target.distant
-          ? "Explore distant sun shadow"
-          : "Explore near sun shadow",
+      label: target.terrainLips
+        ? "Explore terrain edge shadows"
+        : target.overhead
+          ? "Explore overhead occlusion"
+          : target.detail
+            ? "Explore local sun shadow"
+            : target.distant
+              ? "Explore distant sun shadow"
+              : "Explore near sun shadow",
       colorAttachments: [],
       depthStencilAttachment: {
         view: depth.layers[target.layer],
@@ -528,11 +777,36 @@ export class StreetWebgpuShadows {
       const dz = poses[offset + 2] - eyeZ;
       return dx * dx + dy * dy + dz * dz > limit;
     };
+    const resolvedChildren = new Map<StreetWebgpuShadowCaster, ReturnType<ResolveShadowCaster>>();
+    const coverage =
+      foliageShadowHandoff && !target.overhead && !target.distant
+        ? this.readyVegetationCoverage(
+            casters,
+            (poses, offset, limit) => !outsideRange(poses, offset, limit),
+            (caster) => {
+              const resolved = resolve(caster);
+              resolvedChildren.set(caster, resolved);
+              return resolved;
+            },
+          )
+        : undefined;
     for (const caster of casters) {
-      const resolved = resolve(caster);
-      if (!resolved) continue;
       const { first, count, mesh } = caster,
         instances = mesh.instances;
+      let instanceRanges = caster.ranges;
+      const covered = caster.canopy ? coverage?.get(mesh) : undefined;
+      if (covered?.size && instances?.ordinals) {
+        instanceRanges = uncoveredVegetationRanges(
+          instanceRanges ?? [{ first: 0, count: instances.ordinals.length }],
+          instances.ordinals,
+          covered,
+        );
+        if (!instanceRanges.length) continue;
+      }
+      const resolved = resolvedChildren.has(caster)
+        ? resolvedChildren.get(caster)
+        : resolve(caster);
+      if (!resolved) continue;
       const mode = instances?.affine ? "affine" : instances ? "rigid" : "ordinary";
       const next = caster.canopy
         ? this.canopyPipeline
@@ -572,7 +846,7 @@ export class StreetWebgpuShadows {
               range * streetWebgpuShadowRangePadding.relative,
             );
           const limit = paddedRange * paddedRange;
-          const ranges = caster.ranges;
+          const ranges = instanceRanges;
           const rangeCount = ranges?.length ?? 1;
           // Trim only range ends. Interior rejections still use the shader, and
           // the remaining poses keep their original instance indices and order.
@@ -589,8 +863,8 @@ export class StreetWebgpuShadows {
           continue;
         }
       }
-      if (instances && caster.ranges) {
-        for (const range of caster.ranges) {
+      if (instances && instanceRanges) {
+        for (const range of instanceRanges) {
           pass.drawIndexed(count, range.count, first, 0, range.first);
           draws++;
         }
@@ -607,6 +881,9 @@ export class StreetWebgpuShadows {
     near: StreetShadowSample | undefined,
     distant: StreetShadowSample | undefined,
     detail?: StreetShadowSample,
+    overhead?: StreetShadowSample,
+    terrainLipShadows = false,
+    localDetail = true,
   ) {
     const values = this.values;
     values.fill(0);
@@ -631,8 +908,17 @@ export class StreetWebgpuShadows {
       values[39] = 1;
     }
     if (detail && this.detail?.axes[0] === detail.axes) {
-      values[samplingFloats] = 1;
+      values[samplingFloats] = Number(localDetail);
       writeAxes(detail.axes, samplingFloats + 4);
+    }
+    if (terrainLipShadows && detail && this.terrainLips?.axes[0] === detail.axes) {
+      values[samplingFloats + 1] = 1;
+      writeAxes(detail.axes, samplingFloats + 4);
+    }
+    if (overhead && this.overhead?.axes[0] === overhead.axes) {
+      const offset = samplingFloats + (this.usesLocalDetail ? auxiliarySamplingFloats : 0);
+      values[offset] = 1;
+      writeAxes(overhead.axes, offset + 4);
     }
     this.device.queue.writeBuffer(this.sampling, 0, values);
     return (this.sampleGroup ??= this.device.createBindGroup({
@@ -643,6 +929,12 @@ export class StreetWebgpuShadows {
         { binding: depthBindings.distant, resource: this.distant.sample },
         { binding: depthBindings.sampler, resource: this.comparison },
         ...(this.detail ? [{ binding: depthBindings.detail, resource: this.detail.sample }] : []),
+        ...(this.terrainLips
+          ? [{ binding: depthBindings.terrainLips, resource: this.terrainLips.sample }]
+          : []),
+        ...(this.overhead
+          ? [{ binding: depthBindings.overhead, resource: this.overhead.sample }]
+          : []),
       ],
     }));
   }

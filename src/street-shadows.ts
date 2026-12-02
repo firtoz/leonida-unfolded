@@ -1,4 +1,8 @@
-import { streetLocalShadow, streetShadowMap } from "./street-shadow-constants";
+import {
+  streetLocalShadow,
+  streetOverheadOcclusion,
+  streetShadowMap,
+} from "./street-shadow-constants";
 import type { Bounds } from "./native-spatial";
 import { streetBudgets } from "./street-capacity";
 
@@ -9,7 +13,14 @@ export type StreetShadowSample = {
   previousAxes?: number[][];
   previousWeight: number;
 };
-export type StreetShadowTarget = { size: number; layer: number; distant: boolean; detail?: true };
+export type StreetShadowTarget = {
+  size: number;
+  layer: number;
+  distant: boolean;
+  detail?: true;
+  terrainLips?: true;
+  overhead?: true;
+};
 export const streetShadowUnit = streetShadowMap.nearSamplerUnit;
 export const streetDistantShadowUnit = streetShadowMap.distantSamplerUnit;
 const dot = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -49,10 +60,10 @@ export class StreetShadows {
     private readonly gl: WebGL2RenderingContext | null,
     private readonly distant = false,
     textureLimit = gl?.getParameter(gl.MAX_TEXTURE_SIZE) ?? streetBudgets.nearShadowSize,
-    private readonly detail = false,
+    private readonly projection: "detail" | "overhead" | undefined = undefined,
   ) {
     this.unit = distant ? streetDistantShadowUnit : streetShadowUnit;
-    this.size = detail
+    this.size = projection
       ? streetLocalShadow.textureSize
       : distant
         ? streetShadowMap.distantSize
@@ -102,8 +113,10 @@ export class StreetShadows {
     // In flight a larger patch is visible and the terrain under the camera
     // is usually out of frame. Keep walking shadows at their original density.
     const previousExtent = this.frame?.extent ?? streetShadowMap.groundExtentMeters;
-    const extent = this.detail
-      ? streetLocalShadow.halfExtentMeters
+    const extent = this.projection
+      ? this.projection === "overhead"
+        ? streetOverheadOcclusion.halfExtentMeters
+        : streetLocalShadow.halfExtentMeters
       : this.distant
         ? 630
         : altitude >= (previousExtent === 280 ? 92 : 100)
@@ -111,7 +124,7 @@ export class StreetShadows {
           : altitude >= (previousExtent >= 210 ? 36 : 42)
             ? 210
             : streetShadowMap.groundExtentMeters;
-    const reach = this.detail
+    const reach = this.projection
       ? 0
       : (extent - streetShadowMap.groundExtentMeters) * (this.distant ? 0.48 : 0.63);
     const center = streetShadowCenter(
@@ -120,7 +133,7 @@ export class StreetShadows {
       yaw,
       reach,
       altitude,
-      this.detail ? streetLocalShadow.centerSnapMeters : undefined,
+      this.projection ? streetLocalShadow.centerSnapMeters : undefined,
     );
     const key = [...center, ...sun, extent, settled].join(",");
     const setAxes = (prefix: string, rows: number[][]) => {
@@ -130,7 +143,7 @@ export class StreetShadows {
     };
     if (gl) gl.activeTexture(gl.TEXTURE0 + this.unit);
     const elapsed = now - this.paintedAt;
-    const updateInterval = this.detail
+    const updateInterval = this.projection
       ? settled
         ? streetLocalShadow.stillUpdateMilliseconds
         : streetLocalShadow.movingUpdateMilliseconds
@@ -178,7 +191,7 @@ export class StreetShadows {
             (Math.abs(a) * (x1 - x0) + Math.abs(b) * (y1 - y0) + Math.abs(c) * (z1 - z0)) * 0.5;
           return Math.abs(projected) <= 1 + reach;
         });
-      if (!this.distant && !this.detail) {
+      if (!this.distant && !this.projection) {
         // Keep the outgoing depth layer while the new projection takes over.
         this.previousAxes =
           prior && altitude > 0 && dot(prior.sun, sun) > 0.99998 && drift <= extent * 0.35
@@ -206,7 +219,8 @@ export class StreetShadows {
         size: this.size,
         layer: this.layer,
         distant: this.distant,
-        detail: this.detail ? true : undefined,
+        detail: this.projection === "detail" ? true : undefined,
+        overhead: this.projection === "overhead" ? true : undefined,
       });
       if (gl) {
         gl.disable(gl.POLYGON_OFFSET_FILL);

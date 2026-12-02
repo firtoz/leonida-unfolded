@@ -1,4 +1,12 @@
 export const streetWebgpuFoliageRays = {
+  materialMaskBinding: 7,
+  directStrength: 0.75,
+  terrainSkyStrength: 0.65,
+  directMaterialMode: 1,
+  skyMaterialMode: 2,
+  receiverDepthToleranceMeters: 0.06,
+  receiverDepthToleranceScale: 0.02,
+  packedDepthMax: 65535,
   collectionRadiusMeters: 30,
   fadeTravelStartMeters: 18,
   maximumTravelMeters: 24,

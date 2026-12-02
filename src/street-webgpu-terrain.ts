@@ -9,9 +9,13 @@ import {
   terrainProjectedDetailFloor,
   terrainProjectedDetailGain,
   terrainProjectedDetailMipBias,
+  streetSectorRelief,
   type TerrainLayers,
 } from "./street-terrain-material";
-import { streetWebgpuTerrainMaskSamplerBinding } from "./street-webgpu-constants";
+import {
+  streetWebgpuTerrainMaskSamplerBinding,
+  streetWebgpuTerrainSectorPageMode,
+} from "./street-webgpu-constants";
 
 export type StreetWebgpuTerrainInputs = {
   material: TerrainLayers;
@@ -44,16 +48,62 @@ fn unpackTerrainNormal(rg: vec2<f32>, strength: f32) -> vec3<f32> {
   let xy = (rg*2.0-1.0)*strength;
   return safeNormalize(vec3(xy,sqrt(max(.0001,1.0-dot(xy,xy)))));
 }
+fn terrainReliefField(slot: u32, field: u32) -> f32 {
+  let index = slot*${streetSectorRelief.tableRowTexels}u+field;
+  let address = vec2<i32>(i32(index%${streetSectorRelief.mapSide}u),
+    i32(index/${streetSectorRelief.mapSide}u)+${2 * streetSectorRelief.mapSide});
+  let bytes = vec4<u32>(round(255.0*textureLoad(roadHeight0,address,0)));
+  return bitcast<f32>(bytes.x|(bytes.y<<8u)|(bytes.z<<16u)|(bytes.w<<24u));
+}
+// XYZ carries the tangent-space normal and W carries the linear albedo gain.
+fn terrainSectorRelief(uv: vec2<f32>, reciprocalDepth: f32, base: vec3<f32>) -> vec4<f32> {
+  let projection = road.secondary.xy + uv*road.secondary.zw;
+  let planar = projection*${streetSectorRelief.planarScale}.0;
+  let dx = dpdx(planar);
+  let dy = dpdy(planar);
+  let fade = clamp((${streetSectorRelief.fadeEnd}.0-1.0/reciprocalDepth)/
+    (${streetSectorRelief.fadeEnd}.0-${streetSectorRelief.fadeStart}.0),0.0,1.0);
+  if (fade<=0.0) { return vec4(base,1.0); }
+  let cell = clamp(vec2<i32>(uv*${streetSectorRelief.mapSide}.0),vec2(0),
+    vec2(${streetSectorRelief.mapSide - 1}));
+  let rows = vec4<u32>(round(255.0*textureLoad(roadHeight0,cell,0)));
+  let weights = textureLoad(roadHeight0,cell+vec2(0,${streetSectorRelief.mapSide}),0);
+  var normal = base;
+  var colorGain = 1.0;
+  for (var lane=0u; lane<4u; lane++) {
+    let row = rows[lane];
+    let weight = weights[lane];
+    if (row==0u || weight<=0.0) { continue; }
+    let scale = vec2(terrainReliefField(row,0u),terrainReliefField(row,1u));
+    let strength = terrainReliefField(row,2u);
+    let slice = i32(terrainReliefField(row,3u));
+    let atlas = textureSampleGrad(roadDetail,roadSurfaceSampler,planar*scale,slice,dx*scale,dy*scale);
+    let colorStrength = clamp(fade*terrainReliefField(row,4u),0.0,1.0);
+    colorGain *= 1.0-weight*colorStrength*(2.0*atlas.r-1.0);
+    let mixAmount = clamp(fade*strength,0.0,1.0);
+    let detailXY = (2.0*atlas.rg-1.0)*clamp(fade*max(1.0,strength),0.0,1.0)*weight;
+    let detailZ = sqrt(max(.0001,1.0-dot(detailXY,detailXY)));
+    normal = safeNormalize(vec3(normal.xy+mixAmount*detailXY,normal.z*mix(1.0,detailZ,mixAmount)));
+  }
+  return vec4(normal,colorGain);
+}
 @fragment fn fragmentTerrain(v: Vertex) -> @location(0) vec4<f32> {
   if (road.flags.w != 0.0) {
     let uv = (v.world.xy - road.primary.xy) * road.primary.zw;
-    let color = textureSample(roadColor0,terrainMaskSampler,uv);
-    let detail = unpackTerrainNormal(textureSample(roadNormal0,terrainMaskSampler,uv).rg,1.0);
+    var color = textureSample(roadColor0,terrainMaskSampler,uv).rgb;
+    var detail = unpackTerrainNormal(textureSample(roadNormal0,terrainMaskSampler,uv).rg,1.0);
+    if (road.flags.w==${streetWebgpuTerrainSectorPageMode.relief}.0) {
+      let relief = terrainSectorRelief(uv,v.position.w,detail);
+      detail = relief.xyz;
+      if (relief.w != 1.0) {
+        color = srgbColor(linearColor(color)*relief.w);
+      }
+    }
     let base = surfaceNormalOf(v);
     let east = safeNormalize(vec3(1.0,0.0,0.0)-base*base.x);
     let north = cross(base,east);
     let normal = safeNormalize(east*detail.x+north*detail.y+base*detail.z);
-    return shadeSurface(v,vec4(color.rgb,1.0),true,true,normal,true);
+    return shadeSurface(v,vec4(color,1.0),true,true,normal,true);
   }
   let vertexWeights = road.flags.y != 0.0;
   let maskUv = select(v.uv, v.thirdUv, road.flags.x == 3.0);

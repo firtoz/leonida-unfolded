@@ -5,6 +5,7 @@ import { streetProjection } from "./street-destination";
 import type { StreetLighting } from "./street-lighting";
 import type { StreetStreamView } from "./street-priority";
 import {
+  streetCloudContrast,
   streetCloudShadow,
   streetCloudShadowRegion,
   streetCloudVolume,
@@ -12,6 +13,7 @@ import {
 } from "./street-sky-constants";
 import { streetSkyScatteringAltitudes } from "./street-sky-scattering";
 import { streetWebgpuDepthFormat } from "./street-webgpu-constants";
+import type { StreetWebgpuQualityOptions } from "./street-webgpu-quality";
 import type { StreetWebgpuWaterSky } from "./street-webgpu-water";
 import { StreetWebgpuClouds } from "./street-webgpu-clouds";
 import {
@@ -21,8 +23,9 @@ import {
 
 const { width, height, mipLevels, rowsPerFrame, blendMs } = streetSkyEnvironment;
 const skyFormat = "rgba16float";
-const atmosphereRows = 15;
-const scatterOffset = atmosphereRows * 4;
+const cloudContrastOffset = 15 * 4;
+const fullSkyScatteringOffset = cloudContrastOffset + 2;
+const scatterOffset = cloudContrastOffset + 4;
 const cloudShapesOffset = scatterOffset + streetSkyScatteringAltitudes * 4;
 type Observer = readonly [number, number, number];
 export type StreetWebgpuSkyMotion = {
@@ -74,6 +77,8 @@ export class StreetWebgpuSky {
     private readonly mipPipeline: GPURenderPipeline,
     private readonly clouds: StreetWebgpuClouds,
     private readonly shadowPipeline: GPUComputePipeline,
+    private highContrastClouds: boolean,
+    private fullSkyScattering: boolean,
   ) {
     const filtering = { minFilter: "linear", magFilter: "linear" } as const;
     this.linear = device.createSampler({
@@ -116,7 +121,11 @@ export class StreetWebgpuSky {
       .createView();
   }
 
-  static async create(device: GPUDevice, format: GPUTextureFormat) {
+  static async create(
+    device: GPUDevice,
+    format: GPUTextureFormat,
+    quality?: Pick<StreetWebgpuQualityOptions, "highContrastClouds" | "fullSkyScattering">,
+  ) {
     const pipeline = (variant: keyof typeof streetWebgpuSkyShaders, target: GPUTextureFormat) => {
       const label = "Explore sky " + variant;
       const module = device.createShaderModule({ label, code: streetWebgpuSkyShaders[variant] });
@@ -153,7 +162,16 @@ export class StreetWebgpuSky {
         },
       }),
     ]);
-    return new StreetWebgpuSky(device, bake, screen, mip, clouds, shadow);
+    return new StreetWebgpuSky(
+      device,
+      bake,
+      screen,
+      mip,
+      clouds,
+      shadow,
+      quality?.highContrastClouds === true,
+      quality?.fullSkyScattering === true,
+    );
   }
 
   get waterEnvironment(): StreetWebgpuWaterSky | undefined {
@@ -246,6 +264,14 @@ export class StreetWebgpuSky {
     input.set(lighting.zenithColor, 16);
     input.set(observer, 20);
     input.set(lighting.cloudLayer, 24);
+    if (this.highContrastClouds && this.hdr && volumes && lighting.cloudCover > 0) {
+      input[26] *= streetCloudContrast.opticalDensity;
+      input.set(
+        [streetCloudContrast.clearSkyRadiance, streetCloudContrast.cloudRadiance],
+        cloudContrastOffset,
+      );
+    }
+    input[fullSkyScatteringOffset] = Number(this.fullSkyScattering);
     input.set(lighting.cloudShape, 28);
     input.set(lighting.shapeNoise, 32);
     if (atmosphere) {
@@ -308,7 +334,7 @@ export class StreetWebgpuSky {
       entries: this.atmosphereBindings(volumes),
     });
     const pass = encoder.beginRenderPass({
-      label: "Explore sky environment bake",
+      label: "Setup · Sky environment bake",
       colorAttachments: [
         { view: target.levels[0], loadOp: rows === height ? "clear" : "load", storeOp: "store" },
       ],
@@ -321,7 +347,7 @@ export class StreetWebgpuSky {
     if (row + rows === height)
       for (let i = 1; i < mipLevels; i++) {
         const mip = encoder.beginRenderPass({
-          label: "Explore sky environment mip",
+          label: "Setup · Sky environment mip",
           colorAttachments: [{ view: target.levels[i], loadOp: "clear", storeOp: "store" }],
         });
         mip.setPipeline(this.mipPipeline);
@@ -370,6 +396,18 @@ export class StreetWebgpuSky {
       this.cloudShadowTile = region;
     }
     this.cloudShadowSample = [...region, strength];
+  }
+
+  setAtmosphereQuality(highContrastClouds: boolean, fullSkyScattering: boolean) {
+    if (
+      this.highContrastClouds === highContrastClouds &&
+      this.fullSkyScattering === fullSkyScattering
+    )
+      return;
+    this.highContrastClouds = highContrastClouds;
+    this.fullSkyScattering = fullSkyScattering;
+    this.lighting = undefined;
+    this.cloudShadowLighting = undefined;
   }
 
   prepare(

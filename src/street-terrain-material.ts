@@ -4,10 +4,27 @@ import type { StreetColorBlockLayout } from "./street-color-block-layout";
 
 export type StreetTextureImage = Image & {
   detailNormal?: Uint8Array<ArrayBuffer>;
+  sectorRelief?: StreetSectorReliefImage;
   alphaCutout?: boolean;
   authoredMips?: Image[];
   baseLevelOnly?: true;
 };
+export type StreetSectorReliefImage = Image & {
+  origin: readonly [number, number];
+  slices: number[];
+};
+
+export const streetSectorRelief = {
+  mapSide: 128,
+  tableRowTexels: 5,
+  maximumRows: 255,
+  atlasSlices: 32,
+  planarSelector: 1,
+  planarScale: 64,
+  fadeStart: 10,
+  fadeEnd: 15,
+  layout: { slice: 0x3c, colorStrength: 0x40, strength: 0x44, scaleX: 0x48, scaleY: 0x4c },
+} as const;
 export type StreetBlockTexture = {
   format: "bc1" | "bc7";
   levels: { width: number; height: number; blocks: Uint8Array<ArrayBuffer> }[];

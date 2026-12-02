@@ -1,6 +1,10 @@
 import { streetGeometryStreaming } from "./street-streaming-constants";
 import { hasStreetOccludingDepth, streetOpaqueOccluder } from "./street-webgpu-occlusion";
-import { streetProxyCacheVersions, streetTextureCacheVersions } from "./street-cache-versions";
+import {
+  streetMeshCacheVersions,
+  streetProxyCacheVersions,
+  streetTextureCacheVersions,
+} from "./street-cache-versions";
 import {
   cachedMeshBytes,
   loadStreetAsset,
@@ -397,12 +401,18 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
     }, 900);
   }
   const vegetationGeometry = new Map<string, ReturnType<typeof loadVegetationGeometry>>();
-  function vegetationModel(key: string, archive: Archive, model: VegetationModel, coarse: boolean) {
+  function vegetationModel(
+    key: string,
+    archive: Archive,
+    model: VegetationModel,
+    coarse: boolean,
+    authoredTreeNormals = false,
+  ) {
     const cached = vegetationGeometry.get(key);
     if (cached) return cached;
     // Ground, distant, and packed batches can reuse the same drawable
     // throughout the selected folder's lifetime.
-    const pending = loadVegetationGeometry(archive, model, true, coarse);
+    const pending = loadVegetationGeometry(archive, model, true, coarse, authoredTreeNormals);
     vegetationGeometry.set(key, pending);
     void pending.catch(() => {
       if (vegetationGeometry.get(key) === pending) vegetationGeometry.delete(key);
@@ -1744,13 +1754,15 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
               const nativeSource = source as Partial<NativeVegetationSource>;
               const packed = nativePackedRange(batch);
               const coarse = distant && packed === undefined && !nativeSource.woodyDrawable;
-              const modelKey = `${model.streams[0][0]}:${model.drawable ?? model.hash}:${model.geometryDescriptor ?? ""}${coarse ? ":coarse" : ""}`;
+              const authoredTreeNormals = request.authoredTreeNormals === true && !coarse;
+              const modelKey = `${model.streams[0][0]}:${model.drawable ?? model.hash}:${model.geometryDescriptor ?? ""}${coarse ? ":coarse" : ""}${authoredTreeNormals ? ":tree-normals" : ""}`;
               const canopyKey = preview && atlas ? drawableNameKey(model.name) : undefined;
               const nativeAtlas = canopyKey ? await loadNativeCanopy(canopyKey) : undefined;
               if (!active()) return;
               if (nativeOnly && !nativeAtlas) return;
               let mesh =
-                nativeAtlas?.model ?? (await vegetationModel(modelKey, archive, model, coarse));
+                nativeAtlas?.model ??
+                (await vegetationModel(modelKey, archive, model, coarse, authoredTreeNormals));
               if (!active()) return;
               if (canopyKey && nativeAtlas && /^veg_crop_/i.test(model.name)) {
                 const registry = await imposterMetadata()
@@ -2332,9 +2344,12 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
               return name;
             };
             const readSkyline = async (asset: StreetAsset, id: string, bridge: boolean) => {
-              const key = bridge
+              const baseKey = bridge
                 ? `bridge-v${streetProxyCacheVersions.bridge}:${id}`
                 : `horizon-v${streetProxyCacheVersions.horizon}:${id}`;
+              const key = roadBridgeDrawable(asset.name)
+                ? `${baseKey}:bridge-material-v${streetMeshCacheVersions.bridgeMaterial}`
+                : baseKey;
               const cached = await assetCache?.get("mesh", key);
               let mesh = cached ?? (await loadStreetAsset(archive, asset, true));
               if (asset.placementLod?.distance) mesh.placementLod = asset.placementLod;

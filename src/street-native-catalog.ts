@@ -71,10 +71,13 @@ const packedImpostorDrawableKey = BigInt("0x" + drawableNameKey("ip_slod_imposte
 const nativeGroundCover = /^veg_(?:hedge|debris)_.*(?<!_uw)(?<!_water)(?<!_imposter)$/i;
 // Floating leaf batches have ordinary cutout geometry at their authored water-surface pivots.
 const floatingLeafDebris = /^veg_debris_(?:[a-z0-9]+_)*leaves_\d+_water$/i;
+// Scattered rocks share the authored vegetation placement format.
+const vegetationRockDrawable = /^rock_(?!.*_imposter$)/i;
 const plantDrawable = (model: VegetationModel) =>
   batchPlant.test(model.name) ||
   nativeGroundCover.test(model.name) ||
-  floatingLeafDebris.test(model.name);
+  floatingLeafDebris.test(model.name) ||
+  vegetationRockDrawable.test(model.name);
 const affineCanopyModel = /^prop_.*(?:parasol|umbrella|canopy|awning).*_batchlod$/i;
 const affineCanopyRadius = 96;
 

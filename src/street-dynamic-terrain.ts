@@ -3,10 +3,12 @@ import { view } from "./archive";
 import type { Image } from "./texture";
 import {
   dynamicTerrainPrefix,
+  streetSectorRelief,
   terrainTexturePrefix,
+  type StreetSectorReliefImage,
   type StreetTextureImage,
 } from "./street-terrain-material";
-import { terrainSectorBounds } from "./street-grid";
+import { terrainSectorBounds, terrainSectorMeters } from "./street-grid";
 
 type Control = {
   id: string;
@@ -191,6 +193,31 @@ function readSector(bytes: Uint8Array) {
     const normalGain = data.getFloat32(offset + 28, true),
       pageAlphaGain = data.getFloat32(offset + 44, true),
       surfaceGain = data.getFloat32(offset + 80, true);
+    const { layout } = streetSectorRelief;
+    const slice = Math.round(data.getFloat32(offset + layout.slice, true));
+    const reliefStrength = data.getFloat32(offset + layout.strength, true);
+    const reliefColorStrength = data.getFloat32(offset + layout.colorStrength, true);
+    const reliefScaleX = data.getFloat32(offset + layout.scaleX, true);
+    const reliefScaleY = data.getFloat32(offset + layout.scaleY, true);
+    const relief =
+      selector === streetSectorRelief.planarSelector &&
+      slice >= 0 &&
+      slice < streetSectorRelief.atlasSlices &&
+      Number.isFinite(reliefStrength) &&
+      Number.isFinite(reliefColorStrength) &&
+      (reliefStrength > 0 || reliefColorStrength > 0) &&
+      Number.isFinite(reliefScaleX) &&
+      reliefScaleX > 0 &&
+      Number.isFinite(reliefScaleY) &&
+      reliefScaleY > 0
+        ? {
+            slice,
+            strength: reliefStrength,
+            colorStrength: reliefColorStrength,
+            scaleX: reliefScaleX,
+            scaleY: reliefScaleY,
+          }
+        : undefined;
     return {
       sx,
       sy,
@@ -204,6 +231,7 @@ function readSector(bytes: Uint8Array) {
       normalGain,
       pageAlphaGain,
       surfaceGain,
+      relief,
       color: key(table + i * 40 + 16),
       normal: key(table + i * 40 + 24),
       height: key(table + i * 40 + 32),
@@ -484,6 +512,47 @@ function corners(
   }
 }
 
+function sectorMaterialFootprint(index: Image, u: number, v: number, coefficients: number[]) {
+  const x = u * index.width - 0.5;
+  const y = v * index.height - 0.5;
+  const left = Math.floor(x);
+  const top = Math.floor(y);
+  const fx = x - left;
+  const fy = y - top;
+  coefficients[0] = (1 - fx) * (1 - fy);
+  coefficients[1] = fx * (1 - fy);
+  coefficients[2] = (1 - fx) * fy;
+  coefficients[3] = fx * fy;
+  const first = point(index, (left + 0.5) / index.width, (top + 0.5) / index.height);
+  for (let tap = 1; tap < 4; tap++) {
+    if (!coefficients[tap]) continue;
+    const next = point(
+      index,
+      (left + (tap & 1) + 0.5) / index.width,
+      (top + (tap >> 1) + 0.5) / index.height,
+    );
+    for (let slot = 0; slot < 4; slot++)
+      if (index.rgba[first + slot] !== index.rgba[next + slot]) return true;
+  }
+  return false;
+}
+
+function sectorFootprintWeightUV(
+  coordinate: number,
+  indexSize: number,
+  weightSize: number,
+  side: number,
+) {
+  const cell = Math.min(
+    indexSize - 1,
+    Math.max(0, Math.floor(coordinate * indexSize - 0.5) + side),
+  );
+  // The weight taps must both belong to the selected material-index texel.
+  // At its near/far edge, replicate its outer weight texel.
+  const inset = 0.5 / weightSize;
+  return Math.min((cell + 1) / indexSize - inset, Math.max(cell / indexSize + inset, coordinate));
+}
+
 function samplePacked({ width, height, rgba }: Image, u: number, v: number, channel = 2) {
   const x = u * width - 0.5,
     y = v * height - 0.5,
@@ -693,7 +762,7 @@ function sectorPageScratch(ids = [0, 0, 0, 0], weights = [0, 0, 0, 0]) {
   };
 }
 
-function sampleSectorPage(
+function shapeSectorWeights(
   sector: SectorInputs["sector"],
   layers: Awaited<ReturnType<typeof readSectorLayers>>,
   u: number,
@@ -701,8 +770,8 @@ function sampleSectorPage(
   needsHeight: boolean,
   scratch: ReturnType<typeof sectorPageScratch>,
 ) {
-  const { material, tintMap, correctionMap } = layers;
-  const { ids, weights, powers, native, tint, correction, rowColor, normal } = scratch;
+  const { material } = layers;
+  const { ids, weights, powers } = scratch;
   let surfaceGain = 0,
     auxiliaryInputs = true;
   for (let i = 0; i < 4; i++) {
@@ -723,67 +792,95 @@ function sampleSectorPage(
   if (
     (!needsHeight || auxiliaryInputs) &&
     ids.every((id, i) => weights[i] <= 0.001 || material.has(id))
-  ) {
-    native.fill(0);
-    normal.fill(0);
-    let sampledTint = false,
-      pageAlpha = 0;
-    for (let i = 0; i < 4; i++) {
-      const row = sector.rows[ids[i]],
-        item = material.get(ids[i]);
-      if (!item || weights[i] <= 0) continue;
-      const rowU = u * row.sx + row.ox,
-        rowV = v * row.sy + row.oy;
-      const useTint = row.tint && tintMap && correctionMap;
-      const alpha = needsHeight || useTint ? sampleSectorChannel(item.height, rowU, rowV, 3) : 0;
-      if (needsHeight) pageAlpha += weights[i] * alpha * row.pageAlphaGain;
-      if (layers.authoredPage)
-        for (let c = 0; c < 2; c++) {
-          const channel = item.normal ? sampleSectorChannel(item.normal, rowU, rowV, c) : 0.5;
-          normal[c] += weights[i] * (0.5 + (channel - 0.5) * row.normalGain);
-        }
-      if (!row.tint || !tintMap || !correctionMap) {
-        addSectorColor(item.color, rowU, rowV, weights[i], native);
-        continue;
+  )
+    return surfaceGain;
+}
+
+function resolveSectorMaterials(
+  sector: SectorInputs["sector"],
+  layers: Awaited<ReturnType<typeof readSectorLayers>>,
+  u: number,
+  v: number,
+  needsHeight: boolean,
+  scratch: ReturnType<typeof sectorPageScratch>,
+  ids = scratch.ids,
+  weights = scratch.weights,
+) {
+  const { material, tintMap, correctionMap } = layers;
+  const { native, tint, correction, rowColor, normal } = scratch;
+  native.fill(0);
+  normal.fill(0);
+  let sampledTint = false,
+    pageAlpha = 0;
+  for (let i = 0; i < ids.length; i++) {
+    const row = sector.rows[ids[i]],
+      item = material.get(ids[i]);
+    if (!item || weights[i] <= 0) continue;
+    const rowU = u * row.sx + row.ox,
+      rowV = v * row.sy + row.oy;
+    const useTint = row.tint && tintMap && correctionMap;
+    const alpha = needsHeight || useTint ? sampleSectorChannel(item.height, rowU, rowV, 3) : 0;
+    if (needsHeight) pageAlpha += weights[i] * alpha * row.pageAlphaGain;
+    if (layers.authoredPage)
+      for (let c = 0; c < 2; c++) {
+        const channel = item.normal ? sampleSectorChannel(item.normal, rowU, rowV, c) : 0.5;
+        normal[c] += weights[i] * (0.5 + (channel - 0.5) * row.normalGain);
       }
-      if (!sampledTint) {
-        tint.fill(0);
-        correction.fill(0);
-        addColor(
-          tintMap,
-          u * (508 / 512) + 2 / 512,
-          v * (508 / 512) + 2 / 512,
-          1,
-          tint,
-          layers.authoredPage ? linear : unorm,
-        );
-        // Both page inputs have sRGB views. The writer also applies a
-        // transfer to correction after the texture sample.
-        addColor(
-          correctionMap,
-          u * (504 / 512) + 4 / 512,
-          v * (504 / 512) + 4 / 512,
-          1,
-          correction,
-          layers.authoredPage ? linear : unorm,
-        );
-        for (let c = 0; c < 3; c++) correction[c] = toLinear(correction[c]);
-        sampledTint = true;
-      }
-      const { tintAmount, tintGain, correctionAmount, correctionGain } = row.tint;
-      rowColor.fill(0);
-      addSectorColor(item.color, rowU, rowV, 1, rowColor);
-      mixTint(
-        rowColor,
-        correction,
-        correctionGain,
-        correctionAmount * (tintAmount > 0 ? 1 - alpha : alpha),
-      );
-      mixTint(rowColor, tint, tintGain, tintAmount * alpha);
-      for (let c = 0; c < 3; c++) native[c] += weights[i] * rowColor[c];
+    if (!row.tint || !tintMap || !correctionMap) {
+      addSectorColor(item.color, rowU, rowV, weights[i], native);
+      continue;
     }
-    return { pageAlpha, surfaceGain };
+    if (!sampledTint) {
+      tint.fill(0);
+      correction.fill(0);
+      addColor(
+        tintMap,
+        u * (508 / 512) + 2 / 512,
+        v * (508 / 512) + 2 / 512,
+        1,
+        tint,
+        layers.authoredPage ? linear : unorm,
+      );
+      // Both page inputs have sRGB views. The writer also applies a
+      // transfer to correction after the texture sample.
+      addColor(
+        correctionMap,
+        u * (504 / 512) + 4 / 512,
+        v * (504 / 512) + 4 / 512,
+        1,
+        correction,
+        layers.authoredPage ? linear : unorm,
+      );
+      for (let c = 0; c < 3; c++) correction[c] = toLinear(correction[c]);
+      sampledTint = true;
+    }
+    const { tintAmount, tintGain, correctionAmount, correctionGain } = row.tint;
+    rowColor.fill(0);
+    addSectorColor(item.color, rowU, rowV, 1, rowColor);
+    mixTint(
+      rowColor,
+      correction,
+      correctionGain,
+      correctionAmount * (tintAmount > 0 ? 1 - alpha : alpha),
+    );
+    mixTint(rowColor, tint, tintGain, tintAmount * alpha);
+    for (let c = 0; c < 3; c++) native[c] += weights[i] * rowColor[c];
   }
+  return pageAlpha;
+}
+
+function sampleSectorPage(
+  sector: SectorInputs["sector"],
+  layers: Awaited<ReturnType<typeof readSectorLayers>>,
+  u: number,
+  v: number,
+  needsHeight: boolean,
+  scratch: ReturnType<typeof sectorPageScratch>,
+) {
+  const surfaceGain = shapeSectorWeights(sector, layers, u, v, needsHeight, scratch);
+  if (surfaceGain === undefined) return;
+  const pageAlpha = resolveSectorMaterials(sector, layers, u, v, needsHeight, scratch);
+  return { pageAlpha, surfaceGain };
 }
 
 async function bakeSectorTerrainPage(
@@ -795,6 +892,20 @@ async function bakeSectorTerrainPage(
   const [x, y] = source.control.sector.origin;
   const needed = new Set<number>(),
     scratch = sectorPageScratch();
+  const adjacent = new Set<number>();
+  const coefficients = [0, 0, 0, 0];
+  const blendedIds: number[] = [];
+  const blendedWeights: number[] = [];
+  const readFootprintTap = (east: number, north: number, tap: number) => {
+    corners(
+      index,
+      weightMap,
+      sectorFootprintWeightUV(east, index.width, weightMap.width, tap & 1),
+      sectorFootprintWeightUV(north, index.height, weightMap.height, tap >> 1),
+      scratch.ids,
+      scratch.weights,
+    );
+  };
   const { ids, weights, native, normal } = scratch;
   // Preserve close detail in the sector crop independently of its aspect ratio.
   const density = source.localDetail
@@ -817,13 +928,20 @@ async function bakeSectorTerrainPage(
     for (const east of u) {
       corners(index, weightMap, east, north, ids, weights);
       for (let i = 0; i < 4; i++) if (weights[i] > 0) needed.add(ids[i]);
+      if (!source.localDetail || !sectorMaterialFootprint(index, east, north, coefficients))
+        continue;
+      for (let tap = 0; tap < 4; tap++) {
+        if (!coefficients[tap]) continue;
+        readFootprintTap(east, north, tap);
+        for (let i = 0; i < 4; i++) if (weights[i] > 0) adjacent.add(ids[i]);
+      }
     }
-  const layers = await readSectorLayers(inputs, needed, [
+  const layers = await readSectorLayers(inputs, new Set([...needed, ...adjacent]), [
     (right - left) / (width * 512),
     (top - bottom) / (height * 512),
   ]);
   if (
-    layers.material.size !== needed.size ||
+    [...needed].some((id) => !layers.material.has(id)) ||
     (layers.hasTint && (!layers.tintMap || !layers.correctionMap))
   )
     return null;
@@ -831,15 +949,106 @@ async function bakeSectorTerrainPage(
     detailNormal = new Uint8Array(width * height * 2);
   for (let row = 0, p = 0; row < height; row++)
     for (let col = 0; col < width; col++, p++) {
-      corners(index, weightMap, u[col], v[row], ids, weights);
-      // With full auxiliary coverage, the positive height floor gives
-      // the sector lane unit weight. Only the page RGB and XY are consumed.
-      if (!sampleSectorPage(sector, layers, u[col], v[row], false, scratch)) return null;
+      const east = u[col];
+      const north = v[row];
+      let total = 0;
+      if (source.localDetail && sectorMaterialFootprint(index, east, north, coefficients)) {
+        blendedIds.length = 0;
+        blendedWeights.length = 0;
+        for (let tap = 0; tap < 4; tap++) {
+          const coefficient = coefficients[tap];
+          if (!coefficient) continue;
+          readFootprintTap(east, north, tap);
+          if (shapeSectorWeights(sector, layers, east, north, false, scratch) === undefined)
+            continue;
+          // Shape the layers within each discrete material set. Then combine
+          // contributions by ID so each texture is sampled at the surface UV
+          // only once for color and normals.
+          for (let lane = 0; lane < 4; lane++) {
+            if (weights[lane] <= 0) continue;
+            const slot = blendedIds.indexOf(ids[lane]);
+            const weight = coefficient * weights[lane];
+            if (slot >= 0) blendedWeights[slot] += weight;
+            else {
+              blendedIds.push(ids[lane]);
+              blendedWeights.push(weight);
+            }
+          }
+          total += coefficient;
+        }
+      }
+      if (total > 0) {
+        for (let i = 0; i < blendedWeights.length; i++) blendedWeights[i] /= total;
+        resolveSectorMaterials(
+          sector,
+          layers,
+          east,
+          north,
+          false,
+          scratch,
+          blendedIds,
+          blendedWeights,
+        );
+      } else {
+        corners(index, weightMap, east, north, ids, weights);
+        // Full auxiliary coverage gives the sector unit weight. Only RGB and
+        // normal XY are consumed by this draw.
+        if (!sampleSectorPage(sector, layers, east, north, false, scratch)) return null;
+      }
       for (let i = 0; i < 3; i++) rgba[p * 4 + i] = display(native[i]);
       rgba[p * 4 + 3] = 255;
       for (let i = 0; i < 2; i++) detailNormal[p * 2 + i] = Math.round(unit(normal[i]) * 255);
     }
-  return { width, height, rgba, detailNormal };
+  const sectorRelief = bakeSectorRelief(source, inputs, layers, needed);
+  return { width, height, rgba, detailNormal, sectorRelief };
+}
+
+function bakeSectorRelief(
+  source: TerrainPageSource,
+  { sector, index, weightMap }: SectorInputs,
+  layers: Awaited<ReturnType<typeof readSectorLayers>>,
+  needed: ReadonlySet<number>,
+): StreetSectorReliefImage | undefined {
+  const rows = [...needed].flatMap((id) => {
+    const relief = sector.rows[id]?.relief;
+    return relief ? [{ id, ...relief }] : [];
+  });
+  const { mapSide, tableRowTexels, maximumRows } = streetSectorRelief;
+  if (!rows.length || rows.length > maximumRows) return;
+  const slices = [...new Set(rows.map((row) => row.slice))].sort((a, b) => a - b);
+  const rowSlots = new Map(rows.map(({ id }, i) => [id, i + 1]));
+  const mapByteLength = mapSide * mapSide * 4;
+  const tableStart = mapByteLength * 2;
+  const height = 2 * mapSide + Math.ceil(((rows.length + 1) * tableRowTexels) / mapSide);
+  const rgba = new Uint8ClampedArray(mapSide * height * 4);
+  const table = new DataView(rgba.buffer, tableStart);
+  for (const [i, row] of rows.entries()) {
+    const offset = (i + 1) * tableRowTexels * 4;
+    table.setFloat32(offset, row.scaleX, true);
+    table.setFloat32(offset + 4, row.scaleY, true);
+    table.setFloat32(offset + 8, row.strength, true);
+    table.setFloat32(offset + 12, slices.indexOf(row.slice), true);
+    table.setFloat32(offset + 16, row.colorStrength, true);
+  }
+  const [left, bottom, right, top] = source.bounds;
+  const [x, y] = source.control.sector.origin;
+  const scratch = sectorPageScratch();
+  for (let row = 0; row < mapSide; row++) {
+    const v = 1 - (bottom + ((row + 0.5) / mapSide) * (top - bottom) - y) / terrainSectorMeters;
+    for (let col = 0; col < mapSide; col++) {
+      const u = (left + ((col + 0.5) / mapSide) * (right - left) - x) / terrainSectorMeters;
+      corners(index, weightMap, u, v, scratch.ids, scratch.weights);
+      if (!sampleSectorPage(sector, layers, u, v, false, scratch)) continue;
+      const offset = (row * mapSide + col) * 4;
+      for (let lane = 0; lane < 4; lane++) {
+        const slot = rowSlots.get(scratch.ids[lane]);
+        if (!slot) continue;
+        rgba[offset + lane] = slot;
+        rgba[mapByteLength + offset + lane] = Math.round(unit(scratch.weights[lane]) * 255);
+      }
+    }
+  }
+  return { width: mapSide, height, rgba, origin: [x, y], slices };
 }
 
 export async function bakeDynamicTerrain(

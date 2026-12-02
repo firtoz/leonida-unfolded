@@ -25,6 +25,7 @@ try {
       "street-scan-worker",
       "street-cloud-worker",
       "street-ocean-worker",
+      "street-terrain-lip-worker",
     ].map((name) => join(import.meta.dir, `../src/${name}.ts`)),
     target: "browser",
     format: "esm",

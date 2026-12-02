@@ -140,7 +140,7 @@ export class StreetWebgpuDirectionalAmbient {
 
   constructor(
     private readonly device: GPUDevice,
-    private readonly occludeGround: boolean,
+    private occludeGround: boolean,
   ) {
     this.control = device.createBuffer({
       label: "Explore directional ambient controls",
@@ -162,7 +162,12 @@ export class StreetWebgpuDirectionalAmbient {
     });
   }
 
+  setGroundOcclusion(enabled: boolean) {
+    this.occludeGround = enabled;
+  }
+
   prepare(depth: GPUTexture, camera: StreetStreamView, eligible: boolean) {
+    if (!eligible && this.key === undefined) return;
     const { pitch, yaw, aspect, fov, eye } = camera;
     const { width, height } = depth;
     const far = camera.farPlane ?? streetFarPlane;
@@ -196,11 +201,10 @@ export class StreetWebgpuDirectionalAmbient {
   }
 
   shouldGather(revision: number, changed: boolean) {
-    if (changed || !this.key) {
-      this.snapshot = undefined;
-      return false;
-    }
-    return this.snapshot?.key !== this.key || this.snapshot.revision !== revision;
+    if (!this.key) return false;
+    // A draw can discover depth changes after it has already bound the field.
+    // Refresh from that draw's depth so the next frame has a sample ready.
+    return changed || this.snapshot?.key !== this.key || this.snapshot.revision !== revision;
   }
 
   gather(encoder: GPUCommandEncoder, depth: GPUTexture, revision: number) {

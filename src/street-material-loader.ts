@@ -323,26 +323,28 @@ export class StreetMaterialLoader {
       id.startsWith("0x") &&
       Boolean((compression ?? 0) & compressedMaterialFormats.tiled);
     // Version decoded RGBA separately from compressed GPU blocks and meshes.
-    const imageKey = ground
-      ? `ground-authored-mips-v${streetTextureCacheVersions.groundAuthoredMips}:${id}`
-      : glass
-        ? `glass-mip-chain:${id}`
-        : roadColor
-          ? `road-color-mips:${id}`
-          : id.startsWith(roadSurfaceTintPrefix)
-            ? `road-surface-tint-mips:${id}`
-            : id.startsWith(roadWeightPrefix)
-              ? `road-weight-mips:${id}`
-              : id.startsWith(terrainTexturePrefix + "color:") ||
-                  id.startsWith(terrainTexturePrefix + "normal:") ||
-                  id.startsWith(terrainTexturePrefix + "height:") ||
-                  id.startsWith(terrainTexturePrefix + "weights:")
-                ? `terrain-authored-mips:${id}`
-                : id.startsWith(terrainTexturePrefix + "material-mask:")
-                  ? `material-mask-mips:${id}`
-                  : id.startsWith(signGlyphPrefix)
-                    ? `sign-glyph-atlas-v${streetTextureCacheVersions.signGlyphAtlas}:${id}`
-                    : `material-rgba-v${streetTextureCacheVersions.materialRGBA}:${id}`;
+    const imageKey = source?.sectorOnly
+      ? `sector-relief-v${streetTextureCacheVersions.sectorReliefImage}:${id}`
+      : ground
+        ? `ground-authored-mips-v${streetTextureCacheVersions.groundAuthoredMips}:${id}`
+        : glass
+          ? `glass-mip-chain:${id}`
+          : roadColor
+            ? `road-color-mips:${id}`
+            : id.startsWith(roadSurfaceTintPrefix)
+              ? `road-surface-tint-mips:${id}`
+              : id.startsWith(roadWeightPrefix)
+                ? `road-weight-mips:${id}`
+                : id.startsWith(terrainTexturePrefix + "color:") ||
+                    id.startsWith(terrainTexturePrefix + "normal:") ||
+                    id.startsWith(terrainTexturePrefix + "height:") ||
+                    id.startsWith(terrainTexturePrefix + "weights:")
+                  ? `terrain-authored-mips:${id}`
+                  : id.startsWith(terrainTexturePrefix + "material-mask:")
+                    ? `material-mask-mips:${id}`
+                    : id.startsWith(signGlyphPrefix)
+                      ? `sign-glyph-atlas-v${streetTextureCacheVersions.signGlyphAtlas}:${id}`
+                      : `material-rgba-v${streetTextureCacheVersions.materialRGBA}:${id}`;
     let image: StreetTextureImage | null = null,
       compressed: StreetBlockTexture | null = null,
       cached = false;
@@ -464,6 +466,7 @@ export class StreetMaterialLoader {
             image,
             image.rgba.byteLength +
               (image.detailNormal?.byteLength ?? 0) +
+              (image.sectorRelief?.rgba.byteLength ?? 0) +
               (image.authoredMips?.reduce((bytes, mip) => bytes + mip.rgba.byteLength, 0) ?? 0),
           );
       }
@@ -525,6 +528,7 @@ export class StreetMaterialLoader {
           alphaCutout: original.alphaCutout,
           baseLevelOnly: original.baseLevelOnly,
           detailNormal: undefined,
+          sectorRelief: undefined,
           authoredMips: undefined,
         };
       }
@@ -542,6 +546,7 @@ export class StreetMaterialLoader {
     const transfer: Transferable[] = compressed?.levels.map((level) => level.blocks.buffer) ?? [];
     if (image) transfer.push(image.rgba.buffer);
     if (image?.detailNormal) transfer.push(image.detailNormal.buffer);
+    if (image?.sectorRelief) transfer.push(image.sectorRelief.rgba.buffer);
     if (image?.authoredMips) transfer.push(...image.authoredMips.map((mip) => mip.rgba.buffer));
     return { event, transfer };
   }

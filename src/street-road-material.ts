@@ -13,6 +13,7 @@ export const roadWearDecalTextures = new Set([
   "0x4bf65e927b272a5b",
 ]);
 export const subtleRoadWearOpacityScale = 0.25;
+export const smootherAsphaltDiffuseMipBias = 0.5;
 export const retroDecalControls = new Set(["0xbb415f79decfa9cb", "0x6d4a52f89b2db258"]);
 export const roadWeightPrefix = "road-weights:";
 export const elevatedRoadWeightPrefix = roadWeightPrefix + "elevated:";

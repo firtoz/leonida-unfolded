@@ -66,6 +66,7 @@ export type Request =
       point: readonly [number, number] | null;
       known: string[];
       lookOnly?: true;
+      authoredTreeNormals?: true;
     }
   | {
       kind: "streetRegion";

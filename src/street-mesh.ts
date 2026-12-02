@@ -19,9 +19,13 @@ import {
   projectedRoadEffect,
   standardDecalEffect,
   layeredGroundEffect,
+  staticTwoLayerEffect,
   emissiveLightmapEffect,
   emissivePaletteEffect,
   windDecalEffect,
+  treeWindCutout,
+  grassBatchWindEffect,
+  grassBatchCoverage,
   standardPaletteEffect,
   groundSurfaceDecalEffect,
   diffuseBindingHash,
@@ -55,6 +59,13 @@ import {
   dualLayerPropEffect,
   retroreflectionDirtEffect,
   layeredPavementEffect,
+  pavementDirtLayout,
+  staticDetailSliceLayout,
+  staticGroundDirtLayout,
+  staticGroundNormalLayout,
+  staticPropMaterialLayout,
+  layerOneNormalBindingHash,
+  layerTwoNormalBindingHash,
   signBackingEffect,
   signGlyphEffect,
   layeredSignGlyphEffect,
@@ -203,6 +214,8 @@ export type PropMaterialLayers = {
 };
 export type StaticMaterialLayers = {
   textures: PropMaterialLayers["textures"];
+  bridgePalette?: true;
+  authoredProp?: true;
   weightPower: number;
   layerControl: number;
   controlChannels?: readonly [number, number, number, number];
@@ -210,17 +223,22 @@ export type StaticMaterialLayers = {
   secondaryScale?: readonly [number, number];
   controlUV0?: true;
   detail?: readonly [StaticLayerDetail | undefined, StaticLayerDetail | undefined];
+  detailNormalStrength?: readonly [number, number];
   normals?: readonly [string, string];
+  groundedNormalFrame?: true;
   parallax?: NonNullable<PropMaterialLayers["parallax"]>["march"];
   dirt?: string;
   dirtDirect?: true;
+  dirtOverlayUv1?: true;
+  pavementDirtGain?: number;
 };
-type StaticLayerDetail = readonly [
+export type StaticLayerDetail = readonly [
   scaleU: number,
   scaleV: number,
   strength: number,
   phase: 0 | 1,
   slice?: number,
+  sliceRemap?: readonly number[],
 ];
 export type StreetRoomMaterial = {
   colorCube: string;
@@ -233,6 +251,12 @@ export type StreetRoomMaterial = {
   };
 };
 type SurfaceDecalBlend = { control: string; dirt: string; reciprocal: number };
+export type StreetDiffuseCutout = readonly [
+  base: number,
+  angleExponent: number,
+  cap: number,
+  coverageGain?: number,
+];
 export type SurfaceInstancePalette = Pick<PropMaterialLayers, "palette" | "paletteKey"> & {
   zeroDirtOnly?: true;
 };
@@ -246,6 +270,9 @@ type MaterialSpan = {
   ground?: boolean;
   water?: boolean;
   cutout?: boolean;
+  softFoliageEdges?: true;
+  grassCoverageGain?: number;
+  diffuseCutout?: StreetDiffuseCutout;
   overlay?: boolean;
   frontOnlyDecal?: boolean;
   singleSided?: boolean;
@@ -278,6 +305,7 @@ type AppearanceBuilder = {
   spans: MaterialSpan[];
   normals?: { first: number; values: Int16Array }[];
   foliage?: boolean;
+  authoredTreeNormals?: boolean;
   coarseGeometry?: boolean;
   signFont?: StreetSignFont;
   waterScum?: string;
@@ -1647,7 +1675,11 @@ export async function loadStreetRegion(
           : "";
       const aggregate =
         asset.kind === "skyline" && (asset.aggregate || districtAggregate.test(asset.name));
-      const deckSchema = roadBridgeDrawable(asset.name) ? ":bridge-material" : "";
+      const deckSchema = roadBridgeDrawable(asset.name)
+        ? withMaterials
+          ? `:bridge-material-v${streetMeshCacheVersions.bridgeMaterial}`
+          : ":bridge-material"
+        : "";
       const groupSchema = indexedRootShape(asset) && !asset.parts ? ":root-group" : "";
       const tintSchema =
         asset.kind === "prop" &&
@@ -1916,6 +1948,7 @@ export async function loadVegetationGeometry(
   model: VegetationModel,
   indexed = false,
   coarseGeometry = false,
+  authoredTreeNormals = false,
 ) {
   const blocks = await (indexed
     ? indexedDrawableBlocks(archive, model)
@@ -1927,6 +1960,7 @@ export async function loadVegetationGeometry(
     spans: [],
     normals: [],
     foliage: true,
+    authoredTreeNormals,
     coarseGeometry,
   };
   const identity: Placement = { position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1] };
@@ -2552,6 +2586,53 @@ function systemReference(data: DataView, at: number, size: number) {
   return offset >= 0 && offset + size <= data.byteLength && !data.getUint32(at + 4, true)
     ? offset
     : -1;
+}
+
+function readGrassCoverageGain(data: DataView, binding: number) {
+  const { bufferTableOffset, gainOffset } = grassBatchCoverage;
+  const table = systemReference(data, binding + bufferTableOffset, 8);
+  const constants = systemReference(data, table, gainOffset + Float32Array.BYTES_PER_ELEMENT);
+  if (constants < 0) return;
+  const gain = data.getFloat32(constants + gainOffset, true);
+  if (gain >= 0 && gain <= 1) return gain;
+}
+
+function readTreeWindCutout(data: DataView, binding: number): StreetDiffuseCutout | undefined {
+  const { bufferTableOffset, baseOffset, angleExponentOffset, capOffset, coverageGainOffset } =
+    treeWindCutout;
+  const table = systemReference(data, binding + bufferTableOffset, 8);
+  const constants = systemReference(data, table, capOffset + Float32Array.BYTES_PER_ELEMENT);
+  if (constants < 0) return;
+  const base = data.getFloat32(constants + baseOffset, true);
+  const exponent = data.getFloat32(constants + angleExponentOffset, true);
+  const cap = data.getFloat32(constants + capOffset, true);
+  if (
+    !(base >= 0 && base <= 1 && cap >= 0 && cap <= 1 && exponent >= 0 && Number.isFinite(exponent))
+  )
+    return;
+  if (base === 0 && exponent === 0) {
+    // The early test is disabled, but the camera pass still tests diffuse coverage.
+    const gain = data.getFloat32(constants + coverageGainOffset, true);
+    if (Number.isFinite(gain) && gain >= 0) return [0, 0, 0, gain];
+  }
+  // These rows have a constant result across every geometric normal angle.
+  if (exponent === 0 || base >= cap) {
+    const threshold = Math.min(base, cap);
+    return [threshold, 0, threshold];
+  }
+  return [base, exponent, cap];
+}
+
+function readTreeWindBumpStrength(data: DataView, binding: number) {
+  const { bufferTableOffset, bumpStrengthOffset } = treeWindCutout;
+  const table = systemReference(data, binding + bufferTableOffset, 8);
+  const constants = systemReference(
+    data,
+    table,
+    bumpStrengthOffset + Float32Array.BYTES_PER_ELEMENT,
+  );
+  const strength = constants < 0 ? 1 : data.getFloat32(constants + bumpStrengthOffset, true);
+  return Number.isFinite(strength) ? strength : 1;
 }
 
 function authoredCollision(
@@ -4161,7 +4242,7 @@ function appendDrawable(
         texture &&
         appearance.foliage &&
         bucket === 131 &&
-        (effect === 0x10d73576 || effect === 0x3b0cbedb)
+        (effect === 0x10d73576 || effect === grassBatchWindEffect)
       ) {
         const tintStrengthOffset = effect === 0x10d73576 ? 0x80 : 0xbc;
         const buffers = systemReference(data, binding + 8, 8);
@@ -4192,12 +4273,41 @@ function appendDrawable(
       const staticParallax = effect === 0xb217b263;
       const layeredPavement = ground === false && effect === layeredPavementEffect;
       const layeredGround = ground === false && effect === layeredGroundEffect; // standard_2lyr_ground
+      const bridgePalette =
+        ground === undefined &&
+        effect === staticTwoLayerEffect &&
+        roadBridgeDrawable(typeof drawable === "string" ? drawable : drawable.name);
       const staticMaterial =
+        (withColors &&
+          !appearance.ordinaryPropLayers &&
+          !appearance.foliage &&
+          ground === undefined &&
+          texture &&
+          effect === dualLayerPropEffect &&
+          bucket === staticPropMaterialLayout.opaqueBucket &&
+          primaryUV &&
+          uv?.offset === primaryUV.offset &&
+          uv.stride === primaryUV.stride &&
+          readStaticPropMaterial(
+            data,
+            gpu,
+            model,
+            binding,
+            v,
+            vertexCount,
+            base,
+            appearance,
+            placement,
+            primaryUV,
+          )) ||
         (withColors &&
           singleMaterial &&
           texture &&
           bucket === 0 &&
-          ((material === 66 && ground === undefined && (effect === 0x77d8ab27 || staticParallax)) ||
+          ((material === 66 &&
+            ground === undefined &&
+            (effect === staticTwoLayerEffect || staticParallax)) ||
+            bridgePalette ||
             layeredPavement ||
             layeredGround) &&
           staticMaterialLayers(
@@ -4233,10 +4343,15 @@ function appendDrawable(
           )) ||
         undefined;
       const staticLayers = staticMaterial?.layers;
+      if (staticLayers && bridgePalette) staticLayers.bridgePalette = true;
       if (staticMaterial) uv = staticMaterial.uv;
       if (staticLayers?.normals && normals) {
         const tangent = terrainTangentStream(gpu, v, vertexCount, placement);
         if (tangent) (appearance.terrainTangents ??= []).push({ first: base, values: tangent });
+        else if (staticLayers.groundedNormalFrame) {
+          delete staticLayers.normals;
+          delete staticLayers.groundedNormalFrame;
+        }
       }
       const windCloth = effect === windClothEffect && bucket === 128;
       const batchPalette =
@@ -4890,6 +5005,18 @@ function appendDrawable(
         !overlay &&
         binding >= 0 &&
         (data.getUint8(binding + 0x3c) & 8) !== 0;
+      const diffuseCutout =
+        cutout && appearance.foliage && effect === treeWindCutout.effect
+          ? readTreeWindCutout(data, binding)
+          : undefined;
+      const softFoliageEdges =
+        cutout &&
+        appearance.foliage &&
+        !appearance.coarseGeometry &&
+        effect === grassBatchWindEffect
+          ? true
+          : undefined;
+      const grassCoverageGain = softFoliageEdges ? readGrassCoverageGain(data, binding) : undefined;
       // These effects explicitly blend into the ground. Their surface is
       // useful where neither recovered ground LOD covers the same pixels.
       const groundBlend =
@@ -5047,12 +5174,14 @@ function appendDrawable(
             });
         } else terrain.normals = undefined;
       }
+      const treeWindBump =
+        appearance.authoredTreeNormals && cutout && effect === treeWindCutout.effect;
       let bump: string | undefined;
       let bumpStrength: number | undefined;
       if (
         material === 66 &&
         ground === undefined &&
-        !appearance.foliage &&
+        (!appearance.foliage || treeWindBump) &&
         normals &&
         texture &&
         !overlay &&
@@ -5062,12 +5191,17 @@ function appendDrawable(
         !propLayers?.parallax &&
         uv?.offset === primaryUV?.offset
       ) {
-        const normal = reflectedColorBinding(data, binding, normalBindingHash);
+        const normal = reflectedColorBinding(
+          data,
+          binding,
+          treeWindBump ? treeWindCutout.bumpBindingHash : normalBindingHash,
+        );
         if (normal && normal !== neutralSurfaceNormalTexture && normal !== texture) {
           const tangent = terrainTangentStream(gpu, v, vertexCount, placement);
           if (tangent) {
             (appearance.terrainTangents ??= []).push({ first: base, values: tangent });
             bump = terrainTexturePrefix + "normal:" + normal;
+            if (treeWindBump) bumpStrength = readTreeWindBumpStrength(data, binding);
             if (effect === standardPaletteEffect) {
               // Standard's first material buffer stores reflected Bumpiness at +0x6c.
               bumpStrength = 1;
@@ -5112,7 +5246,10 @@ function appendDrawable(
         if (
           terrain &&
           ground === false &&
-          effect === dpmUberGroundEffect &&
+          (effect === dpmUberGroundEffect ||
+            effect === sectorBlendedGroundEffect ||
+            effect === fixedUVLandscapeEffect ||
+            effect === vertexBlendedGroundEffect) &&
           ordinal !== undefined &&
           normals &&
           fullTerrainSectorProjection(data, gpu, binding, v, vertexCount, normals)
@@ -5181,6 +5318,12 @@ function appendDrawable(
         span.bumpStrength === bumpStrength &&
         span.ground === ground &&
         span.cutout === cutout &&
+        span.softFoliageEdges === softFoliageEdges &&
+        span.grassCoverageGain === grassCoverageGain &&
+        (diffuseCutout
+          ? diffuseCutout.length === span.diffuseCutout?.length &&
+            diffuseCutout.every((value, lane) => value === span.diffuseCutout?.[lane])
+          : !span.diffuseCutout) &&
         span.overlay === overlay &&
         span.frontOnlyDecal === frontOnlyDecal &&
         Boolean(span.singleSided) === singleSided &&
@@ -5207,6 +5350,9 @@ function appendDrawable(
           bumpStrength,
           ground,
           cutout,
+          softFoliageEdges,
+          grassCoverageGain,
+          diffuseCutout,
           overlay,
           frontOnlyDecal,
           singleSided: singleSided || undefined,
@@ -6288,6 +6434,94 @@ function readRoomMaterial(
   return room;
 }
 
+function readStaticPropMaterial(
+  data: DataView,
+  gpu: DataView,
+  group: number,
+  binding: number,
+  vertex: number,
+  count: number,
+  base: number,
+  appearance: AppearanceBuilder,
+  { tintSelector, propLayerControl, propDirtControl }: Placement,
+  uv: NonNullable<ReturnType<typeof uvStream>>,
+) {
+  const layout = staticPropMaterialLayout;
+  if (
+    tintSelector !== 0 ||
+    propLayerControl !== layout.fullPlacementByte ||
+    propDirtControl !== layout.fullPlacementByte
+  )
+    return;
+  const table = systemReference(data, binding + 8, 8);
+  const constants = table < 0 ? -1 : systemReference(data, table, layout.minimumConstantBytes);
+  if (constants < 0) return;
+  const field = (offset: number) => data.getFloat32(constants + offset, true);
+  const selector = field(layout.secondaryUvSelector);
+  const [scaleX, scaleY] = layout.secondaryUvScale.map(field);
+  const [tint0, tint1] = layout.layerTintStrength.map(field);
+  const weightPower = field(layout.layerWeightPower);
+  if (
+    layout.unitFields.some((offset) => field(offset) !== 1) ||
+    layout.zeroFields.some((offset) => field(offset) !== 0) ||
+    (selector !== layout.primaryUv && selector !== layout.secondaryUv) ||
+    ![scaleX, scaleY, weightPower].every((value) => Number.isFinite(value) && value > 0) ||
+    ![tint0, tint1].every((value) => value >= 0 && value <= 1)
+  )
+    return;
+
+  const diffuse0 = reflectedColorBinding(data, binding, layerOneDiffuseBindingHash);
+  const diffuse1 = reflectedColorBinding(data, binding, layerTwoDiffuseBindingHash);
+  const mask0 = reflectedColorBinding(data, binding, layerOneMaterialBBindingHash);
+  const mask1 = reflectedColorBinding(data, binding, layerTwoMaterialBBindingHash);
+  const control = reflectedColorBinding(data, binding, layerControlBindingHash);
+  const dirt = reflectedColorBinding(data, binding, dirtBindingHash);
+  const paletteKey = reflectedColorBinding(data, binding, tintPaletteBindingHash);
+  const palette = paletteKey && localTintPalette(data, gpu, group, paletteKey);
+  if (!diffuse0 || !diffuse1 || !mask0 || !mask1 || !control || !dirt || !palette) return;
+
+  const color0 = packedVertexColor(gpu, vertex, count, layout.baseColorDescriptor);
+  const color1 = packedVertexColor(gpu, vertex, count, layout.layerWeightDescriptor);
+  const secondaryUv = materialUVCoordinates(
+    gpu,
+    vertex,
+    count,
+    selector === layout.primaryUv ? layout.primaryUvDescriptor : layout.secondaryUvDescriptor,
+  );
+  const dirtUv = materialUVCoordinates(gpu, vertex, count, layout.secondaryUvDescriptor);
+  if (color0 === undefined || color1 === undefined || !secondaryUv || !dirtUv) return;
+
+  const width = palette.length / 4;
+  const bankWidth = Math.min(width, 1 << (8 - (width & 7)));
+  const tintAndWeight = new Uint8Array(count * 4);
+  const opacity = new Uint8Array(count);
+  for (let i = 0; i < count; i++) {
+    const byte = i * 4;
+    const index = gpu.getUint8(color0 + byte + 2);
+    if (index >= bankWidth) return;
+    tintAndWeight.set(palette.subarray(index * 4, index * 4 + 3), byte);
+    tintAndWeight[byte + 3] = gpu.getUint8(color1 + byte);
+    opacity[i] = gpu.getUint8(color0 + byte + 3);
+    secondaryUv[i * 2] *= scaleX;
+    secondaryUv[i * 2 + 1] *= scaleY;
+    if (!Number.isFinite(secondaryUv[i * 2]) || !Number.isFinite(secondaryUv[i * 2 + 1])) return;
+  }
+  (appearance.road ??= []).push({ first: base, coordinates: dirtUv, weights: tintAndWeight });
+  (appearance.terrainTintUV ??= []).push({ first: base, values: secondaryUv });
+  (appearance.decalOpacity ??= []).push({ first: base, values: opacity });
+  const layers: StaticMaterialLayers = {
+    textures: [diffuse0, diffuse1, mask0, mask1, control],
+    authoredProp: true,
+    weightPower,
+    layerControl: 1,
+    controlUV0: true,
+    paletteStrength: [tint0, tint1],
+    dirt,
+    dirtOverlayUv1: true,
+  };
+  return { layers, uv };
+}
+
 function staticMaterialLayers(
   data: DataView,
   gpu: DataView,
@@ -6382,33 +6616,78 @@ function staticMaterialLayers(
   (appearance.terrainColors ??= []).push({ first: base, values });
   if (layeredGround) {
     (appearance.terrainTintUV ??= []).push({ first: base, values: layer1UV });
-    // The source draw-table gain is unavailable in the forward renderer.
+    const normalLayout = staticGroundNormalLayout;
+    const sharedNormalFrame =
+      normalLayout.uvSelectorOffsets.every((at) => f(at) === normalLayout.primaryUvSelector) &&
+      normalLayout.strengthOffsets.every((at) => f(at) === 1);
+    const normal0 =
+      sharedNormalFrame && reflectedColorBinding(data, binding, layerOneNormalBindingHash);
+    const normal1 =
+      sharedNormalFrame && reflectedColorBinding(data, binding, layerTwoNormalBindingHash);
+    const dirtLayout = staticGroundDirtLayout;
+    const dirtUv =
+      propDirtControl === dirtLayout.fullPlacementByte &&
+      dirtLayout.unitOffsets.every((at) => f(at) === 1) &&
+      dirtLayout.zeroOffsets.every((at) => f(at) === 0)
+        ? materialUVCoordinates(gpu, vertex, count, dirtLayout.uvDescriptor)
+        : undefined;
+    const dirt = dirtUv && reflectedColorBinding(data, binding, dirtBindingHash);
+    if (dirt && dirtUv) {
+      const opacity = Uint8Array.from({ length: count }, (_, i) =>
+        gpu.getUint8(color0 + i * 4 + 3),
+      );
+      (appearance.decalOpacity ??= []).push({ first: base, values: opacity });
+      (appearance.road ??= []).push({
+        first: base,
+        coordinates: dirtUv,
+        weights: new Uint8Array(count * 4),
+      });
+    }
     const layers: StaticMaterialLayers = {
       textures: [diffuse0, diffuse1, mask0, mask1, control],
       weightPower,
       layerControl: 1,
       controlUV0: true,
+      dirt: dirt || undefined,
+      dirtOverlayUv1: dirt ? true : undefined,
+      normals: normal0 && normal1 ? [normal0, normal1] : undefined,
+      groundedNormalFrame: normal0 && normal1 ? true : undefined,
     };
     return { layers, uv: layer0UV };
   }
-  const detailTable = scale[0] === scale[1] ? systemReference(data, table, 0x1ec) : -1;
+  const fullConstants = systemReference(data, table, 0x1ec);
+  const detailTable = scale[0] === scale[1] ? fullConstants : -1;
   const layerDetail = (at: number): StaticLayerDetail | undefined => {
     if (detailTable !== constants || reflectedColorBinding(data, binding, detailArrayBindingHash))
       return;
-    // Identity slice remap with either a fixed slice or a slice from MaterialB.
+    const layout = staticDetailSliceLayout;
     const phase = f(at + 16);
     const slice = f(at + 12);
     if (
       f(at + 8) !== -1 ||
       !Number.isInteger(slice) ||
       slice < -1 ||
-      slice >= 32 ||
-      (phase !== 0 && phase !== 1) ||
-      data.getUint32(constants + at + 0x38, true) !== 0xe4e4e4e4 ||
-      data.getUint32(constants + at + 0x3c, true) !== 0xffaa5500 ||
-      data.getUint32(constants + at + 0x40, true) !== 0
+      slice >= layout.atlasSlices ||
+      (phase !== 0 && phase !== 1)
     )
       return;
+    const words = layout.remapWordOffsets.map((offset) =>
+      data.getUint32(constants + at + offset, true),
+    );
+    let sliceRemap: number[] | undefined;
+    if (!words.every((word, index) => word === layout.identityWords[index])) {
+      if (!layeredPavement || slice !== -1) return;
+      sliceRemap = Array.from({ length: layout.indexCount }, (_, index) =>
+        words.reduce(
+          (value, word, plane) =>
+            value |
+            (((word >>> (index * layout.bitsPerWordLane)) & layout.laneMask) <<
+              (plane * layout.bitsPerWordLane)),
+          0,
+        ),
+      );
+      if (sliceRemap.some((index) => index >= layout.atlasSlices)) return;
+    }
     const u = f(at),
       v = f(at + 4),
       rotation = f(at + 20),
@@ -6426,10 +6705,19 @@ function staticMaterialLayers(
       strength,
       phase,
       slice < 0 ? undefined : slice,
+      sliceRemap,
     ];
   };
   const detail0 = layerDetail(0x158),
     detail1 = layerDetail(0x1a8);
+  const [strength0, strength1] = staticDetailSliceLayout.normalStrengthOffsets.map((offset) =>
+    layeredPavement && detailTable === constants ? f(offset) : 0,
+  );
+  const detailNormalStrength =
+    [strength0, strength1].every((strength) => Number.isFinite(strength) && strength >= 0) &&
+    ((detail0 && strength0 > 0) || (detail1 && strength1 > 0))
+      ? ([strength0, strength1] as const)
+      : undefined;
   const directDirtUV =
     wall &&
     f(0x48) === 1 &&
@@ -6444,19 +6732,36 @@ function staticMaterialLayers(
     [0xa0, 0xac, 0xb0, 0xc4, 0xc8].every((at) => f(at) === 1);
   const dirtKey =
     directDirtUV || overlayDirt ? reflectedColorBinding(data, binding, dirtBindingHash) : null;
-  const opacity = dirtKey
-    ? Uint8Array.from({ length: count }, (_, i) => gpu.getUint8(color0 + i * 4 + 3))
+  const pavementDirt =
+    layeredPavement && fullConstants === constants
+      ? staticPavementDirt(data, gpu, constants, binding, vertex, count, propDirtControl)
+      : undefined;
+  const opacity =
+    dirtKey || pavementDirt
+      ? Uint8Array.from({ length: count }, (_, i) => gpu.getUint8(color0 + i * 4 + 3))
+      : undefined;
+  const dirt = opacity?.some((value) => value > 0)
+    ? (pavementDirt?.texture ?? dirtKey ?? undefined)
     : undefined;
-  const dirt = opacity?.some((value) => value > 0) ? (dirtKey ?? undefined) : undefined;
-  if (dirt && opacity) (appearance.decalOpacity ??= []).push({ first: base, values: opacity });
+  if (dirt && opacity) {
+    (appearance.decalOpacity ??= []).push({ first: base, values: opacity });
+    if (pavementDirt)
+      (appearance.road ??= []).push({
+        first: base,
+        coordinates: pavementDirt.uv,
+        weights: new Uint8Array(gpu.buffer, gpu.byteOffset + color1, count * 4).slice(),
+      });
+  }
   // The direct dirt path shares UV0 across the diffuse layers and uses UV1 for dirt.
-  const dirtDirect = Boolean(dirt && directDirtUV);
+  const dirtDirect = Boolean(dirt && !pavementDirt && directDirtUV);
   (appearance.terrainTintUV ??= []).push({
     first: base,
     values: (dirtDirect && directDirtUV) || layer1UV,
   });
-  const normal0 = layeredPavement && reflectedColorBinding(data, binding, 0x84c69350);
-  const normal1 = layeredPavement && reflectedColorBinding(data, binding, 0x58b6e707);
+  const normal0 =
+    layeredPavement && reflectedColorBinding(data, binding, layerOneNormalBindingHash);
+  const normal1 =
+    layeredPavement && reflectedColorBinding(data, binding, layerTwoNormalBindingHash);
   const march = [f(0x24), f(0x28), f(0x60), f(0x64)] as const;
   const parallax =
     layeredPavement && march.every((value) => value > 0 && value <= 0.1) ? march : undefined;
@@ -6467,12 +6772,57 @@ function staticMaterialLayers(
     controlChannels: layeredPavement ? [f(0x90), f(0x94), f(0x98), f(0x9c)] : undefined,
     paletteStrength: layeredPavement ? [f(0x10), f(0x4c)] : undefined,
     detail: detail0 || detail1 ? [detail0, detail1] : undefined,
+    detailNormalStrength,
     normals: normal0 && normal1 ? [normal0, normal1] : undefined,
     parallax,
     dirt,
     dirtDirect: dirtDirect ? true : undefined,
+    pavementDirtGain: dirt ? pavementDirt?.gain : undefined,
   };
   return { layers, uv: layer0UV };
+}
+
+function staticPavementDirt(
+  data: DataView,
+  gpu: DataView,
+  constants: number,
+  binding: number,
+  vertex: number,
+  count: number,
+  placementByte: number | undefined,
+) {
+  const layout = pavementDirtLayout;
+  const read = (offset: number) => data.getFloat32(constants + offset, true);
+  if (
+    placementByte === undefined ||
+    data.getUint32(constants + layout.opacityWidthOffset, true) !== 0 ||
+    read(layout.opacityModeOffset) !== 0 ||
+    read(layout.blendModeOffset) !== 0 ||
+    read(layout.directBlendOffset) !== 1 ||
+    [...layout.heightBiasOffsets, ...layout.detailHeightOffsets].some(
+      (offset) => read(offset) !== 0,
+    ) ||
+    !layout.heightGainOffsets.every((offset) => read(offset) >= 0 && read(offset) < 1)
+  )
+    return;
+  // With zero biases and every gain below one, the centered UNORM height stays positive.
+  // A positive-zero width then saturates the dirt gate independently of the blend weights.
+  const gain =
+    placementByte === layout.defaultPlacementByte
+      ? read(layout.defaultGainOffset)
+      : placementByte / layout.defaultPlacementByte;
+  if (!(gain > 0 && gain <= 1)) return;
+  const texture = reflectedColorBinding(data, binding, dirtBindingHash);
+  const uv = texture && materialUVCoordinates(gpu, vertex, count, layout.uvDescriptor);
+  if (!texture || !uv) return;
+  const scale = layout.uvScaleOffsets.map(read);
+  const bias = layout.uvBiasOffsets.map(read);
+  if (![...scale, ...bias].every(Number.isFinite)) return;
+  for (let i = 0; i < uv.length; i += 2) {
+    uv[i] = uv[i] * scale[0] + bias[0];
+    uv[i + 1] = (uv[i + 1] - 1) * scale[1] + 1 + bias[1];
+  }
+  return { texture, uv, gain };
 }
 
 function readLayeredRoadSign(

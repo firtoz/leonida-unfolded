@@ -115,6 +115,6 @@ fn sampleRoom(v:RoomVertex) -> vec4<f32> {
   let interior=sampleRoom(v);
   let surface=Vertex(v.position,v.uv,v.world,v.normal,v.tint,v.material,0u,1.0,v.anchor,v.size,v.dimensions,v.uv,
     vec4(v.tangent,0.0),vec4(v.bitangent,0.0),0.0,1.0);
-  return shadeSurfaceWithRoom(surface,sampled,surfaceMaterial.flags.x!=0u,false,vec3(0.0),false,interior);
+  return shadeSurfaceWithRoom(surface,sampled,surfaceMaterial.flags.x!=0u,false,vec3(0.0),false,interior,false);
 }
 `;

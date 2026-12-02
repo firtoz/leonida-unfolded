@@ -8,6 +8,7 @@ import {
 } from "./street-movement-constants";
 import type { StreetDepthTiles } from "./street-webgpu-occlusion";
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
+import type { StreetWebgpuQualityOptions } from "./street-webgpu-quality";
 import {
   streetDecalControlSharpness,
   streetDecalPrimaryAlphaFloor,
@@ -24,6 +25,7 @@ import {
 } from "./street-material-constants";
 import {
   streetLocalShadow,
+  streetOverheadOcclusion,
   streetShadowMap,
   streetShadowReceiver,
   streetWebgpuShadowMasks,
@@ -2089,6 +2091,7 @@ export class StreetView {
   private readonly shadows: StreetShadows;
   private distantShadows?: StreetShadows;
   private detailShadows?: StreetShadows;
+  private overheadOcclusion?: StreetShadows;
   private sky?: StreetSky;
   private nativeClouds?: StreetNativeClouds;
   private frameBudget?: StreetFrameBudget;
@@ -2166,8 +2169,20 @@ export class StreetView {
     if (preview) {
       preview.setTextureAdmissionWake(() => this.draw());
       this.shadows = new StreetShadows(null, false, preview.maxTextureDimension2D);
-      if (preview.usesLocalShadowDetail)
-        this.detailShadows = new StreetShadows(null, false, preview.maxTextureDimension2D, true);
+      if (preview.needsLocalShadowSchedule)
+        this.detailShadows = new StreetShadows(
+          null,
+          false,
+          preview.maxTextureDimension2D,
+          "detail",
+        );
+      if (preview.usesOverheadOcclusion)
+        this.overheadOcclusion = new StreetShadows(
+          null,
+          false,
+          preview.maxTextureDimension2D,
+          "overhead",
+        );
       if (preview.maxTextureDimension2D >= streetShadowMap.distantSize)
         this.distantShadows = new StreetShadows(null, true);
     } else {
@@ -2218,6 +2233,7 @@ export class StreetView {
               : undefined,
             mesh.webgpuPreview,
             mesh.streamDepth,
+            () => this.draw(),
           )
         : null;
     this.aerial = gl?.createTexture() ?? null;
@@ -3124,6 +3140,34 @@ export class StreetView {
     this.draw();
   }
 
+  setLiveGraphicsQuality(quality: StreetWebgpuQualityOptions) {
+    const preview = this.world?.setLiveGraphicsQuality(quality);
+    if (!preview) return;
+    if (preview.needsLocalShadowSchedule) {
+      this.detailShadows ??= new StreetShadows(
+        null,
+        false,
+        preview.maxTextureDimension2D,
+        "detail",
+      );
+    } else {
+      this.detailShadows?.dispose();
+      this.detailShadows = undefined;
+    }
+    if (preview.usesOverheadOcclusion) {
+      this.overheadOcclusion ??= new StreetShadows(
+        null,
+        false,
+        preview.maxTextureDimension2D,
+        "overhead",
+      );
+    } else {
+      this.overheadOcclusion?.dispose();
+      this.overheadOcclusion = undefined;
+    }
+    this.redraw();
+  }
+
   private draw(sceneChanged = true) {
     if (sceneChanged) this.sceneDirty = true;
     if (!this.paused && !this.backgrounded && !this.frame)
@@ -3642,10 +3686,30 @@ export class StreetView {
                   this.paintShadowCascade(center, inside, axes, !moving, target, camera),
               )
             : undefined;
+        const overhead =
+          altitude < streetLocalShadow.maxAltitudeMeters ? this.overheadOcclusion : undefined;
+        const overheadDelay =
+          scheduleShadows && this.lighting && overhead
+            ? overhead.update(
+                camera.eye,
+                this.mesh.origin,
+                streetOverheadOcclusion.direction,
+                1,
+                revision,
+                now,
+                !moving,
+                this.yaw,
+                altitude,
+                this.locations,
+                (center, inside, axes, target) =>
+                  this.paintShadowCascade(center, inside, axes, !moving, target, camera),
+              )
+            : undefined;
         this.world.setShadowSampling(
           this.lighting ? this.shadows.sample : undefined,
           this.lighting ? this.distantShadows?.sample : undefined,
           this.lighting && scheduleShadows ? detail?.sample : undefined,
+          this.lighting && scheduleShadows ? overhead?.sample : undefined,
         );
         // Match the native eight-sample cycle on full rendered frames.
         const ditherEnabled = !this.reducedMotion.matches;
@@ -3686,6 +3750,7 @@ export class StreetView {
           distantDelay ?? Infinity,
           shadowDelay ?? Infinity,
           detailDelay ?? Infinity,
+          overheadDelay ?? Infinity,
         );
         if (
           this.lighting &&
@@ -3772,6 +3837,7 @@ export class StreetView {
     this.edgeAA?.dispose();
     this.distantShadows?.dispose();
     this.detailShadows?.dispose();
+    this.overheadOcclusion?.dispose();
     if (this.shadowShader) this.gl?.deleteProgram(this.shadowShader.program);
     if (this.fixedDepthShadowShader) this.gl?.deleteProgram(this.fixedDepthShadowShader);
     this.sky?.dispose();

@@ -1,4 +1,8 @@
 import { streetImposterBandGeometry } from "./street-imposter-constants";
+import type { StreetWebgpuQualityOptions } from "./street-webgpu-quality";
+import { streetMeshLodEconomy, streetModelDistanceScale } from "./street-webgpu-quality";
+import { StreetTerrainLipShadows } from "./street-terrain-lip-shadows";
+import { streetTerrainLipShadow } from "./street-shadow-constants";
 import type { StreetTextureHandle } from "./street-texture-handle";
 import type { StreetWebgpuCanopyEnvironment } from "./street-webgpu-canopy";
 import {
@@ -54,7 +58,9 @@ import type {
   InstanceTile,
   PropMaterialLayers,
   StaticMaterialLayers,
+  StaticLayerDetail,
   StreetChunk,
+  StreetDiffuseCutout,
   StreetRoomMaterial,
 } from "./street-mesh";
 import {
@@ -81,6 +87,7 @@ import {
   terrainTexturePrefix,
   terrainWeightPrefix,
   type StreetBlockTexture,
+  type StreetSectorReliefImage,
   type StreetTextureImage,
   type TerrainLayers,
 } from "./street-terrain-material";
@@ -273,6 +280,8 @@ type VisibilityPlan = {
   bridgeParents: Set<Chunk>;
   skylineChildren: Map<Chunk, Chunk[]>;
   skylineCoverage: Map<Chunk, { read: number; write: number }>;
+  preciseBridgeCoverage: boolean;
+  bridgeCoverage?: ReadonlyMap<StreetChunk, number>;
   pairedCanopyChildren: Set<Chunk>;
   placedCanopyChildren: Set<Chunk>;
   placedCanopyReplacements: Map<Chunk, Map<Chunk, ReturnType<typeof matchPlacedCanopyOrdinals>>>;
@@ -383,6 +392,16 @@ function staticLayerTextures(layers: StaticMaterialLayers) {
           ? terrainTexturePrefix + "layer-control:"
           : materialMaskChainPrefix) + key,
   );
+}
+function staticDetailSlice(
+  detail: StaticLayerDetail | undefined,
+  maskIndex: number | null | undefined,
+  allowRemap: boolean,
+) {
+  if (!detail) return;
+  const [, , , , slice, remap] = detail;
+  if (remap && !allowRemap) return;
+  return slice ?? (maskIndex == null ? undefined : (remap?.[maskIndex] ?? maskIndex));
 }
 const roomGlassRoles = [
   "diffuse",
@@ -528,7 +547,9 @@ const distantShadowCaster = (mesh: StreetChunk) =>
 export class StreetWorld {
   shadowRevision = 0;
   private lightingMaterials = false;
-  private readonly sectorTerrainDetail: boolean;
+  private get sectorTerrainDetail() {
+    return this.webgpuPreview?.authoredTerrainDetail === true;
+  }
   private shadowMaterials?: Map<string, number>;
   private flightTerrain = false;
   private distantCanopy = false;
@@ -560,6 +581,10 @@ export class StreetWorld {
   private closeForegroundWanted = new Set<string>();
   private readonly closeRequested = new Set<string>();
   private readonly detailNormals = new Map<StreetTextureHandle, StreetTextureHandle>();
+  private readonly sectorReliefs = new Map<
+    StreetTextureHandle,
+    { image: StreetSectorReliefImage; packed: StreetTextureHandle; atlasIds: string[] }
+  >();
   private readonly alphaTextures = new WeakSet<StreetTextureHandle>();
   private readonly compressedRoadHeights = new WeakSet<StreetTextureHandle>();
   private readonly roadColorLuminance = new WeakMap<StreetTextureHandle, number>();
@@ -664,7 +689,7 @@ export class StreetWorld {
     }
   >();
   private readonly openRollerBounds = new WeakMap<Float32Array, Bounds | null>();
-  private attachedLodFamilies?: { skyline: Map<Chunk, Chunk[]>; bridges: Map<Chunk, Chunk[]> };
+  private attachedLodFamilies?: ReturnType<StreetWorld["buildAttachedLodFamilies"]>;
   private occlusionReview?: StreetOcclusionReview;
   private occlusionRevision = 0;
   private occlusionLighting?: StreetLighting;
@@ -704,8 +729,8 @@ export class StreetWorld {
     private readonly oceanWaves?: StreetOceanWaves,
     private readonly webgpuPreview?: StreetWebgpuPreview,
     private reportDepth?: (depth?: { camera: StreetStreamView; tiles: StreetDepthTiles }) => void,
+    private readonly requestFrame?: () => void,
   ) {
-    this.sectorTerrainDetail = webgpuPreview?.authoredTerrainDetail === true;
     webgpuPreview?.setTextureReloadRecipe((handle) => {
       const recipe = this.nativeTextureRecipes.get(handle);
       return recipe?.kind === "color" && !recipe.ground ? recipe : undefined;
@@ -1130,7 +1155,7 @@ export class StreetWorld {
       const span = spans[index];
       if (span.texture?.startsWith(dynamicTerrainPrefix) && span.textureBounds)
         (textureBounds ??= new Map()).set(span.texture, local(span.textureBounds));
-      if (this.sectorTerrainDetail && span.terrain?.sectorPage && span.textureBounds)
+      if (span.terrain?.sectorPage && span.textureBounds)
         (sectorPageBounds ??= new Map()).set(span.terrain.sectorPage, local(span.textureBounds));
       if (span.terrain)
         (terrainLayers ??= []).push({
@@ -1149,7 +1174,10 @@ export class StreetWorld {
           : ground
             ? streetDrawColorRoute.ground
             : closePropDecal ||
-                (ordinaryStructure && !span.overlay && !span.staticLayers && !span.room)
+                (ordinaryStructure &&
+                  !span.overlay &&
+                  (!span.staticLayers || span.staticLayers.authoredProp) &&
+                  !span.room)
               ? streetDrawColorRoute.preferredRefinement
               : span.overlay
                 ? streetDrawColorRoute.base
@@ -1617,6 +1645,38 @@ export class StreetWorld {
     this.textureSelectionDirty = true;
   }
 
+  setLiveGraphicsQuality(quality: StreetWebgpuQualityOptions) {
+    const preview = this.webgpuPreview;
+    if (!preview) return;
+    const needsCoverage = quality.foliageCoverage && !preview.usesFoliageCoverage;
+    const handoff = preview.usesFoliageShadowHandoff;
+    const terrainLips = preview.usesTerrainLipShadows;
+    const detail = preview.usesLocalShadowDetail;
+    const meshLod = preview.meshLodScale;
+    const foliageLod = preview.foliageLodScale;
+    const bands = preview.distanceQuality;
+    preview.setLiveQuality(quality);
+    const lodChanged =
+      meshLod !== preview.meshLodScale ||
+      foliageLod !== preview.foliageLodScale ||
+      bands?.nearMeters !== preview.distanceQuality?.nearMeters ||
+      bands?.farMeters !== preview.distanceQuality?.farMeters;
+    if (lodChanged) this.visibilityPlan = undefined;
+    if (terrainLips && !preview.usesTerrainLipShadows) this.terrainLipShadows.stop();
+    if (
+      handoff !== preview.usesFoliageShadowHandoff ||
+      terrainLips !== preview.usesTerrainLipShadows ||
+      detail !== preview.usesLocalShadowDetail ||
+      lodChanged
+    )
+      this.shadowRevision++;
+    if (needsCoverage)
+      for (const { mesh, bounds } of this.chunks.values())
+        preview.updateFoliageCoverage(mesh, bounds);
+    this.textureSelectionDirty = true;
+    return preview;
+  }
+
   setWaterOptics(source: StreetWaterOptics) {
     if (this.waterOptics?.source === source) return false;
     this.deleteWaterOptics(this.waterOptics);
@@ -1690,6 +1750,11 @@ export class StreetWorld {
   }
 
   private deleteMaterialTexture(texture: StreetTextureHandle) {
+    const relief = this.sectorReliefs.get(texture);
+    if (relief) {
+      this.webgpuPreview?.deleteTexture(relief.packed);
+      this.sectorReliefs.delete(texture);
+    }
     const normal = this.detailNormals.get(texture);
     if (normal) {
       this.nativeTextureRecipes.delete(normal);
@@ -2661,6 +2726,14 @@ export class StreetWorld {
     }
     if (image.alphaCutout) this.alphaTextures.add(texture);
     textures.set(key, texture);
+    if (this.webgpuPreview && image.sectorRelief) {
+      this.sectorReliefs.set(texture, {
+        image: image.sectorRelief,
+        packed: { webgl: null },
+        atlasIds: image.sectorRelief.slices.map((slice) => detailAtlasSlicePrefix + slice),
+      });
+      this.textureSelectionDirty = true;
+    }
     if (textures === this.groundTextures)
       this.terrainThumbnails.install(texture, image, image.authoredMips);
     if (
@@ -2971,7 +3044,11 @@ export class StreetWorld {
           hasCutout = false;
         if (selected && onScreen(bounds, horizon))
           for (const [index, span] of (mesh.appearance?.spans ?? []).entries()) {
-            const { texture, bump } = span;
+            const { texture } = span;
+            const bump =
+              mesh.kind !== "foliage" || this.webgpuPreview?.authoredTreeNormals
+                ? span.bump
+                : undefined;
             if (
               !texture ||
               span.overlay ||
@@ -3000,7 +3077,11 @@ export class StreetWorld {
               hasOpaque ||= !span.cutout;
               groupInputs.add(texture);
               if (this.closeTextures.get(texture)) groupInputs.add(closeMaterialPrefix + texture);
-              if (bump && this.lightingMaterials) groupInputs.add(bump);
+              if (bump && this.lightingMaterials) {
+                groupInputs.add(bump);
+                const range = streetDistance(extent, camera.eye);
+                if (range < (objectNormals.get(bump) ?? Infinity)) objectNormals.set(bump, range);
+              }
             }
           }
         if (groupInputs?.size)
@@ -3103,24 +3184,42 @@ export class StreetWorld {
             waterDecals.set(texture, range);
         continue;
       }
-      if (mesh.kind === "terrain") {
+      const bridgeMaterials =
+        mesh.kind === "road" && this.webgpuPreview?.authoredBridgeMaterials === true;
+      if (mesh.kind === "terrain" || bridgeMaterials) {
         for (const [
           i,
           { texture, ground, overlay, fallback, decalTintMasks, staticLayers, surfacePalette },
         ] of (mesh.appearance?.spans ?? []).entries()) {
           const extent = spanBounds?.[i] ?? bounds;
           const range = streetDistance(extent, camera.eye);
-          if (staticLayers && range < 24 ** 2 && onScreen(extent, streetHorizon)) {
+          if (
+            staticLayers &&
+            (bridgeMaterials ? staticLayers.bridgePalette && !overlay : range < 24 ** 2) &&
+            onScreen(extent, streetHorizon)
+          ) {
             const score = materialScore(extent, range, true);
             const ids = staticLayerTextures(staticLayers);
             layeredMaterials.push({ ids, score });
             for (const id of ids) nativeEarlySurfaceSources?.add(id);
-            if (this.lightingMaterials && staticLayers.normals) {
-              const normals = staticLayers.normals.map((key) => terrainNormalPrefix + key);
+            if (
+              staticLayers.dirt &&
+              (!staticLayers.dirtOverlayUv1 || this.webgpuPreview?.authoredPavementDetail) &&
+              (nativeRenderer || staticLayers.pavementDirtGain === undefined)
+            )
+              layeredMaterials.push({ ids: [authoredDiffusePrefix + staticLayers.dirt], score });
+            if (this.webgpuPreview?.authoredPavementDetail) {
+              const details = this.staticLayerDetailInputs(staticLayers, ids);
+              if (details.length) layeredMaterials.push({ ids: details, score });
+            }
+            const normalKeys = this.staticLayerNormalKeys(staticLayers);
+            if (normalKeys) {
+              const normals = normalKeys.map((key) => terrainNormalPrefix + key);
               layeredMaterials.push({ ids: normals, score });
               for (const id of normals) nativeEarlySurfaceSources?.add(id);
             }
           }
+          if (bridgeMaterials) continue;
           if (decalTintMasks && onScreen(extent, streetHorizon))
             layeredMaterials.push({
               ids: decalTintMasks,
@@ -3228,13 +3327,17 @@ export class StreetWorld {
           count,
           noDecalColor,
           propLayers: authored,
-          staticLayers,
+          staticLayers: decodedStaticLayers,
           room,
           decalTintMask,
           surfacePalette,
           surfaceDecalBlend,
         } = span;
         if (noDecalColor) continue;
+        const staticLayers =
+          decodedStaticLayers?.authoredProp && !this.webgpuPreview?.authoredPropMaterials
+            ? undefined
+            : decodedStaticLayers;
         const extent = spanBounds?.[index];
         const inFrame = extent ? onScreen(extent, horizon) : objectInFrame;
         const closeFacade = Boolean(
@@ -3285,17 +3388,12 @@ export class StreetWorld {
               layeredMaterials.push({ ids: [dirt], score: objectScore });
               drawInputs?.push(dirt);
             }
-            if (this.lightingMaterials && staticLayers.normals)
-              drawInputs?.push(...staticLayers.normals.map((key) => terrainNormalPrefix + key));
-            for (const [index, detail] of (staticLayers.detail ?? []).entries()) {
-              const slice =
-                detail?.[4] ?? (detail ? this.materialMaskSlices.get(ids[index + 2]) : undefined);
-              if (slice != null && detail) {
-                const atlas = detailAtlasSlicePrefix + slice;
-                const detailInputs = detail[3] ? [atlas, streetBlueNoiseId] : [atlas];
-                layeredMaterials.push({ ids: detailInputs, score: objectScore });
-                drawInputs?.push(...detailInputs);
-              }
+            const normalKeys = this.staticLayerNormalKeys(staticLayers);
+            if (normalKeys) drawInputs?.push(...normalKeys.map((key) => terrainNormalPrefix + key));
+            const details = this.staticLayerDetailInputs(staticLayers, ids);
+            if (details.length) {
+              layeredMaterials.push({ ids: details, score: objectScore });
+              drawInputs?.push(...details);
             }
             if (drawInputs && !overlay)
               recordFacade(nativeLayeredFacades, [...new Set(drawInputs)], extent ?? bounds, dirt);
@@ -3362,7 +3460,7 @@ export class StreetWorld {
             const ordinary =
               !overlay &&
               !authored &&
-              !staticLayers &&
+              (!staticLayers || staticLayers.authoredProp) &&
               !room &&
               !span.cutout &&
               !span.road &&
@@ -3742,6 +3840,7 @@ export class StreetWorld {
       layeredMaterials,
       nativeSurfaceSources,
       waterCoverage ? textureOrder(waterCoverage) : undefined,
+      visibleSectorPages,
     );
     if (nativeSurfaceSources && nativeExteriorDecals) {
       for (const id of textureOrder(
@@ -4022,6 +4121,7 @@ export class StreetWorld {
     layeredMaterials: readonly { ids: string[] }[],
     nativeSurfaceSources?: Set<string>,
     waterCoverage: readonly string[] = [],
+    visibleSectorPages?: ReadonlySet<string>,
   ) {
     const wanted = new Set<string>(),
       masks = new Set<string>(),
@@ -4094,6 +4194,15 @@ export class StreetWorld {
       for (const id of ids) layeredWanted.add(id);
     }
     for (const id of layeredWanted) wanted.add(id);
+    for (const id of visibleSectorPages ?? []) {
+      const page = this.textures.get(id);
+      const relief = page && this.sectorReliefs.get(page);
+      if (!relief || relief.atlasIds.some((atlasId) => this.terrainMissing.has(atlasId))) continue;
+      for (const atlasId of relief.atlasIds) {
+        wanted.add(atlasId);
+        nativeSurfaceSources?.add(atlasId);
+      }
+    }
     for (const key of waterCoverage) nativeSurfaceSources?.add(key);
     this.terrainWanted = waterCoverage.length ? new Set([...waterCoverage, ...wanted]) : wanted;
     this.layeredMaterialWanted = layeredWanted;
@@ -4116,6 +4225,31 @@ export class StreetWorld {
       if (this.terrainTextures.has(id) || this.terrainPending.has(id)) continue;
       this.requestTerrainTexture(id);
     }
+  }
+  private staticLayerNormalKeys(material: StaticMaterialLayers) {
+    if (
+      this.lightingMaterials &&
+      (!material.groundedNormalFrame || this.webgpuPreview?.authoredGroundNormals)
+    )
+      return material.normals;
+  }
+  private staticLayerDetailInputs(material: StaticMaterialLayers, layerIds: readonly string[]) {
+    const inputs: string[] = [];
+    let noise = false;
+    for (const [index, detail] of (material.detail ?? []).entries()) {
+      const slice = staticDetailSlice(
+        detail,
+        this.materialMaskSlices.get(layerIds[index + 2]),
+        this.webgpuPreview?.authoredPavementDetail === true,
+      );
+      if (slice === undefined || !detail) continue;
+      const id = detailAtlasSlicePrefix + slice;
+      if (this.terrainMissing.has(id)) continue;
+      if (!inputs.includes(id)) inputs.push(id);
+      noise ||= detail[3] === 1;
+    }
+    if (noise) inputs.push(streetBlueNoiseId);
+    return inputs;
   }
   private requestTerrainTexture(id: string) {
     this.terrainPending.add(id);
@@ -4784,12 +4918,17 @@ export class StreetWorld {
   }
 
   private readonly reprojectShadow = new WeakMap<StreetChunk, boolean>();
+  private readonly terrainLipShadows = new StreetTerrainLipShadows(() => {
+    this.shadowRevision++;
+    this.requestFrame?.();
+  });
   setShadowSampling(
     near: StreetShadowSample | undefined,
     distant: StreetShadowSample | undefined,
     detail?: StreetShadowSample,
+    overhead?: StreetShadowSample,
   ) {
-    this.webgpuPreview?.setShadowSampling(near, distant, detail);
+    this.webgpuPreview?.setShadowSampling(near, distant, detail, overhead);
   }
 
   get presentsNativeShadows() {
@@ -4845,6 +4984,27 @@ export class StreetWorld {
       receiverZ?: number;
     },
   ) {
+    const preview = this.webgpuPreview;
+    if (native?.target.detail && preview?.usesTerrainLipShadows) {
+      const casters: StreetWebgpuShadowCaster[] = [];
+      for (const { mesh, bounds } of this.cache.keys()) {
+        if (mesh.kind !== "terrain" || !mesh.id.endsWith(":detail")) continue;
+        const [x, y] = native.eye;
+        const dx = Math.max(bounds[0] - x, x - bounds[3], 0);
+        const dy = Math.max(bounds[1] - y, y - bounds[4], 0);
+        if (dx * dx + dy * dy > streetTerrainLipShadow.radiusMeters ** 2) continue;
+        for (const first of this.terrainLipShadows.ranges(mesh, native.eye))
+          casters.push({ mesh, first, count: 3, mask: null, range: 0 });
+      }
+      preview.queueShadowCascade(
+        { ...native.target, terrainLips: true },
+        native.axes,
+        native.eye,
+        casters,
+      );
+    }
+    if (native?.target.detail && !preview?.usesLocalShadowDetail) return;
+
     const { gl } = this,
       alpha = uniform("alphaLayer"),
       instanced = uniform("instanced");
@@ -4858,7 +5018,7 @@ export class StreetWorld {
       gl.disable(gl.STENCIL_TEST);
       gl.activeTexture(gl.TEXTURE1);
     }
-    if (settled && !this.loading && !native?.target.detail) {
+    if (settled && !this.loading && !native?.target.detail && !native?.target.overhead) {
       const start = performance.now();
       let extraCount = 0,
         extraBytes = 0;
@@ -4952,7 +5112,11 @@ export class StreetWorld {
       // The close pass resolves object and foliage shadows. Terrain and road
       // coverage remains in the broad pass, where near-coincident ground LODs
       // cannot imprint high-frequency self-shadow bands on visible paving.
-      if (native?.target.detail && (mesh.kind === "terrain" || mesh.kind === "road")) continue;
+      if (
+        ((native?.target.detail || native?.target.overhead) && mesh.kind === "terrain") ||
+        (native?.target.detail && mesh.kind === "road")
+      )
+        continue;
       if (!(distant ? distantShadowCaster(mesh) : shadowCaster(mesh)) || !inside(bounds)) continue;
       if (
         mesh.kind === "prop" &&
@@ -4984,9 +5148,15 @@ export class StreetWorld {
         }
         defer = !reproject;
       }
+      const foliageScale = mesh.vegetationLod?.fallback
+        ? 1
+        : (this.webgpuPreview?.modelLodScaleAt(
+            native ? streetDistance(bounds, native.eye) : chunk.drawDistance,
+            true,
+          ) ?? 1);
       const range =
         canopyShadowCaster(mesh) || mesh.vegetationFadeStart !== undefined
-          ? (mesh.vegetation ?? 0)
+          ? (mesh.vegetation ?? 0) * foliageScale
           : 0;
       currentRange = range;
       nativeCanopy = mesh.instances?.affine && canopyShadowCaster(mesh) ? true : undefined;
@@ -5175,7 +5345,8 @@ export class StreetWorld {
         bridgeIds.set(key, bridgeIds.has(key) ? null : chunk);
     }
     const skyline = new Map<Chunk, Chunk[]>(),
-      bridges = new Map<Chunk, Chunk[]>();
+      bridges = new Map<Chunk, Chunk[]>(),
+      bridgeCoverageParents = new Map<Chunk, Chunk>();
     for (const [ids, families] of [
       [attached, skyline],
       [bridgeIds, bridges],
@@ -5186,6 +5357,13 @@ export class StreetWorld {
         const parent = ids.get(link.parent.join(":")),
           parentLink = parent?.mesh.placementLod;
         if (!parent || !parentLink?.children || link.level >= parentLink.level) continue;
+        if (
+          families === bridges &&
+          child.mesh.kind === "road" &&
+          attached.get(`${link.map}:${link.ordinal}`) === child &&
+          attached.get(link.parent.join(":")) === parent
+        )
+          bridgeCoverageParents.set(child, parent);
         if (families === skyline && (child.mesh.kind !== "skyline" || parentLink.children <= 1))
           continue;
         const siblings = families.get(parent);
@@ -5193,7 +5371,7 @@ export class StreetWorld {
         else families.set(parent, [child]);
       }
     }
-    return { skyline, bridges };
+    return { skyline, bridges, bridgeCoverageParents };
   }
 
   private visibleChunks(
@@ -5201,6 +5379,11 @@ export class StreetWorld {
     inView: ReturnType<typeof streetFrustum>,
     hasStencil: boolean,
   ): VisibilityPlan {
+    const preciseBridgeCoverage = hasStencil && this.webgpuPreview?.preciseBridgeCoverage === true;
+    const detail = this.webgpuPreview;
+    const bands = detail?.distanceQuality;
+    const fixedMeshScale = detail?.meshLodScale ?? 1;
+    const fixedFoliageScale = detail?.foliageLodScale ?? 1;
     const prior = this.visibilityPlan,
       {
         eye: [x, y, z],
@@ -5211,6 +5394,7 @@ export class StreetWorld {
       } = camera;
     if (
       prior &&
+      prior.preciseBridgeCoverage === preciseBridgeCoverage &&
       prior.flightTerrain === this.flightTerrain &&
       prior.camera.yaw === yaw &&
       prior.camera.pitch === pitch &&
@@ -5254,18 +5438,46 @@ export class StreetWorld {
     }
     for (const collection of [this.chunks, this.navigation])
       for (const chunk of collection.values()) {
-        const { mesh, horizon } = chunk;
+        const { mesh } = chunk;
+        const { kind } = mesh;
+        if (kind === "collision") continue;
+        const foliage =
+          kind === "foliage" || mesh.vegetation !== undefined || mesh.modelName?.startsWith("veg_");
+        const adjustFoliage = foliage && !mesh.vegetationLod?.fallback;
+        const adjustMesh = !foliage && (kind === "structure" || kind === "prop");
+        const distance =
+          bands && (adjustFoliage || (adjustMesh && fixedMeshScale > 1))
+            ? streetDistance(chunk.bounds, camera.eye)
+            : undefined;
+        const foliageScale = !adjustFoliage
+          ? 1
+          : distance === undefined
+            ? fixedFoliageScale
+            : detail!.modelLodScaleAt(distance, true);
+        const meshScale =
+          adjustMesh && fixedMeshScale > 1
+            ? Math.max(
+                1,
+                distance === undefined ? fixedMeshScale : detail!.modelLodScaleAt(distance),
+              )
+            : 1;
+        const horizon =
+          chunk.horizon *
+          (foliage
+            ? mesh.vegetation === undefined
+              ? Math.max(1, foliageScale)
+              : foliageScale
+            : meshScale);
         const scene = mesh.interior?.scene;
         if (scene && !interiorCamera.has(scene.id))
           interiorCamera.set(
             scene.id,
             trackInteriorCamera(scene, worldCamera.eye, this.interiorCamera.get(scene.id)),
           );
-        const { kind } = mesh;
-        if (kind === "collision") continue;
-        const cell = chunk.visibilityCell;
+        const cell = horizon === chunk.horizon ? chunk.visibilityCell : undefined;
         const [left, bottom, , right, top] = chunk.bounds;
-        const radius = mesh.vegetation ?? mesh.drawDistance;
+        const radius =
+          mesh.vegetation === undefined ? mesh.drawDistance : mesh.vegetation * foliageScale;
         if (kind === "terrain") {
           if (!terrainInView(chunk.bounds, mesh.overview)) continue;
         } else if (cell && !cell.visible) continue;
@@ -5282,12 +5494,16 @@ export class StreetWorld {
         if (kind === "skyline") {
           const link = mesh.placementLod;
           const name = mesh.modelName ?? "";
-          if (
-            mesh.drawDistance === aerialSkylineRadius &&
-            link?.distance &&
-            !streetLodInRange(chunk.bounds, camera.eye, link.distance)
-          )
-            continue;
+          if (mesh.drawDistance === aerialSkylineRadius && link?.distance) {
+            const skylineScale =
+              bands && fixedMeshScale > 1
+                ? detail!.modelLodScaleAt(streetDistance(chunk.bounds, camera.eye))
+                : fixedMeshScale;
+            if (
+              !streetLodInRange(chunk.bounds, camera.eye, link.distance * Math.max(1, skylineScale))
+            )
+              continue;
+          }
           const district = hasStencil && (mesh.aggregate || districtAggregate.test(name));
           if (
             !district &&
@@ -5384,7 +5600,7 @@ export class StreetWorld {
         if (hasStencil && mesh.kind === "skyline" && terrainSectorLod.test(mesh.modelName ?? ""))
           fallbackTerrain.add(chunk);
         if (aggregate) aggregateFallback.add(chunk);
-        chunk.drawDistance = streetDistance(chunk.bounds, camera.eye);
+        chunk.drawDistance = distance ?? streetDistance(chunk.bounds, camera.eye);
         chunk.visibilityPass = pass;
         visible.push(chunk);
 
@@ -5504,6 +5720,7 @@ export class StreetWorld {
     }
     const skylineChildren = new Map<Chunk, Chunk[]>();
     const skylineCoverage: VisibilityPlan["skylineCoverage"] = new Map();
+    let bridgeCoverage: Map<StreetChunk, number> | undefined;
     const families = (this.attachedLodFamilies ??= this.buildAttachedLodFamilies());
     if (aggregateFallback.size) {
       // Off-screen siblings may be attached. Include their identities when
@@ -5527,6 +5744,11 @@ export class StreetWorld {
         (a, b) =>
           comparePriority(a.drawDistance, b.drawDistance) || compareKeys(a.mesh.id, b.mesh.id),
       );
+      const bridgeParents = preciseBridgeCoverage ? families.bridgeCoverageParents : undefined;
+      const coverageParent = (child: Chunk) => bridgeParents?.get(child) ?? parents.get(child);
+      const bridgeWriters = bridgeParents
+        ? [...bridgeParents.keys()].filter((child) => child.visibilityPass === pass)
+        : [];
       if (incomplete.length <= skylineCoverageBits.length) {
         for (const [i, parent] of incomplete.entries())
           skylineCoverage.set(parent, { read: skylineCoverageBits[i], write: 0 });
@@ -5536,8 +5758,11 @@ export class StreetWorld {
         const footprints = new Map(
           incomplete.map((parent) => [parent, [...parent.bounds] as Bounds]),
         );
-        for (const child of parents.keys())
-          for (let parent = parents.get(child); parent; parent = parents.get(parent)) {
+        const writers = bridgeWriters.length
+          ? [...parents.keys(), ...bridgeWriters]
+          : parents.keys();
+        for (const child of writers)
+          for (let parent = coverageParent(child); parent; parent = coverageParent(parent)) {
             const footprint = footprints.get(parent);
             if (!footprint) continue;
             for (let axis = 0; axis < 3; axis++) {
@@ -5578,6 +5803,13 @@ export class StreetWorld {
             write |= skylineCoverage.get(parent)?.read ?? 0;
           if (write)
             skylineCoverage.set(child, { read: skylineCoverage.get(child)?.read ?? 0, write });
+        }
+      if (skylineCoverage.size)
+        for (const child of bridgeWriters) {
+          let write = 0;
+          for (let parent = coverageParent(child); parent; parent = coverageParent(parent))
+            write |= skylineCoverage.get(parent)?.read ?? 0;
+          if (write) (bridgeCoverage ??= new Map()).set(child.mesh, write);
         }
     }
     const pairedCanopyChildren = new Set<Chunk>();
@@ -5621,7 +5853,11 @@ export class StreetWorld {
       }
       if (ranges?.length !== 1 || ranges[0].first !== 0 || ranges[0].count !== lod.count) continue;
       const [left, bottom, low, right, top, high] = child.bounds;
-      const fullCoverage = child.mesh.vegetationFadeStart ?? child.mesh.vegetation ?? 0;
+      const fullCoverage =
+        (child.mesh.vegetationFadeStart ?? child.mesh.vegetation ?? 0) *
+        (child.mesh.vegetationLod?.fallback
+          ? 1
+          : (detail?.modelLodScaleAt(child.drawDistance, true) ?? 1));
       if (
         Math.hypot(
           Math.max(Math.abs(left - x), Math.abs(right - x)),
@@ -5672,7 +5908,17 @@ export class StreetWorld {
       const selected: Chunk[] = [];
       for (const child of children) {
         if (child.visibilityPass !== pass) continue;
-        if (streetLodInRange(child.bounds, camera.eye, child.mesh.placementLod!.distance!))
+        const detailScale =
+          children.length === 1 && lod.children === 1
+            ? (detail?.modelLodScaleAt(child.drawDistance) ?? 1)
+            : 1;
+        if (
+          streetLodInRange(
+            child.bounds,
+            camera.eye,
+            child.mesh.placementLod!.distance! * detailScale,
+          )
+        )
           selected.push(child);
         else if (streetLodInRange(parent.bounds, camera.eye, lod.distance!))
           bridgeFallbacks.set(child, parent);
@@ -5694,6 +5940,8 @@ export class StreetWorld {
       bridgeParents,
       skylineChildren,
       skylineCoverage,
+      preciseBridgeCoverage,
+      bridgeCoverage,
       pairedCanopyChildren,
       placedCanopyChildren,
       placedCanopyReplacements,
@@ -5816,6 +6064,7 @@ export class StreetWorld {
       cropFadeEnd = 0;
     const hasStencil = nativeRenderer || Boolean(legacyGl?.getContextAttributes()?.stencil);
     const visibility = this.visibleChunks(camera, inView, hasStencil);
+    this.webgpuPreview?.setBridgeCoverage(visibility.bridgeCoverage);
     const priorOcclusion = this.opaqueOcclusion;
     const occlusionMaterials = this.reflectionMaterials;
     const validOcclusion =
@@ -6191,8 +6440,61 @@ export class StreetWorld {
       const key = closeMaterialPrefix + id;
       this.requestTexture(key, ground, this.textureRequestCompression(key, ground));
     }
-    const reviewCoarse = rendererReview.lod ? new Set<Chunk>() : undefined;
-    if (reviewCoarse) {
+    const lowMeshDetail =
+      preview && (preview.distanceQuality || preview.meshLodScale === streetModelDistanceScale.low);
+    const reviewCoarse = rendererReview.lod || lowMeshDetail ? new Set<Chunk>() : undefined;
+    if (reviewCoarse && lowMeshDetail && preview) {
+      for (const [parent, children] of replacements) {
+        const child = children[0];
+        const { mesh } = parent;
+        if (
+          children.length !== 1 ||
+          preview.modelLodScaleAt(child.drawDistance) !== streetModelDistanceScale.low ||
+          (mesh.kind !== "structure" && mesh.kind !== "prop") ||
+          coveredClones.has(parent) ||
+          coveredPrefabs.has(parent) ||
+          occluded?.has(parent) ||
+          mesh.interior ||
+          mesh.instances ||
+          child.mesh.instances ||
+          mesh.modelName?.startsWith("veg_") ||
+          mesh.indices.length >= child.mesh.indices.length ||
+          child.drawDistance < streetMeshLodEconomy.minimumMeters ** 2
+        )
+          continue;
+        const box = streetScreenBounds(child.bounds, camera);
+        if (
+          !box ||
+          Math.max((box[2] - box[0]) * frameWidth, (box[3] - box[1]) * frameHeight) * 0.5 >
+            streetMeshLodEconomy.maximumPixels
+        )
+          continue;
+        const textures: StreetTextureHandle[] = [];
+        const spans = mesh.appearance?.spans;
+        if (
+          !spans?.length ||
+          !spans.every((span) => {
+            if (
+              span.overlay ||
+              span.water ||
+              span.cutout ||
+              span.staticLayers ||
+              span.room ||
+              span.fallback
+            )
+              return false;
+            if (!span.texture) return Boolean(span.vertexPalette);
+            const handle = this.closeTextures.get(span.texture) ?? this.textures.get(span.texture);
+            if (!handle) return false;
+            textures.push(handle);
+            return true;
+          })
+        )
+          continue;
+        if (preview.hasResidentModel(mesh, textures)) reviewCoarse.add(child);
+      }
+    }
+    if (reviewCoarse && rendererReview.lod) {
       for (const [parent, children] of replacements) {
         if (
           children.length !== 1 ||
@@ -6480,7 +6782,11 @@ export class StreetWorld {
             if (!detail || !instances?.affine || !instances.ordinals) continue;
             const indices = lod.parentIndices;
             if (indices?.length && indices.length !== lod.count) continue;
-            const threshold = child.mesh.vegetationFadeStart ?? child.mesh.vegetation ?? 0;
+            const scale = child.mesh.vegetationLod?.fallback
+              ? 1
+              : (preview?.modelLodScaleAt(child.drawDistance, true) ?? 1);
+            const threshold =
+              (child.mesh.vegetationFadeStart ?? child.mesh.vegetation ?? 0) * scale;
             if (
               paired &&
               chunk.mesh.cropCanopy &&
@@ -6488,7 +6794,7 @@ export class StreetWorld {
               child.mesh.vegetationFadeStart !== undefined
             ) {
               cropStart = threshold;
-              cropEnd = child.mesh.vegetation ?? 0;
+              cropEnd = (child.mesh.vegetation ?? 0) * scale;
             }
             let fullyDrawn = 0;
             for (const { first, count } of detail.ranges)
@@ -6650,8 +6956,12 @@ export class StreetWorld {
         if (packedSlodCenter) legacyGl?.uniform4f(packedSlodUniform, ...packedSlodCenter, 1);
         else legacyGl?.uniform4f(packedSlodUniform, 0, 0, 0, 0);
       }
-      const from = chunk.mesh.vegetationFadeStart ?? 0;
-      const to = chunk.mesh.vegetationFadeStart === undefined ? 0 : (chunk.mesh.vegetation ?? 0);
+      const scale = chunk.mesh.vegetationLod?.fallback
+        ? 1
+        : (preview?.modelLodScaleAt(chunk.drawDistance, true) ?? 1);
+      const from = (chunk.mesh.vegetationFadeStart ?? 0) * scale;
+      const to =
+        chunk.mesh.vegetationFadeStart === undefined ? 0 : (chunk.mesh.vegetation ?? 0) * scale;
       const linear = Number(Boolean(chunk.mesh.vegetationLinearFade));
       if (from !== fadeStart || to !== fadeEnd || linear !== linearFade) {
         legacyGl?.uniform3f(vegetationRange, from, to, linear);
@@ -6758,6 +7068,8 @@ export class StreetWorld {
         bumpStrength?: number,
         previewEligible = false,
         fullPalette = false,
+        diffuseCutout?: StreetDiffuseCutout,
+        grassCoverageGain?: number,
       ) => {
         const alphaMasked = masked || (foliage && !vertexPalette);
         if (!count) return;
@@ -6784,7 +7096,8 @@ export class StreetWorld {
         const propDraw =
           previewEligible &&
           !projected &&
-          (gpu.instanceMode || (texture && (detailNormal || fullPalette || foliage)));
+          (gpu.instanceMode ||
+            (texture && (detailNormal || fullPalette || foliage || diffuseCutout)));
         const nativeKey =
           drawNativeSkyline && texture ? this.nativeTextureRecipes.get(texture)?.id : undefined;
         const coarseSkyline = nativeKey?.startsWith(closeMaterialPrefix)
@@ -6842,6 +7155,8 @@ export class StreetWorld {
                       fullPalette,
                       vegetationFade,
                       foliageLighting,
+                      diffuseCutout,
+                      grassCoverageGain,
                     },
                   )
                 : previewEligible &&
@@ -6923,6 +7238,8 @@ export class StreetWorld {
           singleSided = false;
         let currentBump: StreetTextureHandle | undefined;
         let currentBumpStrength: number | undefined;
+        let currentDiffuseCutout: StreetDiffuseCutout | undefined;
+        let currentGrassCoverageGain: number | undefined;
         const flush = () => {
           draw(
             first,
@@ -6935,6 +7252,9 @@ export class StreetWorld {
             false,
             currentBumpStrength,
             true,
+            false,
+            currentDiffuseCutout,
+            currentGrassCoverageGain,
           );
           count = 0;
         };
@@ -6968,6 +7288,8 @@ export class StreetWorld {
               sectorBounds && material.sectorPage && this.textures.get(material.sectorPage);
             const sectorNormal = sectorPage && this.detailNormals.get(sectorPage);
             if (sectorPage && sectorNormal && previewChunk) {
+              const relief = this.sectorReliefs.get(sectorPage);
+              const atlas = relief?.atlasIds.map((key) => this.terrainTextures.get(key));
               flush();
               if (
                 previewChunk.drawTerrainSectorPage(
@@ -6979,6 +7301,9 @@ export class StreetWorld {
                   sectorPage,
                   sectorBounds,
                   sectorNormal,
+                  relief && atlas?.every((texture) => texture !== undefined)
+                    ? { image: relief.image, packed: relief.packed, atlas }
+                    : undefined,
                 )
               ) {
                 if (trackNativeDetail) nativeDetailIndices += span.count;
@@ -7480,7 +7805,13 @@ export class StreetWorld {
               continue;
             }
           }
-          if (span.staticLayers && !span.overlay) {
+          staticMaterial: if (
+            span.staticLayers &&
+            !span.overlay &&
+            (!span.staticLayers.bridgePalette || previewChunk?.authoredBridgeMaterials) &&
+            (!span.staticLayers.authoredProp ||
+              (!chunk.mesh.instances && previewChunk?.authoredPropMaterials))
+          ) {
             const authored = span.staticLayers,
               ids = staticLayerTextures(authored);
             const layers = ids.map((id) => this.terrainTextures.get(id));
@@ -7491,8 +7822,11 @@ export class StreetWorld {
                 : undefined;
               const details = staticDetailUniforms.map((_, index) => {
                 const detail = authored.detail?.[index];
-                const slice =
-                  detail?.[4] ?? (detail ? this.materialMaskSlices.get(ids[index + 2]) : undefined);
+                const slice = staticDetailSlice(
+                  detail,
+                  this.materialMaskSlices.get(ids[index + 2]),
+                  this.webgpuPreview?.authoredPavementDetail === true,
+                );
                 const texture =
                   slice != null
                     ? this.terrainTextures.get(detailAtlasSlicePrefix + slice)
@@ -7505,12 +7839,16 @@ export class StreetWorld {
               });
               const dirt =
                 authored.dirt &&
+                (!authored.dirtOverlayUv1 ||
+                  authored.authoredProp ||
+                  previewChunk?.authoredPavementDetail) &&
                 chunk.mesh.decalOpacity &&
                 this.terrainTextures.get(authoredDiffusePrefix + authored.dirt);
               const surfaceNormals =
-                this.lightingMaterials &&
                 chunk.mesh.terrainTangents &&
-                authored.normals?.map((key) => this.terrainTextures.get(terrainNormalPrefix + key));
+                this.staticLayerNormalKeys(authored)?.map((key) =>
+                  this.terrainTextures.get(terrainNormalPrefix + key),
+                );
               const readyNormals = Boolean(surfaceNormals && surfaceNormals.every(Boolean));
               const parallax =
                 authored.parallax && chunk.mesh.terrainTangents ? authored.parallax : undefined;
@@ -7521,6 +7859,7 @@ export class StreetWorld {
                 this.detailNormals.get(primary);
               if (
                 (!span.cutout || primary) &&
+                (!authored.authoredProp || dirt) &&
                 !fallbackNormal &&
                 previewChunk?.drawStaticLayers(
                   chunk.mesh,
@@ -7554,6 +7893,7 @@ export class StreetWorld {
                 }
                 continue;
               }
+              if (authored.authoredProp) break staticMaterial;
               for (const [index, texture] of layers.entries()) {
                 legacyGl?.activeTexture(legacyGl.TEXTURE2 + index);
                 legacyGl?.bindTexture(legacyGl.TEXTURE_2D, texture?.webgl ?? null);
@@ -7570,9 +7910,10 @@ export class StreetWorld {
                   legacyGl?.uniform4f(location, ...detail.settings);
                 } else legacyGl?.uniform4f(location, 0, 0, 0, 0);
               }
-              if (dirt) {
+              const legacyDirt = authored.pavementDirtGain === undefined ? dirt : undefined;
+              if (legacyDirt) {
                 legacyGl?.activeTexture(legacyGl.TEXTURE9);
-                legacyGl?.bindTexture(legacyGl.TEXTURE_2D, dirt?.webgl ?? null);
+                legacyGl?.bindTexture(legacyGl.TEXTURE_2D, legacyDirt.webgl ?? null);
               }
               if (readyNormals && surfaceNormals) {
                 useDetailNormal();
@@ -7581,7 +7922,7 @@ export class StreetWorld {
                   legacyGl?.bindTexture(legacyGl.TEXTURE_2D, normal?.webgl ?? null);
                 }
               }
-              legacyGl?.uniform1i(staticLayerDirt, dirt ? (authored.dirtDirect ? 2 : 1) : 0);
+              legacyGl?.uniform1i(staticLayerDirt, legacyDirt ? (authored.dirtDirect ? 2 : 1) : 0);
               legacyGl?.uniform1i(staticLayerDirtUV1, Number(Boolean(authored.dirtDirect)));
               if (parallax) legacyGl?.uniform4f(staticLayerMarch, ...parallax);
               else legacyGl?.uniform4f(staticLayerMarch, 0, 0, 0, 0);
@@ -7648,6 +7989,7 @@ export class StreetWorld {
                 count: span.count,
                 texture: span.fallback ? (this.groundTextures.get(span.fallback) ?? null) : null,
               });
+            if (preview && !preview.decalsEnabled) continue;
             if (primary && (span.vertexOpacity || this.alphaTextures.has(primary))) {
               const [secondId, controlId] = span.decalLayers ?? [];
               const secondary = secondId && this.textures.get(secondId),
@@ -7759,8 +8101,15 @@ export class StreetWorld {
             continue;
           }
           const alphaMasked = Boolean(span.cutout) && !replacement;
+          const diffuseCutout = previewProp && alphaMasked ? span.diffuseCutout : undefined;
+          const grassCoverageGain =
+            previewProp?.stableGrassCoverage && alphaMasked ? span.grassCoverageGain : undefined;
           const bump =
-            this.lightingMaterials && primary && chunk.mesh.terrainTangents && span.bump
+            this.lightingMaterials &&
+            (!foliage || previewProp?.authoredTreeNormals) &&
+            primary &&
+            chunk.mesh.terrainTangents &&
+            span.bump
               ? this.terrainTextures.get(span.bump)
               : undefined;
           const strength = bump ? span.bumpStrength : undefined;
@@ -7887,6 +8236,8 @@ export class StreetWorld {
             current !== texture ||
             currentBump !== bump ||
             currentBumpStrength !== strength ||
+            currentDiffuseCutout !== diffuseCutout ||
+            currentGrassCoverageGain !== grassCoverageGain ||
             projected !== Boolean(replacement) ||
             masked !== alphaMasked ||
             singleSided !== Boolean(span.singleSided)
@@ -7896,6 +8247,8 @@ export class StreetWorld {
             current = texture;
             currentBump = bump;
             currentBumpStrength = strength;
+            currentDiffuseCutout = diffuseCutout;
+            currentGrassCoverageGain = grassCoverageGain;
             projected = Boolean(replacement);
             masked = alphaMasked;
             singleSided = Boolean(span.singleSided);
@@ -8228,6 +8581,7 @@ export class StreetWorld {
     if (drawLegacyOpaque) drawSky?.();
     preview?.drawSky();
     drawOverlays(overlays, true, true);
+    preview?.drawFoliageEdges();
     const ocean = z + this.origin[2] > 0.3 && water.some((entry) => entry.ocean);
     const aerialBackdrop = ocean && !animateWater && this.flightTerrain;
     const waveWind = lighting?.oceanBeaufort;
@@ -8947,6 +9301,7 @@ export class StreetWorld {
   }
 
   dispose() {
+    this.terrainLipShadows.stop();
     if (this.wrappingTerrainMask) this.gl?.deleteSampler(this.wrappingTerrainMask);
     this.occlusionReview?.dispose();
     if (this.boxBuffers) {

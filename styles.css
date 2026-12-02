@@ -1565,6 +1565,7 @@ progress {
   max-height: calc(100% - 1.3rem);
   overflow: auto;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.55rem;
   padding: 0.82rem;
   box-sizing: border-box;
@@ -1575,7 +1576,7 @@ progress {
 }
 .street-speed-control {
   display: grid;
-  grid-template-columns: 1fr max-content;
+  grid-template-columns: minmax(0, 1fr) max-content;
   align-items: center;
   gap: 0.3rem;
   min-width: 0;
@@ -1596,11 +1597,14 @@ progress {
 #street-webgpu-quality summary {
   cursor: pointer;
 }
-#street-webgpu-quality label {
+#street-webgpu-quality label,
+#street-quality-main label {
   margin-block: 0.5rem;
 }
-#street-webgpu-quality label:has(select) {
+#street-webgpu-quality label:has(select, input[type="number"]),
+#street-quality-main label:has(select) {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.25rem;
 }
 #street-webgpu-quality label[hidden] {

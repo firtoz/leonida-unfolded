@@ -8,6 +8,32 @@ import type { StreetChunk } from "./street-mesh";
 import type { StreetStreamView } from "./street-priority";
 import { streetWebgpuFoliageRays as rays } from "./street-webgpu-foliage-ray-constants";
 
+export const streetWebgpuFoliageDirectShader = `
+@group(0) @binding(${rays.materialMaskBinding}) var foliageRayMask: texture_2d<f32>;
+fn depthMatchedFoliageRay(texel: vec2i, depth: f32, sky: bool) -> f32 {
+  let ray = textureLoad(foliageRayMask, texel, 0);
+  let encodedDepth = dot(round(ray.ba * 255.0), vec2f(1.0, 256.0));
+  let receiverDepth = encodedDepth * (${rays.receiverFadeEndMeters}.0 / ${rays.packedDepthMax}.0);
+  let tolerance = ${rays.receiverDepthToleranceMeters} + ${rays.receiverDepthToleranceScale} * depth;
+  let compatible = 1.0 - smoothstep(tolerance, 2.0 * tolerance, abs(receiverDepth - depth));
+  return select(ray.g,ray.r,sky) * compatible;
+}
+fn foliageRayObscurance(pixel: vec4f, viewport: vec2f, sky: bool) -> f32 {
+  let dimensions = vec2i(textureDimensions(foliageRayMask));
+  let at = pixel.xy / viewport * vec2f(dimensions) - .5;
+  let start = vec2i(floor(at));
+  let fraction = fract(at);
+  let lo = clamp(start, vec2i(0), dimensions - 1);
+  let hi = clamp(start + 1, vec2i(0), dimensions - 1);
+  let depth = 1.0 / pixel.w;
+  let top = mix(depthMatchedFoliageRay(lo, depth, sky),
+    depthMatchedFoliageRay(vec2i(hi.x, lo.y), depth, sky), fraction.x);
+  let bottom = mix(depthMatchedFoliageRay(vec2i(lo.x, hi.y), depth, sky),
+    depthMatchedFoliageRay(hi, depth, sky), fraction.x);
+  return mix(top, bottom, fraction.y);
+}
+`;
+
 const shader = `
 struct Params {
   eye: vec4f,
@@ -102,19 +128,23 @@ fn trace(@builtin(global_invocation_id) id: vec3u) {
     let weight = smoothstep(.58, .88, n.z) * (1.0 - smoothstep(${rays.receiverFadeStartMeters}.0, ${rays.receiverFadeEndMeters}.0, distance));
     if (weight > .001 && distance > .05) {
       let origin = pos + n * ${rays.receiverOffsetMeters};
-      ao = 1.0 - .25 * (
+      if (params.control.z == 0.0 || params.control.w != 0.0) {
+        ao = 1.0 - .25 * (
           visibility(origin, vec3f(.66,.00,.75127), ${rays.ambientReachMeters}, false) +
           visibility(origin, vec3f(-.66,.00,.75127), ${rays.ambientReachMeters}, false) +
           visibility(origin, vec3f(.00,.66,.75127), ${rays.ambientReachMeters}, false) +
           visibility(origin, vec3f(.00,-.66,.75127), ${rays.ambientReachMeters}, false));
-      if (params.sun.z > .08) {
+      }
+      if (params.sun.z > .08 && params.control.w == 0.0) {
         direct = 1.0 - visibility(origin, params.sun.xyz, ${rays.sunlightReachMeters}.0, true);
       }
       ao *= weight * params.control.y;
       direct *= weight * params.control.y;
     }
   }
-  textureStore(output, vec2i(id.xy), vec4f(ao, direct, 0.0, 0.0));
+  let packedDepth = u32(round(clamp(distance/${rays.receiverFadeEndMeters}.0,0.0,1.0)*${rays.packedDepthMax}.0));
+  let depthBytes = vec2f(f32(packedDepth & 255u),f32(packedDepth >> 8u))/255.0;
+  textureStore(output, vec2i(id.xy), vec4f(ao, direct, depthBytes));
 }
 @vertex
 fn triangle(@builtin(vertex_index) id: u32) -> @builtin(position) vec4f {
@@ -445,6 +475,8 @@ export class StreetWebgpuFoliageRays {
     revision: number,
     moving: boolean,
     sources: () => Iterable<StreetFoliageRaySource>,
+    materialMaskOnly: boolean,
+    skyOnly: boolean,
   ) {
     const weight = this.refresh(sources, camera.eye, origin, revision, moving);
     if (!weight) return;
@@ -476,17 +508,22 @@ export class StreetWebgpuFoliageRays {
       1 / (camera.farPlane ?? streetFarPlane),
       this.settings.count,
       weight,
-      0,
-      0,
+      Number(materialMaskOnly),
+      Number(skyOnly),
     ]);
     this.device.queue.writeBuffer(this.uniform, 0, this.params);
     return { width, height, bindings: this.bind(depth, width, height) };
+  }
+
+  get materialMask() {
+    return this.mask;
   }
 
   paint(
     encoder: GPUCommandEncoder,
     color: GPUTexture,
     frame: NonNullable<ReturnType<StreetWebgpuFoliageRays["prepare"]>>,
+    applyOverlay: boolean,
   ) {
     const { width, height, bindings } = frame;
     const pass = encoder.beginComputePass({ label: "Explore local foliage rays" });
@@ -498,12 +535,14 @@ export class StreetWebgpuFoliageRays {
     );
     pass.end();
     const composite = encoder.beginRenderPass({
-      label: "Explore local foliage shadows",
+      label: "Setup · Local foliage shadows",
       colorAttachments: [{ view: color.createView(), loadOp: "load", storeOp: "store" }],
     });
-    composite.setPipeline(this.composite);
-    composite.setBindGroup(0, bindings.composite);
-    composite.draw(3);
+    if (applyOverlay) {
+      composite.setPipeline(this.composite);
+      composite.setBindGroup(0, bindings.composite);
+      composite.draw(3);
+    }
     return composite;
   }
 

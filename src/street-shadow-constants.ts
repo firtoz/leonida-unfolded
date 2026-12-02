@@ -13,6 +13,36 @@ export const streetShadowMap = {
   depthBias: 2,
 } as const;
 
+export const streetOverheadOcclusion = {
+  direction: [0, 0, 1],
+  halfExtentMeters: 140,
+  sideOffsetMeters: 1.5,
+  separationStartMeters: 0.5,
+  separationFullMeters: 1.75,
+  strength: 0.75,
+  shelteredStrength: 0.9,
+  shelteredDarkeningStart: 0.08,
+  shelteredDarkeningFull: 0.3,
+} as const;
+
+export const streetSoftContactShadow = {
+  minimumUpNormal: 0.73,
+  radiusTexels: 2,
+  falloff: 0.18,
+  depthBias: 0.00003,
+  blocker: {
+    radiusTexels: 1,
+    minimumPlaneFacing: 0.15,
+    separationStartMeters: 0.01,
+    separationFullMeters: 0.04,
+    fadeStartMeters: 0.85,
+    fadeEndMeters: 1.6,
+    supportStart: 0.1,
+    supportFull: 0.7,
+    strength: 0.88,
+  },
+} as const;
+
 export const streetLocalShadow = {
   textureSize: 2048,
   halfExtentMeters: 21,
@@ -24,6 +54,20 @@ export const streetLocalShadow = {
   minimumPlaneFacing: 0.1,
   minimumDepthBias: 0.000014,
   filterOffsetTexels: 0.75,
+} as const;
+
+export const streetTerrainLipShadow = {
+  radiusMeters: 18,
+  weldPointsPerMeter: 1000,
+  topNormalZMinimum: 0.8,
+  wallNormalZMaximum: 0.65,
+  maxEdgeRiseMeters: 0.09,
+  minEdgeLengthMeters: 0.08,
+  minLipWidthMeters: 0.04,
+  maxLipWidthMeters: 0.55,
+  minWallDropMeters: 0.045,
+  maxWallDropMeters: 0.65,
+  receiverOffsetMeters: 0.002,
 } as const;
 
 // Keep pivots near the cutoff in the draw so the f32 shader remains authoritative.

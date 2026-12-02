@@ -59,7 +59,7 @@ fn sampleInstancePalette(v:Vertex,front:bool) -> vec4<f32>{
 
 @fragment fn fragmentInstancePaletteNormal(v:Vertex,@builtin(front_facing) front:bool) -> @location(0) vec4<f32>{
   let sampled=sampleInstancePalette(v,front);
-  let normal=propNormal(v);
+  let normal=propNormal(v,true);
   if((alphaCutout && sampled.a < ${streetDiffuseCutoutAlpha}) || rejectVegetation(v)){discard;}
   return shadeSurface(v,sampled,true,false,normal,true);
 }

@@ -46,6 +46,9 @@ struct Atmosphere {
   flags: vec4<f32>,
   cloudFrequency: vec4<f32>,
   cloudWarp: vec4<f32>,
+  cloudContrast: vec2<f32>,
+  fullScattering: f32,
+  _padding: f32,
   scatter: array<vec4<f32>,${streetSkyScatteringAltitudes}>,
   nativeShapes: array<vec4<f32>,${profiles * controlsPerProfile}>,
 }
@@ -139,8 +142,12 @@ fn scatterClearSky(direction: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   }
   let daylight=smoothstep(-.09,.16,sky.sun.z);
   let direct=radiance*sky.sunlight.xyz*11.0;
-  if (hdr) { return mix(encodeSkyRadiance(fallback),direct,.64*daylight); }
-  return mix(fallback,mix(fallback,displaySkyRadiance(direct),.64),daylight);
+  let legacyWeight=${streetSkyEnvironment.legacyScatteringWeight};
+  if (hdr) {
+    let scatteringWeight=select(legacyWeight,1.0,sky.fullScattering>0.0);
+    return mix(encodeSkyRadiance(fallback),direct,scatteringWeight*daylight);
+  }
+  return mix(fallback,mix(fallback,displaySkyRadiance(direct),legacyWeight),daylight);
 }
 fn cloudVolumeNoise(p: vec3<f32>) -> f32 {
   var cell=floor(p);
@@ -224,7 +231,8 @@ fn distantCloudAtmosphere(direction: vec3<f32>, clear: vec3<f32>) -> vec3<f32> {
   return cloudyAtmosphere(direction,clear);
 }
 fn volumeAtmosphere(direction: vec3<f32>) -> vec3<f32> {
-  let clear=scatterClearSky(direction,atmosphere(direction));
+  let clearGain=select(1.0,sky.cloudContrast.x,sky.cloudContrast.x>0.0);
+  let clear=scatterClearSky(direction,atmosphere(direction))*clearGain;
   if (direction.z<=.004||sky.sun.w<=0.0||sky.cloudLayer.z<=0.0||sky.observer.z>=sky.cloudLayer.y) { return clear; }
   let elevation=direction.z;
   let radius=sky.cloudLayer.w+sky.observer.z;
@@ -247,6 +255,7 @@ fn volumeAtmosphere(direction: vec3<f32>) -> vec3<f32> {
   var t=base+stepSize*mix(.09,.91,jitter);
   var transmittance=1.0;
   var scatter=vec3(0.0);
+  let cloudGain=select(1.0,sky.cloudContrast.y,sky.cloudContrast.y>0.0);
   let phase=.72+.28*pow(max(0.0,dot(direction,sky.sun.xyz)),3.0);
   for (var i=0; i<stepLimit&&t<top; i++) {
     var p=sky.observer.xyz+direction*t;
@@ -265,7 +274,7 @@ fn volumeAtmosphere(direction: vec3<f32>) -> vec3<f32> {
       }
       let light=mix(srgbColor(radiance/(1.0+.31*radiance)),sky.horizon.xyz,1.0-exp(-t*.014));
       let opacity=1.0-exp(-density*min(stepSize,top-t+stepSize*.5)*3.35);
-      scatter+=select(light,encodeSkyRadiance(light),sky.flags.y>0.0)*opacity*transmittance;
+      scatter+=select(light,encodeSkyRadiance(light),sky.flags.y>0.0)*cloudGain*opacity*transmittance;
       transmittance*=1.0-opacity;
       if (transmittance<.015) { break; }
     }

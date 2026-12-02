@@ -1,4 +1,5 @@
 export const streetSkyEnvironment = {
+  legacyScatteringWeight: 0.64,
   width: 1024,
   height: 256,
   mipLevels: 6,
@@ -14,6 +15,12 @@ export const streetCloudVolume = {
   noiseSide: 128,
   profiles: 4,
   controlsPerProfile: 5,
+} as const;
+
+export const streetCloudContrast = {
+  clearSkyRadiance: 0.42,
+  cloudRadiance: 0.72,
+  opticalDensity: 8,
 } as const;
 
 export const streetCloudShadow = {

@@ -56,6 +56,13 @@ export const streetWebgpuVertexLayout = {
   tintOffsetBytes: 32,
 } as const;
 export const streetWebgpuFrameFloats = 60;
+export const streetWebgpuFrameQuality = {
+  word: 50,
+  foliageCoverage: 1 << 0,
+  softContact: 1 << 1,
+  depthContact: 1 << 2,
+  directFoliageRaysWord: 51,
+} as const;
 export const streetWebgpuAtlasOriginFloats = 2;
 // Reuse the fourth lane of the packed normal without rounding byte opacity.
 export const streetWebgpuOpacityByteScale = 128;
@@ -104,11 +111,21 @@ export const streetWebgpuRoadTextureBindings = 15;
 export const streetWebgpuRoadDetailArrayBinding = 10;
 export const streetWebgpuRoadTintSamplerBinding = 16;
 export const streetWebgpuSurfaceMaterialBytes = 64;
+export const streetWebgpuSurfaceCutout = {
+  parametersWord: 4,
+  modeWord: 10,
+  authoredThreshold: 1,
+  grassCoverage: 2,
+  treeCoverage: 3,
+} as const;
+export const streetWebgpuGrassCoveragePhasePixels = 50.29413986206055;
 export const streetWebgpuSurfaceDecalOpacityReductionWord = 11;
 export const streetWebgpuTerrainMaskSamplerBinding = 17;
 export const streetWebgpuRoadSurfaceSamplerBinding = 21;
 export const streetWebgpuRoadSurfaceAnisotropy = 4;
 export const streetWebgpuVegetationColorAnisotropy = 2;
+export const streetWebgpuFoliageEdgePass = { cutout: 0, core: 1, edge: 2 } as const;
+export const streetWebgpuFoliageEdgeAlpha = { start: 0.35, end: 0.65 } as const;
 export const streetWebgpuInstancePaletteLayout = {
   paletteBinding: 18,
   placementBinding: 19,
@@ -125,13 +142,23 @@ export const streetWebgpuInstancePaletteLayout = {
 // Slots in the shared layered material uniform used by the sector-only pass.
 export const streetWebgpuTerrainSectorPageUniform = {
   projection: 0, // primary.xy = origin, primary.zw = inverse span size
+  reliefProjection: 4, // secondary.xy = sector UV at page origin, secondary.zw = UV span
   active: 8 * 4 + 3, // flags.w
   floats: 9 * 4,
 } as const;
+export const streetWebgpuTerrainSectorPageMode = { baked: 1, relief: 2 } as const;
+export const streetWebgpuTerrainReliefTextureSlot = 5;
 export const streetWebgpuTerrainMaterialFloats = 31 * 4;
+export const streetWebgpuDetailNormalStrengthWord = 14 * 4;
 export const streetWebgpuStaticMaterialFloats = 38 * 4;
+export const streetWebgpuStaticDirtTextureSlot = 7;
 export const streetWebgpuLayeredMaterialFloats = 39 * 4;
-export const streetWebgpuPropNormalMode = { none: 0, generated: 1, authored: 2 } as const;
+export const streetWebgpuPropNormalMode = {
+  none: 0,
+  generated: 1,
+  authored: 2,
+  authoredTree: 3,
+} as const;
 export const streetWebgpuPropTangentStrideBytes = 4 * Int16Array.BYTES_PER_ELEMENT;
 export const streetWebgpuPackedTintAttributes = {
   instanceColor: 9,

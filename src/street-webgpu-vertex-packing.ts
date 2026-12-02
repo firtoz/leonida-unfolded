@@ -207,7 +207,7 @@ export class StreetWebgpuVertexPacker {
       return;
     const buffer = device.createBuffer({
       size: outputBytes,
-      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
     });
     this.baseBatch.set(buffer, { count, inputBytes, outputBytes, workgroups, sources });
     this.baseBatchInputBytes += inputBytes;
@@ -359,7 +359,7 @@ export class StreetWebgpuVertexPacker {
     const output = device.createBuffer({
       label: kernel.label + " output",
       size: outputBytes,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_SRC,
     });
     for (const [i, data] of sources.entries()) {
       if (!data) continue;

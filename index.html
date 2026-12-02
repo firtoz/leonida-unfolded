@@ -388,8 +388,59 @@
             />
           </label>
           <button id="street-reset" type="button" disabled>Reset view</button>
+          <div id="street-quality-main" hidden>
+            <label class="street-fps-option">
+              <input id="street-quality-distance" type="checkbox" />
+              <span>Quality by distance</span>
+            </label>
+            <label
+              ><span title="Maximum model detail when using quality by distance">Model quality</span
+              ><select id="street-quality-model"></select
+            ></label>
+            <label
+              ><span title="Maximum texture detail when using quality by distance"
+                >Texture quality</span
+              ><select id="street-quality-textures"></select
+            ></label>
+            <label class="street-fps-option">
+              <input id="street-quality-decals" type="checkbox" checked />
+              <span>Decals</span>
+            </label>
+          </div>
           <details id="street-webgpu-quality" hidden>
             <summary>Advanced graphics</summary>
+            <label>
+              <span>Full selected quality within (m)</span>
+              <input id="street-quality-near-meters" type="number" min="1" max="1999" step="1" />
+            </label>
+            <label>
+              <span>Standard quality within (m)</span>
+              <input id="street-quality-far-meters" type="number" min="2" max="2000" step="1" />
+            </label>
+            <label
+              ><span>Mesh LOD</span
+              ><select id="street-quality-mesh-lod"></select
+            ></label>
+            <label
+              ><span>Foliage LOD</span
+              ><select id="street-quality-foliage-lod"></select
+            ></label>
+            <label
+              ><span>Mesh textures</span
+              ><select id="street-quality-mesh-textures"></select
+            ></label>
+            <label
+              ><span>Foliage textures</span
+              ><select id="street-quality-foliage-textures"></select
+            ></label>
+            <label>
+              <span>Antialiasing</span>
+              <select id="street-quality-antialiasing">
+                <option value="off">Off</option>
+                <option value="fast">Fast · FXAA</option>
+                <option value="high">High · edge search</option>
+              </select>
+            </label>
             <label>
               <span>Ambient occlusion</span>
               <select id="street-quality-ao">
@@ -408,26 +459,90 @@
                 <option value="off">Off</option>
                 <option value="coverage">Foliage coverage</option>
                 <option value="rays">Ray-cast foliage</option>
+                <option id="street-quality-direct-rays-option" value="direct-rays"
+                  >Ray-cast foliage · direct sunlight when still</option
+                >
+                <option id="street-quality-sky-rays-option" value="sky-rays"
+                  >Ray-cast foliage · terrain skylight when still</option
+                >
               </select>
+            </label>
+            <label class="street-fps-option">
+              <input id="street-quality-foliage-edges" type="checkbox" />
+              <span>Soft foliage edges</span>
+            </label>
+            <label class="street-fps-option">
+              <input id="street-quality-grass-coverage" type="checkbox" />
+              <span>Dithered grass coverage</span>
             </label>
             <label id="street-quality-shadow-option">
               <span>Close shadow detail</span>
               <select id="street-quality-shadow">
                 <option value="standard">Standard</option>
                 <option value="detail">High detail</option>
+                <option value="soft-contact">High detail with soft contacts</option>
+                <option value="depth-contact">High detail with depth-aware contacts</option>
               </select>
+            </label>
+            <label class="street-fps-option">
+              <input id="street-quality-foliage-shadow-handoff" type="checkbox" />
+              Prefer detailed foliage shadows
+            </label>
+            <label class="street-fps-option">
+              <input id="street-quality-terrain-lip-shadows" type="checkbox" />
+              Curb and terrain edge shadows
+            </label>
+            <label class="street-fps-option" id="street-quality-overhead-option">
+              <input id="street-quality-overhead-occlusion" type="checkbox" />
+              Overhead ambient occlusion
             </label>
             <label class="street-fps-option">
               <input id="street-quality-terrain-detail" type="checkbox" />
               Authored terrain detail
             </label>
             <label class="street-fps-option">
+              <input id="street-quality-pavement-detail" type="checkbox" />
+              Authored pavement detail
+            </label>
+            <label class="street-fps-option">
+              <input id="street-quality-ground-normals" type="checkbox" />
+              Authored ground normals
+            </label>
+            <label class="street-fps-option">
+              <input id="street-quality-prop-materials" type="checkbox" />
+              Authored prop materials
+            </label>
+            <label class="street-fps-option">
+              <input id="street-quality-bridge-materials" type="checkbox" />
+              Authored bridge materials
+            </label>
+            <label class="street-fps-option">
+              <input id="street-quality-bridge-coverage" type="checkbox" />
+              Precise bridge LOD coverage
+            </label>
+            <label class="street-fps-option">
+              <input id="street-quality-tree-normals" type="checkbox" />
+              Authored tree normals
+            </label>
+            <label class="street-fps-option">
               <input id="street-quality-road-wear" type="checkbox" />
               Subtle asphalt wear
             </label>
+            <label class="street-fps-option">
+              <input id="street-quality-smoother-asphalt" type="checkbox" />
+              Smoother asphalt textures
+            </label>
+            <label class="street-fps-option">
+              <input id="street-quality-cloud-contrast" type="checkbox" />
+              High-contrast clouds
+            </label>
+            <label class="street-fps-option">
+              <input id="street-quality-full-sky-scattering" type="checkbox" />
+              Full atmospheric scattering
+            </label>
             <small
-              >Turn on Lighting to see ambient occlusion and shadows. Changes restart Explore at the
-              current view.</small
+              >Turn on Lighting to see ambient occlusion and shadows. Optional surface textures
+              stream in as needed.</small
             >
           </details>
           <div id="street-bindless-option" hidden>
