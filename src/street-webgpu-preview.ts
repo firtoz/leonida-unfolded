@@ -1,3 +1,4 @@
+import { emptyStreetSceneDraws, type StreetSceneDraws } from "./street-draw-chart";
 import type { Bounds } from "./native-spatial";
 import {
   copyTerrainArrayLayer,
@@ -1203,6 +1204,8 @@ export class StreetWebgpuPreview {
   private textureUploadBytes = 0;
   private deferredUpload = false;
   private reclaimGeometryBytes = 0;
+  private sceneDraws?: StreetSceneDraws;
+  private onSceneDraws?: (counts: Readonly<StreetSceneDraws>) => void;
   private terrainDebugDraws?: { encoding: Set<StreetChunk>; submitted: Set<StreetChunk> };
   private meshMap?: StreetWebgpuMeshMap;
   private meshDebugDraws?: {
@@ -2965,6 +2968,7 @@ export class StreetWebgpuPreview {
     if (shadowGroup) pass.setBindGroup(streetWebgpuShadowBindGroup, shadowGroup);
     this.encoder = encoder;
     this.pass = pass;
+    if (this.onSceneDraws) this.sceneDraws = emptyStreetSceneDraws();
     this.terrainDebugDraws?.encoding.clear();
     this.meshDebugDraws?.encoding.clear();
     this.pipeline = undefined;
@@ -3239,6 +3243,9 @@ export class StreetWebgpuPreview {
       draws,
       (texture, count, layer) => this.encodeTextureMips(texture, count, layer),
     );
+    if (this.sceneDraws)
+      for (const { packet } of draws)
+        this.sceneDraws.water += packet.mesh.instances && packet.ranges ? packet.ranges.length : 1;
     this.drewWater = true;
     this.ready = true;
   }
@@ -3279,6 +3286,7 @@ export class StreetWebgpuPreview {
   drawSky() {
     const pass = this.pass;
     if (!pass || !this.sky.draw(pass)) return;
+    if (this.sceneDraws) this.sceneDraws.sky++;
     pass.setBindGroup(0, this.cameraGroup!);
     this.boundPortalIndex = 0;
     this.pipeline = undefined;
@@ -3940,6 +3948,7 @@ export class StreetWebgpuPreview {
         batch.indexRevision,
       );
     pass.drawIndexed(batch.indexCount);
+    if (this.sceneDraws) this.sceneDraws.terrain++;
     this.inspection?.endDraw();
     pass.setBindGroup(0, liveCamera);
     batch.lastFrame = this.frame;
@@ -4678,6 +4687,17 @@ export class StreetWebgpuPreview {
           : [texture ? sourceMaterial.texture : undefined, normal?.texture],
       );
     }
+    if (this.sceneDraws) {
+      const category =
+        decals || surfaceLayer === "decal" || surfaceLayer === "compactDecal"
+          ? "decals"
+          : mesh.kind === "terrain"
+            ? "terrain"
+            : mesh.kind === "foliage"
+              ? "foliage"
+              : "meshes";
+      this.sceneDraws[category] += poses && prop?.ranges ? prop.ranges.length : 1;
+    }
     if (poses) {
       if (prop?.ranges)
         for (const range of prop.ranges)
@@ -4916,6 +4936,7 @@ export class StreetWebgpuPreview {
     material.objectFrame = this.frame;
     const indexCount = bands ? canopyExtent.bands * canopyBand.indicesPerBand : count;
     if (this.inspection?.active) this.inspection.describe(mesh, "Canopy atlas", [material.texture]);
+    if (this.sceneDraws) this.sceneDraws.foliage += ranges?.length ?? 1;
     if (ranges)
       for (const range of ranges) pass.drawIndexed(indexCount, range.count, first, 0, range.first);
     else
@@ -5298,6 +5319,7 @@ export class StreetWebgpuPreview {
       this.stencilReference = reference;
     }
     pass.drawIndexed(mesh.indices.length);
+    if (this.sceneDraws) this.sceneDraws[mesh.kind === "terrain" ? "terrain" : "meshes"]++;
     if (mesh.kind === "terrain" && mesh.indices.length) this.terrainDebugDraws?.encoding.add(mesh);
     this.ready = true;
     return true;
@@ -6312,6 +6334,7 @@ export class StreetWebgpuPreview {
     if (this.terrainCellBatch?.invalid) this.releaseTerrainCellBatch();
     if (this.inspection?.active) this.inspection.finish();
     this.bindless?.textures.releaseSubmitted();
+    if (this.sceneDraws) this.onSceneDraws?.(this.sceneDraws);
     const terrain = this.terrainDebugDraws;
     if (terrain) [terrain.encoding, terrain.submitted] = [terrain.submitted, terrain.encoding];
     const meshes = this.meshDebugDraws;
@@ -6347,6 +6370,11 @@ export class StreetWebgpuPreview {
   }
   get isPresenting() {
     return !this.disposed && !this.canvas.hidden;
+  }
+
+  setSceneDrawListener(listener?: (counts: Readonly<StreetSceneDraws>) => void) {
+    this.onSceneDraws = listener;
+    if (!listener) this.sceneDraws = undefined;
   }
 
   setTerrainDebug(enabled: boolean) {

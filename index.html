@@ -585,6 +585,14 @@
               <label class="street-fps-option"
                 ><input id="street-show-fps" type="checkbox" checked /> Show FPS chart</label
               >
+              <label class="street-fps-option" id="street-draw-chart-option" hidden>
+                <input
+                  id="street-show-draw-chart"
+                  type="checkbox"
+                  aria-controls="street-draw-chart"
+                />
+                Show draw calls chart
+              </label>
               <label class="street-fps-option"
                 ><input
                   id="street-show-terrain-frustum"
@@ -606,9 +614,26 @@
               >
             </aside>
             <span id="street-road-name" class="location-chip" hidden></span>
-            <aside id="street-fps" class="street-fps" aria-label="Frame rate">
-              <span id="street-fps-idle" hidden>Idle</span>
-            </aside>
+            <div class="street-performance-charts">
+              <aside id="street-fps" class="street-fps" aria-label="Frame rate">
+                <span id="street-fps-idle" hidden>Idle</span>
+              </aside>
+              <aside
+                id="street-draw-chart"
+                class="street-draw-chart"
+                aria-label="WebGPU scene draw calls"
+                hidden
+              >
+                <div>Scene draws <span id="street-draw-summary"></span></div>
+                <canvas
+                  id="street-draw-history"
+                  width="240"
+                  height="48"
+                  aria-label="Scene draw calls over the last 180 frames"
+                ></canvas>
+                <ul id="street-draw-legend"></ul>
+              </aside>
+            </div>
             <aside id="street-terrain-debug" aria-label="Frustum and culling" hidden>
               <figure class="terrain-debug-map">
                 <figcaption>

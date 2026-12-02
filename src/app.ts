@@ -33,6 +33,7 @@ import {
   streetWebgpuQualityStorageKey,
 } from "./app-storage-constants";
 import { RoadNames } from "./road-names";
+import { StreetDrawChart } from "./street-draw-chart";
 import { StreetFpsChart } from "./street-fps-chart";
 import { rememberDevFiles, reopenDevFiles } from "./dev-file-session";
 import { Board, defaults, Images, layerNames, type LayerName } from "./board";
@@ -2594,6 +2595,8 @@ function mountStreet(initialDestination?: StreetDestination, webgpuPreview?: Str
         : undefined,
     );
     if (webgpuPreview) mountStreetFrameInspector(webgpuPreview);
+    get("street-draw-chart-option").hidden = !webgpuPreview;
+    updateStreetDrawChart();
     updateStreetLighting();
     updateStreetTerrainDebug();
     if (worldEntry && separateMaterials) startMaterialWorker();
@@ -3420,6 +3423,28 @@ streetDestination.onsubmit = (event) => {
 const fpsChart = new StreetFpsChart(get("street-fps"), get("street-fps-idle"));
 const showFps = input("street-show-fps"),
   sidebarFps = input("pref-fps");
+const showDrawChart = input("street-show-draw-chart");
+const drawChart = new StreetDrawChart(
+  get("street-draw-chart"),
+  get<HTMLCanvasElement>("street-draw-history"),
+  get("street-draw-summary"),
+  get("street-draw-legend"),
+);
+try {
+  showDrawChart.checked = localStorage.getItem("terrain-atlas.show-draw-chart") === "true";
+} catch {}
+function updateStreetDrawChart() {
+  const enabled = showDrawChart.checked;
+  drawChart.setEnabled(false);
+  if (street?.setSceneDrawListener(enabled ? drawChart.frame : undefined) && enabled)
+    drawChart.setEnabled(true);
+}
+showDrawChart.onchange = () => {
+  updateStreetDrawChart();
+  try {
+    localStorage.setItem("terrain-atlas.show-draw-chart", String(showDrawChart.checked));
+  } catch {}
+};
 const showTerrainDebug = input("street-show-terrain-frustum");
 const terrainDebugPanel = get("street-terrain-debug");
 const terrainDebugCanvas = get<HTMLCanvasElement>("street-terrain-debug-nearby");
@@ -3633,6 +3658,7 @@ streetDialog.addEventListener("close", () => {
   }
 });
 function releaseStreet() {
+  drawChart.setEnabled(false);
   streetWebgpuAttempt++;
   controlsCollapse?.remove();
   controlsCollapse = undefined;

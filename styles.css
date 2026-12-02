@@ -1626,12 +1626,17 @@ progress {
   gap: 0.4rem;
   font-size: 0.85rem;
 }
-.street-fps {
+.street-performance-charts {
   position: absolute;
+  display: grid;
+  justify-items: start;
+  gap: 0.35rem;
   top: 0.65rem;
   left: 0.65rem;
   pointer-events: none;
   z-index: 1;
+}
+.street-fps {
   background: #002;
   color: #0ff;
   font:
@@ -1651,6 +1656,36 @@ progress {
 }
 #street-fps-idle[hidden] {
   display: none;
+}
+#street-draw-chart-option[hidden],
+.street-draw-chart[hidden] {
+  display: none;
+}
+.street-draw-chart {
+  box-sizing: border-box;
+  background: #191427ef;
+  color: #f6f2ff;
+  border-radius: 0.3rem;
+  padding: 0.35rem 0.45rem;
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+}
+#street-draw-summary {
+  margin-left: 0.35rem;
+}
+.street-draw-chart canvas {
+  display: block;
+  width: min(240px, 50vw);
+  height: auto;
+  margin-top: 0.25rem;
+}
+.street-draw-chart ul {
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  gap: 0.1rem 0.4rem;
+  list-style: none;
+  margin: 0.25rem 0 0;
+  padding: 0;
 }
 .street-roller-action {
   position: absolute;

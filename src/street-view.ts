@@ -33,6 +33,7 @@ import {
 import { StreetEdgeAA } from "./street-edge-aa";
 import { install as installOpaque, disposeOpaque } from "./street-opaque-program";
 import { rendererReview } from "./street-renderer-review";
+import type { StreetSceneDraws } from "./street-draw-chart";
 import type { StreetFpsChart } from "./street-fps-chart";
 import type { StreetChunk, StreetMesh } from "./street-mesh";
 import {
@@ -3151,6 +3152,13 @@ export class StreetView {
   }
   redraw() {
     this.draw();
+  }
+
+  setSceneDrawListener(listener?: (counts: Readonly<StreetSceneDraws>) => void) {
+    if (!("request" in this.mesh) || !this.mesh.webgpuPreview) return false;
+    this.mesh.webgpuPreview.setSceneDrawListener(listener);
+    this.draw();
+    return true;
   }
 
   setLiveGraphicsQuality(quality: StreetWebgpuQualityOptions) {
