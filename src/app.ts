@@ -5,6 +5,7 @@ import {
 import { streetWheelSteps } from "./street-controls";
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
 import { createStreetFrameInspectorPanel } from "./street-frame-inspector-panel";
+import { pickStreetInspectionRegion } from "./street-frame-inspector-picker";
 import {
   isStreetRendererPreference,
   isStreetWebgpuResidency,
@@ -288,6 +289,16 @@ function mountStreetFrameInspector(preview: StreetWebgpuPreview) {
   let mounted = true;
   let captureSerial = 0;
   let capturedCamera: string | undefined;
+  let stepping = false;
+  let picker: ReturnType<typeof pickStreetInspectionRegion> | undefined;
+  const closePicker = () => {
+    if (!picker) return;
+    picker.dispose();
+    picker = undefined;
+    preview.cancelFrameInspectionPick();
+    if (!stepping) unlockCamera();
+    redraw();
+  };
   const cameraKey = () => JSON.stringify(streetView?.destination());
   const unlockCamera = () => {
     streetView?.lockInspectionCamera();
@@ -295,6 +306,7 @@ function mountStreetFrameInspector(preview: StreetWebgpuPreview) {
   };
   const lockCamera = () => {
     streetView?.lockInspectionCamera(() => {
+      closePicker();
       captureSerial++;
       capturedCamera = undefined;
       preview.clearFrameInspection();
@@ -314,24 +326,30 @@ function mountStreetFrameInspector(preview: StreetWebgpuPreview) {
     );
     frameLayout.style.setProperty("--street-frame-scale", String(scale));
   };
-  const resize = new ResizeObserver(fitFrame);
+  const resize = new ResizeObserver(() => {
+    fitFrame();
+    closePicker();
+  });
   resize.observe(frameLayout);
   resize.observe(viewport);
   const panel = createStreetFrameInspectorPanel({
     capture: () => {
+      closePicker();
       const serial = ++captureSerial;
       lockCamera();
-      preview.captureFrameInspection((frame, textures) => {
+      preview.captureFrameInspection(async (frame, textures) => {
+        const image = await preview.captureFrameInspectionImage().catch(() => null);
         if (!mounted || serial !== captureSerial) return;
         capturedCamera = cameraKey();
         unlockCamera();
         panel.setTextureCatalog(textures);
-        panel.setFrame(frame);
+        panel.setFrame({ ...frame, camera: streetView?.destination() }, image ?? undefined);
       });
       redraw();
     },
     setView: (view) => {
-      const stepping = view.mode !== "normal" && view.draw !== undefined;
+      closePicker();
+      stepping = view.mode !== "normal" && view.draw !== undefined;
       if (stepping && capturedCamera !== cameraKey()) {
         panel.stopStepping("Camera changed. Capture again to step through draws.");
         return false;
@@ -351,18 +369,78 @@ function mountStreetFrameInspector(preview: StreetWebgpuPreview) {
       return true;
     },
     clear: () => {
+      closePicker();
       captureSerial++;
       capturedCamera = undefined;
       unlockCamera();
       preview.clearFrameInspection();
       redraw();
     },
+    captureImage: () => preview.captureNextFrameInspectionImage(redraw),
+    cancelPick: closePicker,
+    pick: (mode) => {
+      closePicker();
+      if (capturedCamera !== cameraKey()) {
+        panel.setStatus("Camera changed. Capture again to pick a region.");
+        return;
+      }
+      const bounds = preview.frameInspectionBounds();
+      if (!bounds.width || !bounds.height || !frameLayout.parentElement) return;
+      lockCamera();
+      panel.setPicking(
+        mode === "pixel"
+          ? "Click a pixel in the frame. Esc cancels."
+          : "Drag a rectangle in the frame. Esc cancels.",
+      );
+      const activePicker = pickStreetInspectionRegion(
+        frameLayout.parentElement,
+        bounds,
+        mode,
+        async (region) => {
+          panel.setPicking("Checking which scene draws passed raster tests here…");
+          const image = await preview.captureNextFrameInspectionImage(redraw).catch(() => null);
+          if (picker !== activePicker) return;
+          activePicker.freeze(image);
+          const result = await preview.pickFrameInspectionRegion(region, redraw);
+          if (picker !== activePicker) return;
+          closePicker();
+          if (!result) {
+            panel.setStatus("Region inspection unavailable. Capture again and retry.");
+            return;
+          }
+          panel.setRegionResults(
+            result.ids,
+            `${result.ids.length.toLocaleString()} scene draws passed here in draw order.` +
+              (result.missing
+                ? ` ${result.missing.toLocaleString()} captured draws changed or could not be replayed.`
+                : ""),
+          );
+        },
+        () => {
+          closePicker();
+          panel.setStatus("Region selection canceled.");
+        },
+      );
+      picker = activePicker;
+    },
     previewTexture: (id, layer, mip, aspect?: "color" | "alpha") =>
       preview.previewFrameTexture(id, layer, mip, aspect),
   });
+  const viewportKeys = (event: KeyboardEvent) => {
+    if (
+      streetFrameHost.hidden ||
+      picker ||
+      !(event.target instanceof Node) ||
+      !viewport.contains(event.target)
+    )
+      return;
+    panel.keydown(event);
+  };
+  window.addEventListener("keydown", viewportKeys, true);
   streetFrameHost.replaceChildren(panel.element);
   streetFrameButton.hidden = false;
   const setOpen = (open: boolean) => {
+    if (!open) closePicker();
     streetFrameHost.hidden = !open;
     streetFrameButton.setAttribute("aria-expanded", String(open));
     panel.element.open = open;
@@ -377,6 +455,8 @@ function mountStreetFrameInspector(preview: StreetWebgpuPreview) {
   });
   disposeStreetFrameInspector = () => {
     mounted = false;
+    closePicker();
+    window.removeEventListener("keydown", viewportKeys, true);
     unlockCamera();
     resize.disconnect();
     frameLayout.style.removeProperty("--street-frame-scale");
@@ -2526,10 +2606,18 @@ function mountStreet(initialDestination?: StreetDestination, webgpuPreview?: Str
       });
     },
     streamView: (view: StreetStreamView) => send({ kind: "streetStreamView", view }),
-    streamDepth: (depth?: Extract<Request, { kind: "streetStreamDepth" }>["depth"]) =>
+    streamDepth: (
+      depth?: Extract<Request, { kind: "streetStreamDepth" }>["depth"],
+      stockOnly?: true,
+    ) =>
       send(
-        { kind: "streetStreamDepth", depth },
-        depth ? [depth.tiles.values.buffer as ArrayBuffer] : [],
+        { kind: "streetStreamDepth", depth, stockOnly },
+        depth
+          ? [
+              depth.tiles.values.buffer as ArrayBuffer,
+              ...(depth.tiles.solid ? [depth.tiles.solid.buffer as ArrayBuffer] : []),
+            ]
+          : [],
       ),
     requestTexture: (
       id: string,

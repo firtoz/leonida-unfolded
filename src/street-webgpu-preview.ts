@@ -25,7 +25,11 @@ import {
   type StreetTerrainIndexRange,
   type StreetTerrainRoadRow,
 } from "./street-webgpu-terrain-batch";
-import { StreetFrameInspector, type StreetInspectionView } from "./street-frame-inspector";
+import {
+  StreetFrameInspector,
+  type StreetInspectionRegion,
+  type StreetInspectionView,
+} from "./street-frame-inspector";
 import { StreetFrameInspectorTextureReader } from "./street-frame-inspector-texture";
 import { StreetWebgpuMeshMap, type StreetMeshMapItem } from "./street-webgpu-mesh-map";
 import {
@@ -1396,6 +1400,7 @@ export class StreetWebgpuPreview {
     { frame: number; mip: number }
   >();
   private inspection?: StreetFrameInspector;
+  private inspectionImageReaders?: ((value: Blob | null) => void)[];
   private inspectionReader?: StreetFrameInspectorTextureReader;
   private inspectionDescriptors?: WeakMap<GPURenderPipeline, GPURenderPipelineDescriptor>;
   private readonly inspectionLayers = new WeakMap<GPUBindGroup, readonly GPUTexture[]>();
@@ -1412,6 +1417,30 @@ export class StreetWebgpuPreview {
 
   setFrameInspectionView(view: StreetInspectionView, onUnavailable?: () => void) {
     this.frameInspection().setView(view, onUnavailable);
+  }
+
+  frameInspectionBounds() {
+    return this.canvas.getBoundingClientRect();
+  }
+
+  captureFrameInspectionImage() {
+    return new Promise<Blob | null>((resolve) => this.canvas.toBlob(resolve, "image/png"));
+  }
+
+  captureNextFrameInspectionImage(redraw: () => void) {
+    if (this.disposed) return Promise.resolve(null);
+    return new Promise<Blob | null>((resolve) => {
+      (this.inspectionImageReaders ??= []).push(resolve);
+      redraw();
+    });
+  }
+
+  pickFrameInspectionRegion(region: StreetInspectionRegion, redraw: () => void) {
+    return this.frameInspection().pick(region, redraw);
+  }
+
+  cancelFrameInspectionPick() {
+    this.inspection?.cancelProbe();
   }
 
   clearFrameInspection() {
@@ -3222,7 +3251,7 @@ ${bindings
       : 0;
     const inspection = this.inspection?.active ? this.inspection : undefined;
     if (inspection) {
-      inspection.begin();
+      inspection.begin(width, height);
       for (const [mesh, geometry] of this.geometry) inspection.registerMesh(geometry.indices, mesh);
       if (inspection.capturing) {
         for (const entry of this.textures.values())
@@ -4154,6 +4183,12 @@ ${bindings
 
   beginTerrainCellBatch(allowBuild: boolean) {
     this.terrainBatchesMayBuild = allowBuild;
+    if (this.inspection?.capturing) {
+      if (!this.terrainTablePipeline)
+        this.inspection.terrainTable("Layered table pipeline unavailable");
+      else if (!allowBuild && !this.terrainTableBatch)
+        this.inspection.terrainTable("Table build paused during movement or loading");
+    }
     if (
       this.pass &&
       this.terrainCellBatchPipeline &&
@@ -4338,15 +4373,13 @@ ${bindings
     const setup = this.terrainTablePipeline;
     const first = draws[start];
     const pass = this.pass;
-    if (
-      !setup ||
-      !pass ||
-      this.terrainTableSubmitted ||
-      first.kind !== "layered" ||
-      first.bindings.sectorPage ||
-      (!allowBuild && !this.terrainTableBatch)
-    )
-      return;
+    if (!setup || !pass || !first || first.kind !== "layered") return;
+    if (this.terrainTableSubmitted)
+      return this.inspection?.terrainTable("Table already submitted this frame");
+    if (first.bindings.sectorPage)
+      return this.inspection?.terrainTable("Sector-page material needs a separate draw");
+    if (!allowBuild && !this.terrainTableBatch)
+      return this.inspection?.terrainTable("No resident table during movement or loading");
     const compatible: (PreparedLayeredTerrain | PendingTerrainDraw)[] = [];
     const detailIndex = streetWebgpuRoadDetailArrayBinding - 1;
     const bindings = first.bindings;
@@ -4379,7 +4412,7 @@ ${bindings
       compatible.push(input);
     }
     if (compatible.length < 2 || (includeBase && compatible.length !== draws.length - start))
-      return;
+      return this.inspection?.terrainTable("No contiguous compatible terrain run");
     const inputs: TerrainTableInput[] = [];
     const materialRows: {
       bindings: LayeredTerrainBindings;
@@ -4422,7 +4455,8 @@ ${bindings
           const textures = draw.bindings.views.map((view, i) =>
             i === detailIndex ? { texture, mip: 0 } : this.terrainTableSources.get(view),
           );
-          if (!textures.every((source) => source !== undefined)) return;
+          if (!textures.every((source) => source !== undefined))
+            return this.inspection?.terrainTable("A texture has no table-compatible source");
           row = { words: draw.bindings.words, textures };
         }
         (draw.bindings.tableRows ??= new WeakMap()).set(texture, row);
@@ -4451,10 +4485,12 @@ ${bindings
     if (reusable && !matched) this.updateTerrainTableDraw(batch!, inputs);
     if (!reusable || (!matched && batch!.inputs !== inputs)) {
       // Keep rebuilding out of the interactive and streaming frame path.
-      if (!allowBuild) return;
+      if (!allowBuild)
+        return this.inspection?.terrainTable("Rebuild paused during movement or loading");
       const now = performance.now();
       const buildAt = includeBase ? this.terrainTableCombinedBuildAt : this.terrainTableBuildAt;
-      if (this.textureUploadBytes || now < buildAt) return;
+      if (this.textureUploadBytes || now < buildAt)
+        return this.inspection?.terrainTable("Table rebuild throttled or textures uploading");
       // Budget separately so an unsupported combined plan can still use the layered table.
       if (includeBase)
         this.terrainTableCombinedBuildAt = now + terrainTable.buildIntervalMilliseconds;
@@ -4480,7 +4516,7 @@ ${bindings
         this.geometryBytes - (batch?.geometryBytes ?? 0) + plan.geometryBytes >
           this.residency.geometryBytes
       )
-        return;
+        return this.inspection?.terrainTable("Table exceeds resource or upload limits");
       const spareBytes = terrainStreaming.spareIndexBytes;
       if (
         plan.sizes.indices + spareBytes <= limits.maxBufferSize &&
@@ -4530,6 +4566,7 @@ ${bindings
     }
     if (!batch) return;
     this.terrainTableSubmitted = true;
+    this.inspection?.terrainTable("Table submitted");
     this.bindInteriorClip(pass, 0);
     const live = this.cameraBindings(0);
     if (batch.camera?.live !== live)
@@ -7611,6 +7648,7 @@ ${bindings
       this.antialiasingPass!.paint(this.encoder, antialiasing.destination, antialiasing.mode);
       this.antialiasingFrame = undefined;
     }
+    this.inspection?.resolveProbe(this.encoder);
     const scene = this.encoder.finish();
     if (this.atlasIndices.size)
       this.device.queue.writeBuffer(
@@ -7625,6 +7663,13 @@ ${bindings
     this.retiredTerrainTextures = undefined;
     if (this.terrainCellBatch?.invalid) this.releaseTerrainCellBatch();
     if (this.inspection?.active) this.inspection.finish();
+    if (this.inspectionImageReaders?.length) {
+      const readers = this.inspectionImageReaders;
+      this.inspectionImageReaders = undefined;
+      void this.captureFrameInspectionImage()
+        .catch(() => null)
+        .then((image) => readers.forEach((resolve) => resolve(image)));
+    }
     this.bindless?.textures.releaseSubmitted();
     if (this.sceneDraws) this.onSceneDraws?.(this.sceneDraws);
     const terrain = this.terrainDebugDraws;
@@ -9021,6 +9066,8 @@ ${bindings
     if (this.disposed) return;
     this.disposed = true;
     this.inspection?.clear();
+    for (const resolve of this.inspectionImageReaders ?? []) resolve(null);
+    this.inspectionImageReaders = undefined;
     this.inspectionReader?.dispose();
     this.canvas.remove();
     this.wakeFrame = undefined;

@@ -21,6 +21,8 @@ export interface StreetInspectionDraw {
 export interface StreetFrameInspection {
   draws: readonly StreetInspectionDraw[];
   omitted: number;
+  camera?: { position: readonly number[]; heading: number; pitch: number; fov: number };
+  terrainTable?: Record<string, number>;
 }
 
 export interface StreetInspectionTexture {
@@ -43,6 +45,9 @@ export interface StreetFrameInspectorActions {
   capture(): void;
   setView(view: StreetFrameInspectorView): boolean;
   clear(): void;
+  captureImage?(): Promise<Blob | null>;
+  pick?(mode: "pixel" | "rectangle"): void;
+  cancelPick?(): void;
   previewTexture?(
     textureId: string,
     layer: number,
@@ -55,7 +60,9 @@ type Pane = "draws" | "mesh" | "material" | "pass" | "textures" | "opportunities
 type GroupType = "mesh" | "material" | "pass";
 type Opportunity = { draws: StreetInspectionDraw[]; instances: number };
 
-const drawsPerPage = 14;
+const resultRowPixels = 54;
+const resultOverscanRows = 4;
+const keyboardDrawSteps = { horizontal: 1, fastHorizontal: 10, vertical: 100, fastVertical: 250 };
 const texturePreviewEdgePixels = 320;
 const integer = new Intl.NumberFormat();
 const groupLabel = { mesh: "Mesh groups", material: "Materials", pass: "Passes" };
@@ -206,6 +213,8 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
   selected.title = "Selected draw";
   const nav = node("div", "frame-inspector-nav");
   const list = node("ol", "frame-inspector-list");
+  list.tabIndex = 0;
+  list.style.setProperty("--inspection-row-height", `${resultRowPixels}px`);
   list.setAttribute("aria-label", "Inspector results");
   const selectedDetail = node("div", "frame-inspector-selection");
   const selectionHeading = node("h4", undefined, "Selected draw");
@@ -219,7 +228,7 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
   opportunityNote.hidden = true;
   const groupFilterButton = button("Clear group filter", () => {
     groupFilter = undefined;
-    page = 0;
+    list.scrollTop = 0;
     renderList();
   });
   groupFilterButton.hidden = true;
@@ -271,7 +280,14 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
   let textureById = new Map<string, StreetInspectionTexture>();
   let chosenTextureId: string | undefined;
   let groupFilter: { kind: GroupType; key: string } | { ids: Set<number>; key: string } | undefined;
-  let page = 0;
+  let captureImage: Blob | undefined;
+  let regionFilter: Set<number> | undefined;
+  let resultCount = 0;
+  let paintResults: (start: number, end: number) => void = () => {};
+  let resultDrawIndex = new Map<number, number>();
+  let scrollFrame = 0;
+  let windowStart = -1;
+  let windowEnd = -1;
   let previewRequest = 0;
   let busy = false;
   let disposed = false;
@@ -307,36 +323,66 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
     },
     "Clear captured frame",
   );
-  const downloadButton = button("Save capture", () => {
-    if (!capturedFrame) return;
-    const file = new Blob([JSON.stringify({ ...capturedFrame, textures })], {
-      type: "application/json",
-    });
-    const url = URL.createObjectURL(file);
-    const download = node("a");
-    download.href = url;
-    download.download = "leonida-frame-inspection.json";
-    download.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 0);
+  const downloadButton = button(
+    "Save capture",
+    () => void saveCapture(),
+    "Save draw data and PNG images",
+  );
+  const pickPixel = button("Pick pixel", () => actions.pick?.("pixel"));
+  const pickRectangle = button("Pick rectangle", () => actions.pick?.("rectangle"));
+  const clearRegion = button("Clear region", () => {
+    actions.cancelPick?.();
+    regionFilter = undefined;
+    list.scrollTop = 0;
+    renderList();
   });
-  const prevPage = button(
-    "‹",
-    () => {
-      page--;
-      renderList();
-    },
-    "Previous results page",
-  );
-  const nextPage = button(
-    "›",
-    () => {
-      page++;
-      renderList();
-    },
-    "Next results page",
-  );
-  const pageCount = node("small");
-  const pager = node("div", "frame-inspector-nav");
+  const regionTools = node("div", "frame-inspector-actions");
+  regionTools.append(pickPixel, pickRectangle, clearRegion);
+  regionTools.hidden = !actions.pick;
+  const resultHint = node("small", "frame-inspector-status");
+  const terrainInfo = node("details");
+  const terrainInfoRows = node("ul");
+  terrainInfo.append(node("summary", undefined, "Terrain table diagnostics"), terrainInfoRows);
+
+  async function saveCapture() {
+    const frame = capturedFrame;
+    if (!frame || busy) return;
+    const frameTextures = textures;
+    const original = captureImage;
+    busy = true;
+    updateControls();
+    try {
+      const { zipSync, strToU8 } = await import("fflate");
+      const entries: Record<string, Uint8Array> = {
+        "frame.json": strToU8(JSON.stringify({ ...frame, textures: frameTextures })),
+      };
+      if (original) entries["captured-frame.png"] = new Uint8Array(await original.arrayBuffer());
+      const current = await actions.captureImage?.();
+      if (current) entries["current-view.png"] = new Uint8Array(await current.arrayBuffer());
+      if (!preview.hidden) {
+        const image = await new Promise<Blob | null>((resolve) => preview.toBlob(resolve));
+        if (image) entries["texture-preview.png"] = new Uint8Array(await image.arrayBuffer());
+      }
+      if (!disposed) {
+        const archive = zipSync(entries, { level: 0 });
+        const url = URL.createObjectURL(
+          new Blob([new Uint8Array(archive)], { type: "application/zip" }),
+        );
+        const download = node("a");
+        download.href = url;
+        download.download = "leonida-frame-inspection.zip";
+        download.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 0);
+        setStatus(
+          original || current
+            ? "Saved draw data and PNG images."
+            : "Saved draw data. Frame images were unavailable.",
+        );
+      }
+    } catch (error) {
+      if (!disposed) setStatus(String(error));
+    }
+  }
 
   const tools = node("div", "frame-inspector-actions");
   tools.append(captureButton, downloadButton, clearButton);
@@ -344,13 +390,13 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
   display.append(label("Display", modes), label("Color by", colors));
   nav.append(previousDraw, jump, selected, nextDraw);
   selectedDetail.append(selectionHeading, selectedMeta, selectedTextures);
-  pager.append(prevPage, pageCount, nextPage);
   body.append(
     tools,
     status,
     display,
     nav,
     viewNote,
+    regionTools,
     label("Browse", pane),
     searchLabel,
     groupFilterButton,
@@ -358,7 +404,8 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
     opportunityNote,
     textureControls,
     list,
-    pager,
+    resultHint,
+    terrainInfo,
     selectedDetail,
   );
   element.append(header, body);
@@ -380,6 +427,8 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
     modes.disabled = !draws.length || busy;
     jump.disabled = !draws.length || busy;
     captureButton.disabled = busy;
+    pickPixel.disabled = pickRectangle.disabled = !capturedFrame || busy;
+    clearRegion.hidden = !regionFilter;
     downloadButton.disabled = !capturedFrame || busy;
     clearButton.disabled = !draws.length && !busy;
     nav.hidden = !draws.length;
@@ -404,11 +453,16 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
     drawId = id;
     if (draw.selectable === false) modes.value = "normal";
     else if (show && modes.value === "normal") modes.value = "isolated";
-    if (pane.value === "draws" && !groupFilter && !search.value.trim()) {
-      page = Math.floor(drawPosition.get(id)! / drawsPerPage);
-      renderList();
-      resultButtons.get(id)?.scrollIntoView({ block: "nearest" });
-    } else updateSelection();
+    const row = resultDrawIndex.get(id);
+    if (pane.value === "draws" && row !== undefined) {
+      const top = row * resultRowPixels;
+      const viewHeight = list.clientHeight || resultRowPixels;
+      if (top < list.scrollTop) list.scrollTop = top;
+      else if (top + resultRowPixels > list.scrollTop + viewHeight)
+        list.scrollTop = top + resultRowPixels - viewHeight;
+      renderWindow();
+    }
+    updateSelection();
     emitView();
     updateControls();
   }
@@ -416,7 +470,7 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
   function step(offset: number) {
     const pos = drawId === undefined ? undefined : drawPosition.get(drawId);
     if (pos === undefined) return;
-    const draw = draws[pos + offset];
+    const draw = draws[Math.max(0, Math.min(draws.length - 1, pos + offset))];
     if (draw) selectDraw(draw.id, true);
   }
 
@@ -494,8 +548,8 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
     const matches = (...args: string[]) =>
       !filter || args.some((value) => value.toLowerCase().includes(filter));
     const currentTexture = chosenTextureId && textureById.get(chosenTextureId);
-    resultButtons = new Map();
-    list.replaceChildren();
+    resultDrawIndex = new Map();
+    clearRegion.hidden = !regionFilter;
     groupFilterButton.hidden = section !== "draws" || !groupFilter;
     if (!groupFilterButton.hidden) groupFilterButton.title = groupFilter?.key ?? "";
     textureControls.hidden = section !== "textures" || !currentTexture;
@@ -508,16 +562,16 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
           ? "Filter draws"
           : "Filter groups";
 
-    let total: number;
-    const pageSlice = <T>(rows: readonly T[]) => {
-      total = rows.length;
-      page = Math.max(0, Math.min(page, Math.ceil(rows.length / drawsPerPage) - 1));
-      return rows.slice(page * drawsPerPage, (page + 1) * drawsPerPage);
+    const rowsInWindow = <T>(rows: readonly T[], paint: (row: T) => void) => {
+      resultCount = rows.length;
+      paintResults = (start, end) => {
+        for (let i = start; i < end; i++) paint(rows[i]);
+      };
     };
-    total = 0;
     if (section === "draws") {
       const matching = draws.filter(
         (draw) =>
+          (!regionFilter || regionFilter.has(draw.id)) &&
           (!groupFilter ||
             ("ids" in groupFilter
               ? groupFilter.ids.has(draw.id)
@@ -531,7 +585,8 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
             ...(draw.textures ?? []),
           ),
       );
-      for (const draw of pageSlice(matching)) {
+      resultDrawIndex = new Map(matching.map((draw, index) => [draw.id, index]));
+      rowsInWindow(matching, (draw) => {
         const color = colors.value as StreetFrameInspectorView["color"];
         const key = color === "draw" ? String(draw.id) : color === "none" ? undefined : draw[color];
         result(
@@ -542,14 +597,14 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
           draw.id === drawId,
           key,
         );
-      }
+      });
     } else if (section === "textures") {
       const matching = textures.filter(
         (texture) =>
           (!arrayToggle.checked || texture.layers > 1) &&
           matches(texture.id, texture.label, texture.format),
       );
-      for (const texture of pageSlice(matching)) {
+      rowsInWindow(matching, (texture) => {
         result(
           texture.id,
           texture.label || texture.id,
@@ -557,65 +612,104 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
           () => selectTexture(texture.id),
           chosenTextureId === texture.id,
         );
-      }
+      });
     } else if (section === "opportunities") {
-      for (const opportunity of pageSlice(
+      rowsInWindow(
         opportunities.filter(({ draws: [draw] }) => matches(draw.mesh, draw.material, draw.pass)),
-      )) {
-        const draw = opportunity.draws[0];
-        result(
-          draw.id,
-          draw.mesh,
-          `${count(opportunity.draws.length, "draw")} · ${count(opportunity.instances, "instance")}`,
-          () => {
-            groupFilter = { ids: new Set(opportunity.draws.map((row) => row.id)), key: draw.mesh };
-            drawId = draw.id;
-            updateControls();
-            setPane("draws");
-          },
-          false,
-        );
-      }
+        (opportunity) => {
+          const draw = opportunity.draws[0];
+          result(
+            draw.id,
+            draw.mesh,
+            `${count(opportunity.draws.length, "draw")} · ${count(opportunity.instances, "instance")}`,
+            () => {
+              groupFilter = {
+                ids: new Set(opportunity.draws.map((row) => row.id)),
+                key: draw.mesh,
+              };
+              drawId = draw.id;
+              updateControls();
+              setPane("draws");
+            },
+            false,
+          );
+        },
+      );
     } else {
-      for (const group of pageSlice(
+      rowsInWindow(
         (groupRows.get(section) ?? []).filter(({ key }) => matches(key)),
-      )) {
-        result(
-          group.key,
-          group.key,
-          count(group.draws, "draw"),
-          () => {
-            groupFilter = { kind: section, key: group.key };
-            setPane("draws");
-          },
-          false,
-          colors.value === section ? group.key : undefined,
-        );
-      }
+        (group) => {
+          result(
+            group.key,
+            group.key,
+            count(group.draws, "draw"),
+            () => {
+              groupFilter = { kind: section, key: group.key };
+              setPane("draws");
+            },
+            false,
+            colors.value === section ? group.key : undefined,
+          );
+        },
+      );
     }
-    const pages = Math.ceil(total / drawsPerPage);
-    pager.hidden = pages <= 1;
-    prevPage.disabled = page === 0;
-    nextPage.disabled = page + 1 >= pages;
-    pageCount.textContent = `${integer.format(page + 1)} / ${integer.format(pages)}`;
-    if (!total) {
-      const message =
-        section === "textures" && !textures.length
-          ? "No resident textures to inspect."
-          : section !== "textures" && !draws.length
-            ? "Capture a frame to see results."
-            : section === "opportunities" && !filter
-              ? "No exact instance-range candidates in this capture."
-              : "No matches.";
-      list.append(node("li", "frame-inspector-empty", message));
-    }
+    resultHint.textContent = resultCount
+      ? count(resultCount, "result")
+      : section === "textures" && !textures.length
+        ? "No resident textures to inspect."
+        : section !== "textures" && !draws.length
+          ? "Capture a frame to see results."
+          : section === "opportunities" && !filter
+            ? "No exact instance-range candidates in this capture."
+            : "No matches.";
+    windowStart = windowEnd = -1;
+    renderWindow();
     updateSelection();
   }
+
+  function renderWindow() {
+    const height = list.clientHeight || resultRowPixels;
+    const maxScroll = Math.max(0, resultCount * resultRowPixels - height);
+    const scroll = Math.min(list.scrollTop, maxScroll);
+    const start = Math.max(0, Math.floor(scroll / resultRowPixels) - resultOverscanRows);
+    const end = Math.min(
+      resultCount,
+      Math.ceil((scroll + height) / resultRowPixels) + resultOverscanRows,
+    );
+    if (start === windowStart && end === windowEnd) return;
+    windowStart = start;
+    windowEnd = end;
+    const restoreFocus = list.contains(document.activeElement);
+    resultButtons.clear();
+    list.replaceChildren();
+    const spacer = (rows: number) => {
+      if (!rows) return;
+      const item = node("li", "frame-inspector-spacer");
+      item.style.height = `${rows * resultRowPixels}px`;
+      item.setAttribute("aria-hidden", "true");
+      list.append(item);
+    };
+    spacer(start);
+    paintResults(start, end);
+    spacer(resultCount - end);
+    list.scrollTop = scroll;
+    if (restoreFocus) list.focus({ preventScroll: true });
+  }
+
+  list.onscroll = () => {
+    if (scrollFrame) return;
+    scrollFrame = requestAnimationFrame(() => {
+      scrollFrame = 0;
+      renderWindow();
+    });
+  };
+  const listResize = new ResizeObserver(renderWindow);
+  listResize.observe(list);
 
   function setPane(next: Pane) {
     pane.value = next;
     search.value = "";
-    page = 0;
+    list.scrollTop = 0;
     renderList();
   }
 
@@ -719,8 +813,17 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
     updateControls();
   }
 
-  function setFrame(frame: StreetFrameInspection | undefined) {
+  function setFrame(frame: StreetFrameInspection | undefined, image?: Blob) {
     capturedFrame = frame;
+    const terrainReasons = Object.entries(frame?.terrainTable ?? {});
+    terrainInfo.hidden = !terrainReasons.length;
+    terrainInfoRows.replaceChildren(
+      ...terrainReasons.map(([reason, total]) =>
+        node("li", undefined, `${reason} (${integer.format(total)})`),
+      ),
+    );
+    captureImage = image;
+    regionFilter = undefined;
     draws = frame?.draws ?? [];
     opportunities = instanceRangeOpportunities(draws);
     if (!frame) {
@@ -742,7 +845,7 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
     }
     drawId = (draws.find((draw) => draw.selectable !== false) ?? draws[0])?.id;
     groupFilter = undefined;
-    page = 0;
+    list.scrollTop = 0;
     setStatus(
       frame
         ? `${count(draws.length, "captured draw")}${frame.omitted ? ` · ${count(frame.omitted, "additional draw")} omitted` : ""}`
@@ -777,11 +880,11 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
   };
   pane.onchange = () => setPane(pane.value as Pane);
   search.oninput = () => {
-    page = 0;
+    list.scrollTop = 0;
     renderList();
   };
   arrayToggle.onchange = () => {
-    page = 0;
+    list.scrollTop = 0;
     renderList();
   };
   textureLayer.onchange = textureMip.onchange = () => {
@@ -790,12 +893,30 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
   textureChannel.onchange = () => {
     void drawPreview();
   };
-  nav.addEventListener("keydown", (event) => {
-    if (event.target === jump || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+  function keydown(event: KeyboardEvent) {
+    if (busy || !element.open || !draws.length || event.ctrlKey || event.metaKey || event.altKey)
+      return;
+    const target = event.target;
+    if (
+      target instanceof HTMLElement &&
+      target !== jump &&
+      target.closest("input, textarea, select, [contenteditable]")
+    )
+      return;
+    const horizontal = event.key === "ArrowLeft" || event.key === "ArrowRight";
+    if (!horizontal && event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    const amount = horizontal
+      ? event.shiftKey
+        ? keyboardDrawSteps.fastHorizontal
+        : keyboardDrawSteps.horizontal
+      : event.shiftKey
+        ? keyboardDrawSteps.fastVertical
+        : keyboardDrawSteps.vertical;
     event.preventDefault();
-    event.stopPropagation();
-    step(event.key === "ArrowLeft" ? -1 : 1);
-  });
+    event.stopImmediatePropagation();
+    step(event.key === "ArrowLeft" || event.key === "ArrowUp" ? -amount : amount);
+  }
+  element.addEventListener("keydown", keydown, true);
   setFrame(undefined);
 
   return {
@@ -803,6 +924,16 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
     setFrame,
     setStatus,
     setTextureCatalog,
+    keydown,
+    setPicking(message: string) {
+      status.textContent = message;
+    },
+    setRegionResults(ids: number[], message: string) {
+      regionFilter = new Set(ids);
+      groupFilter = undefined;
+      setPane("draws");
+      setStatus(message);
+    },
     stopStepping(message: string) {
       modes.value = "normal";
       emitView();
@@ -811,6 +942,8 @@ export function createStreetFrameInspectorPanel(actions: StreetFrameInspectorAct
     dispose() {
       disposed = true;
       previewRequest++;
+      listResize.disconnect();
+      if (scrollFrame) cancelAnimationFrame(scrollFrame);
       element.remove();
     },
   };

@@ -11,6 +11,7 @@ type InspectionDraw = {
   pass: string;
   command: string;
   mesh: string;
+  meshKind?: string;
   material: string;
   indices?: number;
   vertices?: number;
@@ -34,7 +35,36 @@ type InspectionTexture = {
   format: string;
 };
 
-export type StreetInspectionFrame = { draws: InspectionDraw[]; omitted: number };
+export type StreetInspectionFrame = {
+  draws: InspectionDraw[];
+  omitted: number;
+  terrainTable: Record<string, number>;
+};
+export type StreetInspectionRegion = { left: number; top: number; right: number; bottom: number };
+export type StreetInspectionRegionResult = { ids: number[]; missing: number };
+
+type RegionProbe = {
+  region: StreetInspectionRegion;
+  ids: number[];
+  cursor: number;
+  hits: number[];
+  missing: number;
+  pending: boolean;
+  redraw: () => void;
+  resolve: (value: StreetInspectionRegionResult | undefined) => void;
+};
+type ProbeBatch = {
+  request: RegionProbe;
+  slots: Map<number, number>;
+  seen: Set<number>;
+  query: GPUQuerySet;
+  resolve: GPUBuffer;
+  readback: GPUBuffer;
+  bounds: [number, number, number, number];
+  viewport: [number, number, number, number];
+};
+
+const queriesPerPass = 4096;
 const maximumDraws = 60000;
 const normalView: StreetInspectionView = { mode: "normal", color: "none" };
 const tintFloor = 0.23;
@@ -79,6 +109,8 @@ export class StreetFrameInspector {
   private selectedDrawSeen = false;
   private listener?: (frame: StreetInspectionFrame, textures: InspectionTexture[]) => void;
   private frame?: StreetInspectionFrame;
+  private probe?: RegionProbe;
+  private probeBatch?: ProbeBatch;
   private cursor = 0;
   private readonly occurrences = new Map<string, number>();
   private readonly capturedIds = new Map<string, number>();
@@ -87,6 +119,7 @@ export class StreetFrameInspector {
   private nextIdentity = 1;
   private geometry = new WeakMap<GPUBuffer, InspectionMesh>();
   private readonly tints = new WeakMap<GPURenderPipeline, GPURenderPipeline>();
+  private readonly probePipelines = new WeakMap<GPURenderPipeline, GPURenderPipeline>();
   private readonly liveTextures = new Map<string, { texture: GPUTexture; label: string }>();
   private drawTextures: string[] = [];
   private drawMesh?: InspectionMesh;
@@ -101,7 +134,9 @@ export class StreetFrameInspector {
   ) {}
 
   get active() {
-    return Boolean(this.listener || this.view.mode !== "normal" || this.view.color !== "none");
+    return Boolean(
+      this.listener || this.probe || this.view.mode !== "normal" || this.view.color !== "none",
+    );
   }
 
   get capturing() {
@@ -110,6 +145,7 @@ export class StreetFrameInspector {
 
   get filtersScene() {
     return (
+      !this.probe &&
       this.view.mode !== "normal" &&
       this.view.draw !== undefined &&
       this.sceneIds.has(this.view.draw)
@@ -117,6 +153,7 @@ export class StreetFrameInspector {
   }
 
   capture(listener: (frame: StreetInspectionFrame, textures: InspectionTexture[]) => void) {
+    this.cancelProbe();
     this.liveTextures.clear();
     this.capturedIds.clear();
     this.sceneIds.clear();
@@ -129,6 +166,7 @@ export class StreetFrameInspector {
   }
 
   clear() {
+    this.cancelProbe();
     this.listener = undefined;
     this.frame = undefined;
     this.liveTextures.clear();
@@ -142,15 +180,109 @@ export class StreetFrameInspector {
     return this.liveTextures.get(id)?.texture;
   }
 
-  begin() {
+  pick(region: StreetInspectionRegion, redraw: () => void) {
+    this.cancelProbe();
+    const ids = [...this.sceneIds];
+    if (!ids.length) return Promise.resolve(undefined);
+    return new Promise<StreetInspectionRegionResult | undefined>((resolve) => {
+      this.probe = {
+        region,
+        ids,
+        cursor: 0,
+        hits: [],
+        missing: 0,
+        pending: false,
+        redraw,
+        resolve,
+      };
+      redraw();
+    });
+  }
+
+  cancelProbe() {
+    const probe = this.probe;
+    this.probe = undefined;
+    probe?.resolve(undefined);
+  }
+
+  private beginProbe(width: number, height: number) {
+    const request = this.probe;
+    if (!request || request.pending || this.capturing) return;
+    const ids = request.ids.slice(request.cursor, request.cursor + queriesPerPass);
+    const bytes = ids.length * BigUint64Array.BYTES_PER_ELEMENT;
+    const { left, top, right, bottom } = request.region;
+    const x = Math.min(width - 1, Math.floor(left * width));
+    const y = Math.min(height - 1, Math.floor(top * height));
+    const endX = Math.min(width, Math.max(x + 1, Math.ceil(right * width)));
+    const endY = Math.min(height, Math.max(y + 1, Math.ceil(bottom * height)));
+    request.pending = true;
+    this.probeBatch = {
+      request,
+      slots: new Map(ids.map((id, slot) => [id, slot])),
+      seen: new Set(),
+      query: this.device.createQuerySet({ type: "occlusion", count: ids.length }),
+      resolve: this.device.createBuffer({
+        size: bytes,
+        usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+      }),
+      readback: this.device.createBuffer({
+        size: bytes,
+        usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+      }),
+      bounds: [x, y, endX - x, endY - y],
+      viewport: [0, 0, width, height],
+    };
+  }
+
+  resolveProbe(encoder: GPUCommandEncoder) {
+    const batch = this.probeBatch;
+    if (!batch) return;
+    encoder.resolveQuerySet(batch.query, 0, batch.query.count, batch.resolve, 0);
+    encoder.copyBufferToBuffer(batch.resolve, 0, batch.readback, 0, batch.readback.size);
+  }
+
+  private finishProbe() {
+    const batch = this.probeBatch;
+    if (!batch) return;
+    this.probeBatch = undefined;
+    const request = batch.request;
+    void batch.readback
+      .mapAsync(GPUMapMode.READ)
+      .then(() => {
+        if (this.probe !== request) return;
+        const values = new BigUint64Array(batch.readback.getMappedRange());
+        for (const [id, slot] of batch.slots) {
+          if (!batch.seen.has(id)) request.missing++;
+          else if (values[slot]) request.hits.push(id);
+        }
+        request.cursor += batch.slots.size;
+        request.pending = false;
+        if (request.cursor === request.ids.length) {
+          this.probe = undefined;
+          request.resolve({ ids: request.hits, missing: request.missing });
+        } else request.redraw();
+      })
+      .catch(() => {
+        if (this.probe === request) this.cancelProbe();
+      })
+      .finally(() => {
+        batch.query.destroy();
+        batch.resolve.destroy();
+        batch.readback.destroy();
+      });
+  }
+
+  begin(width: number, height: number) {
+    this.beginProbe(width, height);
     this.cursor = 0;
     this.occurrences.clear();
     this.selectedDrawSeen = false;
     this.geometry = new WeakMap();
-    this.frame = this.listener ? { draws: [], omitted: 0 } : undefined;
+    this.frame = this.listener ? { draws: [], omitted: 0, terrainTable: {} } : undefined;
   }
 
   finish() {
+    this.finishProbe();
     const listener = this.listener;
     const frame = this.frame;
     this.endDraw();
@@ -174,6 +306,11 @@ export class StreetFrameInspector {
     this.listener = undefined;
     this.frame = undefined;
     queueMicrotask(() => listener(frame, textures));
+  }
+
+  terrainTable(reason: string) {
+    const totals = this.frame?.terrainTable;
+    if (totals) totals[reason] = (totals[reason] ?? 0) + 1;
   }
 
   registerMesh(buffer: GPUBuffer, mesh: InspectionMesh) {
@@ -224,11 +361,15 @@ export class StreetFrameInspector {
     let passes = 0;
     return proxy(encoder, {
       beginRenderPass: (descriptor) => {
-        const pass = encoder.beginRenderPass(descriptor);
         const sequence = ++passes;
         const role = descriptor.label || "Auxiliary render";
         const label = `${role} · ${sequence}`;
-        return this.wrapPass(pass, role, label);
+        const probe =
+          role.startsWith("Scene ·") && !descriptor.occlusionQuerySet ? this.probeBatch : undefined;
+        const pass = encoder.beginRenderPass(
+          probe ? { ...descriptor, occlusionQuerySet: probe.query } : descriptor,
+        );
+        return this.wrapPass(pass, role, label, probe);
       },
     });
   }
@@ -258,7 +399,33 @@ export class StreetFrameInspector {
     return tinted;
   }
 
-  private wrapPass(pass: GPURenderPassEncoder, role: string, label: string) {
+  private probePipeline(pipeline: GPURenderPipeline) {
+    const existing = this.probePipelines.get(pipeline);
+    if (existing) return existing;
+    const original = this.descriptor(pipeline);
+    if (!original || original.layout === "auto") return;
+    // The probe must see the same depth/stencil tests as the real draw without
+    // affecting its output or any later rendering from the scene buffers.
+    const variant = this.device.createRenderPipeline({
+      ...original,
+      label: "Frame inspection read-only raster probe",
+      depthStencil: original.depthStencil && {
+        ...original.depthStencil,
+        depthWriteEnabled: false,
+        stencilWriteMask: 0,
+      },
+      fragment: original.fragment && {
+        ...original.fragment,
+        targets: Array.from(original.fragment.targets, (target) =>
+          target ? { ...target, writeMask: 0 } : null,
+        ),
+      },
+    });
+    this.probePipelines.set(pipeline, variant);
+    return variant;
+  }
+
+  private wrapPass(pass: GPURenderPassEncoder, role: string, label: string, probe?: ProbeBatch) {
     const selectable = role.startsWith("Scene ·");
     let pipeline: GPURenderPipeline | undefined;
     let boundPipeline: GPURenderPipeline | undefined;
@@ -267,6 +434,7 @@ export class StreetFrameInspector {
     let stencil = 0;
     let viewport = "";
     let scissor = "";
+    let scissorRect = probe?.viewport;
     let blend = "";
     const vertices: string[] = [];
     const bindings: string[] = [];
@@ -341,6 +509,7 @@ export class StreetFrameInspector {
             pass: label,
             command,
             mesh: meshLabel,
+            meshKind: mesh?.kind,
             material,
             indices: indexed ? count : undefined,
             vertices: indexed ? undefined : count,
@@ -355,7 +524,7 @@ export class StreetFrameInspector {
           });
       }
 
-      const { view } = this;
+      const view = this.probe ? normalView : this.view;
       if (!this.frame && this.filtersScene) {
         if (capturedId === view.draw) this.selectedDrawSeen = true;
         // These overlays can contain a cached mask derived from the full frame.
@@ -386,6 +555,30 @@ export class StreetFrameInspector {
         }
       }
       if (desired && desired !== boundPipeline) pass.setPipeline((boundPipeline = desired));
+      if (probe && capturedId !== undefined && pipeline && scissorRect) {
+        const slot = probe.slots.get(capturedId);
+        if (slot !== undefined && !probe.seen.has(capturedId)) {
+          const instrumented = this.probePipeline(pipeline);
+          if (instrumented) {
+            const [x, y, width, height] = scissorRect;
+            const [px, py, pw, ph] = probe.bounds;
+            const left = Math.max(px, x);
+            const top = Math.max(py, y);
+            const right = Math.min(px + pw, x + width);
+            const bottom = Math.min(py + ph, y + height);
+            probe.seen.add(capturedId);
+            if (right > left && bottom > top) {
+              pass.setScissorRect(left, top, right - left, bottom - top);
+              pass.setPipeline(instrumented);
+              pass.beginOcclusionQuery(slot);
+              invoke();
+              pass.endOcclusionQuery();
+              pass.setPipeline(pipeline);
+              pass.setScissorRect(...scissorRect);
+            }
+          }
+        }
+      }
       invoke();
       return undefined;
     };
@@ -427,6 +620,7 @@ export class StreetFrameInspector {
       },
       setScissorRect: (...values) => {
         scissor = values.join(":");
+        scissorRect = values;
         pass.setScissorRect(...values);
       },
       setBlendConstant: (value) => {
