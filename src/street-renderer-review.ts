@@ -13,6 +13,11 @@ export const rendererReview = {
   canopyBands: options.includes("canopyBands"),
   canopyShadowMips: options.includes("canopyShadowMips"),
   roadTrilinear: options.includes("roadTrilinear"),
+  layeredTerrainTable: !options.includes("noLayeredTerrainTable"),
+  layeredTerrainBatch: options.includes("layeredTerrainBatch"),
+  terrainWorkerBounds: options.includes("terrainWorkerBounds"),
+  instanceRangeBatch: options.includes("instanceRangeBatch"),
+  orderedMeshBatch: options.includes("orderedMeshBatch"),
   ambientOcclusion: options.includes("ambientOcclusion"),
   waterHeightCoverage: options.includes("waterHeightCoverage"),
 };

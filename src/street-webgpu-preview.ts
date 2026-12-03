@@ -1,6 +1,18 @@
+import {
+  planTerrainTable,
+  reuseTerrainTableBanks,
+  terrainTableMatches,
+  uploadTerrainTable,
+  updateTerrainTableIndices,
+  type TerrainTableAllocation,
+  type TerrainTableInput,
+  type TerrainTableMaterial,
+  type TerrainTableTexture,
+} from "./street-webgpu-terrain-table";
 import { emptyStreetSceneDraws, type StreetSceneDraws } from "./street-draw-chart";
 import type { Bounds } from "./native-spatial";
 import {
+  batchTextureFormat,
   copyTerrainArrayLayer,
   packTerrainBatchIndices,
   terrainArrayLayerBytes,
@@ -121,7 +133,12 @@ import {
   streetWebgpuSurfaceLayersShader,
   type StreetWebgpuStaticInputs,
 } from "./street-webgpu-surface-layers";
-import { streetWebgpuTerrainShader, type StreetWebgpuTerrainInputs } from "./street-webgpu-terrain";
+import {
+  layeredTerrainArrayBindings,
+  streetWebgpuTerrainTableShader,
+  streetWebgpuTerrainShader,
+  type StreetWebgpuTerrainInputs,
+} from "./street-webgpu-terrain";
 import {
   streetWebgpuRoadBatchShader,
   streetWebgpuRoadShader,
@@ -229,6 +246,8 @@ import {
   streetWebgpuTerrainMaskSamplerBinding,
   streetWebgpuRoadVertexLayout,
   streetWebgpuSurfaceMaterialBytes,
+  streetWebgpuTerrainTable as terrainTable,
+  streetWebgpuOrderedMeshBatch as orderedMesh,
   streetWebgpuSurfaceCutout,
   streetWebgpuGrassCoveragePhasePixels,
   streetWebgpuSurfaceDecalOpacityReductionWord,
@@ -602,6 +621,11 @@ fn layeredPlacementVertex(vertex: Vertex, tint: vec4<f32>, secondaryUv: vec2<f32
   @location(4) secondaryUv: vec2<f32>, @location(5) thirdUv: vec2<f32>, @location(6) weights: vec4<f32>,
   @location(7) tangent: vec4<f32>, @location(8) secondTangent: vec4<f32>, @location(9) blend: vec4<f32>,
   @builtin(instance_index) atlasIndex: u32) -> Vertex {
+  return buildRoadVertex(point,uv,normal,tint,secondaryUv,thirdUv,weights,tangent,secondTangent,blend,atlasIndex,road);
+}
+fn buildRoadVertex(point: vec4f, uv: vec2f, normal: vec4f, tint: vec4f, secondaryUv: vec2f,
+  thirdUv: vec2f, weights: vec4f, tangent: vec4f, secondTangent: vec4f, blend: vec4f,
+  atlasIndex: u32, road: RoadMaterial) -> Vertex {
   var result = buildVertex(point, uv, normal, tint, atlasIndex);
   if (layeredVertexTint && road.staticFlags.w == ${streetStaticLayerMode.authoredProp}.0) {
     result.tint = vec4(linearColor(weights.rgb), weights.a);
@@ -940,7 +964,73 @@ type BindlessOpaque = {
   pipelines: readonly [GPURenderPipeline, GPURenderPipeline];
 };
 type PendingTerrain = StreetTerrainBatchInput & { handle: StreetTextureHandle };
-type PendingTerrainDraw = PendingTerrain & { fallback?: () => void };
+type OrderedMeshInput = StreetTerrainBatchInput & {
+  geometry: GpuGeometry;
+  pipeline: GPURenderPipeline;
+  material: GpuDiffuse;
+  textureShape: string;
+  cutout: boolean;
+};
+type OrderedMeshResident = StreetTerrainCellBatch & {
+  inputs: readonly OrderedMeshInput[];
+  group: GPUBindGroup;
+  geometryBytes: number;
+  pages: readonly OrderedMeshPage[];
+  count: number;
+  frame: number;
+};
+type OrderedMeshArray = NonNullable<ReturnType<typeof planTerrainCellBatch>>["arrays"][number];
+type OrderedMeshPage = {
+  texture: GPUTexture;
+  shape: string;
+  bytes: number;
+  capacity: number;
+  sources: OrderedMeshArray["sources"];
+  references: number;
+};
+type PendingTerrainDraw = PendingTerrain & { kind: "batch"; fallback?: () => void };
+type LayeredTerrainBindings = {
+  views: readonly GPUTextureView[];
+  words: Uint32Array;
+  matches?: WeakMap<LayeredTerrainBindings, boolean>;
+  tableRows?: WeakMap<GPUTexture, TerrainTableMaterial>;
+  tintSampler: GPUSampler;
+  maskSampler: GPUSampler;
+  surfaceSampler: GPUSampler;
+  sectorPage: boolean;
+};
+type PreparedLayeredTerrain = {
+  kind: "layered";
+  mesh: StreetChunk;
+  geometry: GpuGeometry;
+  first: number;
+  count: number;
+  spans: number;
+  singleSided: boolean;
+  atlasIndex: number;
+  pipeline: GPURenderPipeline;
+  road: GPUBindGroup;
+  material: GpuDiffuse;
+  diffuse?: GPUTexture;
+  bindings: LayeredTerrainBindings;
+};
+type PendingTerrainEntry =
+  | PendingTerrainDraw
+  | PreparedLayeredTerrain
+  | { kind: "fallback"; paint: () => void };
+
+type ResidentTerrainTable = TerrainTableAllocation & {
+  inputs: readonly TerrainTableInput[];
+  origin: readonly [number, number, number];
+  bindings: LayeredTerrainBindings;
+  indexCount: number;
+  indexRevision: number;
+  indexScratch?: Uint32Array<ArrayBuffer>;
+  geometryBytes: number;
+  textureBytes: number;
+  group: GPUBindGroup;
+  camera?: { live: GPUBindGroup; batch: GPUBindGroup };
+};
 type ResidentTerrainBatch = StreetTerrainCellBatch & {
   inputs: readonly StreetTerrainBatchInput[];
   group: GPUBindGroup;
@@ -976,6 +1066,12 @@ type GpuGeometry = {
   decal?: GPUBuffer;
   bands?: { points: GPUBuffer; shape: GPUBuffer };
   poses?: GPUBuffer;
+  visiblePoses?: {
+    buffer: GPUBuffer;
+    ranges: NonNullable<StreetWebgpuPropInputs["ranges"]>;
+    count: number;
+    frame: number;
+  };
   tangents?: GPUBuffer;
   indices: GPUBuffer;
   terrainIndices?: { buffer: GPUBuffer; ranges: readonly StreetTerrainIndexRange[]; frame: number };
@@ -1093,6 +1189,12 @@ function isDirectMaterialTexture(source: GpuTextureSource) {
 }
 
 export class StreetWebgpuPreview {
+  private orderedMeshPipeline?: NonNullable<StreetWebgpuPreview["terrainCellBatchPipeline"]>;
+  private pendingOrderedMeshes?: OrderedMeshInput[];
+  private readonly orderedMeshCache = new Map<StreetChunk, Map<number, OrderedMeshResident>>();
+  private readonly orderedMeshPages = new Set<OrderedMeshPage>();
+  private orderedMeshTextureBytes = 0;
+  private orderedMeshBuilds = 0;
   private terrainCellBatchPipeline?: {
     layout: GPUBindGroupLayout;
     variants: readonly GPURenderPipeline[];
@@ -1101,10 +1203,25 @@ export class StreetWebgpuPreview {
     layout: GPUBindGroupLayout;
     variants: readonly GPURenderPipeline[];
   };
+  private readonly layeredTerrainBindings = new WeakMap<GPUBindGroup, LayeredTerrainBindings>();
   private readonly terrainRoadRows = new WeakMap<GPUBindGroup, StreetTerrainRoadRow>();
   private readonly layeredViewTextures = new WeakMap<GPUTextureView, GPUTexture>();
-  private pendingTerrain?: { draws: (PendingTerrainDraw | (() => void))[]; allowBuild: boolean };
+  private pendingTerrain?: { draws: PendingTerrainEntry[]; allowBuild: boolean };
   private terrainCellBatch?: ResidentTerrainBatch;
+  private terrainTableBatch?: ResidentTerrainTable;
+  private terrainTableSubmitted = false;
+  private terrainTableSurface?: GPUBindGroup;
+  private terrainTableBuildAt = -Infinity;
+  private terrainTableCombinedBuildAt = -Infinity;
+  private readonly ordinaryTerrainTableRows = new WeakMap<
+    GPUTexture,
+    Map<number, TerrainTableMaterial>
+  >();
+  private readonly terrainTableSources = new WeakMap<GPUTextureView, TerrainTableTexture>();
+  private terrainTablePipeline?: {
+    layout: GPUBindGroupLayout;
+    variants: readonly GPURenderPipeline[];
+  };
   private retiredTerrainTextures?: GPUTexture[];
   private canopyAtlasKeys: ReadonlySet<string> = new Set();
   private visibleCanopyAtlasRank = new Map<string, number>();
@@ -1926,6 +2043,90 @@ export class StreetWebgpuPreview {
         };
       };
       const descriptors = new WeakMap<GPURenderPipeline, GPURenderPipelineDescriptor>();
+      let terrainTablePipeline: StreetWebgpuPreview["terrainTablePipeline"];
+      if (rendererReview.layeredTerrainTable) {
+        device.pushErrorScope("validation");
+        const array = { sampleType: "float", viewDimension: "2d-array" } as const;
+        const tableLayout = device.createBindGroupLayout({
+          entries: [
+            {
+              binding: terrainTable.tableBinding,
+              visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+              buffer: { type: "read-only-storage" },
+            },
+            ...[...layeredTerrainArrayBindings, streetWebgpuRoadDetailArrayBinding].map(
+              (binding) => ({ binding, visibility: GPUShaderStage.FRAGMENT, texture: array }),
+            ),
+            ...[
+              streetWebgpuRoadTintSamplerBinding,
+              streetWebgpuTerrainMaskSamplerBinding,
+              streetWebgpuRoadSurfaceSamplerBinding,
+            ].map((binding) => ({
+              binding,
+              visibility: GPUShaderStage.FRAGMENT,
+              sampler: { type: "filtering" as const },
+            })),
+          ],
+        });
+        const layout = device.createPipelineLayout({
+          bindGroupLayouts: shadows
+            ? [cameraLayout, textureLayout, tableLayout, shadows.samplingLayout]
+            : [cameraLayout, textureLayout, tableLayout],
+        });
+        const tableModule = device.createShaderModule({
+          label: "Explore layered terrain table",
+          code:
+            "diagnostic(off, derivative_uniformity);\n" +
+            opaqueCode +
+            streetWebgpuTerrainTableShader,
+        });
+        const variants = await Promise.all(
+          [false, true].map(async (singleSided) => {
+            const base = pipelineDescriptor(surfacesByKind.terrain, singleSided, false, "terrain");
+            const descriptor: GPURenderPipelineDescriptor = {
+              ...base,
+              layout,
+              vertex: {
+                ...base.vertex,
+                module: tableModule,
+                entryPoint: "vertexTerrainTable",
+                buffers: [
+                  ...(base.vertex.buffers ?? []),
+                  {
+                    arrayStride: terrainTable.metadataStrideBytes,
+                    attributes: [
+                      {
+                        shaderLocation: terrainTable.metadataLocation,
+                        format: "uint32x2",
+                        offset: 0,
+                      },
+                    ],
+                  },
+                ],
+              },
+              fragment: {
+                ...base.fragment!,
+                module: tableModule,
+                entryPoint: "fragmentTerrainTable",
+              },
+            };
+            const pipeline = await device
+              .createRenderPipelineAsync(descriptor)
+              .catch(() => undefined);
+            if (pipeline) descriptors.set(pipeline, descriptor);
+            return pipeline;
+          }),
+        );
+        const error = await device.popErrorScope();
+        if (!error && variants.every((pipeline) => pipeline !== undefined))
+          terrainTablePipeline = { layout: tableLayout, variants };
+        else
+          console.warn(
+            "Explore terrain table unavailable",
+            error,
+            (await tableModule.getCompilationInfo()).messages.map((message) => message.message),
+          );
+      }
       const arrayLayout = device.createBindGroupLayout({
         entries: [terrainBatchLayout.primaryBinding, terrainBatchLayout.secondaryBinding].map(
           (binding) => ({
@@ -1940,37 +2141,97 @@ export class StreetWebgpuPreview {
           ? [cameraLayout, textureLayout, arrayLayout, shadows.samplingLayout]
           : [cameraLayout, textureLayout, arrayLayout],
       });
-      const terrainCellVariants = await Promise.all(
-        [false, true].map(async (singleSided) => {
-          const base = pipelineDescriptor(surfacesByKind.terrain, singleSided, false);
-          const descriptor: GPURenderPipelineDescriptor = {
-            ...base,
-            label: "Explore terrain cell batch",
-            layout: arrayPipelineLayout,
-            vertex: {
-              ...base.vertex,
-              entryPoint: "vertexTerrainCells",
-              buffers: [
-                ...Array.from(base.vertex.buffers ?? []),
-                {
-                  arrayStride: terrainBatchLayout.materialStrideBytes,
-                  attributes: [
+      const makeCellVariants = (
+        surface: "terrain" | "object",
+        layout: GPUPipelineLayout,
+        cellModule = module,
+      ) =>
+        Promise.all(
+          (surface === "terrain" ? [false] : [false, true]).flatMap((cutout) =>
+            [false, true].map(async (singleSided) => {
+              const base = pipelineDescriptor(surfacesByKind[surface], singleSided, cutout);
+              const descriptor: GPURenderPipelineDescriptor = {
+                ...base,
+                label: `Explore ${surface} batch`,
+                layout,
+                vertex: {
+                  ...base.vertex,
+                  module: cellModule,
+                  entryPoint: "vertexTerrainCells",
+                  buffers: [
+                    ...Array.from(base.vertex.buffers ?? []),
                     {
-                      shaderLocation: terrainBatchLayout.materialLocation,
-                      format: "uint32x2",
-                      offset: 0,
+                      arrayStride: terrainBatchLayout.materialStrideBytes,
+                      attributes: [
+                        {
+                          shaderLocation: terrainBatchLayout.materialLocation,
+                          format: "uint32x2",
+                          offset: 0,
+                        },
+                      ],
                     },
                   ],
                 },
-              ],
-            },
-            fragment: { ...base.fragment!, entryPoint: "fragmentTerrainCells" },
-          };
-          const pipeline = await device.createRenderPipelineAsync(descriptor);
-          descriptors.set(pipeline, descriptor);
-          return pipeline;
-        }),
-      );
+                fragment: {
+                  ...base.fragment!,
+                  module: cellModule,
+                  entryPoint:
+                    surface === "terrain" ? "fragmentTerrainCells" : "fragmentOrderedMesh",
+                },
+              };
+              const pipeline = await device.createRenderPipelineAsync(descriptor);
+              descriptors.set(pipeline, descriptor);
+              return pipeline;
+            }),
+          ),
+        );
+      const terrainCellVariants = await makeCellVariants("terrain", arrayPipelineLayout);
+      let orderedMeshPipeline: StreetWebgpuPreview["orderedMeshPipeline"];
+      if (rendererReview.orderedMeshBatch) {
+        device.pushErrorScope("validation");
+        const bindings = Array.from({ length: orderedMesh.textureBanks }, (_, i) => i);
+        const layout = device.createBindGroupLayout({
+          entries: bindings.map((binding) => ({
+            binding,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: { viewDimension: "2d-array" },
+          })),
+        });
+        const pipelineLayout = device.createPipelineLayout({
+          bindGroupLayouts: shadows
+            ? [cameraLayout, textureLayout, layout, shadows.samplingLayout]
+            : [cameraLayout, textureLayout, layout],
+        });
+        const meshModule = device.createShaderModule({
+          label: "Explore ordered opaque meshes",
+          code:
+            "diagnostic(off, derivative_uniformity);\n" +
+            opaqueCode +
+            `
+${bindings
+  .slice(2)
+  .map(
+    (binding) =>
+      `@group(${terrainBatchLayout.bindGroup}) @binding(${binding}) var cellArray${binding}: texture_2d_array<f32>;`,
+  )
+  .join("\n")}
+@fragment fn fragmentOrderedMesh(v: Vertex) -> @location(0) vec4f {
+  let layer = i32(v.flags >> ${terrainBatchLayout.layerShift}u);
+  var color = vec4f(0.0);
+  switch (v.flags >> ${orderedMesh.bankShift}u) & ${orderedMesh.bankMask}u {
+    ${bindings.map((binding) => `case ${binding}u: { color = textureSample(cellArray${binding}, baseSampler, v.uv, layer); }`).join("\n")}
+    default: {}
+  }
+  return shadeOrdinarySurface(v, color);
+}`,
+        });
+        const variants = await makeCellVariants("object", pipelineLayout, meshModule).catch(
+          () => undefined,
+        );
+        const error = await device.popErrorScope();
+        if (!error && variants) orderedMeshPipeline = { layout, variants };
+        else console.warn("Explore ordered mesh batches unavailable", error);
+      }
       device.pushErrorScope("validation");
       const unifiedLayout = device.createBindGroupLayout({
         entries: [
@@ -2512,7 +2773,8 @@ export class StreetWebgpuPreview {
       const texture = device.createTexture({
         size: [1, 1],
         format: "rgba8unorm",
-        usage: GPUTextureUsage.COPY_DST | GPUTextureUsage.TEXTURE_BINDING,
+        usage:
+          GPUTextureUsage.COPY_DST | GPUTextureUsage.COPY_SRC | GPUTextureUsage.TEXTURE_BINDING,
       });
       const hasDiffuse = device.createBuffer({
         size: streetWebgpuSurfaceMaterialBytes,
@@ -2606,7 +2868,9 @@ export class StreetWebgpuPreview {
         onError,
       );
       preview.inspectionDescriptors = descriptors;
+      preview.terrainTablePipeline = terrainTablePipeline;
       preview.terrainCellBatchPipeline = { layout: arrayLayout, variants: terrainCellVariants };
+      preview.orderedMeshPipeline = orderedMeshPipeline;
       if (unifiedVariants && !unifiedValidation)
         preview.unifiedTerrainPipeline = { layout: unifiedLayout, variants: unifiedVariants };
       preview.setLiveQuality(quality ?? {});
@@ -2801,6 +3065,9 @@ export class StreetWebgpuPreview {
     this.missingDetailedCanopyInputs.clear();
     if (this.disposed || !width || !height || camera.farPlane === undefined) return;
     this.frame++;
+    this.orderedMeshBuilds = 0;
+    if (this.orderedMeshCache.size && this.frame % orderedMesh.idleFrames === 0)
+      this.releaseOrderedMeshBatches(this.frame - orderedMesh.idleFrames);
     this.initialSceneReady ||= sceneReady;
     this.worldOrigin = origin;
     this.atlasIndices.clear();
@@ -3638,6 +3905,7 @@ export class StreetWebgpuPreview {
   }
 
   private bindInteriorClip(pass: GPURenderPassEncoder, index: number) {
+    if (this.pendingOrderedMeshes?.length) this.flushOrderedMeshBatch();
     if (this.boundPortalIndex === index) return;
     pass.setBindGroup(0, this.cameraBindings(index));
     this.boundPortalIndex = index;
@@ -3817,8 +4085,13 @@ export class StreetWebgpuPreview {
   }
 
   beginTerrainCellBatch(allowBuild: boolean) {
-    if (this.pass && this.terrainCellBatchPipeline && (allowBuild || this.terrainCellBatch))
+    if (
+      this.pass &&
+      this.terrainCellBatchPipeline &&
+      (allowBuild || this.terrainCellBatch || this.terrainTableBatch)
+    )
       this.pendingTerrain = { draws: [], allowBuild };
+    this.terrainTableSubmitted = false;
   }
 
   endTerrainCellBatch() {
@@ -3826,7 +4099,7 @@ export class StreetWebgpuPreview {
     this.pendingTerrain = undefined;
     if (!pending?.draws.length) return;
     const { draws, allowBuild } = pending;
-    const candidates = draws.filter((draw) => typeof draw !== "function");
+    const candidates = draws.filter((draw) => draw.kind === "batch");
     const resident = this.terrainCellBatch;
     if (resident && this.canReuseTerrainCellBatch(resident)) {
       let admitted = 0;
@@ -3847,32 +4120,83 @@ export class StreetWebgpuPreview {
         : undefined;
     const batch = unified || (base.length > 1 && this.readyTerrainCellBatch(base, allowBuild));
     if (!batch || !this.pass) {
-      return this.drawPartialTerrainCellBatch(draws);
+      return this.drawPartialTerrainCellBatch(draws, allowBuild);
     }
     // Layered materials retain their original order with each other. The
     // batch preserves the simple range order and fills the base ground after.
-    for (const draw of draws) {
-      if (typeof draw === "function") draw();
-      else if (draw.road && !unified) draw.fallback?.();
+    const residual = draws.filter((draw) => draw.kind !== "batch" || (draw.road && !unified));
+    if (
+      this.terrainTablePipeline &&
+      !roads.length &&
+      residual.length &&
+      residual.every((draw) => draw.kind === "layered")
+    ) {
+      const combined = this.drawTerrainTableRun([...residual, ...base], 0, allowBuild, true);
+      if (combined) return { ground: combined.ground, roads: 0, layered: combined.layered };
+    }
+    let layered = 0;
+    let layeredGround = 0;
+    for (let i = 0; i < residual.length;) {
+      const table = this.drawTerrainTableRun(residual, i, allowBuild);
+      if (table) {
+        layered += table.layered;
+        layeredGround += table.ground;
+        i += table.length;
+      } else {
+        const draw = residual[i++];
+        const saved = this.drawSeparateTerrain(draw);
+        layered += saved;
+        if (saved && this.layeredCountsAsGround(draw)) layeredGround += saved;
+      }
     }
     this.submitTerrainCellBatch(batch);
-    return { ground: base.length - 1, roads: unified ? roads.length : 0 };
+    return { ground: base.length - 1 + layeredGround, roads: unified ? roads.length : 0, layered };
   }
 
-  private drawSeparateTerrain(input: PendingTerrainDraw | (() => void)) {
-    if (typeof input === "function") return input();
-    if (input.fallback) return input.fallback();
+  private layeredCountsAsGround(draw: PendingTerrainEntry) {
+    return draw.kind === "layered" && (draw.atlasIndex !== 0 || draw.bindings.sectorPage);
+  }
+
+  private drawSeparateTerrain(input: PendingTerrainEntry): number {
+    if (input.kind === "fallback") {
+      input.paint();
+      return 0;
+    }
+    if (input.kind === "layered") {
+      this.submitPreparedLayeredTerrain(input);
+      return input.spans - 1;
+    }
+    if (input.fallback) {
+      input.fallback();
+      return 0;
+    }
     const { mesh, ranges, handle, singleSided, atlasIndex } = input;
     if (
       ranges.length > 1 &&
       this.drawTerrainRanges(mesh, ranges, handle, singleSided, !!atlasIndex)
     )
-      return;
+      return 0;
     for (const { first, count } of ranges)
       this.draw(mesh, first, count, handle, singleSided, false, "terrain", !!atlasIndex);
+    return 0;
   }
 
-  private drawPartialTerrainCellBatch(draws: readonly (PendingTerrainDraw | (() => void))[]) {
+  private sameLayeredTerrainBindings(a: LayeredTerrainBindings, b: LayeredTerrainBindings) {
+    if (a === b) return true;
+    const known = a.matches?.get(b);
+    if (known !== undefined) return known;
+    const same =
+      a.tintSampler === b.tintSampler &&
+      a.maskSampler === b.maskSampler &&
+      a.surfaceSampler === b.surfaceSampler &&
+      a.views.length === b.views.length &&
+      a.views.every((view, slot) => view === b.views[slot]) &&
+      a.words.every((word, offset) => word === b.words[offset]);
+    (a.matches ??= new WeakMap()).set(b, same);
+    return same;
+  }
+
+  private drawPartialTerrainCellBatch(draws: readonly PendingTerrainEntry[], allowBuild: boolean) {
     const resident = this.terrainCellBatch;
     let start = 0;
     let length = 0;
@@ -3881,10 +4205,9 @@ export class StreetWebgpuPreview {
       let runStart = 0;
       let indexCount = 0;
       for (const [i, draw] of draws.entries()) {
-        const source =
-          typeof draw !== "function" && residentTerrainBlock(resident.vertexBlocks, draw);
+        const source = draw.kind === "batch" && residentTerrainBlock(resident.vertexBlocks, draw);
         const count =
-          typeof draw === "function" ? 0 : draw.ranges.reduce((sum, range) => sum + range.count, 0);
+          draw.kind === "batch" ? draw.ranges.reduce((sum, range) => sum + range.count, 0) : 0;
         if (
           !source ||
           (indexCount + count) * Uint32Array.BYTES_PER_ELEMENT > resident.indices.size
@@ -3894,7 +4217,7 @@ export class StreetWebgpuPreview {
         }
         if (
           source &&
-          typeof draw !== "function" &&
+          draw.kind === "batch" &&
           count * Uint32Array.BYTES_PER_ELEMENT <= resident.indices.size
         ) {
           indexCount += count;
@@ -3905,20 +4228,350 @@ export class StreetWebgpuPreview {
         } else runStart = i + 1;
       }
     }
-    const best = draws.slice(start, start + length).filter((draw) => typeof draw !== "function");
+    const best = draws.slice(start, start + length).filter((draw) => draw.kind === "batch");
     const partial =
       resident && best.length > 1 && this.updateTerrainCellBatchIndices(resident, best);
     let submitted = false;
+    let layered = 0;
+    let layeredGround = 0;
     for (let i = 0; i < draws.length; i++) {
       if (partial && !partial.invalid && i === start) {
         this.submitTerrainCellBatch(partial);
         submitted = true;
         i += best.length - 1;
-      } else this.drawSeparateTerrain(draws[i]);
+      } else {
+        const table = this.drawTerrainTableRun(draws, i, allowBuild);
+        if (table) {
+          layered += table.layered;
+          layeredGround += table.ground;
+          i += table.length - 1;
+          continue;
+        }
+        const draw = draws[i];
+        const saved = this.drawSeparateTerrain(draw);
+        layered += saved;
+        if (saved && this.layeredCountsAsGround(draw)) layeredGround += saved;
+      }
     }
-    if (!submitted) return;
-    const roads = best.reduce((count, draw) => count + Number(Boolean(draw.road)), 0);
-    return { ground: best.length - roads - 1, roads };
+    if (!submitted && !layered) return;
+    const roads = submitted
+      ? best.reduce((count, draw) => count + Number(Boolean(draw.road)), 0)
+      : 0;
+    return { ground: (submitted ? best.length - roads - 1 : 0) + layeredGround, roads, layered };
+  }
+
+  private drawTerrainTableRun(
+    draws: readonly PendingTerrainEntry[],
+    start: number,
+    allowBuild: boolean,
+    includeBase = false,
+  ) {
+    const setup = this.terrainTablePipeline;
+    const first = draws[start];
+    const pass = this.pass;
+    if (
+      !setup ||
+      !pass ||
+      this.terrainTableSubmitted ||
+      first.kind !== "layered" ||
+      first.bindings.sectorPage ||
+      (!allowBuild && !this.terrainTableBatch)
+    )
+      return;
+    const compatible: (PreparedLayeredTerrain | PendingTerrainDraw)[] = [];
+    const detailIndex = streetWebgpuRoadDetailArrayBinding - 1;
+    const bindings = first.bindings;
+    for (let i = start; i < draws.length; i++) {
+      const input = draws[i];
+      if (includeBase && input.kind === "batch") {
+        if (
+          input.road ||
+          input.singleSided !== first.singleSided ||
+          !(input.vertices.usage & GPUBufferUsage.COPY_SRC) ||
+          input.ranges.some((range) => range.count % 3)
+        )
+          return;
+        compatible.push(input);
+        continue;
+      }
+      if (
+        input.kind !== "layered" ||
+        input.bindings.sectorPage ||
+        input.pipeline !== first.pipeline ||
+        input.count % 3 ||
+        input.bindings.views[detailIndex] !== bindings.views[detailIndex] ||
+        input.bindings.tintSampler !== bindings.tintSampler ||
+        input.bindings.maskSampler !== bindings.maskSampler ||
+        input.bindings.surfaceSampler !== bindings.surfaceSampler ||
+        !(input.geometry.road!.usage & GPUBufferUsage.COPY_SRC) ||
+        !(input.geometry.vertices.usage & GPUBufferUsage.COPY_SRC)
+      )
+        break;
+      compatible.push(input);
+    }
+    if (compatible.length < 2 || (includeBase && compatible.length !== draws.length - start))
+      return;
+    const inputs: TerrainTableInput[] = [];
+    const materialRows: {
+      bindings: LayeredTerrainBindings;
+      texture: GPUTexture;
+      row: TerrainTableMaterial;
+    }[] = [];
+    for (const draw of compatible) {
+      if (draw.kind === "batch") {
+        let mips = this.ordinaryTerrainTableRows.get(draw.texture);
+        if (!mips) this.ordinaryTerrainTableRows.set(draw.texture, (mips = new Map()));
+        let row = mips.get(draw.mip);
+        if (!row) {
+          const source = { texture: draw.texture, mip: draw.mip };
+          row = {
+            words: new Uint32Array(streetWebgpuLayeredMaterialFloats),
+            ordinary: true,
+            textures: Array.from({ length: terrainTable.projectedColor + 1 }, () => source),
+          };
+          mips.set(draw.mip, row);
+        }
+        for (const range of draw.ranges)
+          inputs.push({
+            ...range,
+            mesh: draw.mesh,
+            vertices: draw.vertices,
+            material: row,
+            projected: draw.atlasIndex !== 0,
+          });
+        continue;
+      }
+      const texture = draw.material.texture;
+      let row = draw.bindings.tableRows?.get(texture);
+      if (!row) {
+        row = materialRows.find(
+          (entry) =>
+            entry.texture === texture &&
+            this.sameLayeredTerrainBindings(entry.bindings, draw.bindings),
+        )?.row;
+        if (!row) {
+          const textures = draw.bindings.views.map((view, i) =>
+            i === detailIndex ? { texture, mip: 0 } : this.terrainTableSources.get(view),
+          );
+          if (!textures.every((source) => source !== undefined)) return;
+          row = { words: draw.bindings.words, textures };
+        }
+        (draw.bindings.tableRows ??= new WeakMap()).set(texture, row);
+      }
+      if (!materialRows.some((entry) => entry.row === row))
+        materialRows.push({ bindings: draw.bindings, texture, row });
+      inputs.push({
+        mesh: draw.mesh,
+        first: draw.first,
+        count: draw.count,
+        vertices: draw.geometry.vertices,
+        road: draw.geometry.road!,
+        material: row,
+        projected: draw.atlasIndex !== 0,
+      });
+    }
+    let batch = this.terrainTableBatch;
+    const reusable =
+      batch &&
+      batch.origin.every((value, i) => value === this.worldOrigin[i]) &&
+      batch.bindings.views[detailIndex] === bindings.views[detailIndex] &&
+      batch.bindings.tintSampler === bindings.tintSampler &&
+      batch.bindings.maskSampler === bindings.maskSampler &&
+      batch.bindings.surfaceSampler === bindings.surfaceSampler;
+    const matched = reusable && terrainTableMatches(batch!.inputs, inputs);
+    if (reusable && !matched) this.updateTerrainTableDraw(batch!, inputs);
+    if (!reusable || (!matched && batch!.inputs !== inputs)) {
+      // Keep rebuilding out of the interactive and streaming frame path.
+      if (!allowBuild) return;
+      const now = performance.now();
+      const buildAt = includeBase ? this.terrainTableCombinedBuildAt : this.terrainTableBuildAt;
+      if (this.textureUploadBytes || now < buildAt) return;
+      // Budget separately so an unsupported combined plan can still use the layered table.
+      if (includeBase)
+        this.terrainTableCombinedBuildAt = now + terrainTable.buildIntervalMilliseconds;
+      else this.terrainTableBuildAt = now + terrainTable.buildIntervalMilliseconds;
+      const plan = planTerrainTable(inputs);
+      const textureLimit = Math.min(
+        terrainTable.maxTextureBytes,
+        this.residentTextureLimit() - this.textureBytes + (batch?.textureBytes ?? 0),
+      );
+      if (plan && batch) reuseTerrainTableBanks(plan, batch.banks, textureLimit);
+      const limits = this.device.limits;
+      const uploadLimit =
+        includeBase && !this.geometryUploadBytes
+          ? terrainTable.maxGeometryBuildBytes
+          : streetWebgpuGeometryUploadBytesPerFrame;
+      if (
+        !plan ||
+        plan.textureBytes > textureLimit ||
+        plan.banks.some((bank) => bank.textures.length > limits.maxTextureArrayLayers) ||
+        Object.values(plan.sizes).some((bytes) => bytes > limits.maxBufferSize) ||
+        Math.max(plan.sizes.table, plan.sizes.origins) > limits.maxStorageBufferBindingSize ||
+        this.geometryUploadBytes + plan.geometryBytes > uploadLimit ||
+        this.geometryBytes - (batch?.geometryBytes ?? 0) + plan.geometryBytes >
+          this.residency.geometryBytes
+      )
+        return;
+      const spareBytes = terrainStreaming.spareIndexBytes;
+      if (
+        plan.sizes.indices + spareBytes <= limits.maxBufferSize &&
+        this.geometryUploadBytes + plan.geometryBytes + spareBytes <= uploadLimit &&
+        this.geometryBytes - (batch?.geometryBytes ?? 0) + plan.geometryBytes + spareBytes <=
+          this.residency.geometryBytes
+      ) {
+        plan.sizes.indices += spareBytes;
+        plan.geometryBytes += spareBytes;
+      }
+      const uploads = () =>
+        (this.mipEncoder ??= this.device.createCommandEncoder({ label: "Explore uploads" }));
+      this.vertexPacker.flushBaseBatch(uploads);
+      const resources = uploadTerrainTable(this.device, uploads(), plan, this.worldOrigin);
+      const views = resources.textures.map((texture) =>
+        texture.createView({ dimension: "2d-array" }),
+      );
+      const group = this.device.createBindGroup({
+        layout: setup.layout,
+        entries: [
+          { binding: terrainTable.tableBinding, resource: { buffer: resources.table } },
+          ...layeredTerrainArrayBindings.map((binding, i) => ({
+            binding,
+            resource: views[i] ?? views[0],
+          })),
+          { binding: streetWebgpuRoadDetailArrayBinding, resource: bindings.views[detailIndex] },
+          { binding: streetWebgpuRoadTintSamplerBinding, resource: bindings.tintSampler },
+          { binding: streetWebgpuTerrainMaskSamplerBinding, resource: bindings.maskSampler },
+          { binding: streetWebgpuRoadSurfaceSamplerBinding, resource: bindings.surfaceSampler },
+        ],
+      });
+      this.releaseTerrainTable(new Set(resources.textures));
+      this.geometryBytes += plan.geometryBytes;
+      this.textureBytes += plan.textureBytes;
+      this.geometryUploadBytes += plan.geometryBytes;
+      this.terrainTableBatch = batch = {
+        ...resources,
+        origin: [...this.worldOrigin],
+        group,
+        inputs,
+        indexCount: plan.indexCount,
+        indexRevision: 0,
+        bindings,
+        geometryBytes: plan.geometryBytes,
+        textureBytes: plan.textureBytes,
+      };
+    }
+    if (!batch) return;
+    this.terrainTableSubmitted = true;
+    this.bindInteriorClip(pass, 0);
+    const live = this.cameraBindings(0);
+    if (batch.camera?.live !== live)
+      batch.camera = { live, batch: this.createCameraBindings(0, batch.origins) };
+    pass.setBindGroup(0, batch.camera.batch);
+    pass.setPipeline(setup.variants[Number(first.singleSided)]);
+    pass.setVertexBuffer(0, batch.vertices);
+    pass.setVertexBuffer(1, batch.road);
+    pass.setVertexBuffer(2, batch.metadata);
+    pass.setIndexBuffer(batch.indices, "uint32");
+    this.terrainTableSurface ??= this.device.createBindGroup({
+      layout: this.textureLayout,
+      entries: [
+        { binding: 0, resource: this.fallback.view },
+        { binding: 1, resource: this.sampler },
+        { binding: 2, resource: { buffer: this.hasDiffuse } },
+      ],
+    });
+    pass.setBindGroup(1, this.terrainTableSurface);
+    pass.setBindGroup(2, batch.group);
+    pass.setStencilReference(surfacesByKind.terrain.reference);
+    this.inspection?.describe(
+      { kind: "terrain", id: "layered material table" },
+      "terrain",
+      batch.textures,
+      batch.indexRevision,
+    );
+    pass.drawIndexed(batch.indexCount);
+    this.inspection?.endDraw();
+    if (this.sceneDraws) this.sceneDraws.terrain++;
+    pass.setBindGroup(0, live);
+    this.pipeline = undefined;
+    this.boundGeometry = undefined;
+    this.diffuse = undefined;
+    this.roadGroup = undefined;
+    this.stencilReference = surfacesByKind.terrain.reference;
+    let layered = 0;
+    let ground = 0;
+    for (const draw of compatible) {
+      this.terrainDebugDraws?.encoding.add(draw.mesh);
+      if (draw.kind === "batch") ground++;
+      else {
+        layered += draw.spans;
+        if (this.layeredCountsAsGround(draw)) ground += draw.spans;
+      }
+    }
+    return { length: compatible.length, layered: layered - 1, ground: Math.max(0, ground - 1) };
+  }
+
+  private updateTerrainTableDraw(
+    batch: ResidentTerrainTable,
+    inputs: readonly TerrainTableInput[],
+  ) {
+    const words = inputs.reduce((sum, input) => sum + input.count, 0);
+    const bytes = words * Uint32Array.BYTES_PER_ELEMENT;
+    if (
+      bytes > batch.indices.size ||
+      this.geometryUploadBytes + bytes > streetWebgpuGeometryUploadBytesPerFrame
+    )
+      return;
+    batch.indexScratch ??= new Uint32Array(batch.indices.size / Uint32Array.BYTES_PER_ELEMENT);
+    const count = updateTerrainTableIndices(batch.indexScratch, batch.blocks, inputs);
+    if (count === undefined) return;
+    this.device.queue.writeBuffer(batch.indices, 0, batch.indexScratch, 0, count);
+    this.geometryUploadBytes += bytes;
+    batch.inputs = inputs;
+    batch.indexCount = count;
+    batch.indexRevision++;
+  }
+
+  private releaseTerrainTable(retained?: ReadonlySet<GPUTexture>) {
+    const batch = this.terrainTableBatch;
+    if (!batch) return;
+    for (const buffer of [
+      batch.vertices,
+      batch.road,
+      batch.metadata,
+      batch.indices,
+      batch.table,
+      batch.origins,
+    ])
+      buffer.destroy();
+    for (const texture of batch.textures) {
+      if (retained?.has(texture)) continue;
+      this.inspection?.removeTexture(texture);
+      texture.destroy();
+    }
+    this.geometryBytes -= batch.geometryBytes;
+    this.textureBytes -= batch.textureBytes;
+    this.terrainTableBatch = undefined;
+  }
+
+  private submitPreparedLayeredTerrain(input: PreparedLayeredTerrain) {
+    const pass = this.pass!;
+    const { mesh, geometry, first, count, atlasIndex, pipeline, road, material, diffuse } = input;
+    this.bindInteriorClip(pass, 0);
+    this.bindDrawGeometry(pass, pipeline, geometry);
+    pass.setVertexBuffer(1, geometry.road!);
+    if (road !== this.roadGroup) {
+      pass.setBindGroup(2, road);
+      this.roadGroup = road;
+    }
+    this.bindDrawSurface(pass, material.group, surfacesByKind.terrain.reference);
+    if (this.inspection?.active) {
+      const layers = this.inspectionLayers.get(road);
+      this.inspection.describe(mesh, "terrain", layers ? [...layers, diffuse] : [diffuse]);
+    }
+    pass.drawIndexed(count, 1, first, 0, atlasIndex);
+    this.inspection?.endDraw();
+    if (this.sceneDraws) this.sceneDraws.terrain++;
+    if (count) this.terrainDebugDraws?.encoding.add(mesh);
   }
 
   private submitTerrainCellBatch(batch: ResidentTerrainBatch) {
@@ -4039,6 +4692,7 @@ export class StreetWebgpuPreview {
             width: array.width,
             height: array.height,
             mips: array.mipLevelCount,
+            format: array.format,
           }) >
           streetWebgpuTextureUploadBytesPerFrame)
     )
@@ -4056,6 +4710,7 @@ export class StreetWebgpuPreview {
         width: array.width,
         height: array.height,
         mips: array.mipLevelCount,
+        format: array.format,
       });
     }
     let atlasIndex = 0;
@@ -4371,6 +5026,270 @@ export class StreetWebgpuPreview {
     return this.bindless;
   }
 
+  private bindDrawGeometry(
+    pass: GPURenderPassEncoder,
+    pipeline: GPURenderPipeline,
+    geometry: GpuGeometry,
+  ) {
+    if (pipeline !== this.pipeline) {
+      pass.setPipeline(pipeline);
+      this.pipeline = pipeline;
+    }
+    if (geometry !== this.boundGeometry) {
+      pass.setVertexBuffer(0, geometry.vertices);
+      pass.setIndexBuffer(geometry.indices, geometry.indexFormat);
+      this.boundGeometry = geometry;
+    }
+  }
+
+  private bindDrawSurface(
+    pass: GPURenderPassEncoder,
+    group: GPUBindGroup | undefined,
+    reference: number,
+  ) {
+    if (group && group !== this.diffuse) {
+      pass.setBindGroup(1, group);
+      this.diffuse = group;
+    }
+    if (reference !== this.stencilReference) {
+      pass.setStencilReference(reference);
+      this.stencilReference = reference;
+    }
+  }
+
+  private queueOrderedMesh(input: OrderedMeshInput) {
+    const run = this.pendingOrderedMeshes ?? [];
+    if (
+      run.length &&
+      (run[0].pipeline !== input.pipeline ||
+        run.length >= orderedMesh.spansPerDraw ||
+        (!run.some((draw) => draw.textureShape === input.textureShape) &&
+          new Set(run.map((draw) => draw.textureShape)).size >= orderedMesh.textureBanks))
+    )
+      this.flushOrderedMeshBatch();
+    (this.pendingOrderedMeshes ??= []).push(input);
+  }
+
+  flushOrderedMeshBatch() {
+    const inputs = this.pendingOrderedMeshes;
+    if (!inputs?.length) return;
+    this.pendingOrderedMeshes = undefined;
+    const pass = this.pass;
+    if (!pass) return;
+    this.bindInteriorClip(pass, 0);
+    const first = inputs[0];
+    const batch = inputs.length > 1 ? this.prepareOrderedMeshBatch(inputs) : undefined;
+    const reference = surfacesByKind.object.reference;
+    if (!batch) {
+      for (const input of inputs) {
+        const range = input.ranges[0];
+        this.bindDrawGeometry(pass, input.pipeline, input.geometry);
+        this.bindDrawSurface(pass, input.material.group, reference);
+        if (this.inspection?.active)
+          this.inspection.describe(input.mesh, input.cutout ? "object / cutout" : "object", [
+            input.texture,
+          ]);
+        pass.drawIndexed(range.count, 1, range.first);
+        this.inspection?.endDraw();
+      }
+      if (this.sceneDraws) this.sceneDraws.meshes += inputs.length;
+      return;
+    }
+    pass.setPipeline(
+      this.orderedMeshPipeline!.variants[Number(first.singleSided) + 2 * Number(first.cutout)],
+    );
+    pass.setVertexBuffer(0, batch.vertices);
+    pass.setVertexBuffer(1, batch.materials);
+    pass.setIndexBuffer(batch.indices, "uint32");
+    this.bindDrawSurface(pass, first.material.group, reference);
+    pass.setBindGroup(2, batch.group);
+    if (this.inspection?.active)
+      this.inspection.describe(
+        { kind: first.mesh.kind, id: "ordered mesh batch" },
+        "object",
+        batch.textures,
+      );
+    pass.drawIndexed(batch.count);
+    this.inspection?.endDraw();
+    if (this.sceneDraws) this.sceneDraws.meshes++;
+    this.pipeline = undefined;
+    this.boundGeometry = undefined;
+    this.roadGroup = undefined;
+  }
+
+  private prepareOrderedMeshBatch(inputs: readonly OrderedMeshInput[]) {
+    const { mesh, ranges } = inputs[0];
+    const key = ranges[0].first;
+    let cached = this.orderedMeshCache.get(mesh);
+    const previous = cached?.get(key);
+    if (
+      previous?.inputs[0].pipeline === inputs[0].pipeline &&
+      terrainBatchMatches(previous.inputs, inputs)
+    ) {
+      previous.frame = this.frame;
+      return previous;
+    }
+    if (
+      previous?.frame === this.frame ||
+      this.orderedMeshBuilds >= orderedMesh.buildsPerFrame ||
+      this.textureUploadBytes
+    )
+      return;
+    this.orderedMeshBuilds++;
+    const plan = planTerrainCellBatch(inputs, "orderedMesh");
+    if (!plan) return;
+    const geometryBytes = plan.vertexBytes + plan.materialBytes + plan.indexBytes;
+    if (
+      geometryBytes > orderedMesh.geometryBytesPerBatch ||
+      this.geometryUploadBytes + geometryBytes > streetWebgpuGeometryUploadBytesPerFrame ||
+      this.geometryBytes + geometryBytes > this.residency.geometryBytes
+    )
+      return;
+    const uploads = () =>
+      (this.mipEncoder ??= this.device.createCommandEncoder({ label: "Explore uploads" }));
+    const pages = this.prepareOrderedMeshPages(plan, uploads);
+    if (!pages) return;
+    this.vertexPacker.flushBaseBatch(uploads);
+    const buffers = uploadTerrainCellBatch(
+      this.device,
+      uploads(),
+      plan,
+      { vertexBytes: 0, materialBytes: 0, indexBytes: 0, layers: [] },
+      pages.map((page) => page.texture),
+    );
+    const group = this.device.createBindGroup({
+      layout: this.orderedMeshPipeline!.layout,
+      entries: Array.from({ length: orderedMesh.textureBanks }, (_, binding) => ({
+        binding,
+        resource: (buffers.textures[binding] ?? buffers.textures[0]).createView({
+          dimension: "2d-array",
+        }),
+      })),
+    });
+    if (previous) this.releaseOrderedMeshBatch(previous);
+    if (!cached) this.orderedMeshCache.set(mesh, (cached = new Map()));
+    const resident = {
+      ...buffers,
+      group,
+      inputs,
+      geometryBytes,
+      pages,
+      count: plan.indexCount,
+      frame: this.frame,
+    };
+    cached.set(key, resident);
+    this.geometryBytes += geometryBytes;
+    this.geometryUploadBytes += geometryBytes;
+    return resident;
+  }
+
+  private prepareOrderedMeshPages(
+    plan: NonNullable<ReturnType<typeof planTerrainCellBatch>>,
+    uploads: () => GPUCommandEncoder,
+  ) {
+    const sourceIndex = (
+      sources: OrderedMeshArray["sources"],
+      source: OrderedMeshArray["sources"][number],
+    ) => sources.findIndex(({ texture, mip }) => texture === source.texture && mip === source.mip);
+    let allocationBytes = 0;
+    let copyBytes = 0;
+    const assignments = plan.arrays.map((array) => {
+      const { width, height, mips, format } = array;
+      const shape = [format, width, height, mips].join("/");
+      const layerBytes = terrainArrayLayerBytes(array);
+      const capacity = Math.max(
+        array.sources.length,
+        Math.min(
+          orderedMesh.layersPerPage,
+          Math.floor(orderedMesh.textureBytesPerBatch / layerBytes),
+        ),
+      );
+      let candidate: OrderedMeshPage | undefined;
+      let missing = array.sources;
+      for (const page of this.orderedMeshPages) {
+        if (page.shape !== shape) continue;
+        const absent = array.sources.filter((source) => sourceIndex(page.sources, source) < 0);
+        if (page.sources.length + absent.length > page.capacity) continue;
+        if (!candidate || absent.length < missing.length) {
+          candidate = page;
+          missing = absent;
+          if (!missing.length) break;
+        }
+      }
+      if (!candidate) allocationBytes += capacity * layerBytes;
+      copyBytes += missing.length * layerBytes;
+      return { array, shape, layerBytes, capacity, candidate, missing };
+    });
+    if (
+      copyBytes > orderedMesh.textureBytesPerBatch ||
+      this.orderedMeshTextureBytes + allocationBytes > orderedMesh.textureBytesTotal ||
+      this.textureBytes + allocationBytes > this.residentTextureLimit()
+    )
+      return;
+    const pages = assignments.map(({ array, shape, candidate, capacity, layerBytes, missing }) => {
+      let page = candidate;
+      if (!page) {
+        const texture = this.device.createTexture({
+          label: "Explore opaque mesh array page",
+          size: [array.width, array.height, capacity],
+          mipLevelCount: array.mips,
+          format: array.format,
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        });
+        page = {
+          texture,
+          shape,
+          capacity,
+          bytes: capacity * layerBytes,
+          sources: [],
+          references: 0,
+        };
+        this.orderedMeshPages.add(page);
+        this.textureBytes += page.bytes;
+        this.orderedMeshTextureBytes += page.bytes;
+      }
+      for (const source of missing) {
+        copyTerrainArrayLayer(uploads(), page.texture, page.sources.length, source);
+        page.sources.push(source);
+      }
+      page.references++;
+      return page;
+    });
+    for (const block of plan.vertexBlocks) {
+      const bank = (block.material >> orderedMesh.bankShift) & orderedMesh.bankMask;
+      const source = plan.arrays[bank].sources[block.material >> terrainBatchLayout.layerShift];
+      const layer = sourceIndex(pages[bank].sources, source);
+      block.material = (layer << terrainBatchLayout.layerShift) | (bank << orderedMesh.bankShift);
+    }
+    return pages;
+  }
+
+  private releaseOrderedMeshBatch(batch: OrderedMeshResident) {
+    batch.vertices.destroy();
+    batch.indices.destroy();
+    batch.materials.destroy();
+    for (const page of batch.pages) {
+      if (--page.references) continue;
+      this.orderedMeshPages.delete(page);
+      this.inspection?.removeTexture(page.texture);
+      page.texture.destroy();
+      this.textureBytes -= page.bytes;
+      this.orderedMeshTextureBytes -= page.bytes;
+    }
+    this.geometryBytes -= batch.geometryBytes;
+  }
+
+  private releaseOrderedMeshBatches(through = Infinity) {
+    for (const [mesh, batches] of this.orderedMeshCache) {
+      for (const [key, batch] of batches)
+        if (batch.frame <= through) {
+          this.releaseOrderedMeshBatch(batch);
+          batches.delete(key);
+        }
+      if (!batches.size) this.orderedMeshCache.delete(mesh);
+    }
+  }
+
   draw(
     mesh: StreetChunk,
     first: number,
@@ -4534,6 +5453,53 @@ export class StreetWebgpuPreview {
       surface === "terrain" &&
       !this.portalIndex
     ) {
+      const bindings = terrain && road && this.layeredTerrainBindings.get(road);
+      if (
+        bindings &&
+        road &&
+        !cutout &&
+        !surfaceLayer &&
+        !prop &&
+        !skyline &&
+        !alternate &&
+        !terrainRanges
+      ) {
+        const prior = this.pendingTerrain.draws.at(-1);
+        // The original triangle order and all shader inputs stay the same.
+        if (
+          prior?.kind === "layered" &&
+          prior.mesh === mesh &&
+          prior.geometry === geometry &&
+          prior.first + prior.count === first &&
+          prior.count % 3 === 0 &&
+          count % 3 === 0 &&
+          prior.pipeline === base &&
+          prior.atlasIndex === atlasIndex &&
+          prior.material.group === material.group &&
+          this.sameLayeredTerrainBindings(prior.bindings, bindings)
+        ) {
+          prior.count += count;
+          prior.spans++;
+          return true;
+        }
+        this.pendingTerrain.draws.push({
+          kind: "layered",
+          mesh,
+          geometry,
+          first,
+          count,
+          spans: 1,
+          singleSided,
+          atlasIndex,
+          pipeline: base,
+          road,
+          material,
+          diffuse: texture ? sourceMaterial.texture : undefined,
+          bindings,
+        });
+        this.ready = true;
+        return true;
+      }
       const projectedRoad = road && this.terrainRoadRows.get(road);
       const fallback = () =>
         void this.draw(
@@ -4568,6 +5534,7 @@ export class StreetWebgpuPreview {
         !instances
       ) {
         this.pendingTerrain.draws.push({
+          kind: "batch",
           mesh,
           handle: texture,
           texture: material.texture,
@@ -4580,7 +5547,7 @@ export class StreetWebgpuPreview {
           fallback: projectedRoad ? fallback : undefined,
         });
       } else {
-        this.pendingTerrain.draws.push(fallback);
+        this.pendingTerrain.draws.push({ kind: "fallback", paint: fallback });
       }
       this.ready = true;
       return true;
@@ -4644,16 +5611,56 @@ export class StreetWebgpuPreview {
     const packedIndices =
       terrainRanges && this.packTerrainIndices(geometry, mesh, terrainRanges, count);
     if (terrainRanges && !packedIndices) return false;
+    if (
+      this.orderedMeshPipeline &&
+      ordinaryColor &&
+      primary &&
+      pipeline === base &&
+      material.group === group &&
+      !instances &&
+      !mesh.instances &&
+      !mesh.roller &&
+      !prop &&
+      !this.portalIndex &&
+      !this.meshDebugDraws &&
+      !road &&
+      !coverageWrite &&
+      !alternate &&
+      !projected &&
+      !terrainRanges &&
+      count > 0 &&
+      count % 3 === 0 &&
+      batchTextureFormat(material.texture.format, true) &&
+      material.texture.usage & GPUTextureUsage.COPY_SRC &&
+      geometry.vertices.usage & GPUBufferUsage.COPY_SRC
+    ) {
+      const texture = material.texture;
+      const mip = Math.min(firstMip, texture.mipLevelCount - 1);
+      this.queueOrderedMesh({
+        mesh,
+        geometry,
+        pipeline,
+        material,
+        texture,
+        mip,
+        singleSided,
+        cutout,
+        vertices: geometry.vertices,
+        atlasIndex: 0,
+        ranges: [{ first, count }],
+        textureShape: [
+          texture.format,
+          texture.width >> mip,
+          texture.height >> mip,
+          texture.mipLevelCount - mip,
+        ].join("/"),
+      });
+      if (primary.ordinaryDirect) this.ordinaryTextureDraws.add(ordinaryColor);
+      this.ready = true;
+      return true;
+    }
     this.bindInteriorClip(pass, this.portalIndex);
-    if (pipeline !== this.pipeline) {
-      pass.setPipeline(pipeline);
-      this.pipeline = pipeline;
-    }
-    if (geometry !== this.boundGeometry) {
-      pass.setVertexBuffer(0, geometry.vertices);
-      pass.setIndexBuffer(geometry.indices, geometry.indexFormat);
-      this.boundGeometry = geometry;
-    }
+    this.bindDrawGeometry(pass, pipeline, geometry);
     if (road) {
       pass.setVertexBuffer(1, compactDecal ? geometry.decal! : geometry.road!);
       if (road !== this.roadGroup) {
@@ -4665,18 +5672,21 @@ export class StreetWebgpuPreview {
       pass.setBindGroup(2, paletteGroup);
       this.roadGroup = undefined;
     }
-    if (poses) pass.setVertexBuffer(road ? 2 : 1, geometry.poses!);
+    const packedPoses =
+      poses && !palette && rendererReview.instanceRangeBatch
+        ? this.packVisiblePoses(
+            geometry,
+            poses,
+            (instances.affine ? streetAffineInstanceLayout : streetRigidInstanceLayout)
+              .strideFloats,
+            prop?.ranges,
+          )
+        : undefined;
+    if (poses) pass.setVertexBuffer(road ? 2 : 1, packedPoses?.buffer ?? geometry.poses!);
     if (tangents) pass.setVertexBuffer(poses ? 2 : 1, geometry.tangents!);
     if (packedTint) pass.setVertexBuffer(tangents ? 3 : 2, geometry.packedVegetationTint!);
-    if (group && group !== this.diffuse) {
-      pass.setBindGroup(1, group);
-      this.diffuse = group;
-    }
     const reference = (skyline?.reference ?? surfacesByKind[surface].reference) | coverageWrite;
-    if (reference !== this.stencilReference) {
-      pass.setStencilReference(reference);
-      this.stencilReference = reference;
-    }
+    this.bindDrawSurface(pass, group, reference);
     if (this.inspection?.active) {
       const layers = road && this.inspectionLayers.get(road);
       this.inspection.describe(
@@ -4696,10 +5706,11 @@ export class StreetWebgpuPreview {
             : mesh.kind === "foliage"
               ? "foliage"
               : "meshes";
-      this.sceneDraws[category] += poses && prop?.ranges ? prop.ranges.length : 1;
+      this.sceneDraws[category] += poses && prop?.ranges && !packedPoses ? prop.ranges.length : 1;
     }
     if (poses) {
-      if (prop?.ranges)
+      if (packedPoses) pass.drawIndexed(count, packedPoses.count, first);
+      else if (prop?.ranges)
         for (const range of prop.ranges)
           pass.drawIndexed(count, range.count, first, 0, range.first);
       else
@@ -4831,6 +5842,7 @@ export class StreetWebgpuPreview {
     trimEligible = false,
     detailed = false,
   ) {
+    if (this.pendingOrderedMeshes?.length) this.flushOrderedMeshBatch();
     const pass = this.pass,
       poses = mesh.instances?.affine ? mesh.instances.poses : undefined;
     if (!pass || !poses || ranges?.length === 0) return false;
@@ -4924,7 +5936,10 @@ export class StreetWebgpuPreview {
       pass.setIndexBuffer(geometry.indices, geometry.indexFormat);
       this.boundGeometry = geometry;
     }
-    pass.setVertexBuffer(1, geometry.poses!);
+    const packedPoses = rendererReview.instanceRangeBatch
+      ? this.packVisiblePoses(geometry, poses, streetAffineInstanceLayout.strideFloats, ranges)
+      : undefined;
+    pass.setVertexBuffer(1, packedPoses?.buffer ?? geometry.poses!);
     pass.setVertexBuffer(2, bands?.shape ?? geometry.tangents!);
     const color = this.colorMipMaterial(material, this.textureFirstMip(mesh), true);
     if (this.diffuse !== color.group) {
@@ -4936,8 +5951,9 @@ export class StreetWebgpuPreview {
     material.objectFrame = this.frame;
     const indexCount = bands ? canopyExtent.bands * canopyBand.indicesPerBand : count;
     if (this.inspection?.active) this.inspection.describe(mesh, "Canopy atlas", [material.texture]);
-    if (this.sceneDraws) this.sceneDraws.foliage += ranges?.length ?? 1;
-    if (ranges)
+    if (this.sceneDraws) this.sceneDraws.foliage += packedPoses ? 1 : (ranges?.length ?? 1);
+    if (packedPoses) pass.drawIndexed(indexCount, packedPoses.count, first);
+    else if (ranges)
       for (const range of ranges) pass.drawIndexed(indexCount, range.count, first, 0, range.first);
     else
       pass.drawIndexed(indexCount, poses.length / streetAffineInstanceLayout.strideFloats, first);
@@ -5092,6 +6108,65 @@ export class StreetWebgpuPreview {
     // Blended edges use the opaque depth buffer and compose after the background.
     this.foliageEdgeDraws.push({ distance, paint: () => paint(streetWebgpuFoliageEdgePass.edge) });
     return true;
+  }
+
+  private packVisiblePoses(
+    geometry: GpuGeometry,
+    poses: Float32Array<ArrayBuffer>,
+    stride: number,
+    ranges: StreetWebgpuPropInputs["ranges"],
+  ) {
+    if (!ranges || ranges.length < 2) return;
+    const resident = geometry.visiblePoses;
+    if (
+      resident &&
+      resident.ranges.length === ranges.length &&
+      ranges.every(
+        ({ first, count }, i) =>
+          first === resident.ranges[i].first && count === resident.ranges[i].count,
+      )
+    ) {
+      resident.frame = this.frame;
+      return resident;
+    }
+    // A later span may use another selection. Keep the earlier draw's buffer intact.
+    if (resident?.frame === this.frame) return;
+    const count = ranges.reduce((total, range) => total + range.count, 0);
+    const bytes = count * stride * Float32Array.BYTES_PER_ELEMENT;
+    const additional = Math.max(0, bytes - (resident?.buffer.size ?? 0));
+    if (
+      !count ||
+      this.geometryUploadBytes + bytes > streetWebgpuGeometryUploadBytesPerFrame ||
+      this.geometryBytes + additional > this.residency.geometryBytes
+    )
+      return;
+    const data = new Float32Array(count * stride);
+    let at = 0;
+    for (const range of ranges) {
+      const start = range.first * stride;
+      const length = range.count * stride;
+      data.set(poses.subarray(start, start + length), at);
+      at += length;
+    }
+    let buffer = resident?.buffer;
+    if (!buffer || additional) {
+      buffer?.destroy();
+      buffer = this.device.createBuffer({
+        label: "Explore visible instances",
+        size: bytes,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      geometry.bytes += additional;
+      this.geometryBytes += additional;
+    }
+    this.device.queue.writeBuffer(buffer, 0, data);
+    this.geometryUploadBytes += bytes;
+    return (geometry.visiblePoses = {
+      buffer,
+      ranges: ranges.map(({ first, count }) => ({ first, count })),
+      count,
+      frame: this.frame,
+    });
   }
 
   private ensurePropGeometry(
@@ -5482,7 +6557,9 @@ export class StreetWebgpuPreview {
         ];
       },
       this.roadSurfaceSampler,
-      Boolean(atlas && !localColor && !details && !normals && !tint && !control),
+      atlas && !localColor && !details && !normals && !tint && !control
+        ? "projected-road"
+        : undefined,
     );
     return this.draw(
       mesh,
@@ -5570,6 +6647,8 @@ export class StreetWebgpuPreview {
         }
         return values;
       },
+      this.roadSurfaceSampler,
+      "layered-terrain",
     );
     return this.draw(
       mesh,
@@ -5631,7 +6710,7 @@ export class StreetWebgpuPreview {
     );
     if (!bound) return false;
     const mode = `${Number(Boolean(heights))}:${Number(Boolean(atlas))}:${Number(Boolean(tint))}:${Number(vertexTint)}:${bound.detailLayers.join(":")}`;
-    const group = this.layeredGroup(material, mode, bound, true, maskClamp, () => {
+    const build = () => {
       const vertex = vertexTint ? material.vertexTint : undefined,
         sector = tint ? material.tint : undefined;
       return [
@@ -5707,7 +6786,17 @@ export class StreetWebgpuPreview {
         ...(vertex?.invertAlpha ?? [0, 0, 0, 0]),
         ...Array.from({ length: 4 }, (_, i) => Number(Boolean(normals?.[i]))),
       ];
-    });
+    };
+    const group = this.layeredGroup(
+      material,
+      mode,
+      bound,
+      true,
+      maskClamp,
+      build,
+      this.roadSurfaceSampler,
+      "layered-terrain",
+    );
     return this.draw(
       mesh,
       first,
@@ -6000,6 +7089,13 @@ export class StreetWebgpuPreview {
           : texture.view;
       views[i < detailIndex ? i : i + 1] = view;
       this.layeredViewTextures.set(view, texture.texture);
+      if (this.terrainTablePipeline && !this.terrainTableSources.has(view)) {
+        const mip =
+          view === texture.view
+            ? 0
+            : Math.min(colorMip!.firstMip, texture.texture.mipLevelCount - 1);
+        this.terrainTableSources.set(view, { texture: texture.texture, mip });
+      }
     }
     const detailArray = details ? this.roadDetailArray(details, preserveAtlasOrder) : undefined;
     if (details && !detailArray) return;
@@ -6029,7 +7125,7 @@ export class StreetWebgpuPreview {
     clampMask: boolean,
     build: () => number[],
     surfaceSampler = this.roadSurfaceSampler,
-    projectedRoadBatch = false,
+    terrainBatch?: "projected-road" | "layered-terrain",
   ) {
     let variants = this.layeredMaterials.get(material);
     if (!variants) this.layeredMaterials.set(material, (variants = []));
@@ -6073,7 +7169,20 @@ export class StreetWebgpuPreview {
       ],
     });
     variants[firstMip] = { views, mode, tintSampler, maskSampler, surfaceSampler, group };
-    if (projectedRoadBatch)
+    if (
+      terrainBatch === "layered-terrain" &&
+      (rendererReview.layeredTerrainBatch || this.terrainTablePipeline)
+    ) {
+      this.layeredTerrainBindings.set(group, {
+        views,
+        words: new Uint32Array(values.buffer),
+        maskSampler,
+        tintSampler,
+        surfaceSampler,
+        sectorPage: values[streetWebgpuTerrainSectorPageUniform.active] !== 0,
+      });
+    }
+    if (terrainBatch === "projected-road")
       this.terrainRoadRows.set(group, {
         values,
         views: views.slice(0, streetWebgpuRoadDetailArrayBinding - 1),
@@ -6277,7 +7386,7 @@ export class StreetWebgpuPreview {
     }
     const buffer = this.device.createBuffer({
       size: bytes,
-      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
     });
     this.device.queue.writeBuffer(buffer, 0, data);
     geometry.road = buffer;
@@ -6293,6 +7402,7 @@ export class StreetWebgpuPreview {
 
   present() {
     if (!this.pass || !this.encoder) return;
+    if (this.pendingOrderedMeshes?.length) this.flushOrderedMeshBatch();
     // Only recovery victims with accepted stock replies try the remaining
     // allowance, after the regular scene selections.
     for (const handle of this.textureRecoveryLeases.staged()) {
@@ -7255,7 +8365,9 @@ export class StreetWebgpuPreview {
       usage:
         GPUTextureUsage.COPY_DST |
         GPUTextureUsage.TEXTURE_BINDING |
-        (format === "rgba8unorm" || format === "rgba8unorm-srgb" ? GPUTextureUsage.COPY_SRC : 0) |
+        (this.terrainTablePipeline || batchTextureFormat(format, Boolean(this.orderedMeshPipeline))
+          ? GPUTextureUsage.COPY_SRC
+          : 0) |
         (generateMips ? GPUTextureUsage.RENDER_ATTACHMENT : 0),
     };
     const direct =
@@ -7555,6 +8667,15 @@ export class StreetWebgpuPreview {
     if (!this.reclaimTextureBytes) return reclaimed > 0;
     // Submit all references from this frame before destroying textures.
     // Prefer evicting resources that this frame did not use.
+    if (this.orderedMeshTextureBytes && reclaimed < this.reclaimTextureBytes) {
+      const before = this.orderedMeshTextureBytes;
+      this.releaseOrderedMeshBatches(this.frame - 1);
+      reclaimed += before - this.orderedMeshTextureBytes;
+    }
+    if (this.terrainTableBatch && reclaimed < this.reclaimTextureBytes) {
+      reclaimed += this.terrainTableBatch.textureBytes;
+      this.releaseTerrainTable();
+    }
     if (this.terrainCellBatch && reclaimed < this.reclaimTextureBytes) {
       reclaimed += this.terrainCellBatch.textureBytes;
       this.releaseTerrainCellBatch();
@@ -7598,7 +8719,12 @@ export class StreetWebgpuPreview {
 
   private reclaimGeometrySpace() {
     if (!this.reclaimGeometryBytes) return false;
-    let reclaimed = this.terrainCellBatch?.geometryBytes ?? 0;
+    let reclaimed =
+      (this.terrainCellBatch?.geometryBytes ?? 0) + (this.terrainTableBatch?.geometryBytes ?? 0);
+    const before = this.geometryBytes;
+    this.releaseOrderedMeshBatches(this.frame - 1);
+    reclaimed += before - this.geometryBytes;
+    this.releaseTerrainTable();
     this.releaseTerrainCellBatch();
     for (const [mesh, geometry] of this.geometry) {
       if (geometry.frame === this.frame || reclaimed >= this.reclaimGeometryBytes) break;
@@ -7618,6 +8744,7 @@ export class StreetWebgpuPreview {
     geometry.road?.destroy();
     geometry.decal?.destroy();
     geometry.poses?.destroy();
+    geometry.visiblePoses?.buffer.destroy();
     geometry.tangents?.destroy();
     geometry.bands?.points.destroy();
     geometry.bands?.shape.destroy();
@@ -7726,8 +8853,11 @@ export class StreetWebgpuPreview {
     this.blockUntile.releaseSubmitted();
     this.bindless?.textures.dispose();
     this.foliageCoverage?.dispose();
+    this.releaseTerrainTable();
     this.releaseTerrainCellBatch();
     this.pendingTerrain = undefined;
+    this.pendingOrderedMeshes = undefined;
+    this.releaseOrderedMeshBatches();
     this.device.destroy();
     this.retiredTerrainTextures = undefined;
     this.geometry.clear();

@@ -1,4 +1,5 @@
 import { streetGeometryStreaming } from "./street-streaming-constants";
+import { prepareTerrainIndexBounds } from "./street-terrain-index-bounds";
 import { hasStreetOccludingDepth, streetOpaqueOccluder } from "./street-webgpu-occlusion";
 import {
   streetMeshCacheVersions,
@@ -526,7 +527,7 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
     }
     send(
       event,
-      event.meshes.flatMap((mesh) => {
+      event.meshes.flatMap((mesh, index) => {
         if (
           (event.kind === "streetRegion" || event.kind === "streetRegionBatch") &&
           mesh.vegetation === undefined &&
@@ -554,6 +555,19 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
           delete mesh.dynamic;
         }
         const buffers = [mesh.vertices.buffer, mesh.indices.buffer];
+        if (
+          (event.kind === "streetRegion" || event.kind === "streetRegionBatch") &&
+          lastRegion?.serial === event.serial &&
+          lastRegion.prepareTerrainIndexBounds &&
+          mesh.kind === "terrain" &&
+          !mesh.overview
+        ) {
+          const bounds = prepareTerrainIndexBounds(mesh.indices);
+          if (bounds) {
+            event.meshes[index] = { ...mesh, terrainIndexBounds: bounds };
+            buffers.push(bounds.buffer);
+          }
+        }
         if (mesh.appearance) buffers.push(mesh.appearance.uv.buffer);
         if (mesh.inlandWater?.uv) buffers.push(mesh.inlandWater.uv.buffer);
         if (mesh.normals) buffers.push(mesh.normals.buffer);

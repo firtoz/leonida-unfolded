@@ -2519,6 +2519,10 @@ function mountStreet(initialDestination?: StreetDestination, webgpuPreview?: Str
         known,
         karst: karstYaw !== undefined ? true : undefined,
         screenStreaming: webgpuPreview ? true : undefined,
+        prepareTerrainIndexBounds:
+          webgpuPreview && rendererReview.terrainWorkerBounds && rendererReview.layeredTerrainTable
+            ? true
+            : undefined,
       });
     },
     streamView: (view: StreetStreamView) => send({ kind: "streetStreamView", view }),

@@ -75,6 +75,7 @@ export type Request =
       known: string[];
       karst?: true;
       screenStreaming?: true;
+      prepareTerrainIndexBounds?: true;
     };
 export type Event =
   | { kind: "progress"; label: string; done: number; total: number }

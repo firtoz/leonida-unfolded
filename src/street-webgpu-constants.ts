@@ -142,6 +142,33 @@ export const streetWebgpuLayeredPlacementAttributes = {
 export const streetWebgpuRoadTextureBindings = 15;
 export const streetWebgpuRoadDetailArrayBinding = 10;
 export const streetWebgpuRoadTintSamplerBinding = 16;
+export const streetWebgpuTerrainTable = {
+  tableBinding: 0,
+  metadataLocation: 10,
+  metadataStrideBytes: 8,
+  materialShift: 16,
+  layerMask: 0xffff,
+  arrayBanks: 11,
+  textureWords: 16,
+  projectedColor: 9,
+  modeWord: 15,
+  ordinaryMode: 1,
+  buildIntervalMilliseconds: 250,
+  maxGeometryBuildBytes: 32 * 1024 * 1024,
+  maxTextureBytes: 224 * 1024 * 1024,
+} as const;
+export const streetWebgpuOrderedMeshBatch = {
+  textureBanks: 4,
+  bankShift: 1,
+  bankMask: 3,
+  spansPerDraw: 32,
+  buildsPerFrame: 2,
+  layersPerPage: 16,
+  geometryBytesPerBatch: 2 * 1024 * 1024,
+  textureBytesPerBatch: 12 * 1024 * 1024,
+  textureBytesTotal: 128 * 1024 * 1024,
+  idleFrames: 180,
+} as const;
 export const streetWebgpuSurfaceMaterialBytes = 64;
 export const streetWebgpuSurfaceCutout = {
   parametersWord: 4,

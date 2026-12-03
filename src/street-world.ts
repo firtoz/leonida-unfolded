@@ -6691,6 +6691,7 @@ export class StreetWorld {
       const reduction = preview?.endTerrainCellBatch();
       if (!reduction) return;
       groundDraws -= reduction.ground;
+      terrainDraws -= reduction.layered;
       roadDraws -= reduction.roads;
       textured -= reduction.roads;
     };
@@ -8351,6 +8352,7 @@ export class StreetWorld {
       }
     }
     finishTerrainCellBatch();
+    preview?.flushOrderedMeshBatch();
     useInteriorClip();
     cullBackFaces(false);
     useFoliageLighting(false);

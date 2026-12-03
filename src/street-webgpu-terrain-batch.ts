@@ -3,6 +3,7 @@ import {
   streetWebgpuTerrainCellBatch as layout,
   streetWebgpuUnifiedTerrain as unified,
   streetWebgpuLayeredMaterialFloats,
+  streetWebgpuOrderedMeshBatch as orderedMesh,
   streetWebgpuVertexLayout,
 } from "./street-webgpu-constants";
 
@@ -29,6 +30,15 @@ type TextureArrayPlan = {
   format: GPUTextureFormat;
   sources: { texture: GPUTexture; mip: number }[];
 };
+const compressedTextureBlockTexels = 4;
+
+export function batchTextureFormat(format: GPUTextureFormat, compressed = false) {
+  return (
+    format === "rgba8unorm" ||
+    format === "rgba8unorm-srgb" ||
+    (compressed && (format.startsWith("bc1-") || format.startsWith("bc7-")))
+  );
+}
 
 export function terrainBatchMatches(
   a: readonly StreetTerrainBatchInput[],
@@ -56,7 +66,11 @@ export function terrainBatchMatches(
   );
 }
 
-export function planTerrainCellBatch(inputs: readonly StreetTerrainBatchInput[]) {
+export function planTerrainCellBatch(
+  inputs: readonly StreetTerrainBatchInput[],
+  mode: "terrain" | "orderedMesh" = "terrain",
+) {
+  const compactVertices = mode === "orderedMesh";
   const arrays: TextureArrayPlan[] = [];
   const roadRows = new Map<StreetTerrainRoadRow, number>();
   const roadViews: GPUTextureView[] = [];
@@ -74,7 +88,7 @@ export function planTerrainCellBatch(inputs: readonly StreetTerrainBatchInput[])
     const { texture, mip, vertices, atlasIndex } = input;
     if (
       input.singleSided !== inputs[0].singleSided ||
-      (texture.format !== "rgba8unorm" && texture.format !== "rgba8unorm-srgb") ||
+      !batchTextureFormat(texture.format, compactVertices) ||
       !(texture.usage & GPUTextureUsage.COPY_SRC) ||
       !(vertices.usage & GPUBufferUsage.COPY_SRC)
     )
@@ -82,6 +96,11 @@ export function planTerrainCellBatch(inputs: readonly StreetTerrainBatchInput[])
     const width = Math.max(1, texture.width >> mip);
     const height = Math.max(1, texture.height >> mip);
     const mips = texture.mipLevelCount - mip;
+    if (
+      texture.format.startsWith("bc") &&
+      (width % compressedTextureBlockTexels || height % compressedTextureBlockTexels)
+    )
+      return;
     let group = arrays.findIndex(
       (array) =>
         array.width === width &&
@@ -90,7 +109,7 @@ export function planTerrainCellBatch(inputs: readonly StreetTerrainBatchInput[])
         array.format === texture.format,
     );
     if (group < 0) {
-      if (arrays.length === 2) return;
+      if (arrays.length === (compactVertices ? orderedMesh.textureBanks : 2)) return;
       group = arrays.length;
       arrays.push({ width, height, mips, format: texture.format, sources: [] });
     }
@@ -102,7 +121,8 @@ export function planTerrainCellBatch(inputs: readonly StreetTerrainBatchInput[])
       layer = array.sources.length;
       array.sources.push({ texture, mip });
     }
-    let material = (layer << layout.layerShift) | (group ? layout.arrayFlag : 0);
+    const bank = compactVertices ? group << orderedMesh.bankShift : group ? layout.arrayFlag : 0;
+    let material = (layer << layout.layerShift) | bank;
     if (input.road) {
       let row = roadRows.get(input.road);
       if (row === undefined) {
@@ -114,7 +134,7 @@ export function planTerrainCellBatch(inputs: readonly StreetTerrainBatchInput[])
     }
     let first = 0;
     let count = vertices.size / streetWebgpuVertexLayout.strideBytes;
-    if (input.road) {
+    if (input.road || compactVertices) {
       first = count;
       let last = 0;
       // Projected layers often use small spans of a much larger terrain cell.
@@ -216,6 +236,7 @@ export function uploadTerrainCellBatch(
   encoder: GPUCommandEncoder,
   plan: NonNullable<ReturnType<typeof planTerrainCellBatch>>,
   spare: { vertexBytes: number; materialBytes: number; indexBytes: number; layers: number[] },
+  sharedArrays?: readonly GPUTexture[],
 ) {
   const vertices = device.createBuffer({
     size: plan.vertexBytes + spare.vertexBytes,
@@ -274,6 +295,8 @@ export function uploadTerrainCellBatch(
   packTerrainBatchIndices(packed, plan.draws);
   indices.unmap();
   const textures = plan.arrays.map((array, group) => {
+    const shared = sharedArrays?.[group];
+    if (shared) return shared;
     const texture = device.createTexture({
       label: `Explore terrain cell array ${group + 1}`,
       size: [array.width, array.height, array.sources.length + spare.layers[group]],
@@ -311,13 +334,17 @@ export function uploadTerrainCellBatch(
   return { vertices, materials, indices, textures, roadTable, vertexBlocks: plan.vertexBlocks };
 }
 
-export function terrainArrayLayerBytes(array: Pick<TextureArrayPlan, "width" | "height" | "mips">) {
+export function terrainArrayLayerBytes(
+  array: Pick<TextureArrayPlan, "width" | "height" | "mips" | "format">,
+) {
   let bytes = 0;
-  for (let mip = 0; mip < array.mips; mip++)
-    bytes +=
-      Math.max(1, array.width >> mip) *
-      Math.max(1, array.height >> mip) *
-      Uint32Array.BYTES_PER_ELEMENT;
+  const block = array.format.startsWith("bc") ? compressedTextureBlockTexels : 1;
+  const blockBytes = array.format.startsWith("bc1-") ? 8 : block === 1 ? 4 : 16;
+  for (let mip = 0; mip < array.mips; mip++) {
+    const width = Math.ceil(Math.max(1, array.width >> mip) / block);
+    const height = Math.ceil(Math.max(1, array.height >> mip) / block);
+    bytes += width * height * blockBytes;
+  }
   return bytes;
 }
 
@@ -327,10 +354,15 @@ export function copyTerrainArrayLayer(
   layer: number,
   source: TextureArrayPlan["sources"][number],
 ) {
+  const block = destination.format.startsWith("bc") ? compressedTextureBlockTexels : 1;
   for (let mip = 0; mip < destination.mipLevelCount; mip++)
     encoder.copyTextureToTexture(
       { texture: source.texture, mipLevel: source.mip + mip },
       { texture: destination, mipLevel: mip, origin: [0, 0, layer] },
-      [Math.max(1, destination.width >> mip), Math.max(1, destination.height >> mip), 1],
+      [
+        Math.ceil(Math.max(1, destination.width >> mip) / block) * block,
+        Math.ceil(Math.max(1, destination.height >> mip) / block) * block,
+        1,
+      ],
     );
 }
