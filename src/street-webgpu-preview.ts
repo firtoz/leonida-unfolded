@@ -964,7 +964,9 @@ type BindlessOpaque = {
   pipelines: readonly [GPURenderPipeline, GPURenderPipeline];
 };
 type PendingTerrain = StreetTerrainBatchInput & { handle: StreetTextureHandle };
+type OrderedMeshSurface = "object" | "terrain" | "groundDecal" | "groundPaletteDecal";
 type OrderedMeshInput = StreetTerrainBatchInput & {
+  surface: OrderedMeshSurface;
   geometry: GpuGeometry;
   pipeline: GPURenderPipeline;
   material: GpuDiffuse;
@@ -1072,9 +1074,17 @@ type GpuGeometry = {
     count: number;
     frame: number;
   };
+  canopyRemap?: {
+    buffer: GPUBuffer;
+    group: GPUBindGroup;
+    ranges: NonNullable<StreetWebgpuPropInputs["ranges"]>;
+    count: number;
+    frame: number;
+  };
   tangents?: GPUBuffer;
   indices: GPUBuffer;
   terrainIndices?: { buffer: GPUBuffer; ranges: readonly StreetTerrainIndexRange[]; frame: number };
+  fillIndices?: GpuGeometry["terrainIndices"];
   indexFormat: GPUIndexFormat;
   bytes: number;
   frame: number;
@@ -1189,7 +1199,10 @@ function isDirectMaterialTexture(source: GpuTextureSource) {
 }
 
 export class StreetWebgpuPreview {
-  private orderedMeshPipeline?: NonNullable<StreetWebgpuPreview["terrainCellBatchPipeline"]>;
+  private orderedSurfacePipelines?: ReadonlyMap<
+    OrderedMeshSurface,
+    NonNullable<StreetWebgpuPreview["terrainCellBatchPipeline"]>
+  >;
   private pendingOrderedMeshes?: OrderedMeshInput[];
   private readonly orderedMeshCache = new Map<StreetChunk, Map<number, OrderedMeshResident>>();
   private readonly orderedMeshPages = new Set<OrderedMeshPage>();
@@ -1207,6 +1220,7 @@ export class StreetWebgpuPreview {
   private readonly terrainRoadRows = new WeakMap<GPUBindGroup, StreetTerrainRoadRow>();
   private readonly layeredViewTextures = new WeakMap<GPUTextureView, GPUTexture>();
   private pendingTerrain?: { draws: PendingTerrainEntry[]; allowBuild: boolean };
+  private terrainBatchesMayBuild = false;
   private terrainCellBatch?: ResidentTerrainBatch;
   private terrainTableBatch?: ResidentTerrainTable;
   private terrainTableSubmitted = false;
@@ -1230,6 +1244,7 @@ export class StreetWebgpuPreview {
   private reclaimCanopyAtlasBytes = 0;
   private skyMotion?: StreetWebgpuSkyMotion;
   private canopyBandIndices?: GPUBuffer;
+  private canopyRemapScratch = new Uint32Array(0);
   private canopyEnvironment?: StreetWebgpuCanopyEnvironment;
   private readonly canopyParameters = new WeakMap<
     StreetChunk,
@@ -1467,6 +1482,9 @@ export class StreetWebgpuPreview {
     private readonly emptyDetailArray: GPUTextureView,
     private readonly canopyPipeline: GPURenderPipeline,
     private readonly canopyLayout: GPUBindGroupLayout,
+    private readonly canopyRemap:
+      | { layout: GPUBindGroupLayout; pipeline: GPURenderPipeline }
+      | undefined,
     private readonly shadows: StreetWebgpuShadows | undefined,
     readonly supportsLocalShadowDetail: boolean,
     readonly supportsOverheadOcclusion: boolean,
@@ -1667,15 +1685,28 @@ export class StreetWebgpuPreview {
           )
         : undefined;
       const emptyLayout = shadows ? device.createBindGroupLayout({ entries: [] }) : undefined;
-      const canopyLayout = device.createBindGroupLayout({
-        entries: [
-          {
-            binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
-            buffer: { type: "uniform" },
-          },
-        ],
-      });
+      const canopyParamsBinding = {
+        binding: 0,
+        visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+        buffer: { type: "uniform" },
+      } as const;
+      const canopyLayout = device.createBindGroupLayout({ entries: [canopyParamsBinding] });
+      const vertexStorageBuffers =
+        device.limits.maxStorageBuffersInVertexStage ??
+        device.limits.maxStorageBuffersPerShaderStage;
+      const canopyRemapLayout =
+        rendererReview.canopyInstanceRemap && vertexStorageBuffers > 0
+          ? device.createBindGroupLayout({
+              entries: [
+                canopyParamsBinding,
+                {
+                  binding: 1,
+                  visibility: GPUShaderStage.VERTEX,
+                  buffer: { type: "read-only-storage" },
+                },
+              ],
+            })
+          : undefined;
       const canopyModule = device.createShaderModule({
         label: "Explore canopy atlas",
         code:
@@ -1685,11 +1716,12 @@ export class StreetWebgpuPreview {
           visibilityShader(receiveShadows, undefined, localShadows) +
           streetWebgpuCanopyShader,
       });
-      const canopyPipelineLayout = device.createPipelineLayout({
-        bindGroupLayouts: shadows
-          ? [cameraLayout, textureLayout, canopyLayout, shadows.samplingLayout]
-          : [cameraLayout, textureLayout, canopyLayout],
-      });
+      const canopyPipelineLayout = (parameters: GPUBindGroupLayout) =>
+        device.createPipelineLayout({
+          bindGroupLayouts: shadows
+            ? [cameraLayout, textureLayout, parameters, shadows.samplingLayout]
+            : [cameraLayout, textureLayout, parameters],
+        });
       const layout = device.createPipelineLayout({
         bindGroupLayouts: shadows
           ? [cameraLayout, textureLayout, emptyLayout!, shadows.samplingLayout]
@@ -2142,12 +2174,13 @@ export class StreetWebgpuPreview {
           : [cameraLayout, textureLayout, arrayLayout],
       });
       const makeCellVariants = (
-        surface: "terrain" | "object",
+        surface: OrderedMeshSurface,
         layout: GPUPipelineLayout,
         cellModule = module,
+        fragmentEntry = "fragmentTerrainCells",
       ) =>
         Promise.all(
-          (surface === "terrain" ? [false] : [false, true]).flatMap((cutout) =>
+          (surface === "object" ? [false, true] : [false]).flatMap((cutout) =>
             [false, true].map(async (singleSided) => {
               const base = pipelineDescriptor(surfacesByKind[surface], singleSided, cutout);
               const descriptor: GPURenderPipelineDescriptor = {
@@ -2175,8 +2208,7 @@ export class StreetWebgpuPreview {
                 fragment: {
                   ...base.fragment!,
                   module: cellModule,
-                  entryPoint:
-                    surface === "terrain" ? "fragmentTerrainCells" : "fragmentOrderedMesh",
+                  entryPoint: fragmentEntry,
                 },
               };
               const pipeline = await device.createRenderPipelineAsync(descriptor);
@@ -2186,8 +2218,12 @@ export class StreetWebgpuPreview {
           ),
         );
       const terrainCellVariants = await makeCellVariants("terrain", arrayPipelineLayout);
-      let orderedMeshPipeline: StreetWebgpuPreview["orderedMeshPipeline"];
-      if (rendererReview.orderedMeshBatch) {
+      let orderedSurfacePipelines: StreetWebgpuPreview["orderedSurfacePipelines"];
+      if (
+        rendererReview.orderedMeshBatch ||
+        rendererReview.terrainDecalBatch ||
+        rendererReview.terrainOpaqueBatch
+      ) {
         device.pushErrorScope("validation");
         const bindings = Array.from({ length: orderedMesh.textureBanks }, (_, i) => i);
         const layout = device.createBindGroupLayout({
@@ -2225,12 +2261,24 @@ ${bindings
   return shadeOrdinarySurface(v, color);
 }`,
         });
-        const variants = await makeCellVariants("object", pipelineLayout, meshModule).catch(
-          () => undefined,
-        );
+        const surfaces: OrderedMeshSurface[] = [];
+        if (rendererReview.orderedMeshBatch) surfaces.push("object");
+        if (rendererReview.terrainOpaqueBatch) surfaces.push("terrain");
+        if (rendererReview.terrainDecalBatch) surfaces.push("groundDecal", "groundPaletteDecal");
+        const pipelines = await Promise.all(
+          surfaces.map(async (surface) => {
+            const variants = await makeCellVariants(
+              surface,
+              pipelineLayout,
+              meshModule,
+              "fragmentOrderedMesh",
+            );
+            return [surface, { layout, variants }] as const;
+          }),
+        ).catch(() => undefined);
         const error = await device.popErrorScope();
-        if (!error && variants) orderedMeshPipeline = { layout, variants };
-        else console.warn("Explore ordered mesh batches unavailable", error);
+        if (!error && pipelines) orderedSurfacePipelines = new Map(pipelines);
+        else console.warn("Explore ordered surface batches unavailable", error);
       }
       device.pushErrorScope("validation");
       const unifiedLayout = device.createBindGroupLayout({
@@ -2570,6 +2618,57 @@ ${bindings
       const roomEntries = ([...roadSurfaces, "object"] as const).map(
         (surface) => [surface, deferredVariants(surface, false, "room")] as const,
       );
+      const canopyDescriptor = (remap: boolean): GPURenderPipelineDescriptor => ({
+        label: "Explore canopy view reprojection",
+        layout: canopyPipelineLayout(remap ? canopyRemapLayout! : canopyLayout),
+        vertex: {
+          module: canopyModule,
+          entryPoint: remap ? "vertexCanopyRemap" : "vertexCanopy",
+          buffers: [
+            {
+              arrayStride: streetWebgpuVertexLayout.strideBytes,
+              attributes: [
+                {
+                  shaderLocation: 0,
+                  format: "float32x4",
+                  offset: streetWebgpuVertexLayout.pointOffsetBytes,
+                },
+                {
+                  shaderLocation: 1,
+                  format: "float32x2",
+                  offset: streetWebgpuVertexLayout.uvOffsetBytes,
+                },
+              ],
+            },
+            remap
+              ? {
+                  arrayStride: Uint32Array.BYTES_PER_ELEMENT,
+                  stepMode: "instance",
+                  attributes: [{ shaderLocation: 4, format: "uint32", offset: 0 }],
+                }
+              : {
+                  ...streetWebgpuAffineVertexBuffer,
+                  attributes: [
+                    ...streetWebgpuAffineVertexBuffer.attributes,
+                    {
+                      shaderLocation: 9,
+                      format: "float32x4",
+                      offset: streetAffineInstanceLayout.extrasOffsetBytes,
+                    },
+                  ],
+                },
+            streetWebgpuCanopyShapeBuffer,
+          ],
+        },
+        fragment: { module: canopyModule, entryPoint: "fragmentCanopy", targets: [{ format }] },
+        primitive: { topology: "triangle-list" },
+        depthStencil: {
+          format: streetWebgpuDepthFormat,
+          depthCompare: "less",
+          depthWriteEnabled: true,
+          stencilWriteMask: 0,
+        },
+      });
       const [
         entries,
         roadEntries,
@@ -2581,6 +2680,7 @@ ${bindings
         water,
         waterReflection,
         canopyPipeline,
+        canopyRemapPipeline,
         contactShadows,
         foliageRays,
         compactMip,
@@ -2630,51 +2730,10 @@ ${bindings
           cameraLayout,
           textureLayout,
         ),
-        compileSurface({
-          label: "Explore canopy view reprojection",
-          layout: canopyPipelineLayout,
-          vertex: {
-            module: canopyModule,
-            entryPoint: "vertexCanopy",
-            buffers: [
-              {
-                arrayStride: streetWebgpuVertexLayout.strideBytes,
-                attributes: [
-                  {
-                    shaderLocation: 0,
-                    format: "float32x4",
-                    offset: streetWebgpuVertexLayout.pointOffsetBytes,
-                  },
-                  {
-                    shaderLocation: 1,
-                    format: "float32x2",
-                    offset: streetWebgpuVertexLayout.uvOffsetBytes,
-                  },
-                ],
-              },
-              {
-                ...streetWebgpuAffineVertexBuffer,
-                attributes: [
-                  ...streetWebgpuAffineVertexBuffer.attributes,
-                  {
-                    shaderLocation: 9,
-                    format: "float32x4",
-                    offset: streetAffineInstanceLayout.extrasOffsetBytes,
-                  },
-                ],
-              },
-              streetWebgpuCanopyShapeBuffer,
-            ],
-          },
-          fragment: { module: canopyModule, entryPoint: "fragmentCanopy", targets: [{ format }] },
-          primitive: { topology: "triangle-list" },
-          depthStencil: {
-            format: streetWebgpuDepthFormat,
-            depthCompare: "less",
-            depthWriteEnabled: true,
-            stencilWriteMask: 0,
-          },
-        }),
+        compileSurface(canopyDescriptor(false)),
+        canopyRemapLayout
+          ? compileSurface(canopyDescriptor(true)).catch(() => undefined)
+          : undefined,
         StreetWebgpuContactShadows.create(device, format),
         // The existing URL AO diagnostic takes precedence over the quality preference.
         !rendererReview.ambientOcclusion
@@ -2854,6 +2913,9 @@ ${bindings
         texture.createView({ dimension: "2d-array" }),
         canopyPipeline,
         canopyLayout,
+        canopyRemapLayout && canopyRemapPipeline
+          ? { layout: canopyRemapLayout, pipeline: canopyRemapPipeline }
+          : undefined,
         shadows,
         supportsLocalShadowDetail,
         supportsOverheadOcclusion,
@@ -2870,7 +2932,7 @@ ${bindings
       preview.inspectionDescriptors = descriptors;
       preview.terrainTablePipeline = terrainTablePipeline;
       preview.terrainCellBatchPipeline = { layout: arrayLayout, variants: terrainCellVariants };
-      preview.orderedMeshPipeline = orderedMeshPipeline;
+      preview.orderedSurfacePipelines = orderedSurfacePipelines;
       if (unifiedVariants && !unifiedValidation)
         preview.unifiedTerrainPipeline = { layout: unifiedLayout, variants: unifiedVariants };
       preview.setLiveQuality(quality ?? {});
@@ -3334,6 +3396,12 @@ ${bindings
     if (!this.disposed) this.water.uploadOceanPhase(slot, wave);
   }
 
+  private finishScenePass(pass: GPURenderPassEncoder) {
+    // Pending surface draws belong to this pass, before effects sample its attachments.
+    if (this.pendingOrderedMeshes?.length) this.flushOrderedMeshBatch();
+    pass.end();
+  }
+
   drawContactShadows(revision: number, moving: boolean, loading: boolean, depthChanged: boolean) {
     const frame = this.waterFrame;
     if (!this.pass || !this.encoder || !this.depth || !frame?.lighting || !this.ready || loading) {
@@ -3355,7 +3423,7 @@ ${bindings
       depthChanged || this.geometryUploadBytes > 0 || this.textureUploadBytes > 0,
     );
     if (!parameters && !gather) return false;
-    this.pass.end();
+    this.finishScenePass(this.pass);
     if (gather && directionalAmbient) directionalAmbient.gather(this.encoder, this.depth, revision);
     this.pass = parameters
       ? this.contactShadows.paint(this.encoder, frame.color, parameters)
@@ -3419,7 +3487,7 @@ ${bindings
       this.foliageRaySampleKey = undefined;
       return;
     }
-    this.pass.end();
+    this.finishScenePass(this.pass);
     this.pass = this.foliageRays.paint(this.encoder, frame.color, parameters, !materialMaskOnly);
     if (materialMaskOnly) {
       this.foliageRayWarmup = !this.foliageRaySampleApplied;
@@ -3456,7 +3524,7 @@ ${bindings
       ];
     });
     if (!draws.length) return;
-    this.pass.end();
+    this.finishScenePass(this.pass);
     const encoder = this.encoder,
       cameraGroup = this.cameraGroup!;
     const reflection =
@@ -3522,7 +3590,7 @@ ${bindings
     if (!pass || !encoder || !depth || !depthView || !waterFrame || this.disposed) return;
     this.opaqueOcclusion ??= new StreetWebgpuOcclusion(this.device);
     if (!this.opaqueOcclusion.available) return;
-    pass.end();
+    this.finishScenePass(pass);
     this.opaqueOcclusion.sample(encoder, depth, (tiles) => {
       if (!this.disposed && !this.inspection?.filtersScene) receive(tiles);
     });
@@ -4085,6 +4153,7 @@ ${bindings
   }
 
   beginTerrainCellBatch(allowBuild: boolean) {
+    this.terrainBatchesMayBuild = allowBuild;
     if (
       this.pass &&
       this.terrainCellBatchPipeline &&
@@ -4939,6 +5008,7 @@ ${bindings
     texture: StreetTextureHandle,
     singleSided: boolean,
     projected: boolean,
+    surface: "terrain" | "fill" = "terrain",
   ) {
     return this.draw(
       mesh,
@@ -4947,7 +5017,7 @@ ${bindings
       texture,
       singleSided,
       false,
-      "terrain",
+      surface,
       projected,
       undefined,
       undefined,
@@ -4966,8 +5036,9 @@ ${bindings
     mesh: StreetChunk,
     ranges: readonly StreetTerrainIndexRange[],
     count: number,
+    slot: "terrainIndices" | "fillIndices",
   ) {
-    const previous = geometry.terrainIndices;
+    const previous = geometry[slot];
     if (
       previous &&
       previous.ranges.length === ranges.length &&
@@ -4981,15 +5052,18 @@ ${bindings
     }
     // A submitted range can keep using the original index buffer. Avoid
     // rewriting packed indices once another draw in this frame uses them.
-    if (previous?.frame === this.frame) return;
+    const fill = slot === "fillIndices";
+    if (previous?.frame === this.frame || (fill && !this.terrainBatchesMayBuild)) return;
     const indexBytes = mesh.indices.BYTES_PER_ELEMENT;
     const bytes = Math.ceil((count * indexBytes) / 4) * 4;
+    const uploadBytes = this.geometryUploadBytes + bytes;
+    if (fill && uploadBytes > streetWebgpuGeometryUploadBytesPerFrame) return;
     let buffer = previous?.buffer;
     if (!buffer || buffer.size < bytes) {
       // This buffer is optional. Do not evict scene geometry to make room.
       if (
         this.geometryBytes + bytes > this.residency.geometryBytes ||
-        this.geometryUploadBytes + bytes > streetWebgpuGeometryUploadBytesPerFrame
+        uploadBytes > streetWebgpuGeometryUploadBytesPerFrame
       )
         return;
       buffer = this.device.createBuffer({
@@ -5002,7 +5076,7 @@ ${bindings
         geometry.bytes -= previous.buffer.size;
         this.geometryBytes -= previous.buffer.size;
       }
-    }
+    } else if (fill) this.geometryUploadBytes = uploadBytes;
     const indices = new Uint8Array(bytes);
     let offset = 0;
     for (const range of ranges) {
@@ -5018,7 +5092,7 @@ ${bindings
       offset += size;
     }
     this.device.queue.writeBuffer(buffer, 0, indices);
-    geometry.terrainIndices = { buffer, ranges, frame: this.frame };
+    geometry[slot] = { buffer, ranges, frame: this.frame };
     return buffer;
   }
 
@@ -5078,26 +5152,28 @@ ${bindings
     if (!pass) return;
     this.bindInteriorClip(pass, 0);
     const first = inputs[0];
-    const batch = inputs.length > 1 ? this.prepareOrderedMeshBatch(inputs) : undefined;
-    const reference = surfacesByKind.object.reference;
+    const { surface } = first;
+    const setup = this.orderedSurfacePipelines?.get(surface);
+    const batch =
+      setup && inputs.length > 1 ? this.prepareOrderedMeshBatch(inputs, setup.layout) : undefined;
+    const reference = surfacesByKind[surface].reference;
+    const category = surface === "object" ? "meshes" : "terrain";
     if (!batch) {
       for (const input of inputs) {
         const range = input.ranges[0];
         this.bindDrawGeometry(pass, input.pipeline, input.geometry);
         this.bindDrawSurface(pass, input.material.group, reference);
         if (this.inspection?.active)
-          this.inspection.describe(input.mesh, input.cutout ? "object / cutout" : "object", [
+          this.inspection.describe(input.mesh, input.cutout ? "object / cutout" : surface, [
             input.texture,
           ]);
         pass.drawIndexed(range.count, 1, range.first);
         this.inspection?.endDraw();
       }
-      if (this.sceneDraws) this.sceneDraws.meshes += inputs.length;
+      if (this.sceneDraws) this.sceneDraws[category] += inputs.length;
       return;
     }
-    pass.setPipeline(
-      this.orderedMeshPipeline!.variants[Number(first.singleSided) + 2 * Number(first.cutout)],
-    );
+    pass.setPipeline(setup!.variants[Number(first.singleSided) + 2 * Number(first.cutout)]);
     pass.setVertexBuffer(0, batch.vertices);
     pass.setVertexBuffer(1, batch.materials);
     pass.setIndexBuffer(batch.indices, "uint32");
@@ -5105,20 +5181,28 @@ ${bindings
     pass.setBindGroup(2, batch.group);
     if (this.inspection?.active)
       this.inspection.describe(
-        { kind: first.mesh.kind, id: "ordered mesh batch" },
-        "object",
+        {
+          kind: first.mesh.kind,
+          id:
+            surface === "object"
+              ? "ordered mesh batch"
+              : surface === "terrain"
+                ? "ordered terrain batch"
+                : "ordered decal batch",
+        },
+        surface,
         batch.textures,
       );
     pass.drawIndexed(batch.count);
     this.inspection?.endDraw();
-    if (this.sceneDraws) this.sceneDraws.meshes++;
+    if (this.sceneDraws) this.sceneDraws[category]++;
     this.pipeline = undefined;
     this.boundGeometry = undefined;
     this.roadGroup = undefined;
   }
 
-  private prepareOrderedMeshBatch(inputs: readonly OrderedMeshInput[]) {
-    const { mesh, ranges } = inputs[0];
+  private prepareOrderedMeshBatch(inputs: readonly OrderedMeshInput[], layout: GPUBindGroupLayout) {
+    const { mesh, ranges, surface } = inputs[0];
     const key = ranges[0].first;
     let cached = this.orderedMeshCache.get(mesh);
     const previous = cached?.get(key);
@@ -5131,6 +5215,7 @@ ${bindings
     }
     if (
       previous?.frame === this.frame ||
+      (surface !== "object" && !this.terrainBatchesMayBuild) ||
       this.orderedMeshBuilds >= orderedMesh.buildsPerFrame ||
       this.textureUploadBytes
     )
@@ -5158,7 +5243,7 @@ ${bindings
       pages.map((page) => page.texture),
     );
     const group = this.device.createBindGroup({
-      layout: this.orderedMeshPipeline!.layout,
+      layout,
       entries: Array.from({ length: orderedMesh.textureBanks }, (_, binding) => ({
         binding,
         resource: (buffers.textures[binding] ?? buffers.textures[0]).createView({
@@ -5609,11 +5694,28 @@ ${bindings
           ? this.foliageEdgePipeline(base, foliagePass)
           : base;
     const packedIndices =
-      terrainRanges && this.packTerrainIndices(geometry, mesh, terrainRanges, count);
+      terrainRanges &&
+      this.packTerrainIndices(
+        geometry,
+        mesh,
+        terrainRanges,
+        count,
+        surface === "fill" ? "fillIndices" : "terrainIndices",
+      );
     if (terrainRanges && !packedIndices) return false;
+    const orderedSurface = ordinaryColor
+      ? "object"
+      : mesh.kind === "terrain" &&
+          !surfaceLayer &&
+          !terrain &&
+          (surface === "terrain" || surface === "groundDecal" || surface === "groundPaletteDecal")
+        ? surface
+        : undefined;
     if (
-      this.orderedMeshPipeline &&
-      ordinaryColor &&
+      orderedSurface &&
+      this.orderedSurfacePipelines?.has(orderedSurface) &&
+      !this.drewWater &&
+      (orderedSurface === "object" || !cutout) &&
       primary &&
       pipeline === base &&
       material.group === group &&
@@ -5637,6 +5739,7 @@ ${bindings
       const texture = material.texture;
       const mip = Math.min(firstMip, texture.mipLevelCount - 1);
       this.queueOrderedMesh({
+        surface: orderedSurface,
         mesh,
         geometry,
         pipeline,
@@ -5655,7 +5758,8 @@ ${bindings
           texture.mipLevelCount - mip,
         ].join("/"),
       });
-      if (primary.ordinaryDirect) this.ordinaryTextureDraws.add(ordinaryColor);
+      if (primary.ordinaryDirect && ordinaryColor) this.ordinaryTextureDraws.add(ordinaryColor);
+      if (mesh.kind === "terrain") this.terrainDebugDraws?.encoding.add(mesh);
       this.ready = true;
       return true;
     }
@@ -5919,9 +6023,12 @@ ${bindings
       this.device.queue.writeBuffer(parameters.buffer, 0, new Float32Array(values));
       parameters.signature = signature;
     }
-    const pipeline = this.portalIndex
-      ? this.portalPipeline(this.canopyPipeline)
-      : this.canopyPipeline;
+    const remap =
+      mesh.packedSlodCenter && this.canopyRemap
+        ? this.packCanopyRemap(geometry, parameters.buffer, ranges)
+        : undefined;
+    const basePipeline = remap ? this.canopyRemap!.pipeline : this.canopyPipeline;
+    const pipeline = this.portalIndex ? this.portalPipeline(basePipeline) : basePipeline;
     if (this.pipeline !== pipeline) {
       pass.setPipeline(pipeline);
       this.pipeline = pipeline;
@@ -5936,23 +6043,25 @@ ${bindings
       pass.setIndexBuffer(geometry.indices, geometry.indexFormat);
       this.boundGeometry = geometry;
     }
-    const packedPoses = rendererReview.instanceRangeBatch
-      ? this.packVisiblePoses(geometry, poses, streetAffineInstanceLayout.strideFloats, ranges)
-      : undefined;
-    pass.setVertexBuffer(1, packedPoses?.buffer ?? geometry.poses!);
+    const packedPoses =
+      !remap && rendererReview.instanceRangeBatch
+        ? this.packVisiblePoses(geometry, poses, streetAffineInstanceLayout.strideFloats, ranges)
+        : undefined;
+    pass.setVertexBuffer(1, remap?.buffer ?? packedPoses?.buffer ?? geometry.poses!);
     pass.setVertexBuffer(2, bands?.shape ?? geometry.tangents!);
     const color = this.colorMipMaterial(material, this.textureFirstMip(mesh), true);
     if (this.diffuse !== color.group) {
       pass.setBindGroup(1, color.group);
       this.diffuse = color.group;
     }
-    pass.setBindGroup(2, parameters.group);
+    pass.setBindGroup(2, remap?.group ?? parameters.group);
     this.roadGroup = undefined;
     material.objectFrame = this.frame;
     const indexCount = bands ? canopyExtent.bands * canopyBand.indicesPerBand : count;
     if (this.inspection?.active) this.inspection.describe(mesh, "Canopy atlas", [material.texture]);
-    if (this.sceneDraws) this.sceneDraws.foliage += packedPoses ? 1 : (ranges?.length ?? 1);
-    if (packedPoses) pass.drawIndexed(indexCount, packedPoses.count, first);
+    const compact = remap ?? packedPoses;
+    if (this.sceneDraws) this.sceneDraws.foliage += compact ? 1 : (ranges?.length ?? 1);
+    if (compact) pass.drawIndexed(indexCount, compact.count, first);
     else if (ranges)
       for (const range of ranges) pass.drawIndexed(indexCount, range.count, first, 0, range.first);
     else
@@ -6110,6 +6219,78 @@ ${bindings
     return true;
   }
 
+  private packCanopyRemap(
+    geometry: GpuGeometry,
+    parameters: GPUBuffer,
+    ranges: StreetWebgpuPropInputs["ranges"],
+  ) {
+    const poseBuffer = geometry.poses!;
+    if (
+      !ranges ||
+      ranges.length < 2 ||
+      poseBuffer.size > this.device.limits.maxStorageBufferBindingSize
+    )
+      return;
+    const resident = geometry.canopyRemap;
+    if (
+      resident &&
+      resident.ranges.length === ranges.length &&
+      ranges.every(
+        ({ first, count }, i) =>
+          first === resident.ranges[i].first && count === resident.ranges[i].count,
+      )
+    ) {
+      resident.frame = this.frame;
+      return resident;
+    }
+    // A second draw may use a different selection. Never overwrite one already encoded.
+    if (resident?.frame === this.frame) return;
+    const count = ranges.reduce((total, range) => total + range.count, 0);
+    const bytes = count * Uint32Array.BYTES_PER_ELEMENT;
+    const additional = Math.max(0, bytes - (resident?.buffer.size ?? 0));
+    if (
+      !count ||
+      this.geometryUploadBytes + bytes > streetWebgpuGeometryUploadBytesPerFrame ||
+      this.geometryBytes + additional > this.residency.geometryBytes
+    )
+      return;
+    if (this.canopyRemapScratch.length < count) this.canopyRemapScratch = new Uint32Array(count);
+    let index = 0;
+    for (const range of ranges) {
+      const end = range.first + range.count;
+      for (let pose = range.first; pose < end; pose++) this.canopyRemapScratch[index++] = pose;
+    }
+    let buffer = resident?.buffer;
+    if (!buffer || additional) {
+      buffer?.destroy();
+      buffer = this.device.createBuffer({
+        label: "Explore canopy pose indices",
+        size: bytes,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      geometry.bytes += additional;
+      this.geometryBytes += additional;
+    }
+    const group =
+      resident?.group ??
+      this.device.createBindGroup({
+        layout: this.canopyRemap!.layout,
+        entries: [
+          { binding: 0, resource: { buffer: parameters } },
+          { binding: 1, resource: { buffer: poseBuffer } },
+        ],
+      });
+    this.device.queue.writeBuffer(buffer, 0, this.canopyRemapScratch, 0, count);
+    this.geometryUploadBytes += bytes;
+    return (geometry.canopyRemap = {
+      buffer,
+      group,
+      ranges: ranges.map(({ first, count }) => ({ first, count })),
+      count,
+      frame: this.frame,
+    });
+  }
+
   private packVisiblePoses(
     geometry: GpuGeometry,
     poses: Float32Array<ArrayBuffer>,
@@ -6185,15 +6366,16 @@ ${bindings
       (pendingTint?.byteLength ?? 0);
     if (!bytes) return true;
     if (!this.geometryRoom(bytes, placedDecal)) return false;
-    const upload = (data: Float32Array<ArrayBuffer> | Int16Array<ArrayBuffer>) => {
+    const upload = (data: Float32Array<ArrayBuffer> | Int16Array<ArrayBuffer>, storage = false) => {
       const buffer = this.device.createBuffer({
         size: data.byteLength,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage:
+          GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | (storage ? GPUBufferUsage.STORAGE : 0),
       });
       this.device.queue.writeBuffer(buffer, 0, data);
       return buffer;
     };
-    if (pendingPoses) geometry.poses = upload(pendingPoses);
+    if (pendingPoses) geometry.poses = upload(pendingPoses, Boolean(this.canopyRemap));
     if (pendingTangents) geometry.tangents = upload(pendingTangents);
     if (pendingTint) geometry.packedVegetationTint = upload(pendingTint);
     this.accountGeometryUpload(geometry, bytes, placedDecal);
@@ -8365,7 +8547,8 @@ ${bindings
       usage:
         GPUTextureUsage.COPY_DST |
         GPUTextureUsage.TEXTURE_BINDING |
-        (this.terrainTablePipeline || batchTextureFormat(format, Boolean(this.orderedMeshPipeline))
+        (this.terrainTablePipeline ||
+        batchTextureFormat(format, Boolean(this.orderedSurfacePipelines))
           ? GPUTextureUsage.COPY_SRC
           : 0) |
         (generateMips ? GPUTextureUsage.RENDER_ATTACHMENT : 0),
@@ -8741,10 +8924,12 @@ ${bindings
     geometry.vertices.destroy();
     geometry.indices.destroy();
     geometry.terrainIndices?.buffer.destroy();
+    geometry.fillIndices?.buffer.destroy();
     geometry.road?.destroy();
     geometry.decal?.destroy();
     geometry.poses?.destroy();
     geometry.visiblePoses?.buffer.destroy();
+    geometry.canopyRemap?.buffer.destroy();
     geometry.tangents?.destroy();
     geometry.bands?.points.destroy();
     geometry.bands?.shape.destroy();

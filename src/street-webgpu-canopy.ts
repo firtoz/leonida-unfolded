@@ -134,6 +134,26 @@ fn canopyDistanceFade(distance:f32)->f32{
   @location(4) pivot:vec3<f32>,@location(5) row0:vec3<f32>,@location(6) row1:vec3<f32>,
   @location(7) row2:vec3<f32>,@location(8) crop:vec4<f32>,@location(9) limits:vec4<f32>,
   @builtin(vertex_index) index:u32)->CanopyVertex{
+  return projectCanopy(point,uv,pivot,row0,row1,row2,crop,limits,index);
+}
+struct CanopyAffinePose {
+  // Matches streetAffineInstanceLayout: pivot, three tightly packed rows, extras.
+  a:vec4<f32>,
+  b:vec4<f32>,
+  c:vec4<f32>,
+  extras:vec4<f32>,
+}
+@group(2) @binding(1) var<storage,read> canopyPoses:array<CanopyAffinePose>;
+@vertex fn vertexCanopyRemap(@location(0) point:vec4<f32>,@location(1) uv:vec2<f32>,
+  @location(4) poseIndex:u32,@location(8) crop:vec4<f32>,
+  @builtin(vertex_index) index:u32)->CanopyVertex{
+  let pose=canopyPoses[poseIndex];
+  return projectCanopy(point,uv,pose.a.xyz,vec3(pose.a.w,pose.b.xy),
+    vec3(pose.b.zw,pose.c.x),pose.c.yzw,crop,pose.extras,index);
+}
+fn projectCanopy(point:vec4<f32>,uv:vec2<f32>,pivot:vec3<f32>,
+  row0:vec3<f32>,row1:vec3<f32>,row2:vec3<f32>,crop:vec4<f32>,
+  limits:vec4<f32>,index:u32)->CanopyVertex{
   var out:CanopyVertex;
   out.position=vec4(2.0,0.0,0.0,1.0);
   let offset=pivot-frame.eye.xyz;

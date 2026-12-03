@@ -8376,8 +8376,60 @@ export class StreetWorld {
       fills.sort((a, b) => fillOrder(a.chunk) - fillOrder(b.chunk));
       const coveredCellsUniform = uniform("overviewCoveredCells");
       let coveredCells = 0;
-      for (const { gpu, chunk, first, count, texture } of fills) {
+      for (let i = 0; i < fills.length; i++) {
+        const { gpu, chunk, first, count, texture } = fills[i];
         useInteriorClip(visibility.interiorClips.get(chunk));
+        if (
+          rendererReview.terrainFillBatch &&
+          preview &&
+          texture &&
+          !chunk.mesh.overview &&
+          !gpu.instanceMode &&
+          count % 3 === 0 &&
+          fills[i + 1]?.chunk === chunk &&
+          fills[i + 1].texture === texture
+        ) {
+          const ranges = [{ first, count }];
+          let end = i + 1;
+          for (; end < fills.length; end++) {
+            const next = fills[end];
+            if (next.chunk !== chunk || next.texture !== texture || next.count % 3) break;
+            const tail = ranges[ranges.length - 1];
+            if (tail.first + tail.count === next.first) tail.count += next.count;
+            else ranges.push({ first: next.first, count: next.count });
+          }
+          if (
+            ranges.length > 1 &&
+            preview.drawTerrainRanges(chunk.mesh, ranges, texture, false, true, "fill")
+          ) {
+            groundDraws++;
+            i = end - 1;
+            continue;
+          }
+          // Keep native index ranges when a packed buffer isn't available.
+          // Adjacent ranges can still share one draw without an upload.
+          let submitted = 0;
+          for (const range of ranges) {
+            if (
+              preview.draw(
+                chunk.mesh,
+                range.first,
+                range.count,
+                texture,
+                false,
+                false,
+                "fill",
+                true,
+              )
+            )
+              submitted++;
+          }
+          if (submitted) {
+            groundDraws += submitted;
+            i = end - 1;
+            continue;
+          }
+        }
         if (
           chunk.mesh.overview &&
           preview?.drawOverview(chunk.mesh, coveredOverviewCells.get(chunk.mesh.id) ?? 0)
