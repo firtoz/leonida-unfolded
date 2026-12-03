@@ -1,3 +1,4 @@
+import { prepareStreetTextureDemand, type StreetTextureDemand } from "./street-texture-demand";
 import { streetImposterBandGeometry } from "./street-imposter-constants";
 import type { StreetWebgpuQualityOptions } from "./street-webgpu-quality";
 import { streetMeshLodEconomy, streetModelDistanceScale } from "./street-webgpu-quality";
@@ -245,7 +246,6 @@ function terrainChannels(
   return { width, height, channels };
 }
 
-type TextureCandidate = { id: string; overlay?: boolean };
 type Chunk = {
   mesh: StreetChunk;
   bounds: Bounds;
@@ -259,8 +259,7 @@ type Chunk = {
   visibilityPlacement?: ReturnType<typeof visibilityPlacement>;
   terrainLayers?: { terrain: TerrainLayers; bounds?: Bounds }[];
   groundRoads?: { road: RoadLayers; bounds: Bounds }[];
-  groundDemand?: TextureCandidate[];
-  materialDemand?: TextureCandidate[];
+  textureDemand?: StreetTextureDemand;
   spanBounds?: (Bounds | undefined)[];
   drawColorRoutes?: Uint8Array;
   fallbackAtlasKeys?: string[];
@@ -1180,8 +1179,6 @@ export class StreetWorld {
       sectorPageBounds: Chunk["sectorPageBounds"],
       terrainLayers: Chunk["terrainLayers"],
       groundRoads: Chunk["groundRoads"];
-    let groundDemand: TextureCandidate[] | undefined,
-      materialDemand: TextureCandidate[] | undefined;
     const spans = mesh.appearance?.spans;
     const drawColorRoutes = spans && new Uint8Array(spans.length);
     const ordinaryStructure = mesh.kind === "structure" && !instances;
@@ -1200,7 +1197,6 @@ export class StreetWorld {
         });
       if (span.road?.primaryLayers && span.textureBounds)
         (groundRoads ??= []).push({ road: span.road, bounds: local(span.textureBounds) });
-      // Resolve regular texture sources once, keeping authored span order.
       const ground = span.ground ?? mesh.kind === "terrain";
       if (span.texture) {
         if (mesh.kind === "skyline" && !span.overlay) (fallbackAtlasKeys ??= []).push(span.texture);
@@ -1219,20 +1215,6 @@ export class StreetWorld {
                 ? streetDrawColorRoute.base
                 : streetDrawColorRoute.refined;
       }
-      const groundId = ground ? span.texture : span.fallback;
-      const materialId = ground ? undefined : span.texture;
-      if (
-        groundId &&
-        !groundId.startsWith(dynamicTerrainPrefix) &&
-        !groundId.startsWith(canopyAtlasPrefix)
-      )
-        (groundDemand ??= []).push({ id: groundId, overlay: span.overlay });
-      if (
-        materialId &&
-        !materialId.startsWith(dynamicTerrainPrefix) &&
-        !materialId.startsWith(canopyAtlasPrefix)
-      )
-        (materialDemand ??= []).push({ id: materialId, overlay: span.overlay });
     }
     const tiles = instances?.tiles?.map((tile) => ({ ...tile, bounds: local(tile.bounds) }));
     let fullTileRange: Chunk["fullTileRange"];
@@ -1263,8 +1245,7 @@ export class StreetWorld {
       sectorPageBounds,
       terrainLayers,
       groundRoads,
-      groundDemand,
-      materialDemand,
+      textureDemand: mesh.textureDemand ?? prepareStreetTextureDemand(mesh),
       drawColorRoutes,
       fallbackAtlasKeys,
       lodClone: mesh.modelName && /_lod_cln$/i.test(mesh.modelName) ? true : undefined,
@@ -2867,17 +2848,15 @@ export class StreetWorld {
       )
       .map(({ chunk }) => chunk);
     this.canopyWanted = new Set();
-    for (const { mesh } of ordered) {
+    for (const { mesh, textureDemand } of ordered) {
       if (mesh.vegetation === undefined) continue;
-      for (const { texture } of mesh.appearance?.spans ?? [])
-        if (texture?.startsWith(canopyAtlasPrefix)) this.canopyWanted.add(texture);
+      for (const id of textureDemand?.canopy ?? []) this.canopyWanted.add(id);
     }
     // Fill the visible queue first, then retain the textures for resident
     // packed groups so a quick turn can use their atlases immediately.
-    for (const { mesh } of this.chunks.values()) {
+    for (const { mesh, textureDemand } of this.chunks.values()) {
       if (!mesh.packedSlodCenter) continue;
-      for (const { texture } of mesh.appearance?.spans ?? [])
-        if (texture?.startsWith(canopyAtlasPrefix)) this.canopyWanted.add(texture);
+      for (const id of textureDemand?.canopy ?? []) this.canopyWanted.add(id);
     }
     const roadDetailVisible = streetFrustum(camera, 1, roadDetailFarDepth);
     const dynamic = new Map<string, number>();
@@ -3056,7 +3035,7 @@ export class StreetWorld {
           });
       }
     }
-    for (const { mesh, bounds, spanBounds } of visible) {
+    for (const { mesh, bounds, spanBounds, textureDemand } of visible) {
       if (
         nativeCanopyScores &&
         mesh.kind === "foliage" &&
@@ -3088,30 +3067,14 @@ export class StreetWorld {
         let hasOpaque = false,
           hasCutout = false;
         if (selected && onScreen(bounds, horizon))
-          for (const [index, span] of (mesh.appearance?.spans ?? []).entries()) {
+          for (const index of textureDemand?.nativeMeshSpans ?? []) {
+            const span = mesh.appearance!.spans[index];
             const { texture } = span;
             const bump =
               mesh.kind !== "foliage" || this.webgpuPreview?.authoredTreeNormals
                 ? span.bump
                 : undefined;
-            if (
-              !texture ||
-              span.overlay ||
-              span.ground ||
-              span.water ||
-              span.terrain ||
-              span.road ||
-              span.room ||
-              span.staticLayers ||
-              span.propLayers ||
-              span.instancePalette ||
-              span.pairedSignBacking ||
-              span.surfacePaletteAlternate ||
-              span.surfacePaletteBackBlend ||
-              typeof span.surfacePalette === "string" ||
-              this.textures.get(texture) === null
-            )
-              continue;
+            if (!texture || this.textures.get(texture) === null) continue;
             const extent = spanBounds?.[index] ?? bounds;
             if (!(mesh.kind === "foliage" ? nearNativeMesh(extent) : onScreen(extent, horizon)))
               continue;
@@ -3141,8 +3104,9 @@ export class StreetWorld {
         (mesh.kind === "terrain" || mesh.kind === "road") &&
         (roadNormalVisible(bounds) || onScreen(bounds, streetHorizon))
       ) {
-        for (const [index, span] of (mesh.appearance?.spans ?? []).entries()) {
-          if (!span.overlay || span.noDecalColor || !span.texture) continue;
+        for (const index of textureDemand?.groundDecalSpans ?? []) {
+          const span = mesh.appearance!.spans[index];
+          if (!span.texture) continue;
           const extent = spanBounds?.[index] ?? bounds,
             near = roadNormalVisible(extent);
           const masks = span.decalLayers && span.decalTintMasks;
@@ -3363,14 +3327,14 @@ export class StreetWorld {
         nativeEarlySurfaceSources && (propTextures || coarseProp)
           ? new Map<string, { bump?: string; mask?: string }>()
           : undefined;
-      for (const [index, span] of (mesh.appearance?.spans ?? []).entries()) {
+      for (const index of textureDemand?.objectSpans ?? []) {
+        const span = spans![index];
         const {
           texture,
           bump,
           overlay,
           ground,
           count,
-          noDecalColor,
           propLayers: authored,
           staticLayers: decodedStaticLayers,
           room,
@@ -3378,7 +3342,6 @@ export class StreetWorld {
           surfacePalette,
           surfaceDecalBlend,
         } = span;
-        if (noDecalColor) continue;
         const staticLayers =
           decodedStaticLayers?.authoredProp && !this.webgpuPreview?.authoredPropMaterials
             ? undefined
@@ -4332,13 +4295,9 @@ export class StreetWorld {
     const pending = ground ? this.groundPending : this.pending;
     const foliageMaterials = new Set<string>();
     if (!ground)
-      for (const { mesh } of ordered) {
-        if (mesh.vegetation === undefined) continue;
-        for (const { texture } of mesh.appearance?.spans ?? []) {
-          if (texture && !texture.startsWith(canopyAtlasPrefix) && textures.get(texture) !== null)
-            foliageMaterials.add(texture);
-        }
-      }
+      for (const { textureDemand } of ordered)
+        for (const id of textureDemand?.foliage ?? [])
+          if (textures.get(id) !== null) foliageMaterials.add(id);
     // Keep foreground work ahead of other materials during initial loading.
     // Once the scene is ready, let its actual texture demand drive residency.
     const bounded = this.loading;
@@ -4416,10 +4375,11 @@ export class StreetWorld {
     }
     let terrainOverlays = 0,
       objectOverlays = 0;
-    for (const { mesh, groundDemand, materialDemand } of ordered) {
+    for (const { mesh, textureDemand } of ordered) {
       if (bounded && mesh.replaces && hasStructures && detailTextures.size >= 64) continue;
       const terrain = mesh.kind === "terrain";
-      for (const { id, overlay } of (ground ? groundDemand : materialDemand) ?? []) {
+      for (const { id, overlay } of (ground ? textureDemand?.ground : textureDemand?.material) ??
+        []) {
         // A detailed ground cell can have dozens of overlays. Keep a separate
         // allowance so its materials don't crowd out nearby structure decals.
         if (bounded && overlay && (terrain ? terrainOverlays >= 24 : objectOverlays >= 24))

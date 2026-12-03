@@ -1,0 +1,76 @@
+import { expect, test } from "bun:test";
+import { canopyAtlasPrefix } from "../src/street-canopy-atlas";
+import type { StreetChunk } from "../src/street-mesh";
+import { dynamicTerrainPrefix } from "../src/street-terrain-material";
+import { prepareStreetTextureDemand } from "../src/street-texture-demand";
+
+type Span = NonNullable<StreetChunk["appearance"]>["spans"][number];
+
+function mesh(
+  kind: StreetChunk["kind"],
+  spans: (Partial<Span> & Pick<Span, "texture">)[],
+  options: Pick<StreetChunk, "vegetation" | "packedSlodCenter"> = {},
+): StreetChunk {
+  return {
+    id: "test",
+    kind,
+    origin: [0, 0, 0],
+    bounds: [0, 0, 0, 1, 1, 1],
+    vertices: new Float32Array(),
+    indices: new Uint16Array(),
+    appearance: {
+      uv: new Float32Array(),
+      spans: spans.map((span, index) => ({ first: index * 3, count: 3, ...span })),
+    },
+    ...options,
+  };
+}
+
+test("worker texture demand preserves fallback textures and ordered decal admission", () => {
+  const demand = prepareStreetTextureDemand(
+    mesh("terrain", [
+      { texture: "soil" },
+      { texture: dynamicTerrainPrefix + "projected" },
+      { texture: "curb", ground: false, fallback: "terrain-atlas" },
+      { texture: "soil", overlay: true },
+      { texture: "uncolored", overlay: true, noDecalColor: true },
+    ]),
+  );
+  expect(demand?.ground?.map(({ id, overlay }) => [id, overlay === true])).toEqual([
+    ["soil", false],
+    ["terrain-atlas", false],
+    ["soil", true],
+    ["uncolored", true],
+  ]);
+  expect(demand?.material?.map(({ id }) => id)).toEqual(["curb"]);
+  expect(demand?.groundDecalSpans).toEqual([3]);
+});
+
+test("worker demand keeps visible layer-only spans and filters ordinary object candidates", () => {
+  const demand = prepareStreetTextureDemand(
+    mesh("prop", [
+      { texture: null },
+      { texture: null, surfacePalette: "palette" },
+      { texture: "leaf" },
+      { texture: "overlay", overlay: true, noDecalColor: true },
+      { texture: "water", water: true },
+      { texture: "paint", surfacePalette: "paint-mask" },
+    ]),
+  );
+  expect(demand?.objectSpans).toEqual([1, 2, 4, 5]);
+  expect(demand?.nativeMeshSpans).toEqual([2]);
+});
+
+test("canopy and foliage requests preserve the first occurrence across repeated spans", () => {
+  const atlas = canopyAtlasPrefix + "sample";
+  const spans = [{ texture: atlas }, { texture: "leaf" }, { texture: atlas }, { texture: "leaf" }];
+  const demand = prepareStreetTextureDemand(mesh("foliage", spans, { vegetation: 1 }));
+  expect(demand?.canopy).toEqual([atlas]);
+  expect(demand?.foliage).toEqual(["leaf"]);
+
+  const packed = prepareStreetTextureDemand(
+    mesh("foliage", spans, { packedSlodCenter: [0, 0, 0] }),
+  );
+  expect(packed?.canopy).toEqual([atlas]);
+  expect(packed?.foliage).toBeUndefined();
+});

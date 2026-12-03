@@ -79,6 +79,7 @@ import { readIndexedGraphics, type IndexedVegetation } from "./street-index-scan
 import { prepareStreetGraphics } from "./street-graphics";
 import type { VegetationRange } from "./street-vegetation";
 import type { StreetAsset, StreetChunk } from "./street-mesh";
+import { prepareStreetTextureDemand } from "./street-texture-demand";
 import { walkFloor } from "./walk-surface";
 import {
   allowsStreetGeometry,
@@ -576,7 +577,13 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
             buffers.push(bounds.buffer);
           }
         }
-        if (mesh.appearance) buffers.push(mesh.appearance.uv.buffer);
+        if (mesh.appearance) {
+          buffers.push(mesh.appearance.uv.buffer);
+          event.meshes[index] = {
+            ...event.meshes[index],
+            textureDemand: prepareStreetTextureDemand(mesh),
+          };
+        }
         if (mesh.inlandWater?.uv) buffers.push(mesh.inlandWater.uv.buffer);
         if (mesh.normals) buffers.push(mesh.normals.buffer);
         if (mesh.road) buffers.push(mesh.road.uv.buffer, mesh.road.weights.buffer);

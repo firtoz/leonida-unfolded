@@ -365,6 +365,7 @@ export type StreetChunk = StreetMesh & {
   aggregate?: true;
   indexedTerrain?: "supplement" | "replacement";
   terrainIndexBounds?: Uint32Array<ArrayBuffer>;
+  textureDemand?: import("./street-texture-demand").StreetTextureDemand;
   appearance?: Appearance;
   normals?: Int16Array<ArrayBuffer>;
   terrainColors?: Uint8Array<ArrayBuffer>;
