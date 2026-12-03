@@ -307,6 +307,8 @@ export const streetWebgpuOcclusion = {
   lanesPerGroup: 8,
   depthMargin: 0.000005,
   minimumObjectDepthMeters: 12,
+  solidObjectDepthMeters: 32,
+  maximumSolidDraws: 384,
   minimumHiddenChunks: 16,
   sampleIntervalMilliseconds: 300,
 } as const;

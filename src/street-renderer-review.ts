@@ -9,6 +9,10 @@ export const rendererReview = {
   lod: options.includes("lod"),
   occlusion: options.includes("occlusion"),
   foliageOcclusion: options.includes("foliageOcclusion"),
+  solidDepthOcclusion:
+    options.includes("solidDepthOcclusion") || options.includes("solidDepthStreaming"),
+  solidDepthStreaming: options.includes("solidDepthStreaming"),
+  spanDepthOcclusion: options.includes("spanDepthOcclusion"),
   canopyCrop: options.includes("canopyCrop"),
   canopyBands: options.includes("canopyBands"),
   canopyShadowMips: options.includes("canopyShadowMips"),

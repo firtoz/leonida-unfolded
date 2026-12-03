@@ -51,7 +51,13 @@ import {
 import { StreetOcclusionReview } from "./street-occlusion-review";
 import { streetCameraClipDepths } from "./street-camera-projection";
 import { streetMeshDebugRange } from "./street-terrain-debug";
-import { streetOpaqueOccluder, type StreetDepthTiles } from "./street-webgpu-occlusion";
+import {
+  retainsStreetSolidDepth,
+  sameStreetOcclusionView,
+  streetOpaqueOccluder,
+  type StreetSolidDepthDraw,
+  type StreetDepthTiles,
+} from "./street-webgpu-occlusion";
 import { beginOpaque, chooseOpaque, endOpaque, registerOpaqueMesh } from "./street-opaque-program";
 import { rendererReview } from "./street-renderer-review";
 import type {
@@ -491,6 +497,21 @@ const matrixExtraAttributes = [
   [15, 4, streetAffineInstanceLayout.extrasOffsetBytes],
 ];
 type StreetMaterialSpan = NonNullable<StreetChunk["appearance"]>["spans"][number];
+const staticObjectSpanBounds = (chunk: Chunk) =>
+  (chunk.mesh.kind === "structure" || chunk.mesh.kind === "prop") &&
+  !chunk.mesh.interior &&
+  !chunk.mesh.roller
+    ? chunk.spanBounds
+    : undefined;
+const ordinaryObjectSpan = (span: StreetMaterialSpan) =>
+  !span.overlay &&
+  !span.cutout &&
+  !span.ground &&
+  !span.water &&
+  !span.road &&
+  !span.terrain &&
+  !span.room;
+
 const supportsNativeSimpleDecal = (span: StreetMaterialSpan) =>
   !span.decalLayers &&
   !span.decalTintMasks &&
@@ -660,6 +681,12 @@ export class StreetWorld {
   private showNavigation = false;
   private streamCamera?: StreetStreamView;
   private streamDepthCamera?: StreetStreamView;
+  private solidStreamPlan?: {
+    draws: readonly StreetSolidDepthDraw[];
+    owners: ReadonlySet<string>;
+    width: number;
+    height: number;
+  };
   private materialMipTargets = new Map<string, number>();
   private readonly materialMipAttempts = new WeakMap<StreetTextureHandle, number>();
   private readonly materialMipUpgrades = new Map<string, number>();
@@ -672,6 +699,12 @@ export class StreetWorld {
     width: number;
     height: number;
     hidden: Set<Chunk>;
+    hiddenSpans?: ReadonlyMap<Chunk, Uint8Array>;
+  };
+  private solidOcclusionFrame?: {
+    camera: StreetStreamView;
+    width: number;
+    height: number;
   };
   private interiorCamera = new Map<string, InteriorCamera>();
   private interiorComplete = false;
@@ -728,7 +761,10 @@ export class StreetWorld {
     private reportView?: (view: StreetStreamView) => void,
     private readonly oceanWaves?: StreetOceanWaves,
     private readonly webgpuPreview?: StreetWebgpuPreview,
-    private reportDepth?: (depth?: { camera: StreetStreamView; tiles: StreetDepthTiles }) => void,
+    private reportDepth?: (
+      depth?: { camera: StreetStreamView; tiles: StreetDepthTiles },
+      stockOnly?: true,
+    ) => void,
     private readonly requestFrame?: () => void,
   ) {
     webgpuPreview?.setTextureReloadRecipe((handle) => {
@@ -1304,6 +1340,7 @@ export class StreetWorld {
       // Packed selections can be refreshed by a turn or nearby cell change
       // even when this group's authored instances are identical.
       if (previous && samePackedFoliage(previous.mesh, mesh, this.origin)) continue;
+      if (this.solidStreamPlan?.owners.has(mesh.id)) this.revokeSolidStreamingDepth();
       this.visibilityPlan = undefined;
       if (mesh.placementLod || previous?.mesh.placementLod) this.attachedLodFamilies = undefined;
       if (previous) {
@@ -1359,6 +1396,7 @@ export class StreetWorld {
       if (keep.has(key) || owner !== lane) continue;
       const alternate = key.endsWith(":lod") ? key.slice(0, -4) : `${key}:lod`;
       if (lane === "region" && keep.has(alternate) && !this.chunks.has(alternate)) continue;
+      if (this.solidStreamPlan?.owners.has(key)) this.revokeSolidStreamingDepth();
       const gpu = this.cache.get(chunk);
       if (gpu) {
         this.release(gpu);
@@ -1482,9 +1520,16 @@ export class StreetWorld {
     return moving;
   }
 
+  private revokeSolidStreamingDepth() {
+    if (!this.solidStreamPlan) return;
+    this.solidStreamPlan = undefined;
+    this.reportDepth?.(undefined, true);
+  }
+
   private invalidateStreamingDepth() {
     if (!this.streamDepthCamera) return;
     this.streamDepthCamera = undefined;
+    this.solidStreamPlan = undefined;
     this.reportDepth?.();
   }
 
@@ -6063,10 +6108,24 @@ export class StreetWorld {
     let cropFadeStart = 0,
       cropFadeEnd = 0;
     const hasStencil = nativeRenderer || Boolean(legacyGl?.getContextAttributes()?.stencil);
+    if (rendererReview.solidDepthOcclusion || rendererReview.spanDepthOcclusion)
+      this.solidOcclusionFrame = moving
+        ? undefined
+        : { camera, width: frameWidth, height: frameHeight };
     const visibility = this.visibleChunks(camera, inView, hasStencil);
     this.webgpuPreview?.setBridgeCoverage(visibility.bridgeCoverage);
     const priorOcclusion = this.opaqueOcclusion;
     const occlusionMaterials = this.reflectionMaterials;
+    const solidStream = this.solidStreamPlan;
+    if (solidStream) {
+      if (
+        moving ||
+        !sameStreetOcclusionView(camera, this.streamDepthCamera) ||
+        solidStream.width !== frameWidth ||
+        solidStream.height !== frameHeight
+      )
+        this.invalidateStreamingDepth();
+    }
     const validOcclusion =
       nativeRenderer &&
       !moving &&
@@ -6075,6 +6134,12 @@ export class StreetWorld {
       priorOcclusion.width === frameWidth &&
       priorOcclusion.height === frameHeight;
     const occluded = validOcclusion ? priorOcclusion.hidden : undefined;
+    const occludedSpans =
+      rendererReview.spanDepthOcclusion && validOcclusion && !this.loading
+        ? priorOcclusion.hiddenSpans
+        : undefined;
+    const needsSpanProof =
+      rendererReview.spanDepthOcclusion && !occludedSpans && !moving && !this.loading;
     if (!validOcclusion && priorOcclusion) {
       this.opaqueOcclusion = undefined;
       if (priorOcclusion.hidden.size) this.textureSelectionDirty = true;
@@ -6595,6 +6660,8 @@ export class StreetWorld {
       visibility.interiorClips.values(),
       !this.loading,
       !moving,
+      !moving &&
+        (((!validOcclusion || needsSpanProof) && !!redraw) || Boolean(this.solidStreamPlan)),
     );
     if (gl && rendererReview.opaque) beginOpaque(gl);
     // Draw distances are stable within the visibility plan. Bridge residency
@@ -7309,11 +7376,16 @@ export class StreetWorld {
           chunk.spanBounds &&
           (spans.length < 4 ||
             (!chunk.visibilityCell?.contained && !inView.contains(chunk.bounds)));
+        const hiddenSpans = previewChunk && occludedSpans?.get(chunk);
         for (let spanIndex = 0; spanIndex < spans.length; spanIndex++) {
           const span = spans[spanIndex];
           const spanBounds = cullSpans && chunk.spanBounds?.[spanIndex];
           if (spanBounds && !inView(spanBounds, Infinity)) {
             if (!compactGround) flush();
+            continue;
+          }
+          if (hiddenSpans?.[spanIndex]) {
+            flush();
             continue;
           }
           if (span.vertexPalette) {
@@ -8650,12 +8722,54 @@ export class StreetWorld {
       canSampleOcclusion && !settling && !uploads,
       redraw,
     );
-    if (preview && !moving && !validOcclusion && redraw) {
-      preview.sampleOpaqueOcclusion((tiles) => {
+    if (
+      solidStream &&
+      this.solidStreamPlan === solidStream &&
+      !retainsStreetSolidDepth(solidStream.draws, preview?.submittedSolidOccluders() ?? [])
+    )
+      this.revokeSolidStreamingDepth();
+    if (
+      preview &&
+      !moving &&
+      (!validOcclusion || (needsSpanProof && !settling && !uploads)) &&
+      redraw
+    ) {
+      const solidFrame = this.solidOcclusionFrame;
+      const leaseRenderer = preview;
+      preview.sampleOpaqueOcclusion((tiles, draws) => {
         if (this.visibilityPlan !== visibility || this.reflectionMaterials !== occlusionMaterials)
           return;
+        if (tiles.solid || rendererReview.solidDepthStreaming) {
+          const current = this.solidOcclusionFrame;
+          const sampled = solidFrame?.camera;
+          if (
+            !current ||
+            !sampled ||
+            current.width !== tiles.width ||
+            current.height !== tiles.height ||
+            current.camera.eye.some((value, axis) => value !== sampled.eye[axis]) ||
+            current.camera.yaw !== sampled.yaw ||
+            current.camera.pitch !== sampled.pitch ||
+            current.camera.fov !== sampled.fov ||
+            current.camera.aspect !== sampled.aspect ||
+            current.camera.pixelHeight !== sampled.pixelHeight ||
+            current.camera.farPlane !== sampled.farPlane
+          )
+            return;
+        }
+        const lease =
+          tiles.solid &&
+          rendererReview.solidDepthStreaming &&
+          draws?.length &&
+          retainsStreetSolidDepth(draws, leaseRenderer.submittedSolidOccluders())
+            ? draws
+            : undefined;
+        const solid = !rendererReview.solidDepthStreaming || lease ? tiles.solid : undefined;
         const hidden = new Set<Chunk>();
-        const occludes = streetOpaqueOccluder(camera, tiles);
+        const occludes = streetOpaqueOccluder(camera, {
+          ...tiles,
+          solid: rendererReview.solidDepthOcclusion ? solid : undefined,
+        });
         for (const chunk of visibility.visible) {
           const { kind } = chunk.mesh;
           if (
@@ -8670,12 +8784,64 @@ export class StreetWorld {
             number,
             number,
           ];
+          const workerSolid = rendererReview.solidDepthStreaming ? solid : undefined;
+          const view = { ...camera, eye };
+          if (workerSolid && !sameStreetOcclusionView(camera, this.streamCamera)) {
+            this.streamCamera = camera;
+            this.reportView?.({
+              ...view,
+              flightTerrain: this.flightTerrain,
+              distantCanopy: this.distantCanopy,
+            });
+          }
           this.streamDepthCamera = camera;
-          this.reportDepth({ camera: { ...camera, eye }, tiles });
+          if (workerSolid && lease) {
+            this.solidStreamPlan = {
+              draws: lease,
+              owners: new Set(lease.flatMap(({ owner }) => (owner ? [owner] : []))),
+              width: tiles.width,
+              height: tiles.height,
+            };
+          }
+          this.reportDepth({
+            camera: view,
+            tiles: {
+              width: tiles.width,
+              height: tiles.height,
+              columns: tiles.columns,
+              values: tiles.values,
+              solid: workerSolid,
+              retainSolid: workerSolid && lease ? true : undefined,
+            },
+          });
         }
         if (hidden.size < streetWebgpuOcclusion.minimumHiddenChunks) {
           if (settling || uploads) return;
           hidden.clear();
+        }
+        const hiddenSpans =
+          rendererReview.spanDepthOcclusion &&
+          needsSpanProof &&
+          !settling &&
+          !uploads &&
+          !this.loading
+            ? new Map<Chunk, Uint8Array>()
+            : undefined;
+        if (hiddenSpans && solid) {
+          const occludesSpan = streetOpaqueOccluder(camera, { ...tiles, solid }, true);
+          for (const chunk of visibility.visible) {
+            if (hidden.has(chunk)) continue;
+            const bounds = staticObjectSpanBounds(chunk);
+            const spans = chunk.mesh.appearance?.spans;
+            if (!bounds || !spans) continue;
+            let mask: Uint8Array | undefined;
+            for (let index = 0; index < spans.length; index++) {
+              const bound = bounds[index];
+              if (bound && ordinaryObjectSpan(spans[index]) && occludesSpan(bound))
+                (mask ??= new Uint8Array(spans.length))[index] = 1;
+            }
+            if (mask) hiddenSpans.set(chunk, mask);
+          }
         }
         this.opaqueOcclusion = {
           plan: visibility,
@@ -8683,9 +8849,12 @@ export class StreetWorld {
           width: tiles.width,
           height: tiles.height,
           hidden,
+          hiddenSpans,
         };
         if (hidden.size) {
           this.textureSelectionDirty = true;
+        }
+        if (hidden.size || hiddenSpans?.size) {
           redraw();
         }
       });

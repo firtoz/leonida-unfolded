@@ -41,7 +41,11 @@ export type Request =
   | { kind: "streetSpawnProbe"; serial: number; point: readonly [number, number]; hint?: number }
   | { kind: "streetPrepareEntry"; point: readonly [number, number] | null }
   | { kind: "streetStreamView"; view: StreetStreamView }
-  | { kind: "streetStreamDepth"; depth?: { camera: StreetStreamView; tiles: StreetDepthTiles } }
+  | {
+      kind: "streetStreamDepth";
+      depth?: { camera: StreetStreamView; tiles: StreetDepthTiles };
+      stockOnly?: true;
+    }
   | { kind: "cancelStreetRegion"; serial: number }
   | {
       kind: "streetTexture";

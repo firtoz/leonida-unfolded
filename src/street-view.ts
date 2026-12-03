@@ -2138,7 +2138,10 @@ export class StreetView {
             lookOnly?: true,
           ) => void;
           streamView?: (view: StreetStreamView) => void;
-          streamDepth?: (depth?: { camera: StreetStreamView; tiles: StreetDepthTiles }) => void;
+          streamDepth?: (
+            depth?: { camera: StreetStreamView; tiles: StreetDepthTiles },
+            stockOnly?: true,
+          ) => void;
           karstYaw?: number;
           pickedSpawn?: StreetSpawn;
           ocean?: StreetOceanSource;

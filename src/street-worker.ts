@@ -1,6 +1,11 @@
 import { streetGeometryStreaming } from "./street-streaming-constants";
 import { prepareTerrainIndexBounds } from "./street-terrain-index-bounds";
-import { hasStreetOccludingDepth, streetOpaqueOccluder } from "./street-webgpu-occlusion";
+import {
+  hasStreetOccludingDepth,
+  sameStreetOcclusionView,
+  type StreetDepthTiles,
+  streetOpaqueOccluder,
+} from "./street-webgpu-occlusion";
 import {
   streetMeshCacheVersions,
   streetProxyCacheVersions,
@@ -185,6 +190,9 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
   let vegetationSerial = 0;
   let streamView: StreetStreamView | undefined;
   let streamOccludes: ReturnType<typeof streetOpaqueOccluder> | undefined;
+  let stockStreamOccludes: typeof streamOccludes;
+  let leasedSolidTiles: { camera: StreetStreamView; tiles: StreetDepthTiles } | undefined;
+  let streamUsesSolidDepth = false;
   let finishForegroundDepth: (() => void) | undefined;
   let deferredGeometry: StreetDeferredGeometry[] = [];
   let geometryReplay: ReturnType<typeof setTimeout> | undefined;
@@ -1053,7 +1061,8 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
       nativeAtlasTable = undefined;
       vegetationHeaders.clear();
       streamView = undefined;
-      streamOccludes = undefined;
+      streamOccludes = stockStreamOccludes = leasedSolidTiles = undefined;
+      streamUsesSolidDepth = false;
       finishForegroundDepth?.();
       deferredGeometry = [];
       clearTimeout(geometryReplay);
@@ -1091,7 +1100,8 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
       }
       if (request.kind === "streetStreamView") {
         streamView = request.view;
-        streamOccludes = undefined;
+        streamOccludes = stockStreamOccludes = leasedSolidTiles = undefined;
+        streamUsesSolidDepth = false;
         finishForegroundDepth?.();
         replayDeferredGeometry();
         for (const refresh of terrainViewListeners) refresh();
@@ -1109,12 +1119,45 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
       }
       if (request.kind === "streetStreamDepth") {
         const depth = request.depth;
+        if (request.stockOnly) {
+          leasedSolidTiles = undefined;
+          streamOccludes = stockStreamOccludes;
+          streamUsesSolidDepth = false;
+          replayDeferredGeometry();
+          return true;
+        }
+        if (depth?.tiles.solid && !sameStreetOcclusionView(depth.camera, streamView)) return true;
+        if (!depth) leasedSolidTiles = undefined;
+        if (depth?.tiles.retainSolid && depth.tiles.solid) leasedSolidTiles = depth;
+        if (
+          depth &&
+          leasedSolidTiles &&
+          (!sameStreetOcclusionView(depth.camera, leasedSolidTiles.camera) ||
+            depth.tiles.width !== leasedSolidTiles.tiles.width ||
+            depth.tiles.height !== leasedSolidTiles.tiles.height)
+        )
+          leasedSolidTiles = undefined;
+        const usedSolid = streamUsesSolidDepth;
+        streamUsesSolidDepth = Boolean(depth?.tiles.solid);
         streamOccludes =
           depth && hasStreetOccludingDepth(depth.camera, depth.tiles)
             ? streetOpaqueOccluder(depth.camera, depth.tiles)
             : undefined;
+        if (depth?.tiles.solid) {
+          const stock = { ...depth.tiles, solid: undefined };
+          stockStreamOccludes = hasStreetOccludingDepth(depth.camera, stock)
+            ? streetOpaqueOccluder(depth.camera, stock)
+            : undefined;
+        } else stockStreamOccludes = streamOccludes;
+        if (depth && leasedSolidTiles) {
+          streamUsesSolidDepth = true;
+          streamOccludes = streetOpaqueOccluder(depth.camera, {
+            ...depth.tiles,
+            solid: leasedSolidTiles.tiles.solid,
+          });
+        }
         if (streamOccludes) finishForegroundDepth?.();
-        if (depth) replayDeferredGeometry();
+        if (depth || usedSolid) replayDeferredGeometry();
         return true;
       }
       if (request.kind === "streetEnvironment") {
@@ -1319,7 +1362,8 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
         terrainViewListeners.clear();
         lastRegion = undefined;
         streamView = undefined;
-        streamOccludes = undefined;
+        streamOccludes = stockStreamOccludes = leasedSolidTiles = undefined;
+        streamUsesSolidDepth = false;
         finishForegroundDepth?.();
         deferredGeometry = [];
         clearTimeout(geometryReplay);

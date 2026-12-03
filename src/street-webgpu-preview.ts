@@ -80,7 +80,12 @@ import {
   type StreetFoliageRaySource,
 } from "./street-webgpu-foliage-rays";
 import { streetWebgpuFoliageRays as foliageRayConstants } from "./street-webgpu-foliage-ray-constants";
-import { StreetWebgpuOcclusion, type StreetDepthTiles } from "./street-webgpu-occlusion";
+import {
+  StreetWebgpuOcclusion,
+  StreetWebgpuSolidDepth,
+  type StreetDepthTiles,
+  type StreetSolidDepthDraw,
+} from "./street-webgpu-occlusion";
 import { StreetWebgpuCompactMip, supportsStreetCompactMip } from "./street-webgpu-compact-mip";
 import {
   StreetWebgpuInteriorClips,
@@ -209,6 +214,7 @@ import {
   streetWebgpuBindless,
   streetWebgpuDecalVertexLayout,
   streetWebgpuDepthFormat,
+  streetWebgpuOcclusion,
   streetWebgpuEarlyUncompressedSurfaceBytes,
   streetWebgpuGeometryUploadBytesPerFrame,
   streetWebgpuPlacedDecalGeometryHeadroomBytes,
@@ -1358,6 +1364,12 @@ export class StreetWebgpuPreview {
   private depth?: GPUTexture;
   private depthView?: GPUTextureView;
   private opaqueOcclusion?: StreetWebgpuOcclusion;
+  private solidOcclusion?: { sampler: StreetWebgpuOcclusion; target: StreetWebgpuSolidDepth };
+  private solidFrame?: {
+    eye: [number, number, number];
+    draws: StreetSolidDepthDraw[];
+    nearby: WeakMap<StreetChunk, boolean>;
+  };
   private waterFrame?: {
     color: GPUTexture;
     camera: StreetStreamView;
@@ -3146,7 +3158,14 @@ ${bindings
     interiorClips?: Iterable<Float32Array>,
     sceneReady = false,
     stationary = true,
+    collectSolidOcclusion = false,
   ) {
+    const [x, y, z] = camera.eye;
+    this.solidFrame =
+      (rendererReview.solidDepthOcclusion || rendererReview.spanDepthOcclusion) &&
+      collectSolidOcclusion
+        ? { eye: [origin[0] + x, origin[1] + y, origin[2] + z], draws: [], nearby: new WeakMap() }
+        : undefined;
     this.ready = false;
     this.foliageEdgeDraws.length = 0;
     this.drewWater = false;
@@ -3614,15 +3633,48 @@ ${bindings
     this.ready = true;
   }
 
-  sampleOpaqueOcclusion(receive: (tiles: StreetDepthTiles) => void) {
+  submittedSolidOccluders() {
+    return this.solidFrame?.draws ?? [];
+  }
+
+  sampleOpaqueOcclusion(
+    receive: (tiles: StreetDepthTiles, draws?: readonly StreetSolidDepthDraw[]) => void,
+  ) {
     const { pass, encoder, depth, depthView, waterFrame } = this;
     if (!pass || !encoder || !depth || !depthView || !waterFrame || this.disposed) return;
     this.opaqueOcclusion ??= new StreetWebgpuOcclusion(this.device);
     if (!this.opaqueOcclusion.available) return;
     this.finishScenePass(pass);
-    this.opaqueOcclusion.sample(encoder, depth, (tiles) => {
-      if (!this.disposed && !this.inspection?.filtersScene) receive(tiles);
-    });
+    const draws = this.solidFrame?.draws;
+    const original = (tiles?: StreetDepthTiles) => {
+      if (tiles && !this.disposed && !this.inspection?.filtersScene)
+        receive(tiles, tiles.solid ? draws : undefined);
+    };
+    if (draws?.length) {
+      this.solidOcclusion ??= {
+        sampler: new StreetWebgpuOcclusion(this.device),
+        target: new StreetWebgpuSolidDepth(this.device, this.camera),
+      };
+    }
+    const solid =
+      draws?.length && this.solidOcclusion?.sampler.available ? this.solidOcclusion : undefined;
+    if (solid) {
+      const target = solid.target.draw(encoder, depth.width, depth.height, draws!);
+      let base: StreetDepthTiles | undefined;
+      let cached: StreetDepthTiles | undefined;
+      let pending = 2;
+      const complete = () => {
+        if (--pending === 0 && base) original({ ...base, solid: cached?.values });
+      };
+      this.opaqueOcclusion.sample(encoder, depth, (tiles) => {
+        base = tiles;
+        complete();
+      });
+      solid.sampler.sample(encoder, target, (tiles) => {
+        cached = tiles;
+        complete();
+      });
+    } else this.opaqueOcclusion.sample(encoder, depth, original);
     const attachments: GPURenderPassDescriptor & { resourceTable?: StreetGpuResourceTable } = {
       label: "Scene · After depth sampling",
       resourceTable: this.activeBindless?.textures.table,
@@ -4595,6 +4647,20 @@ ${bindings
       batch.indexRevision,
     );
     pass.drawIndexed(batch.indexCount);
+    if (
+      !rendererReview.solidDepthStreaming &&
+      this.solidFrame &&
+      this.solidFrame.draws.length < streetWebgpuOcclusion.maximumSolidDraws
+    ) {
+      this.solidFrame.draws.push({
+        vertices: batch.vertices,
+        indices: batch.indices,
+        format: "uint32",
+        first: 0,
+        count: batch.indexCount,
+        singleSided: first.singleSided,
+      });
+    }
     this.inspection?.endDraw();
     if (this.sceneDraws) this.sceneDraws.terrain++;
     pass.setBindGroup(0, live);
@@ -5151,6 +5217,40 @@ ${bindings
       pass.setIndexBuffer(geometry.indices, geometry.indexFormat);
       this.boundGeometry = geometry;
     }
+  }
+
+  private recordSolidOccluder(
+    frame: NonNullable<StreetWebgpuPreview["solidFrame"]>,
+    mesh: StreetChunk,
+    geometry: GpuGeometry,
+    first: number,
+    count: number,
+    singleSided: boolean,
+    pipeline: GPURenderPipeline,
+    material: GPUBindGroup | undefined,
+  ) {
+    if (frame.draws.length >= streetWebgpuOcclusion.maximumSolidDraws) return;
+    let nearby = frame.nearby.get(mesh);
+    if (nearby === undefined) {
+      const [x, y, z] = frame.eye;
+      const [ox, oy, oz] = mesh.origin;
+      nearby =
+        streetDistance(mesh.bounds, [x - ox, y - oy, z - oz]) <=
+        streetWebgpuOcclusion.solidObjectDepthMeters ** 2;
+      frame.nearby.set(mesh, nearby);
+    }
+    if (nearby)
+      frame.draws.push({
+        owner: mesh.id,
+        pipeline,
+        material,
+        vertices: geometry.vertices,
+        indices: geometry.indices,
+        format: geometry.indexFormat,
+        first,
+        count,
+        singleSided,
+      });
   }
 
   private bindDrawSurface(
@@ -5796,6 +5896,18 @@ ${bindings
         ].join("/"),
       });
       if (primary.ordinaryDirect && ordinaryColor) this.ordinaryTextureDraws.add(ordinaryColor);
+      if (orderedSurface === "terrain" && this.solidFrame && !mesh.interior) {
+        this.recordSolidOccluder(
+          this.solidFrame,
+          mesh,
+          geometry,
+          first,
+          count,
+          singleSided,
+          pipeline,
+          material.group,
+        );
+      }
       if (mesh.kind === "terrain") this.terrainDebugDraws?.encoding.add(mesh);
       this.ready = true;
       return true;
@@ -5867,7 +5979,58 @@ ${bindings
       pass.setIndexBuffer(packedIndices, geometry.indexFormat);
       pass.drawIndexed(count, 1, 0, 0, atlasIndex);
       pass.setIndexBuffer(geometry.indices, geometry.indexFormat);
-    } else pass.drawIndexed(count, 1, first, 0, slot ?? atlasIndex);
+    } else {
+      pass.drawIndexed(count, 1, first, 0, slot ?? atlasIndex);
+      if (
+        this.solidFrame &&
+        !mesh.instances &&
+        !mesh.roller &&
+        !mesh.interior &&
+        !this.portalIndex &&
+        !cutout &&
+        !decals &&
+        (!surfaceLayer || surfaceLayer === "static") &&
+        ((surface === "object" && (mesh.kind === "structure" || mesh.kind === "prop")) ||
+          (surface === "terrain" && mesh.kind === "terrain") ||
+          (surface === "road" && mesh.kind === "road")) &&
+        (!road || surfaceLayer === "static") &&
+        !skyline &&
+        !coverageWrite
+      ) {
+        // On the ordinary opaque route the bound diffuse texture changes color
+        // only. This code is reached after cutout, portal and projected coverage checks.
+        const plainOpaque =
+          surface === "object" &&
+          !road &&
+          !surfaceLayer &&
+          !prop &&
+          !alternate &&
+          !projected &&
+          !terrain &&
+          mesh.kind === "structure";
+        // The static-layer fragment always outputs raster depth and opaque alpha.
+        // Parallax moves UVs only. Blended decals and portal draws were excluded
+        // by the enclosing eligibility check.
+        const staticLayers =
+          surfaceLayer === "static" &&
+          Boolean(road) &&
+          (surface === "object" || surface === "terrain" || surface === "road");
+        const materialStamp =
+          rendererReview.solidDepthStreaming && (plainOpaque || staticLayers)
+            ? undefined
+            : (road ?? material.group);
+        this.recordSolidOccluder(
+          this.solidFrame,
+          mesh,
+          geometry,
+          first,
+          count,
+          singleSided,
+          pipeline,
+          materialStamp,
+        );
+      }
+    }
     this.inspection?.endDraw();
     if (mesh.kind === "terrain" && count) this.terrainDebugDraws?.encoding.add(mesh);
     if (this.meshDebugDraws && mesh.kind !== "terrain" && count)
@@ -9082,6 +9245,7 @@ ${bindings
     this.meshMap?.dispose();
     this.compactMip.releaseSubmitted();
     this.vertexPacker.dispose();
+    this.solidOcclusion?.target.dispose();
     this.blockUntile.releaseSubmitted();
     this.bindless?.textures.dispose();
     this.foliageCoverage?.dispose();
