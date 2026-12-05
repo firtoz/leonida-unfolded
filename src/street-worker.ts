@@ -1,8 +1,44 @@
-import { streetGeometryStreaming } from "./street-streaming-constants";
+import {
+  traceExploreWorker,
+  reportStoppedExploreWorker,
+  setExploreWorkerConnection,
+} from "./street-worker-tracing";
+import {
+  openStreetPipelineTrace,
+  setStreetWorkerActivityTrace,
+  streetPipelineClock,
+  type StreetPipelineConnection,
+} from "./street-pipeline-trace";
+import type { ArchiveReadWorkerRequest } from "./street-archive-reader";
+import { isolatedCenterTerrainPage, streetGeometryStreaming } from "./street-streaming-constants";
+import { streetWebgpuOcclusion } from "./street-webgpu-constants";
+import { streetShadowIntersectsBounds } from "./street-shadows";
+import { streetWaterReflection } from "./street-water-constants";
+import {
+  streetWaterExpandedOccluder,
+  streetWaterReflectionStreamCandidate,
+} from "./street-water-reflection-view";
+import {
+  StreetGarageDeparture,
+  garageExitPrewarmView,
+  garagePrewarmViewAdvanced,
+  missingGarageSupports,
+  nearGarageProofOrigin,
+  retainGarageFarVegetation,
+  selectGarageExitWoody,
+  streetGarageCanPostponeDistantVegetation,
+  streetGarageStreamOccluder,
+  streetGarageVegetationOccluder,
+  withinGarageSideOfExit,
+  withinGarageReplayReadRange,
+} from "./street-garage-streaming";
+import { streetGarageDepthOwners, streetGarageOcclusionView } from "./street-garage-visibility";
 import { prepareTerrainIndexBounds } from "./street-terrain-index-bounds";
 import {
   hasStreetOccludingDepth,
   sameStreetOcclusionView,
+  sameStreetStreamingDepthProof,
+  streetConfirmedObjectOccluder,
   type StreetDepthTiles,
   streetOpaqueOccluder,
 } from "./street-webgpu-occlusion";
@@ -26,6 +62,7 @@ import {
   distantCanopyCandidates,
   distantCanopyRadius,
   nearbyVegetationSources,
+  packedGrassPlacementBounds,
   placeVegetation,
   nativePackedPlantCandidates,
   nativePackedRange,
@@ -38,6 +75,7 @@ import {
   vegetationBatchId,
   vegetationCandidates,
   vegetationDistance,
+  vegetationInstanceLayout,
   vegetationUpdateSize,
   visibleNativeCanopyCandidates,
   type VegetationModel,
@@ -48,6 +86,10 @@ import { StreetNavCatalog } from "./street-nav-catalog";
 import { isStreetTexturePack } from "./street-textures";
 import type { DynamicTerrainSource } from "./street-dynamic-terrain";
 import { StreetMaterialLoader } from "./street-material-loader";
+import type {
+  TerrainPageWorkerRequest,
+  TerrainPageWorkerResult,
+} from "./street-terrain-pages-worker";
 import { streetBudgets } from "./street-capacity";
 import { openArchives, type ImportState } from "./recover";
 import type { Event, Request } from "./protocol";
@@ -83,9 +125,15 @@ import { prepareStreetTextureDemand } from "./street-texture-demand";
 import { walkFloor } from "./walk-surface";
 import {
   allowsStreetGeometry,
+  isDistantStreetGeometryOccluded,
+  reorderStreetReadPriority,
+  streetGeometryDepthAdmission,
   streetGeometryFrustum,
   streetFrustum,
   type StreetDeferredGeometry,
+  type StreetGeometryContribution,
+  type StreetGeometryStreamingPriority,
+  type StreetPendingBox,
   streetLoadPriority,
   streetViewChanged,
   type StreetStreamView,
@@ -101,7 +149,7 @@ import {
   roadBridgeDrawable,
   tallSkylineHeight,
 } from "./street-lod";
-import { aerialSkylineRadius, skylineRadius } from "./street-grid";
+import { aerialSkylineRadius, skylineRadius, terrainSectorName } from "./street-grid";
 import type { DetailCell } from "./street-grid";
 import type { Bounds } from "./native-spatial";
 import { simplifySkyline } from "./street-horizon";
@@ -117,6 +165,7 @@ import {
   bakeCanopyAtlas,
   canopyAtlasModel,
   canopyAtlasPrefix,
+  compactCanopyAtlasImage,
   nativeCanopyAtlasPrefix,
   nativeCanopyModel,
   packCanopyShadowMips,
@@ -157,12 +206,186 @@ export function keepStreetStructureAcrossPartialRegion(
   );
 }
 
-export function createStreetWorker(send: (event: Event, transfer?: Transferable[]) => void) {
+export function createStreetWorker(
+  send: (event: Event, transfer?: Transferable[]) => void,
+  pipelineTrace?: StreetPipelineConnection,
+  shadeHelper?: boolean,
+) {
+  const trace = openStreetPipelineTrace(pipelineTrace, "Scene worker");
+  setStreetWorkerActivityTrace(trace);
+  setExploreWorkerConnection(pipelineTrace);
   let state: Pick<ImportState, "archives" | "packs"> | undefined;
   let files: Record<string, File>;
   let assetCache: StreetAssetCache | undefined;
   let closeGraphics: (() => void) | undefined;
   let materials: StreetMaterialLoader | undefined;
+  type TerrainPageLane = {
+    worker?: Worker;
+    unavailable?: boolean;
+    pending: Map<number, () => void>;
+    connection?: number;
+    fail?: () => void;
+  };
+  const terrainPages: TerrainPageLane = { pending: new Map() };
+  const centerTerrainPages: TerrainPageLane = { pending: new Map() };
+  let terrainPageTicket = 0;
+  let terrainPageOrder: readonly string[] | undefined;
+
+  let archiveReadWorker: Worker | undefined;
+  let archiveReadsUnavailable = false;
+  let archiveReadConnection = 0;
+
+  function connectArchiveReads(lane: TerrainPageLane): [MessagePort, MessagePort] | undefined {
+    if (archiveReadsUnavailable) return;
+    if (!archiveReadWorker) {
+      const worker = new Worker(new URL("./street-archive-read-worker.js", import.meta.url), {
+        type: "module",
+      });
+      const fail = () => {
+        if (archiveReadWorker !== worker) return;
+        worker.terminate();
+        archiveReadWorker = undefined;
+        archiveReadsUnavailable = true;
+        for (const activeLane of [terrainPages, centerTerrainPages]) {
+          if (activeLane.connection !== undefined) activeLane.fail?.();
+        }
+      };
+      worker.onerror = fail;
+      worker.onmessageerror = fail;
+      worker.onmessage = ({ data }: MessageEvent<{ kind: "failed" }>) => {
+        if (data.kind === "failed") fail();
+      };
+      archiveReadWorker = worker;
+      try {
+        worker.postMessage({
+          kind: "open",
+          files,
+          pipelineTrace,
+        } satisfies ArchiveReadWorkerRequest);
+      } catch (error) {
+        fail();
+        throw error;
+      }
+    }
+    const page = new MessageChannel(),
+      decoder = new MessageChannel();
+    const ports = [page.port2, decoder.port2];
+    const connection = ++archiveReadConnection;
+    archiveReadWorker.postMessage(
+      {
+        kind: "connect",
+        connection,
+        foreground: lane === centerTerrainPages,
+        ports,
+      } satisfies ArchiveReadWorkerRequest,
+      ports,
+    );
+    lane.connection = connection;
+    return [page.port1, decoder.port1];
+  }
+
+  function releaseArchiveReads(lane: TerrainPageLane) {
+    if (lane.connection === undefined) return;
+    archiveReadWorker?.postMessage({
+      kind: "disconnect",
+      connection: lane.connection,
+    } satisfies ArchiveReadWorkerRequest);
+    lane.connection = undefined;
+  }
+
+  function openTerrainPagesWorker(lane = terrainPages) {
+    if (lane.unavailable) return;
+    if (lane.worker) return lane.worker;
+    if (!files["common.rpf"] || !files[rpf9ExecutableName]) return;
+    const reportClosed = () => {
+      if (lane === centerTerrainPages)
+        reportStoppedExploreWorker(pipelineTrace, "Center bake", "Center decoder");
+      else
+        reportStoppedExploreWorker(pipelineTrace, "Terrain bake", "Texture decoder", "Bake helper");
+    };
+    try {
+      const worker = new Worker(new URL("./street-terrain-pages-worker.js", import.meta.url), {
+        type: "module",
+      });
+      const onWorkerFailure = () => {
+        if (lane.worker !== worker) return;
+        worker.terminate();
+        reportClosed();
+        lane.worker = undefined;
+        lane.unavailable = true;
+        releaseArchiveReads(lane);
+        for (const fallback of lane.pending.values()) fallback();
+        lane.pending.clear();
+      };
+      worker.onmessage = ({
+        data: { ticket, event, transfer },
+      }: MessageEvent<TerrainPageWorkerResult>) => {
+        if (lane.worker !== worker || !lane.pending.delete(ticket)) return;
+        if (lane === centerTerrainPages) {
+          worker.terminate();
+          reportClosed();
+          lane.worker = undefined;
+          releaseArchiveReads(lane);
+        }
+        send(event, transfer);
+      };
+      lane.fail = onWorkerFailure;
+      worker.onerror = onWorkerFailure;
+      worker.onmessageerror = onWorkerFailure;
+      try {
+        let readPorts: [MessagePort, MessagePort] | undefined;
+        try {
+          readPorts = connectArchiveReads(lane);
+        } catch {
+          releaseArchiveReads(lane);
+        }
+        worker.postMessage(
+          {
+            kind: "open",
+            files,
+            cache: assetCache !== undefined,
+            readPorts,
+            pipelineTrace,
+            center: lane === centerTerrainPages,
+            shadeHelper: shadeHelper && lane === terrainPages,
+          } satisfies TerrainPageWorkerRequest,
+          readPorts ?? [],
+        );
+        if (lane === terrainPages && terrainPageOrder)
+          worker.postMessage({
+            kind: "pageOrder",
+            pages: terrainPageOrder,
+          } satisfies TerrainPageWorkerRequest);
+      } catch (error) {
+        worker.terminate();
+        reportClosed();
+        releaseArchiveReads(lane);
+        throw error;
+      }
+      return (lane.worker = worker);
+    } catch {
+      lane.unavailable = true;
+    }
+  }
+
+  function prepareTerrainPageSector(archive: Archive, point: readonly [number, number]) {
+    if (!materials) return;
+    const name = terrainSectorName(point);
+    const worker = openTerrainPagesWorker();
+    if (worker) {
+      try {
+        worker.postMessage({ kind: "prepare", name } satisfies TerrainPageWorkerRequest);
+        return;
+      } catch {
+        // The ordinary worker can still read the same inputs.
+      }
+    }
+    const catalog = openTerrainCatalog(archive);
+    if (catalog)
+      void materials
+        .prepareTerrainSector(name, (key) => catalog.terrainMaterial(key))
+        .catch(() => {});
+  }
   let signFont: Promise<StreetSignFont | undefined> | undefined;
   let navigation: Promise<StreetNavCatalog | undefined> | undefined;
   let environment: ReturnType<typeof loadStreetEnvironment> | undefined;
@@ -190,14 +413,46 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
   let streetNavigationSerial = 0;
   let vegetationSerial = 0;
   let streamView: StreetStreamView | undefined;
+  let geometryDebug = false;
+  let geometryReadReporter: (() => void) | undefined;
   let streamOccludes: ReturnType<typeof streetOpaqueOccluder> | undefined;
   let stockStreamOccludes: typeof streamOccludes;
-  let leasedSolidTiles: { camera: StreetStreamView; tiles: StreetDepthTiles } | undefined;
+  let garageStreamOccludes: typeof streamOccludes;
+  let garageReplayUrgent = false;
+  let garageReplayStagedSerial: number | undefined;
+  let garageNearReplay:
+    | { phase: "awaiting-reads" }
+    | { phase: "reading"; until: number; timer: ReturnType<typeof setTimeout> }
+    | undefined;
+  let garageDistantVegetationCovered = false;
+  let garageFarVegetationDeferred = false;
+  let garageProved = false;
+  const garageDeparture = new StreetGarageDeparture();
+  let garageCanopyPrewarmSerial: number | undefined;
+  let garageCanopyPrewarmAttempt: { serial: number; view: StreetStreamView } | undefined;
+  let leasedSolidTiles:
+    | {
+        camera: StreetStreamView;
+        tiles: StreetDepthTiles;
+        priority?: StreetGeometryStreamingPriority;
+      }
+    | undefined;
+  let garageVegetationDepth:
+    | { camera: StreetStreamView; tiles: StreetDepthTiles; occludes: StreetGeometryContribution }
+    | undefined;
+  const heldVegetation = new Map<string, { mesh: StreetChunk; bounds: Bounds; bytes: number }>();
+  let heldVegetationBytes = 0;
+  let heldVegetationProof: StreetGeometryContribution | undefined;
   let streamUsesSolidDepth = false;
   let finishForegroundDepth: (() => void) | undefined;
+  let finishGarageDepth: (() => void) | undefined;
+  let garageDepthWait: Promise<void> | undefined;
+  let garageWaitedCamera: StreetStreamView | undefined;
   let deferredGeometry: StreetDeferredGeometry[] = [];
+  const deferredGarageSkyline = new Map<string, Pick<HorizonEntry, "bounds" | "radius">>();
   let geometryReplay: ReturnType<typeof setTimeout> | undefined;
   const terrainViewListeners = new Set<() => void>();
+  const geometryAdmissionListeners = new Set<() => void>();
   let refreshOuterSkyline: ((view: StreetStreamView, settled?: boolean) => void) | undefined;
   let outerSkylineView: StreetStreamView | undefined;
   let skylineSettleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -363,26 +618,288 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
     });
   }
 
+  function waitForGarageDepth(camera: StreetStreamView) {
+    if (
+      garageStreamOccludes ||
+      garageDeparture.departed ||
+      !nearGarageProofOrigin(camera) ||
+      !sameStreetOcclusionView(camera, streamView)
+    )
+      return Promise.resolve();
+    if (garageDepthWait) return garageDepthWait;
+    if (sameStreetOcclusionView(camera, garageWaitedCamera)) return Promise.resolve();
+    garageWaitedCamera = camera;
+    reportGarageStreaming("awaiting-shell");
+    return (garageDepthWait = new Promise<void>((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        if (finishGarageDepth === finish) {
+          finishGarageDepth = undefined;
+          garageDepthWait = undefined;
+        }
+        resolve();
+      };
+      const timer = setTimeout(finish, streetGeometryStreaming.garageProofWaitMilliseconds);
+      finishGarageDepth = finish;
+    }));
+  }
+
+  function geometryOccluder() {
+    return garageStreamOccludes ?? streamOccludes;
+  }
+
+  function reportGarageStreaming(
+    phase: Extract<Event, { kind: "streetGarageStreaming" }>["phase"],
+    jobs = 0,
+    prewarmRejections?: Extract<Event, { kind: "streetGarageStreaming" }>["prewarmRejections"],
+  ) {
+    if (!lastRegion) return;
+    send({
+      kind: "streetGarageStreaming",
+      serial: lastRegion.serial,
+      phase,
+      jobs,
+      skylineJobs: deferredGarageSkyline.size,
+      prewarmRejections,
+      timestamp: performance.timeOrigin + performance.now(),
+    });
+  }
+
+  function revokeGarageStreaming() {
+    garageVegetationDepth = undefined;
+    if (!garageStreamOccludes) return;
+    garageStreamOccludes = undefined;
+    garageDistantVegetationCovered = false;
+    garageReplayUrgent = true;
+    clearTimeout(geometryReplay);
+    geometryReplay = undefined;
+    reportGarageStreaming("revoked", deferredGeometry.length);
+  }
+
+  function beginGarageDeparture(view: StreetStreamView) {
+    if (!lastRegion?.garageStreamingHandoff || !garageDeparture.update(view)) return;
+    revokeGarageStreaming();
+    endGarageNearReplay();
+    garageReplayUrgent = true;
+    clearTimeout(geometryReplay);
+    geometryReplay = undefined;
+    finishGarageDepth?.();
+    reportGarageStreaming("departure-handoff", deferredGeometry.length);
+  }
+
+  function canPrewarmGarageCanopy(view = streamView) {
+    const attempt = garageCanopyPrewarmAttempt;
+    return Boolean(
+      garageProved &&
+      !garageDeparture.departed &&
+      lastRegion?.garageStreaming &&
+      garageCanopyPrewarmSerial !== lastRegion.serial &&
+      view &&
+      garageExitPrewarmView(view) &&
+      (!attempt ||
+        attempt.serial !== lastRegion.serial ||
+        garagePrewarmViewAdvanced(attempt.view, view)),
+    );
+  }
+
+  function replayGarageFarVegetation() {
+    if (
+      !garageFarVegetationDeferred ||
+      ((garageDistantVegetationCovered || regionBusy || geometryReplay) &&
+        !canPrewarmGarageCanopy()) ||
+      vegetationBusy ||
+      !lastVegetation?.point
+    )
+      return;
+    garageFarVegetationDeferred = false;
+    reportGarageStreaming("vegetation-replay");
+    reader.handle({ ...lastVegetation, lookOnly: true });
+  }
+
+  function currentGarageReadScope() {
+    const scope = garageNearReplay;
+    return scope?.phase === "reading" && performance.now() >= scope.until ? undefined : scope;
+  }
+
+  function admitsGarageReplay(bounds: Bounds) {
+    const view = streamView;
+    return (
+      !view ||
+      !currentGarageReadScope() ||
+      !withinGarageSideOfExit(view) ||
+      withinGarageReplayReadRange(bounds, view)
+    );
+  }
+
+  function endGarageNearReplay(report = true) {
+    if (!garageNearReplay) return;
+    if (garageNearReplay.phase === "reading") clearTimeout(garageNearReplay.timer);
+    garageNearReplay = undefined;
+    if (report) reportGarageStreaming("near-replay-released", deferredGeometry.length);
+  }
+
+  function beginGarageNearReplay(view: StreetStreamView) {
+    const region = lastRegion;
+    if (
+      !region?.garageStreaming ||
+      garageDeparture.departed ||
+      !garageReplayUrgent ||
+      garageReplayStagedSerial === region.serial ||
+      !withinGarageSideOfExit(view)
+    )
+      return false;
+    garageReplayStagedSerial = region.serial;
+    garageNearReplay = { phase: "awaiting-reads" };
+    const visible = streetGeometryFrustum(view);
+    const near = deferredGeometry.filter(({ bounds }) =>
+      bounds.some((box) => visible(box, Infinity) && withinGarageReplayReadRange(box, view)),
+    );
+    reportGarageStreaming("near-replay-staged", near.length);
+    return true;
+  }
+
+  function openGarageReadWindow() {
+    if (garageNearReplay?.phase !== "awaiting-reads") return;
+    const delay = streetGeometryStreaming.garageExitReplayWindowMilliseconds;
+    garageNearReplay = {
+      phase: "reading",
+      until: performance.now() + delay,
+      timer: setTimeout(() => {
+        endGarageNearReplay();
+        replayDeferredGeometry();
+      }, delay),
+    };
+    reportGarageStreaming("near-replay-window");
+  }
+
+  function admitGarageRead(bounds: Bounds) {
+    openGarageReadWindow();
+    return admitsGarageReplay(bounds);
+  }
+
+  function notifyGeometryAdmission() {
+    for (const changed of geometryAdmissionListeners) changed();
+  }
+
+  function vegetationReadProof() {
+    if (!lastRegion?.prioritizeOccludedVegetation) return;
+    return garageStreamOccludes
+      ? garageVegetationDepth?.occludes
+      : leasedSolidTiles?.priority?.occludes;
+  }
+
+  function discardHeldVegetation() {
+    heldVegetation.clear();
+    heldVegetationBytes = 0;
+    heldVegetationProof = undefined;
+  }
+
+  function releaseHeldVegetation() {
+    const proof = vegetationReadProof();
+    if (!heldVegetation.size || heldVegetationProof === proof) return;
+    const meshes: StreetChunk[] = [];
+    for (const [id, { mesh, bounds, bytes }] of heldVegetation) {
+      if (vegetationCovered(bounds, proof)) continue;
+      meshes.push(mesh);
+      heldVegetation.delete(id);
+      heldVegetationBytes -= bytes;
+    }
+    heldVegetationProof = heldVegetation.size ? proof : undefined;
+    if (!meshes.length) return;
+    sendStreetRegion({
+      kind: "streetVegetation",
+      serial: vegetationSerial,
+      wanted: null,
+      meshes,
+      skipped: 0,
+    });
+  }
+
+  function vegetationCovered(bounds: Bounds, proof?: StreetGeometryContribution) {
+    return (
+      proof &&
+      streamView &&
+      isDistantStreetGeometryOccluded(
+        { bounds: [bounds], reflectionIneligible: true },
+        streamView.eye,
+        streetWebgpuOcclusion.minimumObjectDepthMeters,
+        proof,
+      )
+    );
+  }
+
+  function holdCoveredVegetation(mesh: StreetChunk) {
+    const proof = vegetationReadProof();
+    const prior = heldVegetation.get(mesh.id);
+    if (prior) {
+      heldVegetation.delete(mesh.id);
+      heldVegetationBytes -= prior.bytes;
+    }
+    if (!proof || !mesh.instances || mesh.appearance?.spans.some((span) => span.water))
+      return false;
+    const [x, y, z] = mesh.origin;
+    const [left, bottom, low, right, top, high] = mesh.bounds;
+    const bounds: Bounds = [left + x, bottom + y, low + z, right + x, top + y, high + z];
+    if (!vegetationCovered(bounds, proof)) return false;
+    const bytes = cachedMeshBytes(mesh);
+    if (heldVegetationBytes + bytes > streetGeometryStreaming.deferredVegetationBytes) return false;
+    heldVegetation.set(mesh.id, { mesh, bounds, bytes });
+    heldVegetationBytes += bytes;
+    heldVegetationProof = proof;
+    return true;
+  }
+
   function replayDeferredGeometry() {
+    releaseHeldVegetation();
+    notifyGeometryAdmission();
     if (
       geometryReplay ||
       regionBusy ||
       !lastRegion?.screenStreaming ||
       !streamView ||
-      !deferredGeometry.length
+      (!deferredGeometry.length && !deferredGarageSkyline.size)
     )
       return;
     const hasRevealedGeometry = (view: StreetStreamView) => {
-      const gate = { view, visible: streetGeometryFrustum(view), occludes: streamOccludes };
-      return deferredGeometry.some((job) => allowsStreetGeometry(job, gate));
+      const rankOccluded = lastRegion?.prioritizeOccludedGeometry;
+      const gate = {
+        view,
+        visible: streetGeometryFrustum(view),
+        ...streetGeometryDepthAdmission(
+          rankOccluded ? stockStreamOccludes : geometryOccluder(),
+          rankOccluded ? leasedSolidTiles?.priority : undefined,
+        ),
+        admits: garageNearReplay ? admitsGarageReplay : undefined,
+      };
+      if (deferredGeometry.some((job) => allowsStreetGeometry(job, gate))) return true;
+      if (!deferredGarageSkyline.size) return false;
+      const skylineVisible = streetFrustum(view, 1.25);
+      for (const { bounds, radius } of deferredGarageSkyline.values())
+        if (
+          admitsGarageReplay(bounds) &&
+          skylineVisible(bounds, radius) &&
+          !garageStreamOccludes?.(bounds)
+        )
+          return true;
+      return false;
     };
     if (!hasRevealedGeometry(streamView)) return;
     const region = lastRegion;
-    geometryReplay = setTimeout(() => {
-      geometryReplay = undefined;
-      if (!regionBusy && lastRegion === region && streamView && hasRevealedGeometry(streamView))
-        reader.handle(region);
-    }, streetGeometryStreaming.turnReplayMilliseconds);
+    geometryReplay = setTimeout(
+      () => {
+        geometryReplay = undefined;
+        const view = streamView;
+        if (!regionBusy && lastRegion === region && view && hasRevealedGeometry(view)) {
+          // Arm the near phase only when an idle scheduler can actually launch.
+          if (!beginGarageNearReplay(view) || hasRevealedGeometry(view)) {
+            if (garageReplayUrgent) reportGarageStreaming("replay", deferredGeometry.length);
+            reader.handle(region);
+          } else openGarageReadWindow();
+        }
+        replayGarageFarVegetation();
+      },
+      garageReplayUrgent ? 0 : streetGeometryStreaming.turnReplayMilliseconds,
+    );
   }
   function refreshNearby() {
     if (
@@ -411,6 +928,7 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
     }, 900);
   }
   const vegetationGeometry = new Map<string, ReturnType<typeof loadVegetationGeometry>>();
+  const vegetationModelBounds = new Map<string, Bounds>();
   function vegetationModel(
     key: string,
     archive: Archive,
@@ -422,11 +940,23 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
     if (cached) return cached;
     // Ground, distant, and packed batches can reuse the same drawable
     // throughout the selected folder's lifetime.
-    const pending = loadVegetationGeometry(archive, model, true, coarse, authoredTreeNormals);
+    const end = trace?.("Read vegetation mesh", key);
+    const pending = loadVegetationGeometry(
+      archive,
+      model,
+      true,
+      coarse,
+      authoredTreeNormals,
+    ).finally(end);
     vegetationGeometry.set(key, pending);
-    void pending.catch(() => {
-      if (vegetationGeometry.get(key) === pending) vegetationGeometry.delete(key);
-    });
+    void pending.then(
+      (mesh) => {
+        if (vegetationGeometry.get(key) === pending) vegetationModelBounds.set(key, mesh.bounds);
+      },
+      () => {
+        if (vegetationGeometry.get(key) === pending) vegetationGeometry.delete(key);
+      },
+    );
     return pending;
   }
   const canopyAtlases = new Map<string, ReturnType<typeof bakeCanopyAtlas>>();
@@ -636,9 +1166,10 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
     if (!executable) return;
     if (!catalogWorker) {
       try {
-        catalogWorker = new Worker(new URL("./street-scan-worker.js", import.meta.url), {
-          type: "module",
-        });
+        catalogWorker = traceExploreWorker(
+          new Worker(new URL("./street-scan-worker.js", import.meta.url), { type: "module" }),
+          "Native catalog worker",
+        );
       } catch {
         return;
       }
@@ -923,6 +1454,7 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
     point: readonly [number, number],
     radius: number,
     waitForWide: boolean,
+    earlyNear?: Promise<StreetAsset[]>,
   ) {
     const nearRadius = Math.min(radius, nativeNearRadius);
     const saved = wideCache;
@@ -953,7 +1485,7 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
       // Nearby region crossings benefit from finishing a smaller request
       // while the full area would still be several regions behind.
       const movingUntil = displacement > 0 && displacement <= 128 ? performance.now() + 2500 : 0;
-      const prepared = takePreparedEntry(file, point, nearRadius);
+      const prepared = earlyNear ?? takePreparedEntry(file, point, nearRadius);
       area = {
         file,
         point,
@@ -1045,6 +1577,18 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
       closeGraphics = levels && prepareStreetGraphics(levels);
       assetCache = reloading ? undefined : new StreetAssetCache(inputs);
       files = inputs;
+      archiveReadWorker?.terminate();
+      archiveReadWorker = undefined;
+      archiveReadsUnavailable = false;
+      terrainPageOrder = undefined;
+      for (const lane of [terrainPages, centerTerrainPages]) {
+        lane.worker?.terminate();
+        lane.worker = undefined;
+        lane.unavailable = false;
+        lane.connection = undefined;
+        lane.fail = undefined;
+        lane.pending.clear();
+      }
       materials = new StreetMaterialLoader(files, assetCache);
       signFont = undefined;
       navigation = undefined;
@@ -1061,6 +1605,8 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
       dynamicTerrain.clear();
       streetStructureMaterials = Object.keys(inputs).some(isStreetTexturePack);
       vegetationGeometry.clear();
+      vegetationModelBounds.clear();
+      discardHeldVegetation();
       canopyAtlases.clear();
       packedAtlasGeometry.clear();
       detailedPlants.clear();
@@ -1068,10 +1614,25 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
       nativeAtlasTable = undefined;
       vegetationHeaders.clear();
       streamView = undefined;
+      garageStreamOccludes = undefined;
+      garageVegetationDepth = undefined;
+      garageWaitedCamera = undefined;
+      garageReplayUrgent = false;
+      garageReplayStagedSerial = undefined;
+      endGarageNearReplay(false);
+      garageDistantVegetationCovered = false;
+      garageFarVegetationDeferred = false;
+      garageProved = false;
+      garageDeparture.reset();
+      garageCanopyPrewarmSerial = undefined;
+      garageCanopyPrewarmAttempt = undefined;
       streamOccludes = stockStreamOccludes = leasedSolidTiles = undefined;
+      notifyGeometryAdmission();
       streamUsesSolidDepth = false;
       finishForegroundDepth?.();
+      finishGarageDepth?.();
       deferredGeometry = [];
+      deferredGarageSkyline.clear();
       clearTimeout(geometryReplay);
       geometryReplay = undefined;
       residentInteriors.clear();
@@ -1106,11 +1667,18 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
         return true;
       }
       if (request.kind === "streetStreamView") {
+        const changedGarageView = !sameStreetOcclusionView(request.view, streamView);
+        if (changedGarageView) revokeGarageStreaming();
         streamView = request.view;
+        beginGarageDeparture(streamView);
+        if (garageNearReplay && !withinGarageSideOfExit(streamView)) endGarageNearReplay();
         streamOccludes = stockStreamOccludes = leasedSolidTiles = undefined;
         streamUsesSolidDepth = false;
         finishForegroundDepth?.();
+        if (changedGarageView) finishGarageDepth?.();
         replayDeferredGeometry();
+        replayGarageFarVegetation();
+        if (canPrewarmGarageCanopy()) resumeVegetation();
         for (const refresh of terrainViewListeners) refresh();
         requestInteriors();
         clearTimeout(skylineSettleTimer);
@@ -1124,18 +1692,104 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
         streamWaterTiles();
         return true;
       }
+      if (request.kind === "streetGeometryDebug") {
+        geometryDebug = request.enabled;
+        if (geometryDebug) geometryReadReporter?.();
+        return true;
+      }
       if (request.kind === "streetStreamDepth") {
         const depth = request.depth;
         if (request.stockOnly) {
+          revokeGarageStreaming();
           leasedSolidTiles = undefined;
           streamOccludes = stockStreamOccludes;
           streamUsesSolidDepth = false;
+          finishGarageDepth?.();
           replayDeferredGeometry();
+          replayGarageFarVegetation();
           return true;
         }
         if (depth?.tiles.solid && !sameStreetOcclusionView(depth.camera, streamView)) return true;
-        if (!depth) leasedSolidTiles = undefined;
-        if (depth?.tiles.retainSolid && depth.tiles.solid) leasedSolidTiles = depth;
+        if (depth?.tiles.garageShell) {
+          if (garageDeparture.departed) return true;
+          leasedSolidTiles = undefined;
+          const occludes = streetGarageStreamOccluder(streamView, depth.camera, depth.tiles);
+          if (occludes) {
+            if (!garageStreamOccludes) reportGarageStreaming("proved");
+            garageStreamOccludes = occludes;
+            const previous = garageVegetationDepth;
+            if (
+              lastRegion?.prioritizeOccludedVegetation &&
+              !(
+                previous &&
+                sameStreetStreamingDepthProof(depth, previous) &&
+                depth.tiles.values.length === previous.tiles.values.length &&
+                depth.tiles.values.every((value, index) => value === previous.tiles.values[index])
+              )
+            ) {
+              const plantOccludes = streetGarageVegetationOccluder(depth.camera, depth.tiles);
+              garageVegetationDepth = plantOccludes
+                ? { ...depth, occludes: plantOccludes }
+                : undefined;
+            }
+            garageProved = true;
+            garageDistantVegetationCovered = streetGarageCanPostponeDistantVegetation(
+              depth.camera,
+              depth.tiles,
+            );
+            garageReplayUrgent = false;
+            endGarageNearReplay();
+            finishForegroundDepth?.();
+            finishGarageDepth?.();
+            if (lastRegion?.garageStreamingHandoff) {
+              garageDeparture.noteProof();
+              beginGarageDeparture(depth.camera);
+            }
+          } else revokeGarageStreaming();
+          replayDeferredGeometry();
+          replayGarageFarVegetation();
+          return true;
+        }
+        const usedGarage = garageStreamOccludes !== undefined;
+        revokeGarageStreaming();
+        if (!depth) {
+          finishGarageDepth?.();
+          leasedSolidTiles = undefined;
+        }
+        if (depth && leasedSolidTiles && sameStreetStreamingDepthProof(depth, leasedSolidTiles)) {
+          // Keep the ranking predicate identity so it does not restart
+          // ordering or invalidate prefetches for an identical proof.
+          leasedSolidTiles = { ...depth, priority: leasedSolidTiles.priority };
+        } else if (depth?.tiles.retainSolid && depth.tiles.solid) {
+          const { camera, tiles } = depth;
+          const { priorityShadowVolumes } = tiles;
+          // A drawable's water parts may only be discovered by decoding it.
+          // Rank only when the conservative wave envelope is covered.
+          const covered = streetWaterExpandedOccluder(
+            streetConfirmedObjectOccluder(camera, tiles, tiles.solid),
+            tiles.priorityWaveStrength,
+          );
+          const reflected =
+            camera.eye[2] > 0 && camera.eye[2] < streetWaterReflection.maximumHeightMeters
+              ? streetWaterReflectionStreamCandidate(camera, 0)
+              : undefined;
+          const priorityContribution: StreetGeometryContribution | undefined = priorityShadowVolumes
+            ? (bounds, job) =>
+                priorityShadowVolumes.some((axes) => streetShadowIntersectsBounds(axes, bounds)) ||
+                reflected?.(bounds, job) === true
+            : undefined;
+          leasedSolidTiles = {
+            ...depth,
+            priority:
+              priorityContribution && covered
+                ? {
+                    contribution: priorityContribution,
+                    occludes: (bounds, job) =>
+                      covered(bounds) && !priorityContribution(bounds, job),
+                  }
+                : undefined,
+          };
+        }
         if (
           depth &&
           leasedSolidTiles &&
@@ -1145,6 +1799,7 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
         )
           leasedSolidTiles = undefined;
         const usedSolid = streamUsesSolidDepth;
+        const usedStock = stockStreamOccludes !== undefined;
         streamUsesSolidDepth = Boolean(depth?.tiles.solid);
         streamOccludes =
           depth && hasStreetOccludingDepth(depth.camera, depth.tiles)
@@ -1164,7 +1819,8 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
           });
         }
         if (streamOccludes) finishForegroundDepth?.();
-        if (depth || usedSolid) replayDeferredGeometry();
+        if (depth || usedSolid || usedStock || usedGarage) replayDeferredGeometry();
+        replayGarageFarVegetation();
         return true;
       }
       if (request.kind === "streetEnvironment") {
@@ -1200,9 +1856,12 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
               ...environment.clouds.flatMap((layer) => layer.maps ?? []),
             ];
             try {
-              const worker = new Worker(new URL("./street-cloud-worker.js", import.meta.url), {
-                type: "module",
-              });
+              const worker = traceExploreWorker(
+                new Worker(new URL("./street-cloud-worker.js", import.meta.url), {
+                  type: "module",
+                }),
+                "Cloud assets worker",
+              );
               cloudWorker = worker;
               const finish = () => {
                 worker.terminate();
@@ -1297,6 +1956,7 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
           return true;
         }
         const archive = state?.archives.get("levels.rpf");
+        if (archive && !lastRegion) prepareTerrainPageSector(archive, point);
         if (
           !archive ||
           files[indexFileName] ||
@@ -1367,12 +2027,28 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
       if (request.kind === "cancelStreetRegion") {
         streetRegionSerial = Math.max(streetRegionSerial, request.serial);
         terrainViewListeners.clear();
+        notifyGeometryAdmission();
         lastRegion = undefined;
         streamView = undefined;
+        garageStreamOccludes = undefined;
+        garageVegetationDepth = undefined;
+        discardHeldVegetation();
+        garageWaitedCamera = undefined;
+        garageReplayUrgent = false;
+        garageReplayStagedSerial = undefined;
+        endGarageNearReplay(false);
+        garageDistantVegetationCovered = false;
+        garageFarVegetationDeferred = false;
+        garageProved = false;
+        garageDeparture.reset();
+        garageCanopyPrewarmSerial = undefined;
+        garageCanopyPrewarmAttempt = undefined;
         streamOccludes = stockStreamOccludes = leasedSolidTiles = undefined;
         streamUsesSolidDepth = false;
         finishForegroundDepth?.();
+        finishGarageDepth?.();
         deferredGeometry = [];
+        deferredGarageSkyline.clear();
         clearTimeout(geometryReplay);
         geometryReplay = undefined;
         residentInteriors.clear();
@@ -1390,7 +2066,24 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
         if (!scanningRoofs) localIndex?.pause();
         return true;
       }
+      if (request.kind === "streetTerrainBakeHelper") {
+        shadeHelper = request.enabled;
+        terrainPages.worker?.postMessage({
+          kind: "setShadeHelper",
+          enabled: shadeHelper,
+        } satisfies TerrainPageWorkerRequest);
+        return true;
+      }
+      if (request.kind === "streetTerrainPageOrder") {
+        terrainPageOrder = request.pages;
+        terrainPages.worker?.postMessage({
+          kind: "pageOrder",
+          pages: terrainPageOrder,
+        } satisfies TerrainPageWorkerRequest);
+        return true;
+      }
       if (request.kind === "streetTexture") {
+        const missing = () => send({ ...request, image: null });
         const archive = state?.archives.get("levels.rpf");
         const source = dynamicTerrain.get(request.id)?.source;
         if (request.id.startsWith(canopyAtlasPrefix)) {
@@ -1421,11 +2114,17 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
               );
               return;
             }
-            const image = resident
+            const selected =
+              resident &&
+              request.nativeReload !== undefined &&
+              request.id.startsWith(nativeCanopyAtlasPrefix)
+                ? compactCanopyAtlasImage(resident, request.mipSide)
+                : resident;
+            const image = selected
               ? {
-                  ...resident,
-                  rgba: resident.rgba.slice(),
-                  authoredMips: resident.authoredMips?.map((mip) => ({
+                  ...selected,
+                  rgba: selected.rgba.slice(),
+                  authoredMips: selected.authoredMips?.map((mip) => ({
                     ...mip,
                     rgba: mip.rgba.slice(),
                   })),
@@ -1444,13 +2143,70 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
                 ? [image.rgba.buffer, ...(image.authoredMips?.map((mip) => mip.rgba.buffer) ?? [])]
                 : [],
             );
-          })();
+          })().catch(missing);
           return true;
         }
         const catalog = archive && source ? openTerrainCatalog(archive) : undefined;
-        void materials
-          ?.read(request, source, catalog ? (name) => catalog.terrainMaterial(name) : undefined)
-          .then(({ event, transfer }) => send(event, transfer));
+        if (!materials) {
+          missing();
+          return true;
+        }
+        const loader = materials;
+        const readLocally = () => {
+          const end = trace?.("Load material texture", request.id);
+          void loader
+            .read(request, source, catalog ? (name) => catalog.terrainMaterial(name) : undefined)
+            .then(({ event, transfer }) => {
+              if (trace?.enabled && event.kind === "streetTexture")
+                event.pipelineReadyAt = streetPipelineClock();
+              send(event, transfer);
+            })
+            .catch(missing)
+            .finally(end);
+        };
+        if (!source) {
+          readLocally();
+          return true;
+        }
+        const queuePage = (lane: TerrainPageLane, fallback: () => void) => {
+          const endDispatch = trace?.("Dispatch page", request.id);
+          const worker = openTerrainPagesWorker(lane);
+          if (!worker) {
+            endDispatch?.();
+            return false;
+          }
+          const ticket = ++terrainPageTicket;
+          try {
+            worker.postMessage({
+              kind: "page",
+              ticket,
+              request,
+              source,
+              dispatchedAt: trace?.enabled ? streetPipelineClock() : undefined,
+            } satisfies TerrainPageWorkerRequest);
+          } catch {
+            endDispatch?.();
+            if (lane === centerTerrainPages) {
+              worker.terminate();
+              lane.worker = undefined;
+              releaseArchiveReads(lane);
+            }
+            return false;
+          }
+          lane.pending.set(ticket, fallback);
+          endDispatch?.();
+          return true;
+        };
+        const queueOrdinaryPage = () => {
+          if (!queuePage(terrainPages, readLocally)) readLocally();
+        };
+        if (
+          request.centerTerrainLookahead !== isolatedCenterTerrainPage ||
+          source.sectorOnly ||
+          centerTerrainPages.pending.size ||
+          !queuePage(centerTerrainPages, queueOrdinaryPage)
+        )
+          queueOrdinaryPage();
         return true;
       }
       if (request.kind === "streetNavigation") {
@@ -1475,15 +2231,21 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
         return true;
       }
       if (request.kind === "streetVegetation") {
+        garageFarVegetationDeferred = false;
         const { serial, point } = request,
           archive = state?.archives.get("levels.rpf");
         const priorPoint = lastVegetation?.point;
         const sameCell =
           point && priorPoint && point[0] === priorPoint[0] && point[1] === priorPoint[1];
         if (!sameCell) nearVegetation = undefined;
+        const known =
+          vegetationSerial === serial && heldVegetation.size
+            ? request.known.filter((id) => !heldVegetation.has(id))
+            : request.known;
+        discardHeldVegetation();
         vegetationSerial = serial;
         resumeVegetation();
-        lastVegetation = point ? request : undefined;
+        lastVegetation = point ? { ...request, known } : undefined;
         vegetationBusy = false;
         if (!archive || !point || !streetStructureMaterials) return true;
         const index = files[indexFileName] ? localIndex : undefined;
@@ -1492,14 +2254,14 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
         send({ kind: "streetWork", task: "vegetation", serial });
         const active = () =>
           vegetationSerial === serial && state?.archives.get("levels.rpf") === archive;
-        const retained = new Set(request.known),
+        const retained = new Set(known),
           wanted: string[] = [];
         const sources = new Map<
           VegetationSource,
           Promise<ReturnType<typeof readVegetationGraphics>>
         >();
-        const view = streamView,
-          includeDistant = Boolean(view?.distantCanopy ?? view?.flightTerrain);
+        const requestView = streamView,
+          includeDistant = Boolean(requestView?.distantCanopy ?? requestView?.flightTerrain);
         const near =
           request.lookOnly &&
           includeDistant &&
@@ -1549,15 +2311,46 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
             sources.set(source, storage);
             return storage;
           }
-          const visible = view && streetFrustum(view, 1.24);
+          const visible = requestView && streetFrustum(requestView, 1.24);
           const onScreen = (bounds: Bounds) => visible?.(bounds, canopyAtlasRadius) ?? true;
-          const streamPlants = async (distant: boolean) => {
+          let deferDistant = false;
+          const postponeDistant = () => {
+            if (deferDistant) return;
+            deferDistant = true;
+            garageFarVegetationDeferred = true;
+            retainGarageFarVegetation(wanted, known);
+            reportGarageStreaming("vegetation-deferred");
+          };
+          const sealDefersBackground = () => {
+            if (!garageDistantVegetationCovered) return false;
+            postponeDistant();
+            return true;
+          };
+          const allowBackgroundPlants = async () => {
+            while (regionBusy && active())
+              await new Promise<void>((resolve) => regionWaiters.add(resolve));
+            return active() && !sealDefersBackground();
+          };
+          const streamPlants = async (distant: boolean, prewarmRegion?: number) => {
+            const view = prewarmRegion === undefined ? requestView : streamView;
             const selectionPoint = distant && view ? ([view.eye[0], view.eye[1]] as const) : point;
             const [native, nearProfiles] = await Promise.all([
               distant && view ? nativePlants(archive.file, selectionPoint, view.eye[2]) : plants,
               distant ? undefined : index?.foliage(point, false),
             ]);
             const preview = distant && Boolean(native?.sources.length);
+            if (prewarmRegion !== undefined && !preview) {
+              if (!active()) return;
+              reportGarageStreaming("vegetation-prewarm-empty", 0, {
+                reason: "no-native-sources",
+              });
+              if (regionBusy) {
+                postponeDistant();
+                return;
+              }
+              if (!(await allowBackgroundPlants())) return;
+              prewarmRegion = undefined;
+            }
             const profiles =
               nearProfiles ??
               (preview || !index?.complete
@@ -1779,6 +2572,107 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
             }
             const meshes: Awaited<ReturnType<typeof loadVegetationGeometry>>[] = [];
             const concurrency = streetBudgets.materialReads;
+            const batchId = (job: (typeof batches)[number]) =>
+              vegetationBatchId(job.source, job.batch) +
+              (job.atlas ? ":atlas:far" : distant ? ":far" : "");
+            const liveView = streamView;
+            if (!distant && liveView) {
+              const priority = streetLoadPriority(liveView);
+              const altitude = liveView.eye[2];
+              const ranks = new Map<(typeof batches)[number], number>();
+              for (const job of batches) {
+                const [model, , , , , , left, bottom, right, top, , , , vertical] = job.batch;
+                const shape = models[model]?.bounds;
+                const extent = shape ? Math.max(...shape.map(Math.abs)) : 0;
+                const [low, high] = vertical ?? [altitude, altitude];
+                ranks.set(
+                  job,
+                  priority([
+                    left - extent,
+                    bottom - extent,
+                    low - extent,
+                    right + extent,
+                    top + extent,
+                    high + extent,
+                  ]),
+                );
+              }
+              batches.sort((a, b) => ranks.get(a)! - ranks.get(b)!);
+            }
+            let prewarm: typeof batches = [];
+            if (prewarmRegion !== undefined) {
+              if (
+                lastRegion?.serial === prewarmRegion &&
+                liveView &&
+                garageExitPrewarmView(liveView)
+              ) {
+                let nonWoodyOrAtlas = 0,
+                  missingBounds = 0,
+                  resident = 0;
+                const eligible = batches.flatMap((job) => {
+                  const [model, , , , grass, , left, bottom, right, top, , , , vertical] =
+                    job.batch;
+                  const shape = models[model]?.bounds;
+                  if (grass || job.atlas || job.nativeOnly) {
+                    nonWoodyOrAtlas++;
+                    return [];
+                  }
+                  if (!vertical || !shape) {
+                    missingBounds++;
+                    return [];
+                  }
+                  if (retained.has(batchId(job))) {
+                    resident++;
+                    return [];
+                  }
+                  const extent = Math.max(...shape.map(Math.abs));
+                  const bounds: Bounds = [
+                    left - extent,
+                    bottom - extent,
+                    vertical[0] - extent,
+                    right + extent,
+                    top + extent,
+                    vertical[1] + extent,
+                  ];
+                  return [{ job, bounds }];
+                });
+                prewarm = selectGarageExitWoody(eligible, liveView, concurrency).map(
+                  ({ job }) => job,
+                );
+                if (prewarm.length) {
+                  garageCanopyPrewarmSerial = prewarmRegion;
+                  reportGarageStreaming("vegetation-prewarm", prewarm.length);
+                } else
+                  reportGarageStreaming("vegetation-prewarm-empty", batches.length, {
+                    reason: "selection",
+                    nonWoodyOrAtlas,
+                    missingBounds,
+                    resident,
+                    outsideRangeOrView: eligible.length,
+                  });
+              } else
+                reportGarageStreaming("vegetation-prewarm-empty", 0, { reason: "view-changed" });
+              if (!prewarm.length && regionBusy) {
+                postponeDistant();
+                return;
+              }
+            }
+            const prioritized = prewarm.length
+              ? [...prewarm, ...batches.filter((job) => !prewarm.includes(job))]
+              : batches;
+            let deliveredAhead = 0;
+            const finishPrewarm = () => {
+              if (meshes.length)
+                sendStreetRegion({
+                  kind: "streetVegetation",
+                  serial,
+                  wanted: null,
+                  meshes: meshes.splice(0),
+                  skipped,
+                });
+              if (prewarm.length) reportGarageStreaming("vegetation-prewarm-ready", deliveredAhead);
+              return allowBackgroundPlants();
+            };
             const packedBatches =
               distant && view
                 ? (native?.packedImpostors?.flatMap((source) =>
@@ -1793,6 +2687,7 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
                 Awaited<ReturnType<typeof readVegetationBatch>>
               >[] = [];
               for (let start = 0; start < packedBatches.length && active();) {
+                if (garageDistantVegetationCovered) return;
                 // Leave archive capacity for ordinary drawables until their
                 // placement loop finishes, then use the full read window.
                 const reads = ordinaryPlaced ? concurrency : streetBudgets.geometryReads;
@@ -1809,18 +2704,18 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
               return decoded;
             };
             let preparedPacked: ReturnType<typeof preparePacked> | undefined;
-            const prepareDrawable = async ({
-              batch,
-              source,
-              atlas,
-              nativeOnly,
-            }: (typeof batches)[number]) => {
+            const drawableDetails = ({ batch, source }: (typeof batches)[number]) => {
               const model = models[batch[0]];
               const nativeSource = source as Partial<NativeVegetationSource>;
               const packed = nativePackedRange(batch);
               const coarse = distant && packed === undefined && !nativeSource.woodyDrawable;
               const authoredTreeNormals = request.authoredTreeNormals === true && !coarse;
               const modelKey = `${model.streams[0][0]}:${model.drawable ?? model.hash}:${model.geometryDescriptor ?? ""}${coarse ? ":coarse" : ""}${authoredTreeNormals ? ":tree-normals" : ""}`;
+              return { model, coarse, authoredTreeNormals, modelKey };
+            };
+            const prepareDrawable = async (job: (typeof batches)[number]) => {
+              const { atlas, nativeOnly } = job;
+              const { model, coarse, authoredTreeNormals, modelKey } = drawableDetails(job);
               const canopyKey = preview && atlas ? drawableNameKey(model.name) : undefined;
               const nativeAtlas = canopyKey ? await loadNativeCanopy(canopyKey) : undefined;
               if (!active()) return;
@@ -1895,32 +2790,108 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
               }
               return { mesh, model, modelKey, nativeAtlas };
             };
+            const stockPlants = lastRegion?.prioritizeOccludedVegetation
+              ? prioritized.map((job) => ({ job, group: 0 }))
+              : undefined;
+            let plantProof: StreetGeometryContribution | undefined;
+            let plantOrderApplied = false;
+            const plantBounds = stockPlants && new WeakMap<(typeof batches)[number], Bounds>();
+            function refreshPlantReadOrder(done: number) {
+              if (!stockPlants || !plantBounds || done < prewarm.length) return;
+              const proof = vegetationReadProof();
+              const eye = streamView?.eye;
+              if (!plantOrderApplied && !proof) return;
+              if (plantOrderApplied && plantProof === proof) return;
+              const hidden = (job: (typeof batches)[number]) => {
+                if (
+                  !proof ||
+                  !eye ||
+                  retained.has(batchId(job)) ||
+                  !job.batch[4] ||
+                  job.atlas ||
+                  job.nativeOnly ||
+                  (job.source as Partial<NativeVegetationSource>).lods?.has(job.batch[1])
+                )
+                  return false;
+                let bounds = plantBounds.get(job);
+                if (!bounds) {
+                  if (!models[job.batch[0]]?.streams[0]?.length) return false;
+                  const { model, modelKey } = drawableDetails(job);
+                  // Packed shrubs can participate in the authored impostor coverage.
+                  if (/^veg_bush_/i.test(model.name)) return false;
+                  const local = vegetationModelBounds.get(modelKey);
+                  if (!local) return false;
+                  const source = job.source as Partial<NativeVegetationSource>;
+                  const header = headers.get(job.source.system[0]);
+                  try {
+                    const layout =
+                      source.instanceLayouts?.get(job.batch[1]) ??
+                      (header &&
+                        vegetationInstanceLayout(job.batch, header, job.batch[12] ?? model.hash));
+                    bounds = layout && packedGrassPlacementBounds(layout, local);
+                  } catch {
+                    return false;
+                  }
+                  if (!bounds) return false;
+                  plantBounds.set(job, bounds);
+                }
+                return isDistantStreetGeometryOccluded(
+                  { bounds: [bounds], reflectionIneligible: true },
+                  eye,
+                  streetWebgpuOcclusion.minimumObjectDepthMeters,
+                  proof,
+                );
+              };
+              // Check only the next read window until priority can affect it.
+              // Restore stock order before issuing another window on revocation.
+              if (!plantOrderApplied && !prioritized.slice(done, done + concurrency).some(hidden))
+                return;
+              const unread = prioritized.slice(done);
+              reorderStreetReadPriority(stockPlants, unread, hidden);
+              unread.forEach((job, index) => {
+                prioritized[done + index] = job;
+              });
+              plantProof = proof;
+              plantOrderApplied = Boolean(proof);
+            }
             let pending: {
               id: string;
               drawable?: Promise<Awaited<ReturnType<typeof prepareDrawable>> | null>;
             }[] = [];
-            for (const [done, { batch, source, drawRadius, atlas }] of batches.entries()) {
+            let pendingStart = 0;
+            for (let done = 0; done < prioritized.length; done++) {
               if (!active()) return;
-              // Overlap independent drawable reads while installing batches in selection order.
-              if (done % concurrency === 0)
-                pending = batches.slice(done, done + concurrency).map((job) => {
-                  const id =
-                    vegetationBatchId(job.source, job.batch) +
-                    (job.atlas ? ":atlas:far" : distant ? ":far" : "");
+              if (
+                prewarmRegion !== undefined &&
+                done === prewarm.length &&
+                !(await finishPrewarm())
+              )
+                return;
+              // Overlap independent reads within the current priority window.
+              if (done === pendingStart + pending.length) {
+                if (distant && done >= prewarm.length && sealDefersBackground()) return meshes;
+                refreshPlantReadOrder(done);
+                pendingStart = done;
+                const end = done < prewarm.length ? prewarm.length : done + concurrency;
+                pending = prioritized.slice(done, end).map((job) => {
+                  const id = batchId(job);
                   return {
                     id,
                     drawable: retained.has(id) ? undefined : prepareDrawable(job).catch(() => null),
                   };
                 });
+              }
+              const { batch, source, drawRadius, atlas } = prioritized[done];
               if (done % 4 === 0)
                 send({
                   kind: "streetWork",
                   task: "vegetation",
                   serial,
+                  distant: distant ? true : undefined,
                   done,
                   total: batches.length,
                 });
-              const { id, drawable } = pending[done % concurrency];
+              const { id, drawable } = pending[done - pendingStart];
               if (!drawable) {
                 wanted.push(id);
                 continue;
@@ -2001,8 +2972,10 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
                 placed.geometryKey = nativeAtlas
                   ? nativeAtlas.texture
                   : `plant:${modelKey}${atlas ? ":atlas" : ""}`;
-                meshes.push(placed);
+                if (!batch[4] || packedShrub || lod || atlas || !holdCoveredVegetation(placed))
+                  meshes.push(placed);
                 wanted.push(id);
+                if (done < prewarm.length) deliveredAhead++;
                 if (meshes.length >= 4) {
                   sendStreetRegion({
                     kind: "streetVegetation",
@@ -2013,15 +2986,22 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
                   });
                   // Give the ordinary drawables the first delivery window.
                   // Packed coverage still uses all ordinary batches below.
-                  if (packedBatches.length && !preparedPacked)
+                  if (done >= prewarm.length && packedBatches.length && !preparedPacked)
                     preparedPacked = imposterMetadata()?.then(preparePacked, () => []);
                 }
               } catch {
                 skipped++;
               }
             }
+            if (
+              prewarmRegion !== undefined &&
+              prioritized.length === prewarm.length &&
+              !(await finishPrewarm())
+            )
+              return;
             ordinaryPlaced = true;
             if (distant && view && native?.packedImpostors?.length) {
+              if (sealDefersBackground()) return meshes;
               const registry = await imposterMetadata()
                 ?.then((metadata) =>
                   Promise.all([
@@ -2048,6 +3028,11 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
                 // renderer culls its tiles against the live camera each frame.
                 const decoded = await (preparedPacked ?? preparePacked());
                 if (!active()) return;
+                if (!decoded) {
+                  postponeDistant();
+                  return meshes;
+                }
+                if (sealDefersBackground()) return meshes;
                 // Keep stable tile, pose and model insertion order.
                 let yieldAt = performance.now() + 16;
                 for (const [index, result] of decoded.entries()) {
@@ -2076,6 +3061,7 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
                 // Publish ready groups in view priority while subsequent
                 // atlas reads are still in progress.
                 for (let start = 0; start < groups.length && active(); start += concurrency) {
+                  if (sealDefersBackground()) return meshes;
                   const window = groups.slice(start, start + concurrency);
                   const ready = await Promise.all(
                     window.map(({ key }) => {
@@ -2118,6 +3104,7 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
                     });
                 }
                 if (!active()) return;
+                if (sealDefersBackground()) return meshes;
                 const replacements = missing.length
                   ? await nativePackedModels(archive.file, [
                       ...new Set(missing.map((row) => row.key)),
@@ -2125,6 +3112,7 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
                   : undefined;
                 for (const { tag, key } of missing) {
                   if (!active()) return;
+                  if (sealDefersBackground()) return meshes;
                   const model = replacements?.get(key);
                   if (!model) continue;
                   const modelKey = key.toString(16).padStart(16, "0"),
@@ -2156,7 +3144,7 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
             const initial = includeDistant
               ? [
                   ...wanted,
-                  ...request.known.filter(
+                  ...known.filter(
                     (id) =>
                       id.startsWith("packed-impostor:") ||
                       (id.endsWith(":far") && !nearby.has(id.replace(/(?::atlas)?:far$/, ""))),
@@ -2175,20 +3163,31 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
             });
           }
           if (!includeDistant || !active()) return;
-          // Nearby placements can stream with geometry. The much wider
-          // canopy pass should leave the archive queue to the current region.
-          while (regionBusy && active())
+          // Keep wide work behind the region except for one outward-facing
+          // garage window of already-selected ordinary woody placements.
+          while (regionBusy && active() && !canPrewarmGarageCanopy())
             await new Promise<void>((resolve) => regionWaiters.add(resolve));
           if (!active()) return;
-          const distantMeshes = await streamPlants(true);
+          const prewarmView = streamView;
+          const prewarmRegion = canPrewarmGarageCanopy(prewarmView)
+            ? lastRegion?.serial
+            : undefined;
+          if (prewarmRegion !== undefined && prewarmView) {
+            garageCanopyPrewarmAttempt = { serial: prewarmRegion, view: prewarmView };
+            reportGarageStreaming("vegetation-prewarm-attempt");
+          }
+          const distantMeshes =
+            prewarmRegion !== undefined || (await allowBackgroundPlants())
+              ? await streamPlants(true, prewarmRegion)
+              : undefined;
           if (!active()) return;
-          if (sameCell) {
+          if (sameCell && !deferDistant) {
             // Keep a small reserve for turning back. Only one draw variant
             // may survive for each authored vegetation batch.
             const base = (id: string) => id.replace(/(?::atlas)?:far$/, "");
             const selected = new Set(wanted.map(base));
             let reserve = 16;
-            for (const id of request.known) {
+            for (const id of known) {
               if (!id.endsWith(":far")) continue;
               const batch = base(id);
               if (selected.has(batch)) continue;
@@ -2213,7 +3212,7 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
               sendStreetRegion({
                 kind: "streetVegetation",
                 serial,
-                wanted: [...new Set([...request.known, ...wanted])],
+                wanted: [...new Set([...known, ...wanted])],
                 meshes: [],
                 skipped: 1,
               });
@@ -2221,6 +3220,7 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
           .finally(() => {
             if (active()) {
               vegetationBusy = false;
+              replayGarageFarVegetation();
               refreshNearby();
             }
           });
@@ -2231,21 +3231,69 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
           serial = request.serial;
         if (!archive) return true;
         terrainViewListeners.clear();
+        notifyGeometryAdmission();
         finishForegroundDepth?.();
+        finishGarageDepth?.();
+        if (!regionBusy && lastRegion?.serial === serial && streamView)
+          beginGarageNearReplay(streamView);
+        garageReplayUrgent = false;
         deferredGeometry = [];
+        deferredGarageSkyline.clear();
         clearTimeout(geometryReplay);
         geometryReplay = undefined;
-        if (lastRegion?.serial !== serial) outerSkylineView = undefined;
+        if (lastRegion?.serial !== serial) {
+          outerSkylineView = undefined;
+          endGarageNearReplay();
+          if (request.garageStreamingHandoff) {
+            revokeGarageStreaming();
+            garageReplayUrgent = false;
+          }
+          garageDeparture.reset();
+        }
         streetRegionSerial = serial;
         lastRegion = request;
+        releaseHeldVegetation();
         requestInteriors();
         refreshOuterSkyline = undefined;
         clearTimeout(skylineSettleTimer);
         regionBusy = true;
         send({ kind: "streetWork", task: "region", serial });
+        // The first generated pages can reuse the sector's index and weight maps.
+        if (!request.karst) prepareTerrainPageSector(archive, request.point);
         const index = !request.karst && files[indexFileName] ? localIndex : undefined;
         const active = () =>
           streetRegionSerial === serial && state?.archives.get("levels.rpf") === archive;
+        let debugDecode: string | undefined;
+        let debugArchives: ReadonlySet<number> | undefined;
+        let debugTerrain: ReadonlyMap<string, StreetPendingBox> | undefined;
+        let debugTerrainFailures: ReadonlySet<string> | undefined;
+        let debugReadTimer: ReturnType<typeof setTimeout> | undefined;
+        let lastDebugRead = -Infinity;
+        const reportGeometryRead = () => {
+          if (!geometryDebug || !active() || debugReadTimer !== undefined) return;
+          const delay =
+            lastDebugRead +
+            streetGeometryStreaming.debugReadIntervalMilliseconds -
+            performance.now();
+          debugReadTimer = setTimeout(
+            () => {
+              debugReadTimer = undefined;
+              if (!geometryDebug || !active() || geometryReadReporter !== reportGeometryRead)
+                return;
+              lastDebugRead = performance.now();
+              send({
+                kind: "streetGeometryRead",
+                serial,
+                id: debugDecode,
+                archives: [...(debugArchives ?? [])],
+                terrain: [...(debugTerrain?.values() ?? [])],
+                terrainFailures: [...(debugTerrainFailures ?? [])],
+              });
+            },
+            Math.max(0, delay),
+          );
+        };
+        geometryReadReporter = reportGeometryRead;
         const readTerrain = terrainReader(archive, active);
         const prioritize = (ground?: Promise<StreetAsset[]>) =>
           index?.prioritize(request.point, [], streamView?.eye[2], ground);
@@ -2257,6 +3305,75 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
           index.start();
         };
         const loaded = new Set(request.known);
+        const garageCamera =
+          !request.karst &&
+          request.screenStreaming &&
+          request.garageStreaming &&
+          !garageDeparture.departed &&
+          streamView &&
+          streetGarageOcclusionView(streamView)
+            ? streamView
+            : undefined;
+        const existingCatalog = catalogArea;
+        const matchingCatalog =
+          existingCatalog?.point[0] === request.point[0] &&
+          existingCatalog.point[1] === request.point[1] &&
+          existingCatalog.file === archive.file
+            ? existingCatalog
+            : undefined;
+        const earlyNear =
+          garageCamera &&
+          nearGarageProofOrigin(garageCamera) &&
+          streetGarageDepthOwners.some((id) => !loaded.has(id))
+            ? (matchingCatalog?.near ??
+              takePreparedEntry(archive.file, request.point, nativeNearRadius) ??
+              nativeCatalog(archive.file, request.point, nativeNearRadius))
+            : undefined;
+        let acceptGarageSupports = true;
+        const garageSupports =
+          garageCamera && earlyNear
+            ? earlyNear
+                .then(async (assets) => {
+                  if (!active() || !sameStreetOcclusionView(garageCamera, streamView)) return [];
+                  const supports = missingGarageSupports(assets, loaded);
+                  if (supports.length) reportGarageStreaming("support-priority", supports.length);
+                  const meshes = await Promise.all(
+                    supports.map((asset) =>
+                      loadStreetAsset(archive, asset, streetStructureMaterials).catch(
+                        () => undefined,
+                      ),
+                    ),
+                  );
+                  if (!active() || !acceptGarageSupports) return [];
+                  const ready = meshes.filter(
+                    (mesh): mesh is StreetChunk => mesh !== undefined && !loaded.has(mesh.id),
+                  );
+                  for (const mesh of ready) loaded.add(mesh.id);
+                  if (ready.length) {
+                    sendStreetRegion({ kind: "streetRegionBatch", serial, meshes: ready });
+                    reportGarageStreaming("support-ready", ready.length);
+                  }
+                  return ready.map((mesh) => mesh.id);
+                })
+                .catch(() => [])
+            : undefined;
+        const installedGarageSupports = async () => {
+          if (!garageSupports) return [];
+          // Let the regular loader take over if the priority reads are slow.
+          // A late priority result must not publish the same placements twice.
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            const deadline = new Promise<string[]>((resolve) => {
+              timer = setTimeout(() => {
+                acceptGarageSupports = false;
+                resolve([]);
+              }, streetGeometryStreaming.garageProofWaitMilliseconds);
+            });
+            return await Promise.race([garageSupports, deadline]);
+          } finally {
+            clearTimeout(timer);
+          }
+        };
         const updateBridgeLods = (assets: StreetAsset[]) => {
           const links: Extract<Event, { kind: "streetBridgeLods" }>["links"] = [];
           for (const asset of assets)
@@ -2448,6 +3565,15 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
                 if (typeof owns !== "boolean") onOwnershipWait?.();
                 if (await owns) continue;
                 if (!horizonActive()) break;
+                if (
+                  !bridge &&
+                  !loaded.has(id) &&
+                  (garageStreamOccludes?.(bounds) || !admitGarageRead(bounds))
+                ) {
+                  deferredGarageSkyline.set(id, { bounds, radius });
+                  continue;
+                }
+                deferredGarageSkyline.delete(id);
                 const family = familyOf(asset, bridge);
                 if (families.has(family)) continue;
                 const angle = Math.atan2(
@@ -2590,6 +3716,9 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
             });
             await earlySkyline;
             if (!horizonActive()) return;
+            if (garageCamera && streetGarageDepthOwners.every((id) => loaded.has(id)))
+              await waitForGarageDepth(garageCamera);
+            if (!horizonActive()) return;
             await stream(inner, 64);
             if (allowLow && horizonActive())
               await stream(visibleFirst(skyline.filter((entry) => entry.low)), 18);
@@ -2605,6 +3734,7 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
             }
             return (region: Awaited<ReturnType<typeof loadStreetRegion>>) => {
               if (!horizonActive()) return;
+              if (deferredGarageSkyline.size) reportGarageStreaming("deferred");
               updateBridgeLods(native);
               const regionIds = new Set(region.wanted);
               const outer = skyline.filter((entry) => entry.outer && !regionIds.has(entry.id));
@@ -2663,6 +3793,14 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
                       if (usedFamilies.has(family) || !visible(bounds, radius)) continue;
                       try {
                         const existing = retained.get(id);
+                        if (
+                          !existing &&
+                          (garageStreamOccludes?.(bounds) || !admitGarageRead(bounds))
+                        ) {
+                          deferredGarageSkyline.set(id, { bounds, radius });
+                          continue;
+                        }
+                        deferredGarageSkyline.delete(id);
                         const result = existing ? undefined : await readSkyline(asset, id, false);
                         if (!current()) return;
                         const entry = existing ?? { bounds, cost: result!.cost, radius };
@@ -2703,6 +3841,7 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
             };
           };
           let earlyHorizon: ReturnType<typeof loadHorizon> | undefined;
+          const endSceneLoad = trace?.("Load scene geometry", String(serial));
           const regionTask = loadStreetRegion(
             archive,
             request.point,
@@ -2726,7 +3865,13 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
               const restrictInitial = Boolean(
                 index?.hasRestoredSegments && !index.complete && !request.known.length,
               );
-              const authored = nativeStructures(archive.file, point, radius, restrictInitial);
+              const authored = nativeStructures(
+                archive.file,
+                point,
+                radius,
+                restrictInitial,
+                earlyNear,
+              );
               const wide = authored?.wide;
               const nearRadius = Math.min(radius, nativeNearRadius);
               if (!index && !wide && radius > nearRadius) pendingWideRadius = radius;
@@ -2823,17 +3968,52 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
                   terrainViewListeners.delete(refresh);
                 };
               },
+              reportRead: (tiles, failures) => {
+                debugTerrain = tiles;
+                debugTerrainFailures = failures;
+                reportGeometryRead();
+              },
             },
             request.screenStreaming && !request.karst
               ? {
-                  occluder: () => streamOccludes,
+                  occluder: request.prioritizeOccludedGeometry
+                    ? () => stockStreamOccludes
+                    : geometryOccluder,
+                  priority: request.prioritizeOccludedGeometry
+                    ? () => leasedSolidTiles?.priority
+                    : undefined,
+                  admit: request.garageStreaming ? admitGarageRead : undefined,
+                  admissionScope: request.garageStreaming ? currentGarageReadScope : undefined,
+                  watchAdmission: (changed) => {
+                    geometryAdmissionListeners.add(changed);
+                    return () => geometryAdmissionListeners.delete(changed);
+                  },
                   waitForDepth: waitForForegroundDepth,
+                  reportRead: (id, archives) => {
+                    debugDecode = id;
+                    debugArchives = archives;
+                    reportGeometryRead();
+                  },
+                  foreground: garageCamera && {
+                    supportIds: streetGarageDepthOwners,
+                    installed: garageSupports ? installedGarageSupports : undefined,
+                    waitForProof: () => waitForGarageDepth(garageCamera),
+                  },
                   deferred: (jobs) => {
-                    if (active()) deferredGeometry = jobs;
+                    if (!active()) return;
+                    deferredGeometry = jobs;
+                    const shellOccludes = garageStreamOccludes;
+                    if (!shellOccludes || !streamView) return;
+                    const visible = streetGeometryFrustum(streamView);
+                    const hidden = jobs.filter(({ bounds }) => {
+                      const onScreen = bounds.filter((box) => visible(box, Infinity));
+                      return onScreen.length && onScreen.every(shellOccludes);
+                    });
+                    reportGarageStreaming("deferred", hidden.length);
                   },
                 }
               : undefined,
-          );
+          ).finally(endSceneLoad);
           function nativePlan(planned: ReadonlySet<string>, conditional: ReadonlySet<string>) {
             if (!nativeHorizon || index || !streetStructureMaterials) return;
             earlyHorizon = loadHorizon((id) =>
@@ -2921,7 +4101,9 @@ export function createStreetWorker(send: (event: Event, transfer?: Transferable[
               regionBusy = false;
               resumeVegetation();
               if (streamView) refreshOuterSkyline?.(streamView);
+              openGarageReadWindow();
               replayDeferredGeometry();
+              replayGarageFarVegetation();
               refreshNearby();
               streamWaterTiles();
             }

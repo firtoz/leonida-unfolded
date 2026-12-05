@@ -1,3 +1,4 @@
+import { streetWorkerActivityTrace, type StreetPipelineTrace } from "./street-pipeline-trace";
 import {
   squareSignGlyphAtlasAddressBits,
   streetTextureAlphaCutout,
@@ -34,6 +35,7 @@ import {
   roomGlassTexturePrefix,
   signGlyphPrefix,
   terrainNormalPrefix,
+  terrainParallaxControlPrefix,
   terrainTexturePrefix,
   terrainWeightPrefix,
   waterScumTexturePrefix,
@@ -276,10 +278,19 @@ async function readColor(
     const source = await readPoolBc16(pack, texture, target, format);
     if (source) return decodePoolColor(source, format);
   }
-  return (
-    (await readKnownColor(pack, texture, surface, qualify)) ??
-    readPoolBc1(pack, texture, target, true)
-  );
+  const known = await readKnownColor(pack, texture, surface, qualify);
+  if (known) return known;
+  if (texture.surface?.format === 98 || texture.surface?.format === 99) {
+    const level = await readPoolBc16(pack, texture, target, 7);
+    if (level) return decodeBc7Level(level);
+  }
+  return readPoolBc1(pack, texture, target, true);
+}
+
+let textureDecodeTrace: StreetPipelineTrace | undefined;
+
+export function setStreetTextureDecodeTrace(trace: StreetPipelineTrace | undefined) {
+  textureDecodeTrace = trace;
 }
 
 async function decodePoolColor(
@@ -287,20 +298,28 @@ async function decodePoolColor(
   format: 3 | 7,
 ): Promise<Image> {
   const wasm = await (decoder ??= colorDecoder());
-  const paddedWidth = Math.ceil(width / 4) * 4,
-    paddedHeight = Math.ceil(height / 4) * 4;
-  const memory = new Uint8Array(wasm.memory.buffer);
-  memory.set(blocks, wasm.input());
-  if (format === 3) wasm.decode_bc3(paddedWidth, paddedHeight);
-  else wasm.decode_bc7(paddedWidth, paddedHeight);
-  const rgba = new Uint8ClampedArray(width * height * 4),
-    start = wasm.output();
-  for (let y = 0; y < height; y++)
-    rgba.set(
-      memory.subarray(start + y * paddedWidth * 4, start + (y * paddedWidth + width) * 4),
-      y * width * 4,
-    );
-  return { width, height, rgba };
+  const trace = textureDecodeTrace ?? streetWorkerActivityTrace;
+  const endDecode = trace?.enabled
+    ? trace("Decode BC pixels", `BC${format} · ${width}×${height}`)
+    : undefined;
+  try {
+    const paddedWidth = Math.ceil(width / 4) * 4,
+      paddedHeight = Math.ceil(height / 4) * 4;
+    const memory = new Uint8Array(wasm.memory.buffer);
+    memory.set(blocks, wasm.input());
+    if (format === 3) wasm.decode_bc3(paddedWidth, paddedHeight);
+    else wasm.decode_bc7(paddedWidth, paddedHeight);
+    const rgba = new Uint8ClampedArray(width * height * 4),
+      start = wasm.output();
+    for (let y = 0; y < height; y++)
+      rgba.set(
+        memory.subarray(start + y * paddedWidth * 4, start + (y * paddedWidth + width) * 4),
+        y * width * 4,
+      );
+    return { width, height, rgba };
+  } finally {
+    endDecode?.();
+  }
 }
 
 async function decodeBc7Level(
@@ -733,29 +752,37 @@ async function decodeBc7Tiles64K(
   const side = 256,
     tileSize = 65536;
   const wasm = await (decoder ??= colorDecoder());
-  const memory = new Uint8Array(wasm.memory.buffer),
-    input = wasm.input(),
-    output = wasm.output();
-  const rgba = new Uint8ClampedArray(width * height * 4);
-  // Decode one tile or the compact mip inside it to fit the WASM scratch buffers.
-  for (let y = 0; y < height; y += side)
-    for (let x = 0; x < width; x += side) {
-      const tile = (y / side) * (width / side) + x / side;
-      const w = Math.min(side, width - x),
-        h = Math.min(side, height - y),
-        columns = w / 4;
-      for (let by = 0; by < h / 4; by++)
-        for (let bx = 0; bx < columns; bx++) {
-          const address = tile * tileSize + bc7Tile64KOffsets[by * 64 + bx + blockX];
-          memory.set(tiled.subarray(address, address + 16), input + (by * columns + bx) * 16);
+  const trace = textureDecodeTrace ?? streetWorkerActivityTrace;
+  const endDecode = trace?.enabled
+    ? trace("Decode BC pixels", `Tiled BC7 · ${width}×${height}`)
+    : undefined;
+  try {
+    const memory = new Uint8Array(wasm.memory.buffer),
+      input = wasm.input(),
+      output = wasm.output();
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    // Decode one tile or the compact mip inside it to fit the WASM scratch buffers.
+    for (let y = 0; y < height; y += side)
+      for (let x = 0; x < width; x += side) {
+        const tile = (y / side) * (width / side) + x / side;
+        const w = Math.min(side, width - x),
+          h = Math.min(side, height - y),
+          columns = w / 4;
+        for (let by = 0; by < h / 4; by++)
+          for (let bx = 0; bx < columns; bx++) {
+            const address = tile * tileSize + bc7Tile64KOffsets[by * 64 + bx + blockX];
+            memory.set(tiled.subarray(address, address + 16), input + (by * columns + bx) * 16);
+          }
+        wasm.decode_bc7(w, h);
+        for (let line = 0; line < h; line++) {
+          const start = output + 4 * w * line;
+          rgba.set(memory.subarray(start, start + 4 * w), 4 * ((y + line) * width + x));
         }
-      wasm.decode_bc7(w, h);
-      for (let line = 0; line < h; line++) {
-        const start = output + 4 * w * line;
-        rgba.set(memory.subarray(start, start + 4 * w), 4 * ((y + line) * width + x));
       }
-    }
-  return { width, height, rgba };
+    return { width, height, rgba };
+  } finally {
+    endDecode?.();
+  }
 }
 
 async function readRgbaTiles64K(pack: Pack, row: number, side: number): Promise<Image | null> {
@@ -1063,8 +1090,20 @@ function findTexture({ descriptors }: Pack, id: string) {
 async function authoredTerrainMips(
   pack: Pack,
   texture: Texture,
+  baseOnly = false,
 ): Promise<StreetTextureImage | null> {
   if (texture.surface?.mipLevels === undefined) return null;
+  if (baseOnly) {
+    // The projected page paths without a sampling footprint use the base
+    // texels only. Read those bytes using the same verified packed layout.
+    const side = Math.max(texture.width, texture.height);
+    const blocks =
+      texture.surface.format === 98 ? await readPoolBc16(pack, texture, side, 7) : null;
+    const base = blocks
+      ? await decodeBc7Level(blocks)
+      : await readPoolBc1(pack, texture, side, true);
+    return base?.width === texture.width && base.height === texture.height ? base : null;
+  }
   let levels: Image[] | null = null;
   if (poolBlockFormat(texture) === 1) levels = await readPoolBc1Chain(pack, texture);
   else if (texture.surface.format === 98) {
@@ -1295,11 +1334,16 @@ async function readCompressedBaseColor(
   return { format: "bc1", levels, alphaCutout: bc1AlphaCutout(levels[0].blocks) };
 }
 
+function isVehicleTexturePack(path: string) {
+  return path.startsWith("data/ttdb/vehicles/");
+}
+
 export function isStreetTexturePack(path: string) {
   return (
     path.startsWith("data/ttdb/maps/") ||
     path.startsWith("data/ttdb/props/") ||
-    path.startsWith("data/ttdb/interiors/")
+    path.startsWith("data/ttdb/interiors/") ||
+    isVehicleTexturePack(path)
   );
 }
 
@@ -1351,6 +1395,7 @@ export class StreetTextures {
   private readonly routes = new Map<Archive, { shard: number; mask: number }>();
   private readonly materialSources: Archive[];
   private readonly terrainSources: Archive[];
+  private readonly vehicleSources: Archive[];
   private aliases?: ReturnType<typeof textureAliases>;
   constructor(
     private readonly archives: Map<string, Archive>,
@@ -1367,9 +1412,12 @@ export class StreetTextures {
       ),
     ];
     this.materialSources = [
-      ...sources.filter((archive) => isStreetTexturePack(archive.path)),
+      ...sources.filter(
+        (archive) => isStreetTexturePack(archive.path) && !isVehicleTexturePack(archive.path),
+      ),
       ...this.terrainSources,
     ];
+    this.vehicleSources = sources.filter((archive) => isVehicleTexturePack(archive.path));
     for (const pack of terrainPacks.values())
       this.sourcePacks.set(pack.source, Promise.resolve(pack));
     // The build's fingerprinted numbered packs follow the native ID mask.
@@ -1406,21 +1454,32 @@ export class StreetTextures {
     return pack;
   }
 
-  private candidatePacks(key: string, ground = false) {
+  private candidatePackLoads(key: string, sources = this.materialSources) {
     const lowByte = /^0x[0-9a-f]{16}$/.test(key) ? Number.parseInt(key.slice(-2), 16) : undefined;
-    const sources = ground ? this.terrainSources : this.materialSources;
     const candidates = sources.filter((source) => {
       const route = this.routes.get(source);
       return !route || lowByte === undefined || (lowByte & route.mask) === route.shard;
     });
-    return Promise.all(candidates.map((source) => this.pack(source)));
+    return candidates.map((source) => this.pack(source));
+  }
+
+  private candidatePacks(key: string, sources = this.materialSources) {
+    return Promise.all(this.candidatePackLoads(key, sources));
   }
 
   private async findSource(key: string) {
+    return (
+      (await this.findSourceInPacks(key, this.materialSources)) ??
+      this.findSourceInPacks(key, this.vehicleSources)
+    );
+  }
+
+  private async findSourceInPacks(key: string, sources: Archive[]) {
     let fallback: { pack: Pack; texture: Texture } | undefined;
-    // ETPF stores IDs in sorted order. Reuse the parsed pack tables instead
-    // of allocating a second world-wide index before the first texture.
-    for (const pack of await this.candidatePacks(key)) {
+    // Pack reads overlap. Check them in precedence order so an early match
+    // can return while lower-precedence catalogs are still opening.
+    for (const load of this.candidatePackLoads(key, sources)) {
+      const pack = await load;
       if (!pack) continue;
       const texture = findTexture(pack, key);
       if (!texture) continue;
@@ -1430,7 +1489,9 @@ export class StreetTextures {
         (readableRoadMasks.has(key) ||
           (texture.surface?.dimension === 1 &&
             texture.surface.depth === 1 &&
-            poolBlockFormat(texture) !== undefined) ||
+            (poolBlockFormat(texture) !== undefined ||
+              texture.surface.format === 98 ||
+              texture.surface.format === 99)) ||
           [0x239, 0x311, 0x313, 0xe0, 0xe1, 0xe3].includes(texture.mode))
       )
         fallback = { pack, texture };
@@ -1673,7 +1734,12 @@ export class StreetTextures {
     return source ? readColor(source.pack, source.texture, false, readWitnessedBc7) : null;
   }
 
-  async image(id: string, ground: boolean, terrainMips = true): Promise<StreetTextureImage | null> {
+  async image(
+    id: string,
+    ground: boolean,
+    terrainMips = true,
+    terrainBaseOnly = false,
+  ): Promise<StreetTextureImage | null> {
     if (id.startsWith(signGlyphPrefix)) {
       const key = id.slice(signGlyphPrefix.length);
       if (key === streetSignFontTexture) {
@@ -1740,8 +1806,11 @@ export class StreetTextures {
     const roadWeight = id.startsWith(roadWeightPrefix);
     const elevatedWeight = id.startsWith(elevatedRoadWeightPrefix);
     const projectedWeight = id.startsWith(projectedRoadWeightPrefix);
-    if (id.startsWith(roadControlPrefix)) {
-      const key = id.slice(roadControlPrefix.length);
+    if (id.startsWith(roadControlPrefix) || id.startsWith(terrainParallaxControlPrefix)) {
+      const prefix = id.startsWith(roadControlPrefix)
+        ? roadControlPrefix
+        : terrainParallaxControlPrefix;
+      const key = id.slice(prefix.length);
       for (const pack of await this.candidatePacks(key)) {
         if (!pack) continue;
         const texture = findTexture(pack, key);
@@ -1783,13 +1852,20 @@ export class StreetTextures {
         : id.slice(terrainTexturePrefix.length).split(":");
       const maskChain = role === "material-mask-chain";
       const materialMask = maskChain || role === "material-mask";
-      let source = await this.findSource(key);
+      const direct = this.findSource(key);
+      const fallback = compactMaskKeys.has(key)
+        ? undefined
+        : this.aliasFor(key).then(async (alias) =>
+            alias ? { key: alias, source: await this.findSource(alias) } : undefined,
+          );
+      void fallback?.catch(() => {});
+      let source = await direct;
       let resolvedKey = key;
-      if (!source && !compactMaskKeys.has(key)) {
-        const alias = await this.aliasFor(key);
+      if (!source) {
+        const alias = await fallback;
         if (alias) {
-          resolvedKey = alias;
-          source = await this.findSource(alias);
+          resolvedKey = alias.key;
+          source = alias.source;
         }
       }
       if (
@@ -1853,7 +1929,9 @@ export class StreetTextures {
       }
       if (role === "color" || role === "native-color") {
         const { pack, texture } = source;
-        return (await authoredTerrainMips(pack, texture)) ?? readColor(pack, texture);
+        return (
+          (await authoredTerrainMips(pack, texture, terrainBaseOnly)) ?? readColor(pack, texture)
+        );
       }
       if (role === "material-a" || role === "control-chain" || role === "diffuse-chain") {
         const { pack, texture } = source;
@@ -2003,14 +2081,14 @@ export class StreetTextures {
       }
       if (role === "normal")
         return (
-          (await authoredTerrainMips(source.pack, source.texture)) ??
+          (await authoredTerrainMips(source.pack, source.texture, terrainBaseOnly)) ??
           readTerrainLayerInput(source.pack, source.texture, "normal")
         );
       if (role === "weights" || role === "height" || role === "indices") {
         const { pack, texture } = source;
         const mips =
           terrainMips && (role === "height" || (role === "weights" && !roadWeight))
-            ? await authoredTerrainMips(pack, texture)
+            ? await authoredTerrainMips(pack, texture, terrainBaseOnly)
             : null;
         if (mips) return mips;
         const image = await readTerrainLayerInput(pack, texture, role);
@@ -2027,7 +2105,7 @@ export class StreetTextures {
       return null;
     }
     if (ground) {
-      for (const pack of await this.candidatePacks(id, true)) {
+      for (const pack of await this.candidatePacks(id, this.terrainSources)) {
         if (!pack) continue;
         const texture = findTexture(pack, id);
         if (!texture) continue;

@@ -1,0 +1,362 @@
+import assert from "node:assert/strict";
+import { test } from "bun:test";
+import {
+  bakeDynamicTerrain,
+  DynamicTerrainSectorCache,
+  dynamicTerrainControl,
+  packLocalDpmTriangles,
+  sectorTerrainPage,
+  type ComposedTerrainSource,
+} from "../src/street-dynamic-terrain";
+import {
+  isolatedCenterTerrainPage,
+  streetTexturePlanning,
+} from "../src/street-streaming-constants";
+import { terrainTexturePrefix } from "../src/street-terrain-material";
+
+test("neighboring sectors reuse material reads without discarding authored mips or failed-read retries", async () => {
+  const bytes = new Uint8Array(0x1c4);
+  const header = new DataView(bytes.buffer);
+  header.setUint32(0, 0x5053494e);
+  header.setUint32(4, 0x1c0);
+  header.setUint32(8, 0x318ebf00, true);
+  header.setUint32(12, 8, true);
+  header.setUint32(0x1c0, 0x4c534348);
+  const sector = async () => bytes;
+  const base = { width: 1, height: 1, rgba: new Uint8Array(4) };
+  const full = { ...base, authoredMips: [base] };
+  const textureReads: [string, boolean][] = [];
+  const firstTexture = Promise.withResolvers<typeof base>();
+  let reject = true;
+  const input = async (id: string, baseOnly?: boolean) => {
+    if (id.includes(":indices:")) return { ...base, width: 1024, height: 1024 };
+    if (id.includes(":weights:")) return { ...base, width: 2048, height: 2048 };
+    textureReads.push([id, Boolean(baseOnly)]);
+    if (id === "first" && baseOnly) return firstTexture.promise;
+    if (id === "retry" && reject) throw new Error("Read interrupted");
+    if (id === "missing") return null;
+    return baseOnly ? base : full;
+  };
+  const cache = new DynamicTerrainSectorCache();
+  const first = await cache.read("first sector", input, sector);
+  const second = await cache.read("second sector", input, sector);
+  assert(first && second);
+  const pending = first.input("first", true);
+  assert.equal(second.input("first", true), pending);
+  firstTexture.resolve(base);
+  assert.equal(await pending, base);
+  assert.equal(await second.input("first"), full);
+  const third = await cache.read("third sector", input, sector);
+  assert(third);
+  assert.equal(await third.input("first", true), full);
+  await assert.rejects(first.input("retry"), /Read interrupted/);
+  reject = false;
+  assert.equal(await third.input("retry"), full);
+  assert.equal(await first.input("missing"), null);
+  assert.equal(await third.input("missing"), null);
+  assert.deepEqual(textureReads, [
+    ["first", true],
+    ["first", false],
+    ["retry", false],
+    ["retry", false],
+    ["missing", false],
+  ]);
+  cache.clear();
+  const reloaded = await cache.read("third sector", input, sector);
+  assert(reloaded);
+  assert.equal(await reloaded.input("first", true), base);
+  assert.deepEqual(textureReads.at(-1), ["first", true]);
+});
+
+test("mixed UV terrain keeps its local multiplicative tint without sector layer selectors", () => {
+  const fields = new Map([
+    [0x00, [128, 128, 0, 0]],
+    [0x10, [1, 1, 0, 0]],
+    [0x20, [1, 2, 2, 1]],
+    [0x30, [0, 0, 0, 0]],
+    [0x70, [3, 0, 3, 1]],
+    [0x130, [1, 1, 1, 1]],
+  ]);
+  const read = (offset: number) => fields.get(offset) ?? [0, 0, 0, 0];
+  const control = () => dynamicTerrainControl("n00_e00_001_hd", 0, 0, read);
+
+  const supported = control();
+  assert(supported);
+  assert.deepEqual(supported.fields.reroute, [0, 0, 0, 0]);
+  assert.equal(supported.fields.primaryMask, 0b1001);
+  assert.equal(supported.authoredTint, true);
+  assert.equal(supported.tintUsesThirdUv, true);
+
+  fields.set(0x00, [64, 32, -7, 3]);
+  fields.set(0x10, [2, 4, 0.25, -1]);
+  fields.set(0x130, [1, 1, 0, 1]);
+  fields.set(0x30, [0, 0, 0.5, 0]);
+  assert.deepEqual(control()?.fields.primary, [64, 32, -7, 3]);
+  assert.deepEqual(control()?.fields.secondary, [2, 4, 0.25, -1]);
+  assert.deepEqual(control()?.fields.tintMode, [1, 1, 0, 1]);
+  assert.deepEqual(control()?.fields.reroute, [0, 0, 0.5, 0]);
+
+  fields.set(0x20, [1, 0, 7, 1]);
+  fields.set(0x130, [1, 1, 2, 1]);
+  assert.equal(control()?.fields.primaryMask, 0b1001);
+  assert.deepEqual(control()?.fields.tintMode, [1, 1, 2, 1]);
+  fields.set(0x70, [3, 0, 3, 2]);
+  assert.equal(control(), undefined);
+});
+
+test("local DPM triangles preserve order and leave auxiliary triangles in their fallback span", () => {
+  const indices = [0, 1, 2, 11, 12, 13, 10, 11, 13, 10, 13, 14, 10, 11, 14];
+  assert.equal(packLocalDpmTriangles(indices, 3, 10, Uint8Array.of(1, 1, 0, 1, 1)), 9);
+  assert.deepEqual(indices, [0, 1, 2, 10, 11, 13, 10, 13, 14, 10, 11, 14, 11, 12, 13]);
+});
+
+test("terrain bake multiplies color by the tint at the third UV", async () => {
+  const rgba = (values: number[]) => ({
+    width: values.length / 4,
+    height: 1,
+    rgba: Uint8Array.from(values),
+  });
+  const color = rgba([32, 32, 32, 255, 96, 96, 96, 255]);
+  const height = rgba([255, 255, 255, 255]);
+  const tint = rgba([255, 0, 0, 255, 0, 255, 0, 255]);
+  const normal = rgba([192, 128, 255, 255]);
+  const firstNormal = terrainTexturePrefix + "normal:normal-a";
+  const heldNormal = Promise.withResolvers<void>();
+  const reads: string[] = [];
+  let activeReads = 0;
+  let peakReads = 0;
+  let rejectFirstColor = false;
+  const input = async (key: string) => {
+    reads.push(key);
+    peakReads = Math.max(peakReads, ++activeReads);
+    try {
+      await (rejectFirstColor && key === firstNormal ? heldNormal.promise : Promise.resolve());
+      if (rejectFirstColor && key === terrainTexturePrefix + "color:a")
+        throw new Error("Required color read failed");
+      if (key.includes(":tint:")) return tint;
+      if (key.includes(":height:")) return height;
+      if (key.includes(":normal:")) return normal;
+      return color;
+    } finally {
+      activeReads--;
+    }
+  };
+  const cache = new (class extends DynamicTerrainSectorCache {
+    override async read() {
+      return {
+        sector: { index: "", weights: "", rows: [], tint: "", correction: "" },
+        index: color,
+        weightMap: color,
+        input,
+      };
+    }
+  })();
+  const vertex = (x: number, y: number) => [x, y, 0.25, 0, 0, 0, 1, 0, 0];
+  const source: ComposedTerrainSource = {
+    control: {
+      id: "dynamic-terrain:n00_e00_001_hd:0:0",
+      sector: { origin: [0, 0] },
+      fields: {
+        primary: [2, 1, 0.25, 0],
+        secondary: [1, 1, 0, 0],
+        primaryMask: 15,
+        reroute: [0, 0, 0, 0],
+        maskUv: 3,
+        maskSampling: 0,
+        tintUv: 3,
+        tintSampling: 1,
+        tintMode: [1, 1, 1, 1],
+      },
+      tintUsesThirdUv: true,
+    },
+    vertices: Float32Array.from([...vertex(0, 0), ...vertex(1, 0), ...vertex(0, 1)]),
+    triangles: Uint32Array.of(0, 1, 2),
+    bounds: [0, 0, 1, 1],
+    colors: ["a", "b", "c", "d"],
+    heights: ["a", "b", "c", "d"],
+    gain: [1, 1, 1, 1],
+    bias: [0, 0, 0, 0],
+    strength: [1, 1, 1, 1],
+    localNormals: { keys: ["normal-a", null, "normal-c", null], strength: [1, 0, 1, 0] },
+    localTint: {
+      rgb: new Uint8Array(12),
+      scale: [1, 1, 1, 1],
+      sector: {
+        key: "authored",
+        scale: [1, 1, 1, 1],
+        amount: [1, 1, 1, 1],
+        vertexAmount: [0, 0, 0, 0],
+        uv: Float32Array.of(0.75, 0.5, 0.75, 0.5, 0.75, 0.5),
+      },
+    },
+  };
+  const readSector = async () => undefined;
+  const baked = await bakeDynamicTerrain(source, input, readSector, cache);
+  assert(baked);
+  assert.deepEqual(Array.from(baked.rgba.slice(0, 4)), [0, 96, 0, 255]);
+  assert.deepEqual(Array.from(baked.detailNormal!.slice(0, 2)), [192, 128]);
+  reads.length = 0;
+  peakReads = 0;
+  const center = await bakeDynamicTerrain(source, input, readSector, cache, true);
+  assert.deepEqual(center, baked);
+  const normalRead = reads.indexOf(firstNormal);
+  assert(normalRead >= 0 && normalRead < reads.indexOf(terrainTexturePrefix + "color:d"));
+  assert.equal(peakReads, streetTexturePlanning.centerTerrainLocalReadsInFlight);
+  const mapsReady = Promise.withResolvers<void>();
+  const beforeMaps = new (class extends DynamicTerrainSectorCache {
+    override async read() {
+      await mapsReady.promise;
+      return cache.read();
+    }
+  })();
+  reads.length = 0;
+  peakReads = 0;
+  const overlapped = bakeDynamicTerrain(
+    source,
+    input,
+    readSector,
+    beforeMaps,
+    isolatedCenterTerrainPage,
+  );
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert(reads.includes(terrainTexturePrefix + "color:a"));
+  assert(reads.includes(terrainTexturePrefix + "height:a"));
+  assert(
+    peakReads <=
+      streetTexturePlanning.centerTerrainLocalReadsInFlight -
+        streetTexturePlanning.centerTerrainSectorMapReads,
+  );
+  mapsReady.resolve();
+  assert.deepEqual(await overlapped, baked);
+  rejectFirstColor = true;
+  let rejected = false;
+  const interrupted = bakeDynamicTerrain(source, input, readSector, cache, true);
+  void interrupted.catch(() => {
+    rejected = true;
+  });
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(rejected, false);
+  assert.equal(activeReads, 1);
+  heldNormal.resolve();
+  await assert.rejects(interrupted, /Required color read failed/);
+  assert.equal(activeReads, 0);
+});
+
+test("a composed sector page preserves the local lane at zero auxiliary weight and uses the sector at full weight", async () => {
+  const pixel = (...rgba: number[]) => ({ width: 1, height: 1, rgba: Uint8Array.from(rgba) });
+  const index = pixel(0, 0, 0, 0);
+  const weightMap = pixel(255, 0, 0, 0);
+  const packed = pixel(255, 255, 255, 128);
+  const local = pixel(255, 0, 0, 255);
+  const sectorColor = pixel(0, 0, 255, 255);
+  const sectorNormal = pixel(50, 200, 0, 255);
+  let sectorAvailable = true;
+  let surfaceGain = 1;
+  const input = async (key: string) =>
+    key.endsWith(":sector")
+      ? sectorAvailable
+        ? sectorColor
+        : null
+      : key.includes(":height:")
+        ? packed
+        : key.includes(":normal:")
+          ? sectorNormal
+          : local;
+  const cache = new (class extends DynamicTerrainSectorCache {
+    override async read() {
+      return {
+        sector: {
+          index: "index",
+          weights: "weights",
+          tint: "",
+          correction: "",
+          rows: [
+            {
+              sx: 1,
+              sy: 1,
+              ox: 0,
+              oy: 0,
+              selector: 1,
+              gain: 1,
+              bias: 0,
+              strength: 1,
+              tint: undefined,
+              normalGain: 1,
+              pageAlphaGain: 1,
+              surfaceGain,
+              relief: undefined,
+              color: "sector",
+              normal: "sector-normal",
+              height: "sector-height",
+            },
+          ],
+        },
+        index,
+        weightMap,
+        input,
+      };
+    }
+  })();
+  const vertex = (x: number, y: number) => [x, y, 0, 0, 0, 0, 1, 0, 0];
+  const source = {
+    control: {
+      id: "dynamic-terrain:n00_e00_001_hd:0:0",
+      sector: { origin: [0, 0] },
+      fields: {
+        primary: [1, 1, 0, 0],
+        secondary: [1, 1, 0, 0],
+        primaryMask: 15,
+        reroute: [0, 0, 0, 0],
+        maskUv: 3,
+        maskSampling: 0,
+        tintUv: 3,
+        tintSampling: 1,
+        tintMode: [1, 1, 1, 1],
+      },
+    },
+    vertices: Float32Array.from([
+      ...vertex(0, 0),
+      ...vertex(1, 0),
+      ...vertex(0, 1),
+      ...vertex(1, 1),
+    ]),
+    triangles: Uint32Array.of(0, 1, 2, 1, 3, 2),
+    bounds: [0, 0, 1, 1],
+    colors: ["a", "b", "c", "d"],
+    heights: ["a", "b", "c", "d"],
+    gain: [1, 1, 1, 1],
+    bias: [0, 0, 0, 0],
+    strength: [1, 1, 1, 1],
+    auxiliary: Uint8Array.of(0, 0, 0, 15),
+    requireSector: true,
+  } satisfies ComposedTerrainSource;
+  const bake = () => bakeDynamicTerrain(source, input, async () => undefined, cache);
+  const page = await bake();
+  assert(page);
+  assert.deepEqual(Array.from(page.rgba.slice(0, 4)), [255, 0, 0, 255]);
+  assert(page.rgba.at(-4)! > 0 && page.rgba.at(-4)! < page.rgba.at(-2)!);
+  source.auxiliary.fill(15);
+  const full = await bake();
+  assert(full);
+  assert.deepEqual(Array.from(full.rgba.slice(-4)), [0, 0, 255, 255]);
+  const blendSource = sectorTerrainPage("n01_e01_001_hd", 0, 0, [0, 0, 1, 1], "blend");
+  assert(blendSource);
+  const blend = await bakeDynamicTerrain(blendSource, input, async () => undefined, cache);
+  assert(blend);
+  assert.deepEqual(Array.from(blend.rgba.slice(0, 4)), [0, 0, 255, 128]);
+  assert.equal(blend.detailNormal, undefined);
+  // The dominant layer retains its authored gain for blending alpha.
+  surfaceGain = 0.25;
+  packed.rgba[3] = 192;
+  const reducedBlend = await bakeDynamicTerrain(blendSource, input, async () => undefined, cache);
+  assert.deepEqual(Array.from(reducedBlend!.rgba.slice(0, 4)), [0, 0, 255, 143]);
+
+  const closeSource = sectorTerrainPage("n01_e01_001_hd", 0, 0, [0, 0, 1 / 16, 1 / 16], "close");
+  assert(closeSource);
+  const close = await bakeDynamicTerrain(closeSource, input, async () => undefined, cache);
+  assert(close?.detailNormal);
+  assert.deepEqual(Array.from(close.rgba.slice(0, 4)), [0, 0, 255, 255]);
+  assert.deepEqual(Array.from(close.detailNormal.slice(0, 4)), [50, 200, 50, 200]);
+  sectorAvailable = false;
+  assert.equal(await bake(), null);
+});

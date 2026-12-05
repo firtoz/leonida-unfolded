@@ -1,3 +1,4 @@
+import type { ArchiveReader } from "./archive";
 import { Archive, view } from "./archive";
 import { joaat } from "./places";
 import { readDrawableAliases } from "./street-archetypes";
@@ -262,10 +263,11 @@ export class StreetNativeCatalog {
     executable: Blob,
     private readonly common?: Blob,
     collectWorldCollision = false,
+    private readonly readArchive?: ArchiveReader,
   ) {
     if (collectWorldCollision) this.registrationCollision = [];
-    this.archive = new Archive("levels.rpf", file);
-    this.directory = new StreetRpf9(this.archive, executable);
+    this.archive = new Archive("levels.rpf", file, readArchive);
+    this.directory = new StreetRpf9(this.archive, executable, readArchive);
   }
 
   prepare() {
@@ -277,12 +279,14 @@ export class StreetNativeCatalog {
 
   async terrainMaterial(name: string) {
     if (!this.common) return;
-    const { mounts } = await this.directory.levelMounts(new Archive("common.rpf", this.common));
+    const { mounts } = await this.directory.levelMounts(
+      new Archive("common.rpf", this.common, this.readArchive),
+    );
     return readNativeTerrainMaterial(this.directory, mounts.values(), name);
   }
 
   private async register() {
-    const common = this.common && new Archive("common.rpf", this.common);
+    const common = this.common && new Archive("common.rpf", this.common, this.readArchive);
     const mounts = common ? [...(await this.directory.levelMounts(common)).mounts.values()] : [];
     const canopyMount = mounts.find(
       (mount) => mount.path === "platform:/levels/americas/vegetation/imposters.rpf",
@@ -356,7 +360,7 @@ export class StreetNativeCatalog {
   }
 
   private async discoverCollision(active: () => boolean) {
-    const common = this.common && new Archive("common.rpf", this.common);
+    const common = this.common && new Archive("common.rpf", this.common, this.readArchive);
     if (!common) return [];
     const { mounts } = await this.directory.levelMounts(common);
     const candidates = [...mounts.values()].filter(worldCollisionMount);
@@ -466,7 +470,8 @@ export class StreetNativeCatalog {
       const box = member.entityBounds ?? member.streamingBounds!;
       return vegetationDistance(...point, box[0], box[1], box[3], box[4]) <= radius;
     });
-    const result = await this.resolve(
+    const before = this.archive.bytesRead;
+    const direct = this.resolve(
       scenes,
       (row) => {
         const [x, y] = row.placement.position;
@@ -474,24 +479,20 @@ export class StreetNativeCatalog {
       },
       active,
     );
-    if (!includeAffineCanopies) return { ...result, registrationMs };
-    const before = this.archive.bytesRead;
-    const props = await this.affineCanopies(
-      scenes,
-      point,
-      Math.min(radius, affineCanopyRadius),
-      result.assets,
-      active,
-    );
+    if (!includeAffineCanopies) return { ...(await direct), registrationMs };
+    const [result, props] = await Promise.all([
+      direct,
+      this.affineCanopies(scenes, point, Math.min(radius, affineCanopyRadius), direct, active),
+    ]);
     if (props.length) result.assets.push(...props);
-    return { ...result, bytes: result.bytes + this.archive.bytesRead - before, registrationMs };
+    return { ...result, bytes: this.archive.bytesRead - before, registrationMs };
   }
 
   private async affineCanopies(
     scenes: StreetArchiveMember[],
     point: readonly [number, number],
     radius: number,
-    direct: StreetAsset[],
+    direct: Promise<{ assets: StreetAsset[] }>,
     active: () => boolean,
   ) {
     const assets: StreetAsset[] = [];
@@ -534,6 +535,10 @@ export class StreetNativeCatalog {
         stored,
         decoded,
       ]);
+      // Resolve canopy resources alongside ordinary geometry. Placement
+      // duplicates can only be removed after the ordinary placements arrive.
+      const { assets: placements } = await direct;
+      if (!active()) return [];
       for (const [
         i,
         {
@@ -561,7 +566,7 @@ export class StreetNativeCatalog {
           layout.high[2] + span,
         ];
         asset.batchStreams = streams;
-        const ordinary = direct.flatMap((candidate) => {
+        const ordinary = placements.flatMap((candidate) => {
           const position = candidate.placement?.position;
           return candidate.name === drawable.name &&
             position &&
@@ -715,7 +720,9 @@ export class StreetNativeCatalog {
     const cellBounds = cells?.map(
       ([col, row]) => [col * 128, row * 128, (col + 1) * 128, (row + 1) * 128] as const,
     );
-    const { mounts } = await this.directory.levelMounts(new Archive("common.rpf", this.common));
+    const { mounts } = await this.directory.levelMounts(
+      new Archive("common.rpf", this.common, this.readArchive),
+    );
     const drawables = new Map<bigint, StreetArchiveMember[]>();
     const packs = new Map<number, Map<number, StreetArchiveMember>>();
     const scenes: StreetArchiveMember[] = [];
@@ -1471,7 +1478,9 @@ export class StreetNativeCatalog {
 
   private async readModels(members: StreetArchiveMember[], active: () => boolean) {
     const resources = members.filter((member) => !this.models.has(member.offset));
-    const { models } = await this.directory.readMembers(resources, "full", active);
+    const { models } = await this.directory.readMembers(resources, "full", active, undefined, {
+      readAhead: true,
+    });
     if (!active()) return;
     for (const member of resources) this.models.set(member.offset, []);
     for (const model of models) this.models.get(model.streams[0][0])?.push(model);

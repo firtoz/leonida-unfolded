@@ -1,3 +1,8 @@
+import { terrainBakeHelperQuery } from "./street-streaming-constants";
+import { setExploreWorkerConnection } from "./street-worker-tracing";
+import { streetRendererTrace } from "./street-pipeline-trace";
+import { mountStreetPipelineChart } from "./street-pipeline-chart";
+import type { CenterTerrainLookahead } from "./street-streaming-constants";
 import {
   streetMeshMapDefaultZoom,
   streetMeshMapWheelZoomStep,
@@ -32,6 +37,10 @@ import {
   streetRendererStorageKey,
   streetBindlessTexturesStorageKey,
   streetWebgpuQualityStorageKey,
+  streetPipelineStorageKey,
+  streetTerrainSchedulerStorageKey,
+  streetTerrainBakeWorkersStorageKey,
+  streetWebgpuResidencyStorageKey,
 } from "./app-storage-constants";
 import { RoadNames } from "./road-names";
 import { StreetDrawChart } from "./street-draw-chart";
@@ -108,6 +117,101 @@ const streetStatus = get("street-status"),
   streetRoadName = get("street-road-name"),
   mapRoadName = get("map-road-name");
 const mapPlayer = get("map-player");
+const exploreParameters = new URLSearchParams(location.search);
+function exploreSetting(parameter: string, storageKey: string) {
+  const requested = exploreParameters.get(parameter);
+  if (requested !== null) return requested;
+  try {
+    return localStorage.getItem(storageKey);
+  } catch {
+    return null;
+  }
+}
+function saveExploreSetting(parameter: string, storageKey: string, value: string | boolean) {
+  try {
+    localStorage.setItem(storageKey, String(value));
+    const url = new URL(location.href);
+    if (url.searchParams.has(parameter)) {
+      url.searchParams.delete(parameter);
+      window.history.replaceState(null, "", url);
+    }
+  } catch {}
+}
+const pipelineToggle = input("street-show-pipeline");
+const terrainSchedulerToggle = input("street-terrain-scheduler");
+const terrainBakeWorkers = get<HTMLSelectElement>("street-terrain-bake-workers");
+const streetResidencySelect = get<HTMLSelectElement>("street-webgpu-residency");
+const savedResidency = exploreSetting(
+  streetWebgpuResidencyParameter,
+  streetWebgpuResidencyStorageKey,
+);
+streetResidencySelect.value = isStreetWebgpuResidency(savedResidency)
+  ? savedResidency
+  : streetWebgpuDefaultResidency;
+const terrainStreamingSettings = () => ({
+  schedulerEnabled: terrainSchedulerToggle.checked,
+  helperEnabled:
+    terrainSchedulerToggle.checked &&
+    terrainBakeWorkers.value === terrainBakeHelperQuery.enabledValue,
+});
+const streetPipeline =
+  typeof BroadcastChannel === "function" && typeof crypto.randomUUID === "function"
+    ? mountStreetPipelineChart(
+        get("street-loading-host"),
+        "street-pipeline:" + crypto.randomUUID(),
+        terrainStreamingSettings,
+      )
+    : undefined;
+pipelineToggle.disabled = !streetPipeline;
+const savedPipeline = exploreSetting("pipelineTrace", streetPipelineStorageKey);
+pipelineToggle.checked =
+  Boolean(streetPipeline) && (savedPipeline === "1" || savedPipeline === "true");
+const savedScheduler = exploreSetting("terrainScheduler", streetTerrainSchedulerStorageKey);
+terrainSchedulerToggle.checked = savedScheduler === "1" || savedScheduler === "true";
+terrainBakeWorkers.value =
+  exploreSetting(terrainBakeHelperQuery.key, streetTerrainBakeWorkersStorageKey) ===
+  terrainBakeHelperQuery.enabledValue
+    ? terrainBakeHelperQuery.enabledValue
+    : "1";
+terrainBakeWorkers.disabled = !terrainSchedulerToggle.checked;
+streetPipeline?.setEnabled(pipelineToggle.checked);
+setExploreWorkerConnection(streetPipeline?.connection());
+const pipelineTextureWaits = new Map<string | number, () => void>();
+pipelineToggle.onchange = () => {
+  saveExploreSetting("pipelineTrace", streetPipelineStorageKey, pipelineToggle.checked);
+  pipelineTextureWaits.clear();
+  streetPipeline?.setEnabled(pipelineToggle.checked);
+  setExploreWorkerConnection(streetPipeline?.connection());
+  if (!pipelineToggle.checked) street?.stopPipelineTiming();
+};
+terrainSchedulerToggle.onchange = terrainBakeWorkers.onchange = () => {
+  saveExploreSetting(
+    "terrainScheduler",
+    streetTerrainSchedulerStorageKey,
+    terrainSchedulerToggle.checked,
+  );
+  saveExploreSetting(
+    terrainBakeHelperQuery.key,
+    streetTerrainBakeWorkersStorageKey,
+    terrainBakeWorkers.value,
+  );
+  terrainBakeWorkers.disabled = !terrainSchedulerToggle.checked;
+  const { schedulerEnabled, helperEnabled } = terrainStreamingSettings();
+  street?.setTerrainScheduler(schedulerEnabled);
+  streetWorker?.postMessage({
+    kind: "streetTerrainBakeHelper",
+    enabled: helperEnabled,
+  } satisfies Request);
+};
+streetResidencySelect.onchange = () => {
+  saveExploreSetting(
+    streetWebgpuResidencyParameter,
+    streetWebgpuResidencyStorageKey,
+    streetResidencySelect.value,
+  );
+  restartStreetRenderer();
+};
+
 let pausedLocation: ReturnType<StreetView["destination"]> | null = null;
 let streetRoadTimer = 0,
   streetRoadCandidate: string | undefined,
@@ -592,6 +696,8 @@ function updateTextureLoading() {
 }
 function nextStreetTextureEpoch() {
   streetTextureEpoch++;
+  for (const endWait of pipelineTextureWaits.values()) endWait();
+  pipelineTextureWaits.clear();
   pendingTextures.clear();
   pendingNativeTextureReloads.clear();
   updateTextureLoading();
@@ -638,6 +744,17 @@ const send = (message: Request, transfer: Transferable[] = []) => {
       else loading.clear("navigation");
       break;
     case "streetTexture":
+      if (pipelineToggle.checked && streetPipeline) {
+        const key = message.nativeReload ?? textureJob(message.id, message.ground);
+        pipelineTextureWaits.get(key)?.();
+        pipelineTextureWaits.set(
+          key,
+          streetPipeline.start(
+            message.id.startsWith(dynamicTerrainPrefix) ? "Wait for page" : "Wait for material",
+            message.id,
+          ),
+        );
+      }
       if (message.nativeReload !== undefined) {
         pendingNativeTextureReloads.set(message.nativeReload, message);
         break;
@@ -1181,6 +1298,10 @@ function handle(event: Event) {
       break;
     case "streetRegion":
       if (worldEntry && event.serial === worldSerial) {
+        const end = streetRendererTrace?.(
+          "Install scene meshes",
+          `${event.meshes.length} region meshes`,
+        );
         loading.clear("region", "region-detail");
         if (reloadingStreet) {
           reloadingStreet = false;
@@ -1192,12 +1313,20 @@ function handle(event: Event) {
           }
           streetBatches = [];
         } else street?.installRegion(event.wanted, event.meshes, event.error);
+        end?.();
       }
       break;
     case "streetRegionBatch":
       if (worldEntry && event.serial === worldSerial) {
         if (reloadingStreet) streetBatches.push(...event.meshes);
-        else street?.installRegion(null, event.meshes);
+        else {
+          const end = streetRendererTrace?.(
+            "Install scene meshes",
+            `${event.meshes.length} streamed meshes`,
+          );
+          street?.installRegion(null, event.meshes);
+          end?.();
+        }
       }
       break;
     case "streetInteriors":
@@ -1207,6 +1336,10 @@ function handle(event: Event) {
     case "streetPending":
       if (worldEntry && event.serial === worldSerial) street?.installPending(event.boxes);
       break;
+    case "streetGeometryRead":
+      if (worldEntry && event.serial === worldSerial)
+        street?.installGeometryRead(event.id, event.archives, event.terrain, event.terrainFailures);
+      break;
     case "streetTerrainPlan":
       if (worldEntry && event.serial === worldSerial) street?.installTerrainPlan(event.tiles);
       break;
@@ -1215,6 +1348,19 @@ function handle(event: Event) {
       break;
     case "streetTexture":
       if (event.epoch === streetTextureEpoch) {
+        if (pipelineToggle.checked && streetPipeline) {
+          if (event.pipelineReadyAt !== undefined)
+            streetPipeline.handoff(event.id, event.pipelineReadyAt);
+          const traceKey = event.nativeReload ?? textureJob(event.id, event.ground);
+          pipelineTextureWaits.get(traceKey)?.();
+          pipelineTextureWaits.delete(traceKey);
+        }
+        const endInstall = streetRendererTrace?.(
+          event.id.startsWith(dynamicTerrainPrefix)
+            ? "Install page inputs"
+            : "Install material inputs",
+          event.id,
+        );
         if (event.nativeReload === undefined) {
           pendingTextures.delete(textureJob(event.id, event.ground));
           updateTextureLoading();
@@ -1231,6 +1377,7 @@ function handle(event: Event) {
           event.waterCoverage,
           event.mipSide,
         );
+        endInstall?.();
       }
       break;
     case "streetNavigation":
@@ -1261,7 +1408,13 @@ function handle(event: Event) {
         }
         const stage =
           phase === "base" ? "Terrain" : phase === "remaining" ? "Objects and terrain" : "";
-        loading.set(task, task === "region" ? "Nearby geometry" : "Nearby vegetation", {
+        const label =
+          event.task === "region"
+            ? "Nearby geometry"
+            : event.distant
+              ? "Distant vegetation"
+              : "Nearby vegetation";
+        loading.set(task, label, {
           done,
           total,
           detail:
@@ -2599,6 +2752,15 @@ function mountStreet(initialDestination?: StreetDestination, webgpuPreview?: Str
         known,
         karst: karstYaw !== undefined ? true : undefined,
         screenStreaming: webgpuPreview ? true : undefined,
+        garageStreaming: webgpuPreview && rendererReview.garageStreaming ? true : undefined,
+        garageStreamingHandoff:
+          webgpuPreview && rendererReview.garageStreamingHandoff ? true : undefined,
+        prioritizeOccludedGeometry:
+          webgpuPreview && rendererReview.occlusionStreamPriority && !rendererReview.garageStreaming
+            ? true
+            : undefined,
+        prioritizeOccludedVegetation:
+          webgpuPreview && rendererReview.occlusionStreamPriority ? true : undefined,
         prepareTerrainIndexBounds:
           webgpuPreview && rendererReview.terrainWorkerBounds && rendererReview.layeredTerrainTable
             ? true
@@ -2606,6 +2768,7 @@ function mountStreet(initialDestination?: StreetDestination, webgpuPreview?: Str
       });
     },
     streamView: (view: StreetStreamView) => send({ kind: "streetStreamView", view }),
+    terrainPageOrder: (pages: readonly string[]) => send({ kind: "streetTerrainPageOrder", pages }),
     streamDepth: (
       depth?: Extract<Request, { kind: "streetStreamDepth" }>["depth"],
       stockOnly?: true,
@@ -2627,6 +2790,9 @@ function mountStreet(initialDestination?: StreetDestination, webgpuPreview?: Str
       nativeSkyline?: true,
       nativeCanopyShadow?: true,
       mipSide?: number,
+      terrainNormalBlocksOnly?: true,
+      centerTerrainLookahead?: CenterTerrainLookahead,
+      terrainPageRank?: number,
     ) =>
       send({
         kind: "streetTexture",
@@ -2638,6 +2804,9 @@ function mountStreet(initialDestination?: StreetDestination, webgpuPreview?: Str
         nativeSkyline,
         nativeCanopyShadow,
         mipSide,
+        terrainNormalBlocksOnly,
+        centerTerrainLookahead,
+        terrainPageRank,
       }),
     requestNavigation: (point: readonly [number, number], known: string[]) =>
       send({ kind: "streetNavigation", serial: ++navigationSerial, point, known }),
@@ -2686,6 +2855,7 @@ function mountStreet(initialDestination?: StreetDestination, webgpuPreview?: Str
           }
         : undefined,
     );
+    street.setTerrainScheduler(terrainSchedulerToggle.checked);
     if (webgpuPreview) mountStreetFrameInspector(webgpuPreview);
     get("street-draw-chart-option").hidden = !webgpuPreview;
     updateStreetDrawChart();
@@ -2723,7 +2893,12 @@ function startStreetWorker() {
     streetStatus.textContent = event.message || "The first-person worker could not start.";
     loading.clear("region", "region-detail", "vegetation", "textures");
   };
-  source.postMessage({ kind: "streetImport", files } satisfies Request);
+  source.postMessage({
+    kind: "streetImport",
+    files,
+    pipelineTrace: streetPipeline?.connection(),
+    shadeHelper: terrainStreamingSettings().helperEnabled,
+  } satisfies Request);
   // Let native directory registration overlap time spent on the pause map.
   source.postMessage({ kind: "streetPrepareWorld" } satisfies Request);
 }
@@ -2746,6 +2921,7 @@ function startMaterialWorker() {
   };
   source.postMessage({
     kind: "streetMaterialsImport",
+    pipelineTrace: streetPipeline?.connection(),
     files,
     reloading: materialReload ? true : undefined,
   } satisfies Request);
@@ -3172,9 +3348,7 @@ async function openStreetWebgpuPreview(
       return;
     }
     if (!current()) return;
-    const requestedResidency = new URLSearchParams(location.search).get(
-      streetWebgpuResidencyParameter,
-    );
+    const requestedResidency = streetResidencySelect.value;
     const residency = isStreetWebgpuResidency(requestedResidency)
       ? requestedResidency
       : streetWebgpuDefaultResidency;
@@ -3300,7 +3474,8 @@ streetBindlessCheckbox.onchange = () => {
   saveStreetBindlessPreference(streetBindlessCheckbox.checked);
   restartStreetRenderer();
 };
-streetQuality.onchange = streetQualityMain.onchange = () => {
+streetQuality.onchange = streetQualityMain.onchange = (event) => {
+  if (event.target === streetResidencySelect) return;
   if (streetQuality.hidden || !street || !streetDialog.open) return;
   const next = normalizeStreetWebgpuQuality({
     automaticDistanceQuality: streetQualityDistance.checked,
@@ -3552,38 +3727,50 @@ const meshDebugContent = get("street-debug-content");
 const terrainDebugLegend = get("street-terrain-legend");
 const meshDebugLegend = get("street-mesh-legend");
 const meshDebugStatus = get<HTMLOutputElement>("street-mesh-culling-status");
+const terrainPriorityOverlay = get<HTMLCanvasElement>("street-terrain-priority-overlay");
+const terrainPriorityOption = get("street-terrain-priority-option");
+const showTerrainPriorityInView = input("street-terrain-priority-in-view");
 function updateStreetTerrainDebug() {
-  const mode =
-    cullingLayer.value === "mesh-closeup"
-      ? "mesh-closeup"
-      : cullingLayer.value === "meshes"
-        ? "meshes"
-        : "terrain";
+  const selected = cullingLayer.value;
+  const meshes = selected === "mesh-closeup" || selected === "meshes";
+  const mode = meshes || selected === "terrain-streaming" ? selected : "terrain";
   terrainDebugPanel.hidden = !showTerrainDebug.checked;
+  terrainPriorityOption.hidden = mode !== "terrain-streaming";
+  terrainPriorityOverlay.hidden =
+    !showTerrainDebug.checked || mode !== "terrain-streaming" || !showTerrainPriorityInView.checked;
   terrainDebugLegend.hidden = mode !== "terrain";
-  meshDebugCanvas.hidden = mode === "terrain";
-  meshDebugLegend.hidden = mode === "terrain";
-  meshDebugZoomControl.hidden = mode === "terrain";
-  meshDebugContent.classList.toggle("mesh-zoom-enabled", mode !== "terrain");
-  const zoom = mode === "terrain" ? streetMeshMapDefaultZoom : meshDebugZoomByMode[mode];
+  meshDebugCanvas.hidden = !meshes;
+  meshDebugLegend.hidden = !meshes;
+  meshDebugZoomControl.hidden = !meshes;
+  meshDebugContent.classList.toggle("mesh-zoom-enabled", meshes);
+  const zoom = meshes ? meshDebugZoomByMode[selected] : streetMeshMapDefaultZoom;
   meshDebugZoom.valueAsNumber = zoom;
   terrainDebugCanvas.setAttribute(
     "aria-label",
     mode === "terrain"
       ? "Nearby terrain, loading range, and camera frustum"
-      : "Top-down scene meshes and camera frustum",
+      : meshes
+        ? "Top-down scene meshes and camera frustum"
+        : "Top-down scene bounds with loading priority and material status",
   );
   meshDebugStatus.value = "";
+  if (street)
+    send({
+      kind: "streetGeometryDebug",
+      enabled: showTerrainDebug.checked && mode === "terrain-streaming",
+    });
   street?.setTerrainDebug(
     showTerrainDebug.checked ? terrainDebugCanvas : undefined,
     mode,
     meshDebugStatus,
-    mode !== "terrain" ? meshDebugCanvas : undefined,
+    meshes ? meshDebugCanvas : undefined,
     zoom,
+    terrainPriorityOverlay.hidden ? undefined : terrainPriorityOverlay,
   );
 }
 showTerrainDebug.onchange = updateStreetTerrainDebug;
 cullingLayer.onchange = updateStreetTerrainDebug;
+showTerrainPriorityInView.onchange = updateStreetTerrainDebug;
 function setStreetMeshZoom(zoom: number) {
   const mode = cullingLayer.value;
   if (mode !== "meshes" && mode !== "mesh-closeup") return;
@@ -3750,6 +3937,7 @@ streetDialog.addEventListener("close", () => {
   }
 });
 function releaseStreet() {
+  streetPipeline?.setExpanded(false);
   drawChart.setEnabled(false);
   streetWebgpuAttempt++;
   controlsCollapse?.remove();
@@ -3958,7 +4146,13 @@ function reloadStreetWorker() {
     }
     if (streetWorker === next) handle(data);
   };
-  next.postMessage({ kind: "streetImport", files, reloading: true } satisfies Request);
+  next.postMessage({
+    kind: "streetImport",
+    files,
+    reloading: true,
+    pipelineTrace: streetPipeline?.connection(),
+    shadeHelper: terrainStreamingSettings().helperEnabled,
+  } satisfies Request);
 }
 
 if (import.meta.hot) {

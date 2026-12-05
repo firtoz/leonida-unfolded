@@ -14,6 +14,14 @@ export type StreetCanopyShadowMip = {
   channels: Uint8Array<ArrayBuffer>;
 };
 
+export function compactCanopyAtlasImage(image: StreetTextureImage, maximumWidth?: number) {
+  if (!maximumWidth || image.width <= maximumWidth || image.baseLevelOnly) return image;
+  const mips = image.authoredMips;
+  const level = mips?.findIndex(({ width }) => width <= maximumWidth) ?? -1;
+  if (!mips || level < 0) return image;
+  return { ...image, ...mips[level], authoredMips: mips.slice(level + 1) };
+}
+
 export function packCanopyShadowMips(
   image: StreetTextureImage,
 ): StreetCanopyShadowMip[] | undefined {
@@ -43,6 +51,13 @@ export function packCanopyShadowMips(
     return { width: width / 2, height, channels };
   });
 }
+export const streetCanopyBasis = {
+  minimumEyeDistanceSquared: 1e-8,
+  minimumRightLengthSquared: 1e-8,
+  alternateAxisMaximumX: 0.8,
+  minimumOctahedralDenominator: 1e-5,
+} as const;
+
 export const streetCanopySampling = {
   reprojectionEpsilon: 0.00010001659,
   samplingLodBias: 4,

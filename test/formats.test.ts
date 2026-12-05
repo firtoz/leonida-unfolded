@@ -48,13 +48,14 @@ import {
   streetCapacity,
 } from "../src/street-capacity";
 import { streetFrustum, streetTerrainFrustum } from "../src/street-priority";
+import { streetTexturePlanning } from "../src/street-streaming-constants";
 import {
   streetCameraFrustumCorners,
   streetWebgpuProjection,
 } from "../src/street-camera-projection";
 import { terrainDebugRaster } from "../src/street-terrain-thumbnail";
 import { keepStreetStructureAcrossPartialRegion } from "../src/street-worker";
-import { loadStreetRegion } from "../src/street-mesh";
+import { loadStreetRegion, type StreetChunk } from "../src/street-mesh";
 import { loadCollisionRegions } from "../src/street-collision";
 import {
   defaultStreetFov,
@@ -67,6 +68,7 @@ import {
   distantCanopyCandidates,
   nativePackedPlantCandidates,
   nearbyVegetationSources,
+  packedGrassPlacementBounds,
   placeVegetation,
   readVegetationBatch,
   readVegetationGraphics,
@@ -227,11 +229,74 @@ test("a superseded native terrain lookup does not fetch packaged terrain", async
   }
 });
 
+test("a superseded region does not publish a structure returned by an in-flight cache read", async () => {
+  let active = true;
+  let cacheReads = 0;
+  const delivered: StreetChunk[] = [];
+  const cached: StreetChunk = {
+    id: "test-structure",
+    kind: "structure",
+    origin: [0, 0, 0],
+    bounds: [10, 0, 0, 11, 1, 1],
+    vertices: new Float32Array(),
+    indices: new Uint16Array(),
+  };
+  const cache = {
+    async get(_kind: string, key: string) {
+      if (!key.startsWith("object-")) return;
+      cacheReads++;
+      await Promise.resolve();
+      active = false;
+      return cached;
+    },
+  } as Pick<StreetAssetCache, "get"> as StreetAssetCache;
+  const result = await loadStreetRegion(
+    new Archive("levels.rpf", new Blob()),
+    [0, 0],
+    [],
+    false,
+    (meshes) => delivered.push(...meshes),
+    () => active,
+    async () => [
+      {
+        name: cached.id,
+        center: [10, 0],
+        instance: [0],
+        streams: [[0, 1]],
+        system: 1,
+        at: 0,
+        hash: 0,
+        indexed: true,
+      },
+    ],
+    false,
+    undefined,
+    undefined,
+    undefined,
+    cache,
+    undefined,
+    undefined,
+    async () => [],
+  );
+  expect(cacheReads).toBe(1);
+  expect(delivered).toEqual([]);
+  expect(result.meshes).toEqual([]);
+});
+
 test("folder import retains the optional native impostor texture pack", () => {
   const atlas = new File(["RDS5"], "Octa_Imposters.ttpf");
   const files: Record<string, File> = {};
   accept([atlas, new File([], "unrelated.ttpf")], files);
   expect(files).toEqual({ "data/ttdb/props/octa_imposters.ttpf": atlas });
+});
+
+test("folder import retains vehicle material packs referenced by placed wrecks", () => {
+  const main = new File(["RDS5"], "ttdb_vehicles.ttpf");
+  const loose = new File(["RDS5"], "ttdb_vehicles_loose_0_1.ttpf");
+  const files: Record<string, File> = {};
+  accept([main, loose], files);
+  expect(files["data/ttdb/vehicles/ttdb_vehicles.ttpf"]).toBe(main);
+  expect(files["data/ttdb/vehicles/ttdb_vehicles_loose_0_1.ttpf"]).toBe(loose);
 });
 
 test("water optics uses the authored grid center and pairs independently named BC6H resources", async () => {
@@ -1675,6 +1740,42 @@ test("keyed woody batches use the truncated authored start and 20 m outer fade",
   expect(vegetationCandidates([stand], [0, 0])).toHaveLength(36);
 });
 
+test("the pre-read grass envelope contains the placed model at maximum scale and tilt", async () => {
+  const local: Parameters<typeof packedGrassPlacementBounds>[1] = [-2, -0.5, -1, 1, 2, 4];
+  const layout = { low: [80, -32, 3], high: [90, -20, 7], scaleMin: 1, scaleMax: 5, stride: 16 };
+  const poses = new DataView(new ArrayBuffer(4 * layout.stride));
+  for (const [i, heading] of [0, 18, 36, 54].entries()) {
+    const at = i * layout.stride;
+    for (const axis of [0, 2, 4]) poses.setUint16(at + axis, i % 2 ? 0xffff : 0, true);
+    poses.setUint8(at + 6, i % 2 ? 255 : 0);
+    poses.setUint8(at + 7, i < 2 ? 255 : 0);
+    poses.setUint8(at + 11, 255);
+    poses.setUint8(at + 13, heading);
+  }
+  const mesh = await placeVegetation(
+    {
+      id: "fixture",
+      kind: "foliage",
+      origin: [0, 0, 0],
+      bounds: local,
+      vertices: new Float32Array(),
+      indices: new Uint32Array(),
+    },
+    { name: "fixture", hash: 0, system: 1, streams: [] },
+    [0, 0, 0, 4, 1, 30, 80, -32, 90, -20],
+    { instanceLayouts: new Map([[0, layout]]), pages: new Map(), instances: async () => poses },
+    "vegetation:test",
+    30,
+  );
+  const envelope = packedGrassPlacementBounds(layout, local)!;
+  expect(mesh.instances?.ids).toHaveLength(4);
+  for (let axis = 0; axis < 3; axis++) {
+    expect(envelope[axis]).toBeLessThanOrEqual(mesh.bounds[axis] + mesh.origin[axis]);
+    expect(envelope[axis + 3]).toBeGreaterThanOrEqual(mesh.bounds[axis + 3] + mesh.origin[axis]);
+  }
+  expect(packedGrassPlacementBounds(layout, [0, 0, 0, Infinity, 1, 1])).toBeUndefined();
+});
+
 test("keyed woody batches preserve valid pivots outside the geometry box", async () => {
   const data = new DataView(new ArrayBuffer(0x210)),
     at = 0x50,
@@ -2622,11 +2723,13 @@ test("the foreground plan preserves scene, ground and layered textures across re
     wanted: new Set(["local"]),
     queue: ["local"],
     foregroundRoad: [],
+    dynamic: [],
   });
   world["requestTextureSet"](true, {
     wanted: new Set(["ground"]),
     queue: ["ground"],
     foregroundRoad: [],
+    dynamic: [],
   });
   world["trimTerrainTextures"]();
   expect(requests).toEqual(["local", "ground"]);
@@ -2689,11 +2792,17 @@ test("the foreground road can start while object texture requests fill the regul
   const road = ["road-weights:mask", "road-surface:color", "road-height:height"];
   const otherRoad = ["road-weights:other", "road-surface:other"];
   for (let i = 0; i < streetBudgets.materialReads; i++) world["pending"].add("object-" + i);
-  world["requestTextureSet"](false, { wanted: new Set(road), queue: road, foregroundRoad: road });
+  world["requestTextureSet"](false, {
+    wanted: new Set(road),
+    queue: road,
+    foregroundRoad: road,
+    dynamic: [],
+  });
   world["requestTextureSet"](false, {
     wanted: new Set(otherRoad),
     queue: otherRoad,
     foregroundRoad: otherRoad,
+    dynamic: [],
   });
   expect(requested).toEqual(road);
   for (const id of road) world.installTexture(id, null, false);
@@ -2701,8 +2810,72 @@ test("the foreground road can start while object texture requests fill the regul
     wanted: new Set(otherRoad),
     queue: otherRoad,
     foregroundRoad: otherRoad,
+    dynamic: [],
   });
   expect(requested).toEqual([...road, ...otherRoad]);
+});
+
+test("visible terrain pages start while ordinary material reads are full", () => {
+  const requests: string[] = [];
+  const world = new StreetWorld(
+    { getExtension: () => null } as unknown as WebGL2RenderingContext,
+    [0, 0, 0],
+    () => {},
+    (id) => requests.push(id),
+  );
+  for (let i = 0; i < streetBudgets.materialReads; i++) world["pending"].add("object-" + i);
+  const capacity = streetTexturePlanning.terrainPagesInFlight;
+  const followupCapacity = streetTexturePlanning.terrainPagesInFlightAfterFirstBake;
+  const dynamic = Array.from(
+    { length: followupCapacity + 3 },
+    (_, index) => "dynamic-terrain:" + index,
+  );
+  const plan = { wanted: new Set(dynamic), queue: ["ordinary"], foregroundRoad: [], dynamic };
+  world["requestTextureSet"](false, plan);
+  world["requestTextureSet"](false, plan);
+  expect(requests).toEqual(dynamic.slice(0, capacity));
+  world.installTexture(dynamic[0]!, null, false);
+  world["requestTextureSet"](false, plan);
+  expect(requests).toEqual(dynamic.slice(0, capacity + 1));
+  world["pending"].delete(dynamic[1]);
+  world["textures"].set(dynamic[1], { webgl: null });
+  world["requestTextureSet"](false, plan);
+  expect(requests).toEqual(dynamic.slice(0, followupCapacity + 2));
+});
+
+test("one newly confirmed center page can start while previous terrain bakes are pending", () => {
+  const requests: string[] = [];
+  const centerReadAhead: string[] = [];
+  const world = new StreetWorld(
+    null,
+    [0, 0, 0],
+    () => {},
+    (id, _ground, _compression, _reload, _skyline, _shadow, _mip, _normalBlocks, lookahead) => {
+      requests.push(id);
+      if (lookahead) centerReadAhead.push(id);
+    },
+  );
+  const capacity = streetTexturePlanning.terrainPagesInFlight;
+  const oldPages = Array.from({ length: capacity }, (_, index) => "dynamic-terrain:old-" + index);
+  const makePlan = (dynamic: string[], centerTerrainPage?: string) => ({
+    wanted: new Set(dynamic),
+    queue: [],
+    foregroundRoad: [],
+    dynamic,
+    centerTerrainPage,
+  });
+  world["requestTextureSet"](false, makePlan(oldPages));
+  const center = "dynamic-terrain:first-center";
+  const next = "dynamic-terrain:next-center";
+  world["requestTextureSet"](false, makePlan([center, ...oldPages]));
+  expect(requests).toEqual(oldPages);
+  world["requestTextureSet"](false, makePlan([center, ...oldPages], center));
+  world["requestTextureSet"](false, makePlan([next, ...oldPages], next));
+  expect(requests).toEqual([...oldPages, center]);
+  world.installTexture(center, null, false);
+  world["requestTextureSet"](false, makePlan([next, ...oldPages], next));
+  expect(requests).toEqual([...oldPages, center, next]);
+  expect(centerReadAhead).toEqual([center, next]);
 });
 
 test("settled terrain requests retain every available authored layer group", () => {
@@ -3440,8 +3613,45 @@ test("single-mip BC1 material reads its first block rather than the packed tail"
     padding: new Uint16Array(1),
   };
   const loader = new StreetTextures(new Map(), new Map([[path, pack]]));
-  const image = await loader.image("terrain-layer:color:" + id, false);
+  const key = "terrain-layer:color:" + id;
+  const image = await loader.image(key, false);
   expect(image?.rgba.every((value) => value === 255)).toBeTrue();
+
+  const alias = "0x0000000000000002";
+  const aliasBytes = bytes.slice();
+  view(aliasBytes).setUint16(0, 0xf800, true);
+  const aliasTexture = { ...texture, id: alias };
+  const aliasPack = {
+    ...pack,
+    source: new Archive(path, new Blob([aliasBytes])),
+    descriptors: [aliasTexture],
+  };
+  const resolver = new StreetTextures(
+    new Map([["textures.rpf", new Archive("textures.rpf", new Blob())]]),
+    new Map(),
+  );
+  resolver["aliases"] = Promise.resolve(new Map([[id, alias]]));
+  const directReady = Promise.withResolvers<void>();
+  const aliasStarted = Promise.withResolvers<void>();
+  let directPresent = true;
+  resolver["findSource"] = async (key) => {
+    if (key === alias) {
+      aliasStarted.resolve();
+      return { pack: aliasPack, texture: aliasTexture };
+    }
+    await directReady.promise;
+    return directPresent ? { pack, texture } : undefined;
+  };
+  const pending = resolver.image(key, false);
+  try {
+    await aliasStarted.promise;
+  } finally {
+    directReady.resolve();
+  }
+  expect(await pending).toEqual(image);
+  directPresent = false;
+  const fallback = await resolver.image(key, false);
+  expect([...fallback!.rgba.slice(0, 4)]).toEqual([255, 0, 0, 255]);
 });
 
 test("a BCPack top level can use a lower BC1 level in a readable chunk", async () => {
@@ -3495,6 +3705,25 @@ test("a BCPack top level can use a lower BC1 level in a readable chunk", async (
   expect(await routed.image("0xdef0aabbccddeeff", false)).toEqual(image);
   expect(unrelated.bytesRead).toBe(0);
   expect(checked).toEqual([match.path]);
+  const later = new Archive("data/ttdb/maps/lower_priority.ttpf", new Blob([bytes]));
+  const gate = Promise.withResolvers<void>();
+  const ordered = new StreetTextures(
+    new Map([
+      [match.path, match],
+      [later.path, later],
+    ]),
+    new Map(),
+    undefined,
+    async (archive) => {
+      if (archive === later) await gate.promise;
+    },
+  );
+  try {
+    expect(await ordered.image("0xdef0aabbccddeeff", false)).toEqual(image);
+    expect(later.bytesRead).toBe(0);
+  } finally {
+    gate.resolve();
+  }
   const rejected = new StreetTextures(
     candidates,
     new Map(),

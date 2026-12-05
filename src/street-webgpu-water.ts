@@ -130,6 +130,7 @@ export class StreetWebgpuWater {
     private readonly layout: GPUBindGroupLayout,
     private readonly coverageLayout: GPUBindGroupLayout | undefined,
     private readonly depthCopy: GPUComputePipeline,
+    private readonly descriptors: ReadonlyMap<GPURenderPipeline, GPURenderPipelineDescriptor>,
     private readonly pipeline: (
       mode: InstanceMode,
       shade: boolean,
@@ -281,17 +282,19 @@ export class StreetWebgpuWater {
       layout: "auto",
       compute: { module: device.createShaderModule({ code: depthCopyShader }), entryPoint: "main" },
     });
+    const descriptors = new Map<GPURenderPipeline, GPURenderPipelineDescriptor>();
+    const compile = async (description: GPURenderPipelineDescriptor) => {
+      const compiled = await device.createRenderPipelineAsync(description);
+      descriptors.set(compiled, description);
+      return compiled;
+    };
     const [pipelines, copy] = await Promise.all([
       Promise.all(
         (["ordinary", "rigid", "affine"] as const).map(
           async (mode) =>
             [
               mode,
-              await Promise.all(
-                [false, true].map((shade) =>
-                  device.createRenderPipelineAsync(descriptor(mode, shade)),
-                ),
-              ),
+              await Promise.all([false, true].map((shade) => compile(descriptor(mode, shade)))),
             ] as const,
         ),
       ),
@@ -304,12 +307,52 @@ export class StreetWebgpuWater {
       const key = `${mode}:${shade}:${clipped}:${covered}`;
       let result = variants.get(key);
       if (!result) {
-        result = device.createRenderPipeline(descriptor(mode, shade, clipped, covered));
+        const description = descriptor(mode, shade, clipped, covered);
+        result = device.createRenderPipeline(description);
+        descriptors.set(result, description);
         variants.set(key, result);
       }
       return result;
     };
-    return new StreetWebgpuWater(device, format, layout, coverageLayout, copy, pipeline);
+    return new StreetWebgpuWater(
+      device,
+      format,
+      layout,
+      coverageLayout,
+      copy,
+      descriptors,
+      pipeline,
+    );
+  }
+
+  inspectionDescriptor(pipeline: GPURenderPipeline) {
+    return this.descriptors.get(pipeline);
+  }
+
+  tintDescriptor(pipeline: GPURenderPipeline): GPURenderPipelineDescriptor | undefined {
+    const original = this.descriptors.get(pipeline);
+    const fragment = original?.fragment;
+    if (!original || fragment?.entryPoint !== "fragmentWater") return;
+    const [target] = Array.from(fragment.targets);
+    if (!target?.blend) return;
+    return {
+      ...original,
+      label: "Explore water priority tint",
+      fragment: {
+        ...fragment,
+        entryPoint: "fragmentWaterTint",
+        targets: [
+          {
+            ...target,
+            blend: {
+              // The tint fragment already multiplies source RGB by alpha.
+              color: { ...target.blend.color, srcFactor: "constant" },
+              alpha: target.blend.alpha,
+            },
+          },
+        ],
+      },
+    };
   }
 
   private coverageGroup(view: GPUTextureView) {

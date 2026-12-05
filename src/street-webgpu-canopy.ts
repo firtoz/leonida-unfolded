@@ -3,7 +3,10 @@ import {
   streetImposterExtentLayout as extent,
   streetImposterShapeMode,
 } from "./street-imposter-constants";
-import { streetCanopySampling as sampling } from "./street-canopy-atlas";
+import {
+  streetCanopyBasis as basis,
+  streetCanopySampling as sampling,
+} from "./street-canopy-atlas";
 import {
   streetDiffuseCutoutAlpha,
   streetLeafBacklight as leaf,
@@ -55,8 +58,8 @@ fn canopyNormalize(value:vec3<f32>)->vec3<f32>{
 }
 fn canopyRight(axis:vec3<f32>,toward:vec3<f32>)->vec3<f32>{
   let right=cross(axis,toward);
-  let alternate=select(vec3(0.0,1.0,0.0),vec3(1.0,0.0,0.0),abs(toward.x)<.8);
-  return canopyNormalize(select(cross(alternate,toward),right,dot(right,right)>=1e-8));
+  let alternate=select(vec3(0.0,1.0,0.0),vec3(1.0,0.0,0.0),abs(toward.x)<${basis.alternateAxisMaximumX});
+  return canopyNormalize(select(cross(alternate,toward),right,dot(right,right)>=${basis.minimumRightLengthSquared}));
 }
 fn tileNormal(tile:vec2<f32>)->vec3<f32>{
   let p=vec2(tile.x+tile.y,tile.x-tile.y);
@@ -77,7 +80,7 @@ struct CanopyViews {
 }
 fn canopyViews(toward:vec3<f32>) -> CanopyViews {
   let up=clamp((toward.z+1.0/14.0)*(14.0/15.0),0.0,1.0);
-  let denom=max(1e-5,abs(toward.x)+abs(toward.y)+up);
+  let denom=max(${basis.minimumOctahedralDenominator},abs(toward.x)+abs(toward.y)+up);
   let view=3.5*clamp(vec2(1.0)+vec2(toward.y+toward.x,toward.y-toward.x)/denom,vec2(0.0),vec2(2.0));
   let tile=floor(view);
   let f=fract(view);
@@ -176,7 +179,7 @@ fn projectCanopy(point:vec4<f32>,uv:vec2<f32>,pivot:vec3<f32>,
   let centerWorld=transform*point.xyz+pivot;
   let delta=frame.eye.xyz-centerWorld;
   let localEye=(cx*delta.x+cy*delta.y+cz*delta.z)/determinant;
-  let toward=select(vec3(1.0,0.0,0.0),safeNormalize(localEye),dot(localEye,localEye)>1e-8);
+  let toward=select(vec3(1.0,0.0,0.0),safeNormalize(localEye),dot(localEye,localEye)>${basis.minimumEyeDistanceSquared});
   let axis=select(select(vec3(0.0,0.0,1.0),vec3(0.0,1.0,0.0),uv.y==1.0),vec3(1.0,0.0,0.0),uv.y==0.0);
   let right=canopyRight(axis,toward);
   let aspect=select(vec2(1.0),crop.xy,crop.x>0.0);

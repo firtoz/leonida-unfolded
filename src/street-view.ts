@@ -1,3 +1,5 @@
+import { streetRendererTrace } from "./street-pipeline-trace";
+import type { CenterTerrainLookahead } from "./street-streaming-constants";
 import { streetMeshMapDefaultZoom } from "./street-culling-debug-constants";
 import { streetControlPosition, streetControlValue, streetWheelSteps } from "./street-controls";
 import {
@@ -87,6 +89,8 @@ import type { StreetPendingBox, StreetStreamView } from "./street-priority";
 import {
   paintStreetMeshFrustum,
   paintStreetTerrainDebug,
+  paintStreetTerrainStreaming,
+  paintStreetTerrainStreamingOverlay,
   type StreetDebugMode,
 } from "./street-terrain-debug";
 import { streetLighting, streetProjectionFarPlane } from "./street-lighting";
@@ -2106,6 +2110,7 @@ export class StreetView {
   private aerialUsesOverview = false;
   private minimapPosition: [number, number] | null = null;
   private terrainDebugCanvas?: HTMLCanvasElement;
+  private terrainPriorityOverlay?: HTMLCanvasElement;
   private meshDebugCanvas?: HTMLCanvasElement;
   private meshDebugZoom = streetMeshMapDefaultZoom;
   private cullingDebugMode: StreetDebugMode = "terrain";
@@ -2130,6 +2135,9 @@ export class StreetView {
             nativeSkyline?: true,
             nativeCanopyShadow?: true,
             mipSide?: number,
+            terrainNormalBlocksOnly?: true,
+            centerTerrainLookahead?: CenterTerrainLookahead,
+            terrainPageRank?: number,
           ) => void;
           requestNavigation?: (point: readonly [number, number], known: string[]) => void;
           requestVegetation?: (
@@ -2138,6 +2146,7 @@ export class StreetView {
             lookOnly?: true,
           ) => void;
           streamView?: (view: StreetStreamView) => void;
+          terrainPageOrder?: (pages: readonly string[]) => void;
           streamDepth?: (
             depth?: { camera: StreetStreamView; tiles: StreetDepthTiles },
             stockOnly?: true,
@@ -2173,6 +2182,7 @@ export class StreetView {
     this.gl = gl;
     if (preview) {
       preview.setTextureAdmissionWake(() => this.draw());
+      preview.setInstancePreparationWake(() => this.draw());
       this.shadows = new StreetShadows(null, false, preview.maxTextureDimension2D);
       if (preview.needsLocalShadowSchedule)
         this.detailShadows = new StreetShadows(
@@ -2239,6 +2249,7 @@ export class StreetView {
             mesh.webgpuPreview,
             mesh.streamDepth,
             () => this.draw(),
+            mesh.terrainPageOrder,
           )
         : null;
     this.aerial = gl?.createTexture() ?? null;
@@ -2351,7 +2362,11 @@ export class StreetView {
 
   private observeCanvas() {
     const resize = new ResizeObserver(([entry]) => {
-      this.canvasSize = [entry.contentRect.width, entry.contentRect.height];
+      const { width, height } = entry.contentRect;
+      if (width !== this.canvasSize[0] || height !== this.canvasSize[1]) {
+        this.canvasSize = [width, height];
+        this.world?.invalidateViewDepth();
+      }
       this.draw();
     });
     resize.observe(this.canvas);
@@ -2390,12 +2405,14 @@ export class StreetView {
   private look(event: PointerEvent) {
     if (!this.drag) return;
     this.hasStreetInput = true;
+    const { yaw, pitch } = this;
     this.yaw -= event.movementX * 0.003;
     this.pitch = clamp(
       this.pitch - event.movementY * 0.003,
       -maximumStreetPitch,
       maximumStreetPitch,
     );
+    if (this.yaw !== yaw || this.pitch !== pitch) this.world?.invalidateViewDepth();
     this.draw(false);
   }
 
@@ -2530,25 +2547,49 @@ export class StreetView {
   installPending(boxes: StreetPendingBox[]) {
     if (this.world?.installPending(boxes)) this.draw();
   }
+  installGeometryRead(
+    id: string | undefined,
+    archives: number[],
+    terrain: StreetPendingBox[],
+    terrainFailures: string[],
+  ) {
+    if (this.world?.installGeometryRead(id, archives, terrain, terrainFailures))
+      this.paintTerrainDebug();
+  }
   installTerrainPlan(tiles: StreetPendingBox[]) {
     this.world?.installTerrainPlan(tiles);
-    if (this.terrainDebugCanvas) this.draw();
+    if (this.terrainDebugCanvas) this.paintTerrainDebug();
   }
+  stopPipelineTiming() {
+    this.world?.stopPipelineTiming();
+  }
+
+  setTerrainScheduler(enabled: boolean) {
+    this.world?.setTerrainScheduler(enabled);
+    this.redraw();
+  }
+
   setTerrainDebug(
     canvas?: HTMLCanvasElement,
     mode: StreetDebugMode = "terrain",
     status?: HTMLOutputElement,
     meshCanvas?: HTMLCanvasElement,
     meshZoom = streetMeshMapDefaultZoom,
+    priorityOverlay?: HTMLCanvasElement,
   ) {
     this.terrainDebugCanvas = canvas;
+    this.terrainPriorityOverlay = priorityOverlay;
     this.meshDebugCanvas = meshCanvas;
     this.meshDebugZoom = meshZoom;
     this.cullingDebugMode = mode;
     this.cullingDebugStatus = status;
+    this.world?.setTerrainStreamingDebug(
+      Boolean(canvas) && mode === "terrain-streaming",
+      Boolean(priorityOverlay),
+    );
     this.world?.setCullingDebug(
       Boolean(canvas) && mode === "terrain",
-      Boolean(canvas) && mode !== "terrain",
+      Boolean(canvas) && (mode === "meshes" || mode === "mesh-closeup"),
     );
     cancelAnimationFrame(this.terrainDebugFrame);
     this.terrainDebugFrame = 0;
@@ -2566,6 +2607,11 @@ export class StreetView {
 
   private paintTerrainDebug() {
     if (!this.terrainDebugCanvas) return;
+    if (this.cullingDebugMode === "terrain-streaming") {
+      const debug = this.world?.terrainStreamingDebugView();
+      if (debug) paintStreetTerrainStreaming(this.terrainDebugCanvas, debug.camera, debug.pages);
+      return;
+    }
     if (this.cullingDebugMode !== "terrain") {
       const closeup = this.cullingDebugMode === "mesh-closeup";
       const world = this.world;
@@ -3255,7 +3301,7 @@ export class StreetView {
   setLighting(enabled: boolean, minute: number, cloudCover = 0.55, environment = this.environment) {
     this.environment = environment;
     this.lighting = enabled ? streetLighting(minute, cloudCover, environment) : undefined;
-    this.world?.setLighting(enabled);
+    this.world?.setLighting(this.lighting);
     this.draw();
   }
 
@@ -3651,6 +3697,7 @@ export class StreetView {
       }
       if (this.world) {
         const scheduleShadows = legacy || this.world.presentsNativeShadows;
+        if (scheduleShadows && this.world.takeGarageShadowFallback()) this.shadows.invalidate();
         const revision = this.world.shadowRevision;
         if (legacy) {
           gl.uniform1i(this.locations("sunShadows"), 0);
@@ -3729,11 +3776,23 @@ export class StreetView {
                   this.paintShadowCascade(center, inside, axes, !moving, target, camera),
               )
             : undefined;
+        const light = this.lighting;
+        const shadowSamplesComplete =
+          !light ||
+          (scheduleShadows &&
+            [this.shadows, this.distantShadows, detail].every(
+              (pass) =>
+                !pass ||
+                !pass.mayCast(light.sunDirection, light.sunlight[0], altitude) ||
+                pass.sample !== undefined,
+            ) &&
+            (!overhead || overhead.sample !== undefined));
         this.world.setShadowSampling(
           this.lighting ? this.shadows.sample : undefined,
           this.lighting ? this.distantShadows?.sample : undefined,
           this.lighting && scheduleShadows ? detail?.sample : undefined,
           this.lighting && scheduleShadows ? overhead?.sample : undefined,
+          shadowSamplesComplete,
         );
         // Match the native eight-sample cycle on full rendered frames.
         const ditherEnabled = !this.reducedMotion.matches;
@@ -3745,6 +3804,10 @@ export class StreetView {
             ditherEnabled ? 4 : 0,
             h,
           );
+        const endFrame = streetRendererTrace?.(
+          "Prepare frame",
+          this.world.usesNativeRenderer ? "WebGPU CPU frame" : "WebGL CPU frame",
+        );
         const result = this.world.paint(
           camera,
           [w, h],
@@ -3760,6 +3823,13 @@ export class StreetView {
           drawSky,
           rendererReview.occlusion || this.world.usesNativeRenderer ? () => this.draw() : undefined,
         );
+        endFrame?.();
+        if (this.terrainPriorityOverlay)
+          paintStreetTerrainStreamingOverlay(
+            this.terrainPriorityOverlay,
+            camera,
+            this.world.terrainStreamingDebugView()?.pages ?? [],
+          );
         chunks = result.draws;
         textured = result.textured;
         groundDraws = result.groundDraws;

@@ -1,9 +1,20 @@
 import {
+  beginExploreWorkerJob,
+  installExploreWorkerTrace,
+  type WorkerTraceInit,
+} from "./street-worker-tracing";
+import {
   findStreetTerrainLips,
   type StreetTerrainLipGeometry,
 } from "./street-terrain-lip-geometry";
 
 const worker = self as unknown as DedicatedWorkerGlobalScope;
-worker.onmessage = ({ data }: MessageEvent<StreetTerrainLipGeometry>) => {
-  worker.postMessage(findStreetTerrainLips(data));
+worker.onmessage = ({ data }: MessageEvent<StreetTerrainLipGeometry | WorkerTraceInit>) => {
+  if ("kind" in data) return installExploreWorkerTrace(data);
+  const end = beginExploreWorkerJob("Find terrain lips", "Geometry batch");
+  try {
+    worker.postMessage(findStreetTerrainLips(data));
+  } finally {
+    end();
+  }
 };

@@ -1,3 +1,5 @@
+import type { StreetInstanceRange } from "./street-visible-instances";
+
 export type StreetInspectionView = {
   mode: "normal" | "isolated" | "through";
   draw?: number;
@@ -5,6 +7,10 @@ export type StreetInspectionView = {
 };
 
 type InspectionMesh = { id: string; kind: string; modelName?: string; instances?: object };
+export type StreetStreamingTints = ReadonlyMap<
+  InspectionMesh,
+  { mesh?: GPUColor; spans?: ReadonlyMap<number, GPUColor> }
+>;
 
 type InspectionDraw = {
   id: number;
@@ -19,6 +25,7 @@ type InspectionDraw = {
   instanced: boolean;
   first: number;
   firstInstance: number;
+  sourceInstanceRanges?: readonly StreetInstanceRange[];
   baseVertex: number;
   textures: string[];
   selectable: boolean;
@@ -105,6 +112,7 @@ function proxy<T extends object>(target: T, methods: Partial<T>): T {
 
 export class StreetFrameInspector {
   private view = normalView;
+  private streamingTints?: StreetStreamingTints;
   private onUnavailable?: () => void;
   private selectedDrawSeen = false;
   private listener?: (frame: StreetInspectionFrame, textures: InspectionTexture[]) => void;
@@ -118,25 +126,37 @@ export class StreetFrameInspector {
   private readonly identities = new WeakMap<object, number>();
   private nextIdentity = 1;
   private geometry = new WeakMap<GPUBuffer, InspectionMesh>();
-  private readonly tints = new WeakMap<GPURenderPipeline, GPURenderPipeline>();
+  private readonly tints = new WeakMap<GPURenderPipeline, GPURenderPipeline | null>();
   private readonly probePipelines = new WeakMap<GPURenderPipeline, GPURenderPipeline>();
   private readonly liveTextures = new Map<string, { texture: GPUTexture; label: string }>();
   private drawTextures: string[] = [];
   private drawMesh?: InspectionMesh;
   private drawMaterial?: string;
   private drawRevision?: number;
+  private sourceInstanceRanges?: readonly StreetInstanceRange[];
 
   constructor(
     private readonly device: GPUDevice,
     private readonly descriptor: (
       pipeline: GPURenderPipeline,
     ) => GPURenderPipelineDescriptor | undefined,
+    private readonly tintDescriptor?: (
+      pipeline: GPURenderPipeline,
+    ) => GPURenderPipelineDescriptor | undefined,
   ) {}
 
   get active() {
+    return this.inspecting || Boolean(this.streamingTints?.size);
+  }
+
+  private get inspecting() {
     return Boolean(
       this.listener || this.probe || this.view.mode !== "normal" || this.view.color !== "none",
     );
+  }
+
+  setStreamingTints(tints?: StreetStreamingTints) {
+    this.streamingTints = tints;
   }
 
   get capturing() {
@@ -334,10 +354,13 @@ export class StreetFrameInspector {
     material: string,
     textures: readonly (GPUTexture | undefined)[],
     revision?: number,
+    sourceInstanceRanges?: readonly StreetInstanceRange[],
   ) {
     this.drawMesh = mesh;
     this.drawMaterial = material;
     this.drawRevision = revision;
+    this.sourceInstanceRanges = sourceInstanceRanges;
+    if (!this.inspecting) return;
     this.drawTextures = textures
       .filter((texture) => texture !== undefined)
       .map((texture) => this.registerTexture(texture));
@@ -348,6 +371,7 @@ export class StreetFrameInspector {
     this.drawMesh = undefined;
     this.drawMaterial = undefined;
     this.drawRevision = undefined;
+    this.sourceInstanceRanges = undefined;
   }
 
   private identity(resource: object | null | undefined) {
@@ -376,13 +400,25 @@ export class StreetFrameInspector {
 
   private tint(pipeline: GPURenderPipeline) {
     const existing = this.tints.get(pipeline);
-    if (existing) return existing;
+    if (existing !== undefined) return existing ?? undefined;
+    const customTint = this.tintDescriptor?.(pipeline);
+    if (customTint) {
+      const tinted = this.device.createRenderPipeline(customTint);
+      this.tints.set(pipeline, tinted);
+      return tinted;
+    }
     const original = this.descriptor(pipeline);
     const fragment = original?.fragment;
-    if (!original || original.layout === "auto" || !fragment) return;
+    if (!original || original.layout === "auto" || !fragment) {
+      this.tints.set(pipeline, null);
+      return;
+    }
     const targets = Array.from(fragment.targets);
     const target = targets[0];
-    if (!target || target.blend || targets.length !== 1) return;
+    if (!target || target.blend || targets.length !== 1) {
+      this.tints.set(pipeline, null);
+      return;
+    }
     targets[0] = {
       ...target,
       blend: {
@@ -436,6 +472,13 @@ export class StreetFrameInspector {
     let scissor = "";
     let scissorRect = probe?.viewport;
     let blend = "";
+    let appBlend: GPUColor = [0, 0, 0, 0];
+    let tintBlend: GPUColor | undefined;
+    const setTintBlend = (color: GPUColor | undefined) => {
+      if (color === tintBlend) return;
+      tintBlend = color;
+      pass.setBlendConstant(color ?? appBlend);
+    };
     const vertices: string[] = [];
     const bindings: string[] = [];
 
@@ -449,8 +492,21 @@ export class StreetFrameInspector {
       indexed: boolean,
       invoke: () => void,
     ): undefined => {
-      const id = ++this.cursor;
       const mesh = this.drawMesh ?? (indexed && index ? this.geometry.get(index) : undefined);
+      const streaming = selectable && mesh ? this.streamingTints?.get(mesh) : undefined;
+      const color =
+        !this.inspecting || (this.view.color === "none" && !probe)
+          ? (streaming?.spans?.get(first) ?? streaming?.mesh)
+          : undefined;
+      if (!this.inspecting) {
+        const tinted = color && pipeline && this.tint(pipeline);
+        const desired = tinted || pipeline;
+        setTintBlend(tinted ? color : undefined);
+        if (desired && desired !== boundPipeline) pass.setPipeline((boundPipeline = desired));
+        invoke();
+        return;
+      }
+      const id = ++this.cursor;
       const meshLabel = mesh
         ? [mesh.modelName || mesh.kind, mesh.id].join(" · ")
         : indexed && index
@@ -517,6 +573,7 @@ export class StreetFrameInspector {
             instanced: Boolean(mesh?.instances) || instances > 1,
             first,
             firstInstance,
+            sourceInstanceRanges: this.sourceInstanceRanges,
             baseVertex,
             textures,
             selectable,
@@ -538,7 +595,14 @@ export class StreetFrameInspector {
           return;
       }
       let desired = pipeline;
-      if (selectable && pipeline && view.color !== "none") {
+      let tintedColor: GPUColor | undefined;
+      if (color && pipeline) {
+        const tinted = this.tint(pipeline);
+        if (tinted) {
+          tintedColor = color;
+          desired = tinted;
+        }
+      } else if (selectable && pipeline && view.color !== "none") {
         const tinted = this.tint(pipeline);
         if (tinted) {
           const key =
@@ -550,10 +614,11 @@ export class StreetFrameInspector {
                   ? meshLabel
                   : label;
           const [r, g, b] = streetInspectionColor(key);
-          pass.setBlendConstant([r, g, b, 1]);
+          tintedColor = [r, g, b, 1];
           desired = tinted;
         }
       }
+      setTintBlend(tintedColor);
       if (desired && desired !== boundPipeline) pass.setPipeline((boundPipeline = desired));
       if (probe && capturedId !== undefined && pipeline && scissorRect) {
         const slot = probe.slots.get(capturedId);
@@ -625,6 +690,8 @@ export class StreetFrameInspector {
       },
       setBlendConstant: (value) => {
         blend = JSON.stringify(value);
+        appBlend = value;
+        tintBlend = undefined;
         pass.setBlendConstant(value);
       },
       setStencilReference: (reference) => {

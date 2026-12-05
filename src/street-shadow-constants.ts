@@ -1,3 +1,6 @@
+// Bound structured-clone input for one in-flight receiver batch.
+export const streetShadowReceiverWorkerInputBytes = 8 * 1024 * 1024;
+
 export const streetShadowMap = {
   nearDefaultSize: 2048,
   nearHighSize: 3072,
@@ -75,6 +78,9 @@ export const streetWebgpuShadowRangePadding = {
   absoluteMeters: 0.01,
   relative: 0.00001,
 } as const;
+
+export const streetNearShadowRestorationSpanLimit = 32;
+export const streetShadowDecalReceiverGroupTriangles = 32;
 
 export const streetShadowReceiver = {
   nearNormalOffsetMeters: 0.035,

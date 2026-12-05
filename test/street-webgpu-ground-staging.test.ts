@@ -30,6 +30,7 @@ function fixture(available = bytes.length * 2) {
     visibleCanopyAtlasRank: new Map(),
     pendingPriorityTextures: new Set(),
     missingVisibleColorInputs: new Set(),
+    missingShadowTextures: new WeakSet(),
     reloadedTextureInputs: new WeakSet(),
     missingTextureInputs: new Set(),
     textureRecoveryLeases: { replaceSource() {}, release() {} },

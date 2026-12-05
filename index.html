@@ -335,6 +335,7 @@
               tabindex="0"
               aria-label="First-person view of recovered gameplay geometry"
             ></canvas>
+            <canvas id="street-terrain-priority-overlay" aria-hidden="true" hidden></canvas>
             <section
               id="street-webgpu-failure"
               aria-labelledby="street-webgpu-failure-title"
@@ -427,6 +428,21 @@
               </div>
               <details id="street-webgpu-quality" hidden>
                 <summary>Advanced graphics</summary>
+                <label>
+                  <span>WebGPU memory budget</span>
+                  <select
+                    id="street-webgpu-residency"
+                    aria-describedby="street-webgpu-residency-note"
+                  >
+                    <option value="standard">Standard</option>
+                    <option value="extended">Extended</option>
+                    <option value="high">High</option>
+                    <option value="uncapped">Uncapped</option>
+                  </select>
+                </label>
+                <small id="street-webgpu-residency-note"
+                  >Changes restart Explore at the current view.</small
+                >
                 <label>
                   <span>Full selected quality within (m)</span>
                   <input
@@ -593,6 +609,28 @@
                 />
                 Show draw calls chart
               </label>
+              <label class="street-fps-option">
+                <input
+                  id="street-show-pipeline"
+                  type="checkbox"
+                  aria-controls="street-pipeline-chart"
+                />
+                Show Explore pipeline
+              </label>
+              <details>
+                <summary>Terrain streaming</summary>
+                <label class="street-fps-option">
+                  <input id="street-terrain-scheduler" type="checkbox" />
+                  Prioritize terrain by current view
+                </label>
+                <label>
+                  <span>Ordinary bake workers</span>
+                  <select id="street-terrain-bake-workers">
+                    <option value="1">1</option>
+                    <option value="2">2 (experimental)</option>
+                  </select>
+                </label>
+              </details>
               <label class="street-fps-option"
                 ><input
                   id="street-show-terrain-frustum"
@@ -640,6 +678,7 @@
                   <label for="street-culling-layer">Show</label>
                   <select id="street-culling-layer">
                     <option value="terrain">Nearby terrain</option>
+                    <option value="terrain-streaming">Loading priority</option>
                     <option value="meshes">Scene meshes · Top-down</option>
                     <option value="mesh-closeup">Scene meshes · Close-up</option>
                   </select>
@@ -682,6 +721,10 @@
                 <span class="terrain-debug-visible">In frustum</span>
                 <span class="terrain-debug-range">Terrain loading range</span>
               </div>
+              <label id="street-terrain-priority-option" class="street-fps-option" hidden>
+                <input id="street-terrain-priority-in-view" type="checkbox" checked />
+                Tint surfaces in viewport
+              </label>
               <div id="street-mesh-legend" class="terrain-debug-legend" hidden>
                 <span class="mesh-debug-geometry"
                   >Camera-visible surfaces are bright. Context is dim.</span

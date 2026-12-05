@@ -1,10 +1,13 @@
 import type { StreetTextureHandle } from "./street-texture-handle";
+import { trimStreetShadowInstanceRanges } from "./street-shadow-receivers";
+import type { StreetInstanceRange } from "./street-visible-instances";
 import { streetWebgpuCanopyShadowShader } from "./street-webgpu-canopy-shadow";
 import { streetAffineInstanceLayout, streetRigidInstanceLayout } from "./street-instance-layout";
 import { streetDiffuseCutoutAlpha } from "./street-material-constants";
 import type { InstanceTile, StreetChunk } from "./street-mesh";
 import {
   streetLocalShadow,
+  streetNearShadowRestorationSpanLimit,
   streetOverheadOcclusion as overhead,
   streetShadowMap,
   streetTerrainLipShadow,
@@ -365,22 +368,45 @@ export type StreetWebgpuShadowCaster = {
   canopy?: true;
   shadowFootprint?: number;
 };
-type ResolveShadowCaster = (
-  caster: StreetWebgpuShadowCaster,
-) => { geometry: ShadowGeometry; mask?: GPUBindGroup } | undefined;
+type ResolvedShadowCaster = { geometry: ShadowGeometry; mask?: GPUBindGroup };
+type ResolveShadowCaster = (caster: StreetWebgpuShadowCaster) => ResolvedShadowCaster | undefined;
+type NearShadowLayer = Readonly<{
+  target: StreetShadowTarget;
+  axes: number[][];
+  eye: StreetStreamView["eye"];
+}>;
+type NearShadowRestoration = {
+  layer: NearShadowLayer;
+  packets: { caster: StreetWebgpuShadowCaster; resolved: ResolvedShadowCaster }[];
+  stock?: {
+    casters: StreetWebgpuShadowCaster[];
+    foliageShadowHandoff: boolean;
+  };
+  unavailable: () => void;
+};
+export type StreetNearShadowOmission = {
+  excludedRanges(
+    caster: StreetWebgpuShadowCaster,
+    axes: number[][],
+    size: number,
+  ): readonly StreetInstanceRange[] | undefined;
+  unavailable(): void;
+};
 type ShadowCast = {
   target: StreetShadowTarget;
   axes: number[][];
   eye: StreetStreamView["eye"];
   casters: StreetWebgpuShadowCaster[];
 };
-type DepthTarget = {
+type ProjectionStorage = {
+  projection?: { buffer: GPUBuffer; group: GPUBindGroup; capacity: number };
+};
+type DepthTarget = ProjectionStorage & {
   texture: GPUTexture;
   size: number;
   sample: GPUTextureView;
   layers: GPUTextureView[];
   axes: (number[][] | undefined)[];
-  projection?: { buffer: GPUBuffer; group: GPUBindGroup; capacity: number };
 };
 
 export class StreetWebgpuShadows {
@@ -391,6 +417,15 @@ export class StreetWebgpuShadows {
   private terrainLips?: DepthTarget;
   private sampleGroup?: GPUBindGroup;
   private readonly pending = new Map<boolean | "detail" | "overhead" | "terrainLips", ShadowCast>();
+  private readonly nearLayers: (NearShadowLayer | undefined)[] = [];
+  private readonly nearRestorations = new Map<number, NearShadowRestoration>();
+  private readonly scopedNearOmissions = new Map<
+    number,
+    NearShadowRestoration & {
+      proof: StreetNearShadowOmission;
+    }
+  >();
+  private readonly restorationUniforms: ProjectionStorage[] = [{}, {}];
   private readonly pairedVegetation = new WeakMap<StreetChunk, WeakMap<StreetChunk, boolean>>();
   private readonly sampling: GPUBuffer;
   private readonly values: Float32Array<ArrayBuffer>;
@@ -578,6 +613,47 @@ export class StreetWebgpuShadows {
     );
   }
 
+  retainedNearLayer(layer: number) {
+    return this.nearLayers[layer];
+  }
+
+  private restorableNearCaster(caster: StreetWebgpuShadowCaster) {
+    const { mesh } = caster;
+    return (
+      mesh.kind === "foliage" &&
+      mesh.instances?.affine &&
+      !mesh.vegetationLod &&
+      !mesh.packedSlodCenter &&
+      !caster.canopy
+    );
+  }
+
+  // Add back the omitted packets from this exact raster generation.
+  queueNearRestoration({ layer, packets, stock, unavailable }: NearShadowRestoration) {
+    const index = layer.target.layer;
+    if (
+      this.nearLayers[index] !== layer ||
+      this.nearRestorations.has(index) ||
+      packets.length === 0 ||
+      packets.length > streetNearShadowRestorationSpanLimit ||
+      packets.some(
+        ({ caster, resolved }) =>
+          !this.restorableNearCaster(caster) || Boolean(caster.mask) !== Boolean(resolved.mask),
+      )
+    )
+      return false;
+    this.nearRestorations.set(index, {
+      layer,
+      packets: packets.map(({ caster, resolved }) => ({
+        caster,
+        resolved: { geometry: { ...resolved.geometry }, mask: resolved.mask },
+      })),
+      stock,
+      unavailable,
+    });
+    return true;
+  }
+
   private makeDepth(size: number, distant: boolean): DepthTarget {
     const count = distant ? 1 : 2;
     const texture = this.device.createTexture({
@@ -597,7 +673,7 @@ export class StreetWebgpuShadows {
     };
   }
 
-  private projection(target: DepthTarget, count: number) {
+  private projection(target: ProjectionStorage, count: number) {
     if (target.projection && target.projection.capacity >= count) return target.projection;
     target.projection?.buffer.destroy();
     const capacity = 2 ** Math.ceil(Math.log2(count));
@@ -618,11 +694,130 @@ export class StreetWebgpuShadows {
     return (target.projection = { capacity, buffer, group });
   }
 
-  paint(encoder: GPUCommandEncoder, resolve: ResolveShadowCaster, foliageShadowHandoff: boolean) {
+  paint(
+    encoder: GPUCommandEncoder,
+    resolve: ResolveShadowCaster,
+    foliageShadowHandoff: boolean,
+    proof?: StreetNearShadowOmission,
+  ) {
+    const replaceUnrestorableLayer = ({ layer, stock, unavailable }: NearShadowRestoration) => {
+      const index = layer.target.layer;
+      if (this.nearLayers[index] === layer) {
+        // A different buffer or mask can also change depth already written by
+        // the retained portion. Clear and redraw the original full selection.
+        if (stock) {
+          this.paintCascade(
+            encoder,
+            layer.target,
+            layer.axes,
+            stock.casters,
+            layer.eye,
+            resolve,
+            stock.foliageShadowHandoff,
+            { load: false, uniforms: this.restorationUniforms[index] },
+          );
+        } else {
+          this.near.axes[index] = undefined;
+          this.nearLayers[index] = undefined;
+        }
+      }
+      unavailable();
+    };
     for (const { target, axes, casters, eye } of this.pending.values()) {
-      this.paintCascade(encoder, target, axes, casters, eye, resolve, foliageShadowHandoff);
+      const near = !target.distant && !target.detail && !target.overhead && !target.terrainLips;
+      if (near) this.scopedNearOmissions.delete(target.layer);
+      if (!near || !proof) {
+        this.paintCascade(encoder, target, axes, casters, eye, resolve, foliageShadowHandoff);
+        continue;
+      }
+      const packets: NearShadowRestoration["packets"] = [];
+      const retained = casters.flatMap((caster) => {
+        if (
+          packets.length === streetNearShadowRestorationSpanLimit ||
+          !this.restorableNearCaster(caster)
+        )
+          return [caster];
+        const ranges = proof.excludedRanges(caster, axes, target.size);
+        if (!ranges?.length) return [caster];
+        const count = caster.mesh.instances!.poses.length / streetAffineInstanceLayout.strideFloats;
+        const trimmed = trimStreetShadowInstanceRanges(caster.ranges, count, ranges);
+        if (!trimmed) return [caster];
+        const resolved = resolve(caster);
+        if (!resolved || Boolean(caster.mask) !== Boolean(resolved.mask)) return [caster];
+        packets.push({
+          caster: { ...caster, ranges: trimmed.omitted },
+          resolved: { geometry: { ...resolved.geometry }, mask: resolved.mask },
+        });
+        return trimmed.retained.length ? [{ ...caster, ranges: trimmed.retained }] : [];
+      });
+      // A clear-only map would lose the ordinary cascade's sample identity.
+      if (!retained.length) {
+        this.paintCascade(encoder, target, axes, casters, eye, resolve, foliageShadowHandoff);
+        continue;
+      }
+      this.paintCascade(encoder, target, axes, retained, eye, resolve, foliageShadowHandoff);
+      if (!packets.length) continue;
+      // The pass cleared this layer. Its empty depth may be the exact
+      // candidate-free result even when no other geometry has resolved yet.
+      const index = target.layer;
+      this.near.axes[index] = axes;
+      const layer = (this.nearLayers[index] ??= { target, axes, eye });
+      this.scopedNearOmissions.set(index, {
+        layer,
+        packets,
+        stock: { casters, foliageShadowHandoff },
+        proof,
+        unavailable: proof.unavailable,
+      });
     }
     this.pending.clear();
+    for (const [index, omission] of this.scopedNearOmissions) {
+      if (this.nearLayers[index] !== omission.layer) {
+        this.scopedNearOmissions.delete(index);
+      } else if (proof !== omission.proof) {
+        this.scopedNearOmissions.delete(index);
+        if (!this.queueNearRestoration(omission)) replaceUnrestorableLayer(omission);
+      }
+    }
+    if (!this.nearRestorations.size) return;
+    const restorations = [...this.nearRestorations];
+    this.nearRestorations.clear();
+    for (const [index, restoration] of restorations) {
+      const { layer, packets, unavailable } = restoration;
+      // A regular clear/repaint wins over a pending additive pass.
+      if (this.nearLayers[index] !== layer) {
+        if (!this.nearLayers[index]) unavailable();
+        continue;
+      }
+      const resolved = new Map<StreetWebgpuShadowCaster, ResolvedShadowCaster>();
+      for (const { caster, resolved: prior } of packets) {
+        const live = resolve(caster);
+        if (
+          !live ||
+          live.geometry.vertices !== prior.geometry.vertices ||
+          live.geometry.indices !== prior.geometry.indices ||
+          live.geometry.indexFormat !== prior.geometry.indexFormat ||
+          live.geometry.poses !== prior.geometry.poses ||
+          live.mask !== prior.mask
+        )
+          break;
+        resolved.set(caster, live);
+      }
+      if (resolved.size !== packets.length) {
+        replaceUnrestorableLayer(restoration);
+        continue;
+      }
+      this.paintCascade(
+        encoder,
+        layer.target,
+        layer.axes,
+        packets.map(({ caster }) => caster),
+        layer.eye,
+        (caster) => resolved.get(caster),
+        false,
+        { load: true, uniforms: this.restorationUniforms[index] },
+      );
+    }
   }
 
   private pairedAffines(parent: StreetChunk, child: StreetChunk, count: number) {
@@ -704,6 +899,7 @@ export class StreetWebgpuShadows {
     eye: StreetStreamView["eye"],
     resolve: ResolveShadowCaster,
     foliageShadowHandoff: boolean,
+    recovery?: { load: boolean; uniforms: ProjectionStorage },
   ) {
     let depth = target.terrainLips
       ? this.terrainLips
@@ -715,7 +911,9 @@ export class StreetWebgpuShadows {
             ? this.distant
             : this.near;
     if (!depth) return;
+    const near = depth === this.near;
     if (depth.size !== target.size) {
+      if (recovery) return;
       depth.texture.destroy();
       depth.projection?.buffer.destroy();
       depth = this.makeDepth(
@@ -726,13 +924,16 @@ export class StreetWebgpuShadows {
       else if (target.overhead) this.overhead = depth;
       else if (target.detail) this.detail = depth;
       else if (target.distant) this.distant = depth;
-      else this.near = depth;
+      else {
+        this.near = depth;
+        this.nearLayers.length = 0;
+      }
       this.sampleGroup = undefined;
     }
     const ranges = new Map<number, number>([[0, 0]]);
     for (const { range } of casters)
       if (!ranges.has(range)) ranges.set(range, ranges.size * this.projectionStride);
-    const uniforms = this.projection(depth, ranges.size);
+    const uniforms = this.projection(recovery?.uniforms ?? depth, ranges.size);
     const data = new Float32Array(
       (ranges.size * this.projectionStride) / Float32Array.BYTES_PER_ELEMENT,
     );
@@ -758,7 +959,7 @@ export class StreetWebgpuShadows {
       depthStencilAttachment: {
         view: depth.layers[target.layer],
         depthClearValue: 1,
-        depthLoadOp: "clear",
+        depthLoadOp: recovery?.load ? "load" : "clear",
         depthStoreOp: "store",
       },
     });
@@ -874,7 +1075,10 @@ export class StreetWebgpuShadows {
       }
     }
     pass.end();
-    depth.axes[target.layer] = draws ? axes : undefined;
+    if (!recovery?.load) {
+      depth.axes[target.layer] = draws ? axes : undefined;
+      if (near) this.nearLayers[target.layer] = draws ? { target, axes, eye } : undefined;
+    }
   }
 
   bindings(

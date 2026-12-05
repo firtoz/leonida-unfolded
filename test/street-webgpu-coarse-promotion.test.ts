@@ -69,6 +69,9 @@ function build({
     reloadedTextureInputs: new WeakSet(),
     missingTextureInputs: new Set(),
     missingVisibleColorInputs: new Set(),
+    missingShadowTextures: new WeakSet(),
+    shadowMaskInputs: new Map(),
+    shadowRetry: false,
     surfaceSourceKeys: new Set(),
     compactMaterialSides: new Map(),
     earlySurfaceSourceKeys: new Set(),
@@ -150,6 +153,27 @@ test("coarse promotion keeps the old texture until the full authored mip chain p
     assert.equal(g.coarsePropBytes, 0);
     assert.equal(g.textureBytes, originalBytes);
     assert.equal(destroyed(), 1);
+    assert.equal(g.takeShadowRetry(), false);
+  }));
+
+test("publishing an ordinary alpha texture requested by a cascade schedules one retry", () =>
+  withTextureUsage(() => {
+    const { g, handle, ticket } = build();
+    g.textures.delete(handle);
+    g.textureBytes = 0;
+    g.coarsePropBytes = 0;
+    g.mesh = () => ({});
+    const caster = { mesh: { kind: "structure" }, mask: handle };
+    assert.equal(g.shadowCaster(caster), undefined);
+    assert.equal(g.takeShadowRetry(), false);
+
+    const upload = ticket();
+    const resident = upload.upload(upload.allocate());
+    assert.equal(g.takeShadowRetry(), false);
+    upload.publish(resident);
+    assert.equal(g.takeShadowRetry(), true);
+    assert.equal(g.takeShadowRetry(), false);
+    assert.equal(g.shadowCaster(caster).mask, resident.group);
   }));
 test("a screen mip upgrade replaces the resident only after upload", () =>
   withTextureUsage(() => {

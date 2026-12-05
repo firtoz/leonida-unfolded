@@ -1,16 +1,32 @@
 import type { Bounds } from "./native-spatial";
 import { streetCameraClipDepths } from "./street-camera-projection";
+import { streetStreamingFocus, streetTexturePlanning } from "./street-streaming-constants";
 import { streetNearPlane } from "./street-grid";
-import { streetScreenBounds, type StreetStreamView } from "./street-priority";
+import type { StreetChunk } from "./street-mesh";
+import { streetScreenProjector, type StreetStreamView } from "./street-priority";
+import { sameStreetShadowContributionVolumes } from "./street-shadows";
 import {
   streetWebgpuOcclusion as settings,
   streetWebgpuVertexLayout,
 } from "./street-webgpu-constants";
 
+const { surfaceSamples } = streetStreamingFocus;
 const shader = /* wgsl */ `
 @group(0) @binding(0) var depth: texture_depth_2d;
 @group(0) @binding(1) var<storage, read_write> tiles: array<f32>;
 var<workgroup> maxima: array<f32, ${settings.lanesPerGroup ** 2}>;
+fn focusDepth(index: u32, dimensions: vec2u) -> f32 {
+  let offsets = array<vec2f, ${surfaceSamples.length}>(
+    ${surfaceSamples.map(([x, y]) => `vec2f(${x},${y})`).join(", ")}
+  );
+  let pixel = vec2i(vec2f(dimensions) * (vec2f(0.5) + offsets[index] * vec2f(0.5, -0.5)));
+  return textureLoad(depth, pixel, 0);
+}
+
+@compute @workgroup_size(${surfaceSamples.length})
+fn focus(@builtin(local_invocation_index) index: u32) {
+  tiles[index] = focusDepth(index, textureDimensions(depth));
+}
 
 @compute @workgroup_size(${settings.lanesPerGroup}, ${settings.lanesPerGroup})
 fn main(
@@ -38,6 +54,12 @@ fn main(
   if (index == 0u) {
     let columns = (dimensions.x + ${settings.tilePixels - 1}u) / ${settings.tilePixels}u;
     tiles[tile.y * columns + tile.x] = maxima[0];
+    if (all(tile.xy == vec2u(0))) {
+      let rows = (dimensions.y + ${settings.tilePixels - 1}u) / ${settings.tilePixels}u;
+      for (var i = 0u; i < ${surfaceSamples.length}u; i += 1u) {
+        tiles[rows * columns + i] = focusDepth(i, dimensions);
+      }
+    }
   }
 }
 `;
@@ -48,7 +70,11 @@ export type StreetDepthTiles = {
   columns: number;
   values: Float32Array;
   solid?: Float32Array;
+  focus?: Float32Array;
   retainSolid?: true;
+  garageShell?: true;
+  priorityShadowVolumes?: readonly (readonly (readonly number[])[])[];
+  priorityWaveStrength?: number;
 };
 
 function foregroundDepth(
@@ -70,6 +96,18 @@ export function hasStreetOccludingDepth(camera: StreetStreamView, tiles: StreetD
   );
 }
 
+// A simplified solid draw can cover pixels where the actual opaque pass did not.
+// Requiring both depths prevents that extra coverage from acting as an occluder.
+export function streetConfirmedSolidDepth({ values, solid }: StreetDepthTiles) {
+  if (!solid || solid.length !== values.length) return;
+  return solid.map((depth, index) => {
+    const farthest = Math.max(depth, values[index]);
+    return Number.isFinite(farthest) && depth >= 0 && values[index] >= 0
+      ? Math.min(farthest, 1)
+      : 1;
+  });
+}
+
 export function sameStreetOcclusionView(camera: StreetStreamView, view?: StreetStreamView) {
   return (
     !!view &&
@@ -81,6 +119,71 @@ export function sameStreetOcclusionView(camera: StreetStreamView, view?: StreetS
     camera.pixelHeight === view.pixelHeight &&
     camera.farPlane === view.farPlane
   );
+}
+
+type StreetStreamDepthProof = { camera: StreetStreamView; tiles: StreetDepthTiles };
+
+export function sameStreetStreamingDepthProof(
+  { camera, tiles }: StreetStreamDepthProof,
+  previous: StreetStreamDepthProof,
+) {
+  const { solid, priorityShadowVolumes: shadows } = tiles;
+  const { solid: priorSolid, priorityShadowVolumes: priorShadows } = previous.tiles;
+  // Ranking reads confirmed solid depths and shadow volumes. Ordinary
+  // admission gets the latest main depth even when ranking can be reused.
+  return Boolean(
+    tiles.retainSolid &&
+    previous.tiles.retainSolid &&
+    sameStreetOcclusionView(camera, previous.camera) &&
+    tiles.width === previous.tiles.width &&
+    tiles.height === previous.tiles.height &&
+    tiles.columns === previous.tiles.columns &&
+    tiles.priorityWaveStrength === previous.tiles.priorityWaveStrength &&
+    solid &&
+    priorSolid &&
+    solid.length === priorSolid.length &&
+    solid.every((depth, index) => depth === priorSolid[index]) &&
+    sameStreetShadowContributionVolumes(shadows, priorShadows),
+  );
+}
+
+export function streetConfirmedObjectOccluder(
+  camera: StreetStreamView,
+  tiles: StreetDepthTiles,
+  solid?: Float32Array,
+) {
+  return solid && streetOpaqueOccluder(camera, { ...tiles, values: solid, solid });
+}
+
+export function streetHasStaticOcclusionBounds(mesh: Pick<StreetChunk, "appearance" | "roller">) {
+  // Rollers move outside their rest bounds, and a mixed drawable can carry
+  // animated water. Water checks its expanded bounds in the water pass.
+  return !mesh.roller && !mesh.appearance?.spans.some((span) => span.water);
+}
+
+export function streetOcclusionLodParticipants<Chunk>({
+  replacements,
+  bridgeFallbacks,
+  skylineChildren,
+}: {
+  replacements: ReadonlyMap<Chunk, readonly Chunk[]>;
+  bridgeFallbacks: ReadonlyMap<Chunk, Chunk>;
+  skylineChildren: ReadonlyMap<Chunk, readonly Chunk[]>;
+}) {
+  const participants = new Set<Chunk>();
+  // A hidden detail mesh can still suppress another representation. Preserve
+  // that selection walk and let the later span proof suppress its camera draws.
+  for (const family of [replacements, skylineChildren]) {
+    for (const [parent, children] of family) {
+      participants.add(parent);
+      for (const child of children) participants.add(child);
+    }
+  }
+  for (const [detail, fallback] of bridgeFallbacks) {
+    participants.add(detail);
+    participants.add(fallback);
+  }
+  return participants;
 }
 
 export function streetOpaqueOccluder(
@@ -96,17 +199,23 @@ export function streetOpaqueOccluder(
   const { scale } = streetCameraClipDepths(camera);
   const limit = foregroundDepth(camera);
   const solidLimit = foregroundDepth(camera, settings.solidObjectDepthMeters);
+  const project = streetScreenProjector(camera);
   const tileAt = (position: number, limit: number) =>
     Math.floor(Math.min(limit - 1, Math.max(0, position)) / settings.tilePixels);
 
   return (bounds: Bounds) => {
+    if (bounds[0] > bounds[3] || bounds[1] > bounds[4] || bounds[2] > bounds[5]) return false;
     const nearest =
       (bounds[dx < 0 ? 3 : 0] - eye[0]) * dx +
       (bounds[dy < 0 ? 4 : 1] - eye[1]) * dy +
       (bounds[dz < 0 ? 5 : 2] - eye[2]) * dz;
-    if (nearest < (solidSpans ? streetNearPlane : settings.minimumObjectDepthMeters)) return false;
-    const projection = streetScreenBounds(bounds, camera);
-    if (!projection) return false;
+    if (
+      !Number.isFinite(nearest) ||
+      nearest < (solidSpans ? streetNearPlane : settings.minimumObjectDepthMeters)
+    )
+      return false;
+    const projection = project(bounds);
+    if (!projection?.every(Number.isFinite)) return false;
     const [left, bottom, right, top] = projection;
     if (left >= 1 || right <= -1 || bottom >= 1 || top <= -1) return false;
     const x0 = tileAt(((left + 1) * width) / 2 - 1, width);
@@ -132,15 +241,19 @@ export function streetOpaqueOccluder(
 }
 
 export class StreetWebgpuOcclusion {
+  private readonly shader: GPUShaderModule;
   private readonly pipeline: GPUComputePipeline;
+  private focusPipeline?: GPUComputePipeline;
   private pending = false;
   private nextSample = 0;
+  private nextFocusSample = 0;
 
   constructor(private readonly device: GPUDevice) {
+    this.shader = device.createShaderModule({ code: shader });
     this.pipeline = device.createComputePipeline({
       label: "Explore opaque depth tiles",
       layout: "auto",
-      compute: { module: device.createShaderModule({ code: shader }), entryPoint: "main" },
+      compute: { module: this.shader, entryPoint: "main" },
     });
   }
 
@@ -148,18 +261,33 @@ export class StreetWebgpuOcclusion {
     return !this.pending && performance.now() >= this.nextSample;
   }
 
+  get focusAvailable() {
+    return !this.pending && performance.now() >= this.nextFocusSample;
+  }
+
   sample(
     encoder: GPUCommandEncoder,
     depth: GPUTexture,
     receive: (tiles?: StreetDepthTiles) => void,
+    focusOnly = false,
   ) {
     this.pending = true;
-    this.nextSample = performance.now() + settings.sampleIntervalMilliseconds;
+    const time = performance.now();
+    this.nextFocusSample = time + streetTexturePlanning.regularMilliseconds;
+    if (!focusOnly) this.nextSample = time + settings.sampleIntervalMilliseconds;
     const { device } = this;
+    const pipeline = focusOnly
+      ? (this.focusPipeline ??= device.createComputePipeline({
+          label: "Explore material priority depth",
+          layout: "auto",
+          compute: { module: this.shader, entryPoint: "focus" },
+        }))
+      : this.pipeline;
     const { width, height } = depth;
-    const columns = Math.ceil(width / settings.tilePixels);
-    const rows = Math.ceil(height / settings.tilePixels);
-    const size = columns * rows * Float32Array.BYTES_PER_ELEMENT;
+    const columns = focusOnly ? 0 : Math.ceil(width / settings.tilePixels);
+    const rows = focusOnly ? 0 : Math.ceil(height / settings.tilePixels);
+    const cells = columns * rows;
+    const size = (cells + surfaceSamples.length) * Float32Array.BYTES_PER_ELEMENT;
     const output = device.createBuffer({
       size,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
@@ -169,16 +297,16 @@ export class StreetWebgpuOcclusion {
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
     });
     const group = device.createBindGroup({
-      layout: this.pipeline.getBindGroupLayout(0),
+      layout: pipeline.getBindGroupLayout(0),
       entries: [
         { binding: 0, resource: depth.createView({ aspect: "depth-only" }) },
         { binding: 1, resource: { buffer: output } },
       ],
     });
     const pass = encoder.beginComputePass();
-    pass.setPipeline(this.pipeline);
+    pass.setPipeline(pipeline);
     pass.setBindGroup(0, group);
-    pass.dispatchWorkgroups(columns, rows);
+    pass.dispatchWorkgroups(columns || 1, rows || 1);
     pass.end();
     encoder.copyBufferToBuffer(output, 0, readback, 0, size);
     // The frame is submitted synchronously before the readback begins.
@@ -186,12 +314,16 @@ export class StreetWebgpuOcclusion {
       void readback
         .mapAsync(GPUMapMode.READ)
         .then(
-          () => ({
-            width,
-            height,
-            columns,
-            values: new Float32Array(readback.getMappedRange()).slice(),
-          }),
+          () => {
+            const sampled = new Float32Array(readback.getMappedRange());
+            return {
+              width,
+              height,
+              columns,
+              values: sampled.slice(0, cells),
+              focus: sampled.slice(cells),
+            };
+          },
           () => undefined,
         )
         .then(receive)
@@ -206,9 +338,10 @@ export class StreetWebgpuOcclusion {
 }
 
 export type StreetSolidDepthDraw = {
-  owner?: string;
+  owner: string;
   pipeline?: GPURenderPipeline;
   material?: GPUBindGroup;
+  opaqueObjectDepth?: true;
   vertices: GPUBuffer;
   indices: GPUBuffer;
   format: GPUIndexFormat;
@@ -217,31 +350,76 @@ export type StreetSolidDepthDraw = {
   singleSided: boolean;
 };
 
-export function retainsStreetSolidDepth(
-  original: readonly StreetSolidDepthDraw[],
-  current: readonly StreetSolidDepthDraw[],
-) {
+function sameStreetSolidDepthDraw(sample: StreetSolidDepthDraw, draw: StreetSolidDepthDraw) {
+  return (
+    sample.owner === draw.owner &&
+    sample.opaqueObjectDepth === draw.opaqueObjectDepth &&
+    (sample.opaqueObjectDepth ||
+      (sample.pipeline === draw.pipeline && sample.material === draw.material)) &&
+    sample.vertices === draw.vertices &&
+    sample.indices === draw.indices &&
+    sample.format === draw.format &&
+    sample.first === draw.first &&
+    sample.count === draw.count &&
+    sample.singleSided === draw.singleSided
+  );
+}
+
+function groupStreetSolidDepthByIndices(draws: readonly StreetSolidDepthDraw[]) {
   const byIndices = new Map<GPUBuffer, StreetSolidDepthDraw[]>();
-  for (const draw of current) {
+  for (const draw of draws) {
     const rows = byIndices.get(draw.indices);
     if (rows) rows.push(draw);
     else byIndices.set(draw.indices, [draw]);
   }
+  return byIndices;
+}
+
+export function retainsStreetSolidDepth(
+  original: readonly StreetSolidDepthDraw[],
+  current: readonly StreetSolidDepthDraw[],
+) {
+  // Stable submission order needs no index. Streaming can insert other draws.
+  if (
+    original.every(
+      (sample, index) => current[index] && sameStreetSolidDepthDraw(sample, current[index]),
+    )
+  )
+    return true;
+  const byIndices = groupStreetSolidDepthByIndices(current);
   return original.every((sample) =>
-    byIndices
-      .get(sample.indices)
-      ?.some(
-        (draw) =>
-          sample.owner === draw.owner &&
-          sample.pipeline === draw.pipeline &&
-          sample.material === draw.material &&
-          sample.vertices === draw.vertices &&
-          sample.format === draw.format &&
-          sample.first === draw.first &&
-          sample.count === draw.count &&
-          sample.singleSided === draw.singleSided,
-      ),
+    byIndices.get(sample.indices)?.some((draw) => sameStreetSolidDepthDraw(sample, draw)),
   );
+}
+
+export function trackStreetSolidDepth(original: readonly StreetSolidDepthDraw[]) {
+  let outstanding: ReturnType<typeof groupStreetSolidDepthByIndices> | undefined;
+  let checked = 0;
+  return (recorded: readonly StreetSolidDepthDraw[]) => {
+    // The submission list only grows during the frame. Match stable
+    // submissions directly and index them only if their order changes.
+    if (!outstanding) {
+      while (checked < recorded.length && checked < original.length) {
+        if (!sameStreetSolidDepthDraw(original[checked], recorded[checked])) {
+          outstanding = groupStreetSolidDepthByIndices(original);
+          checked = 0;
+          break;
+        }
+        checked++;
+      }
+      if (!outstanding) return checked === original.length;
+    }
+    while (checked < recorded.length && outstanding.size) {
+      const draw = recorded[checked++];
+      const candidates = outstanding.get(draw.indices);
+      if (!candidates) continue;
+      for (let index = candidates.length - 1; index >= 0; index--) {
+        if (sameStreetSolidDepthDraw(candidates[index], draw)) candidates.splice(index, 1);
+      }
+      if (!candidates.length) outstanding.delete(draw.indices);
+    }
+    return outstanding.size === 0;
+  };
 }
 
 export class StreetWebgpuSolidDepth {

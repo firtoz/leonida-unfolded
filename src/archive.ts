@@ -1,3 +1,4 @@
+import { streetWorkerActivityTrace } from "./street-pipeline-trace";
 import { inflateSync } from "fflate";
 
 export type Range = readonly [offset: number, length: number];
@@ -10,11 +11,14 @@ export type Probe = {
 export const text = new TextDecoder("latin1");
 export const hex = (n: number | bigint) => "0x" + n.toString(16);
 
+export type ArchiveReader = (path: string, offset: number, length: number) => Promise<ArrayBuffer>;
+
 export class Archive {
   bytesRead = 0;
   constructor(
     public readonly path: string,
     readonly file: Blob,
+    private readonly readRange?: ArchiveReader,
   ) {}
   async read(offset: number, length: number): Promise<Uint8Array<ArrayBuffer>> {
     if (
@@ -25,7 +29,20 @@ export class Archive {
       offset + length > this.file.size
     )
       throw new Error(`${this.path}: byte range ${hex(offset)} + ${length} is outside the file`);
-    const bytes = new Uint8Array(await this.file.slice(offset, offset + length).arrayBuffer());
+    const end =
+      !this.readRange && streetWorkerActivityTrace?.enabled
+        ? streetWorkerActivityTrace("Read archive directly", `${this.path} · ${length} B`)
+        : undefined;
+    let bytes: Uint8Array<ArrayBuffer>;
+    try {
+      bytes = new Uint8Array(
+        this.readRange
+          ? await this.readRange(this.path, offset, length)
+          : await this.file.slice(offset, offset + length).arrayBuffer(),
+      );
+    } finally {
+      end?.();
+    }
     this.bytesRead += bytes.length;
     if (bytes.length !== length) throw new Error(`${this.path}: short read at ${hex(offset)}`);
     return bytes;

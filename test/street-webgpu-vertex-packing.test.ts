@@ -1,0 +1,103 @@
+import assert from "node:assert/strict";
+import { test } from "bun:test";
+import type { StreetChunk } from "../src/street-mesh";
+import { streetWebgpuVertexPacking } from "../src/street-webgpu-constants";
+import { StreetWebgpuVertexPacker } from "../src/street-webgpu-vertex-packing";
+
+test("base vertex flushes keep their inputs until the shared submission", async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "GPUBufferUsage");
+  Object.defineProperty(globalThis, "GPUBufferUsage", {
+    configurable: true,
+    value: { COPY_SRC: 1, COPY_DST: 2, STORAGE: 4, VERTEX: 8 },
+  });
+
+  class Buffer {
+    readonly data: Uint8Array;
+    destroyed = false;
+    constructor(readonly size: number) {
+      this.data = new Uint8Array(size);
+    }
+    destroy() {
+      this.destroyed = true;
+    }
+  }
+  type Group = { entries: { resource: { buffer: Buffer } }[] };
+  const commands: (() => void)[] = [];
+  const inputWrites: Buffer[] = [];
+  const device = {
+    limits: { maxStorageBufferBindingSize: 1 << 24, maxComputeWorkgroupsPerDimension: 65535 },
+    createShaderModule: () => ({}),
+    createComputePipelineAsync: async () => ({ getBindGroupLayout: () => ({}) }),
+    createBuffer: ({ size }: { size: number }) => new Buffer(size),
+    createBindGroup: (group: Group) => group,
+    queue: {
+      writeBuffer(buffer: Buffer, offset: number, data: ArrayBufferView) {
+        inputWrites.push(buffer);
+        buffer.data.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), offset);
+      },
+    },
+  };
+  const encoder = {
+    beginComputePass() {
+      let group: Group;
+      return {
+        setPipeline() {},
+        setBindGroup(_index: number, bindings: Group) {
+          group = bindings;
+        },
+        dispatchWorkgroups() {
+          const [metadata, source, output] = group.entries.map(({ resource }) => resource.buffer);
+          // Execute at submit time. For one mesh, the first position is the first source word.
+          commands.push(() => {
+            assert(!metadata.destroyed && !source.destroyed && !output.destroyed);
+            output.data.set(source.data.subarray(0, Float32Array.BYTES_PER_ELEMENT));
+          });
+        },
+        end() {},
+      };
+    },
+    copyBufferToBuffer(
+      source: Buffer,
+      first: number,
+      target: Buffer,
+      offset: number,
+      size: number,
+    ) {
+      commands.push(() => target.data.set(source.data.subarray(first, first + size), offset));
+    },
+  };
+
+  try {
+    const packer = await StreetWebgpuVertexPacker.create(device as unknown as GPUDevice);
+    const encode = () => encoder as unknown as GPUCommandEncoder;
+    const flush = (position: number, count: number) => {
+      const vertices = new Float32Array(count * 4);
+      vertices[0] = position;
+      const output = packer.encodeBase(encode, { vertices } as StreetChunk, count, undefined);
+      assert(output);
+      packer.flushBaseBatch(encode);
+      return output as unknown as Buffer;
+    };
+    const submit = () => {
+      for (const run of commands.splice(0)) run();
+      packer.releaseSubmitted();
+    };
+    const min = streetWebgpuVertexPacking.minimumBatchedBaseVertices;
+    const first = flush(13, min);
+    const second = flush(29, min);
+    const larger = flush(47, min * 3);
+    submit();
+    const firstPosition = (buffer: Buffer) => new DataView(buffer.data.buffer).getFloat32(0, true);
+    assert.deepEqual([first, second, larger].map(firstPosition), [13, 29, 47]);
+
+    const nextFrame = flush(61, min);
+    assert.equal(inputWrites[0], inputWrites.at(-2));
+    assert.equal(inputWrites[1], inputWrites.at(-1));
+    submit();
+    assert.equal(firstPosition(nextFrame), 61);
+    packer.dispose();
+  } finally {
+    if (original) Object.defineProperty(globalThis, "GPUBufferUsage", original);
+    else Reflect.deleteProperty(globalThis, "GPUBufferUsage");
+  }
+});

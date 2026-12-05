@@ -880,6 +880,37 @@ export function readVegetationGraphics(
 
 export type VegetationInstanceLayout = ReturnType<typeof vegetationInstanceLayout>;
 
+export function packedGrassPlacementBounds(
+  { low, high, scaleMax }: VegetationInstanceLayout,
+  model: Bounds,
+): Bounds | undefined {
+  if (
+    !model.every(
+      (value, index) => Number.isFinite(value) && (index >= 3 || value <= model[index + 3]),
+    )
+  )
+    return;
+  // Each row of the packed tilt/heading transform has norm at most sqrt(3).
+  // Apply the maximum authored instance scale to the model's radius about its pivot.
+  const radius =
+    Math.hypot(
+      Math.max(Math.abs(model[0]), Math.abs(model[3])),
+      Math.max(Math.abs(model[1]), Math.abs(model[4])),
+      Math.max(Math.abs(model[2]), Math.abs(model[5])),
+    ) *
+    Math.sqrt(3) *
+    scaleMax;
+  if (!Number.isFinite(radius) || radius < 0) return;
+  return [
+    low[0] - radius,
+    low[1] - radius,
+    low[2] - radius,
+    high[0] + radius,
+    high[1] + radius,
+    high[2] + radius,
+  ];
+}
+
 export function vegetationInstanceLayout(
   batch: VegetationBatch,
   table: DataView,

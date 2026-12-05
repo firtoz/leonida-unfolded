@@ -1,3 +1,4 @@
+import type { ArchiveReader } from "./archive";
 import { Archive, view } from "./archive";
 import { openRpf9Preparer, rpf9ExecutableName } from "./rpf9-prepare";
 import {
@@ -104,8 +105,9 @@ export class StreetRpf9 {
   constructor(
     private readonly archive: Archive,
     executable: Blob,
+    readArchive?: ArchiveReader,
   ) {
-    this.executable = new Archive(rpf9ExecutableName, executable);
+    this.executable = new Archive(rpf9ExecutableName, executable, readArchive);
   }
 
   levelMounts(common: Archive) {
@@ -234,6 +236,7 @@ export class StreetRpf9 {
     scope: ScanScope,
     active: () => boolean,
     visitMap?: VisitIndexedMap,
+    options?: { readAhead: boolean },
   ) {
     return scanStreetSegment(
       this.archive,
@@ -242,6 +245,7 @@ export class StreetRpf9 {
       scope,
       members.sort((a, b) => a.offset - b.offset),
       visitMap,
+      options?.readAhead,
     );
   }
 

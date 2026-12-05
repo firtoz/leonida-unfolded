@@ -7,7 +7,7 @@ const isIndex = (name: string) => name.toLowerCase().endsWith(indexFileExtension
 const byName = new Map(
   inputProfile.map((item) => [item.path.split("/").at(-1)!.toLowerCase(), item]),
 );
-const streetPack = /^ttdb_(maps|props|interiors)(?:_\d+_\d+)?\.ttpf$/;
+const streetPack = /^ttdb_(maps|props|interiors|vehicles)(?:_loose)?(?:_\d+_\d+)?\.ttpf$/;
 const namedPacks = new Map(
   [imposterAtlasPackPath, detailAtlasPackPath].map((path) => [path.split("/").at(-1)!, path]),
 );
@@ -78,6 +78,7 @@ export async function dropped(data: DataTransfer) {
               "maps",
               "props",
               "interiors",
+              "vehicles",
               "weapons",
               "graphics",
             ].includes(child.name.toLowerCase())

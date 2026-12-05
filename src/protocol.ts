@@ -1,3 +1,5 @@
+import type { StreetPipelineConnection } from "./street-pipeline-trace";
+import type { CenterTerrainLookahead } from "./street-streaming-constants";
 import type { StreetDepthTiles } from "./street-webgpu-occlusion";
 import type { Atlas, Issue, Rect } from "./recover";
 import type { OverviewLayer } from "./layers";
@@ -25,8 +27,19 @@ export type TileInfo = { width: number; stream: number; offset: number };
 export type Request =
   | { kind: "import"; files: Record<string, File> }
   | { kind: "pauseMapImport"; files: Record<string, File>; world: Rect }
-  | { kind: "streetImport"; files: Record<string, File>; reloading?: true }
-  | { kind: "streetMaterialsImport"; files: Record<string, File>; reloading?: true }
+  | {
+      kind: "streetImport";
+      files: Record<string, File>;
+      reloading?: true;
+      pipelineTrace?: StreetPipelineConnection;
+      shadeHelper?: boolean;
+    }
+  | {
+      kind: "streetMaterialsImport";
+      files: Record<string, File>;
+      reloading?: true;
+      pipelineTrace?: StreetPipelineConnection;
+    }
   | { kind: "streetIndexFile"; file: File }
   | { kind: "streetEnvironment"; cloudNoise?: true; hdrSky?: true; nativeClouds?: true }
   | { kind: "imagery" }
@@ -41,6 +54,9 @@ export type Request =
   | { kind: "streetSpawnProbe"; serial: number; point: readonly [number, number]; hint?: number }
   | { kind: "streetPrepareEntry"; point: readonly [number, number] | null }
   | { kind: "streetStreamView"; view: StreetStreamView }
+  | { kind: "streetTerrainBakeHelper"; enabled: boolean }
+  | { kind: "streetTerrainPageOrder"; pages: readonly string[] }
+  | { kind: "streetGeometryDebug"; enabled: boolean }
   | {
       kind: "streetStreamDepth";
       depth?: { camera: StreetStreamView; tiles: StreetDepthTiles };
@@ -57,6 +73,9 @@ export type Request =
       nativeSkyline?: true;
       nativeCanopyShadow?: true;
       mipSide?: number;
+      terrainNormalBlocksOnly?: true;
+      centerTerrainLookahead?: CenterTerrainLookahead;
+      terrainPageRank?: number;
     }
   | {
       kind: "streetNavigation";
@@ -79,6 +98,10 @@ export type Request =
       known: string[];
       karst?: true;
       screenStreaming?: true;
+      garageStreaming?: true;
+      garageStreamingHandoff?: true;
+      prioritizeOccludedGeometry?: true;
+      prioritizeOccludedVegetation?: true;
       prepareTerrainIndexBounds?: true;
     };
 export type Event =
@@ -143,7 +166,46 @@ export type Event =
       total?: number;
       sentAt?: number;
     }
-  | { kind: "streetWork"; task: "vegetation"; serial: number; done?: number; total?: number }
+  | {
+      kind: "streetWork";
+      task: "vegetation";
+      serial: number;
+      distant?: true;
+      done?: number;
+      total?: number;
+    }
+  | {
+      kind: "streetGarageStreaming";
+      serial: number;
+      phase:
+        | "proved"
+        | "revoked"
+        | "departure-handoff"
+        | "deferred"
+        | "replay"
+        | "support-priority"
+        | "support-ready"
+        | "awaiting-shell"
+        | "near-replay-staged"
+        | "near-replay-window"
+        | "near-replay-released"
+        | "vegetation-prewarm-attempt"
+        | "vegetation-prewarm-empty"
+        | "vegetation-prewarm"
+        | "vegetation-prewarm-ready"
+        | "vegetation-deferred"
+        | "vegetation-replay";
+      jobs: number;
+      skylineJobs: number;
+      prewarmRejections?: {
+        reason: "no-native-sources" | "view-changed" | "selection";
+        nonWoodyOrAtlas?: number;
+        missingBounds?: number;
+        resident?: number;
+        outsideRangeOrView?: number;
+      };
+      timestamp: number;
+    }
   | { kind: "streetFailure"; message: string }
   | {
       kind: "streetTexture";
@@ -151,6 +213,7 @@ export type Event =
       id: string;
       ground: boolean;
       image: StreetTextureImage | null;
+      pipelineReadyAt?: number;
       compressed?: StreetBlockTexture;
       cube?: StreetCubeTexture;
       roadHeight?: RoadHeightMip[];
@@ -186,6 +249,14 @@ export type Event =
       links: [string, NonNullable<StreetChunk["placementLod"]>][];
     }
   | { kind: "streetPending"; serial: number; boxes: StreetPendingBox[] }
+  | {
+      kind: "streetGeometryRead";
+      serial: number;
+      id?: string;
+      archives: number[];
+      terrain: StreetPendingBox[];
+      terrainFailures: string[];
+    }
   | { kind: "streetTerrainPlan"; serial: number; tiles: StreetPendingBox[] }
   | {
       kind: "streetNavigation";

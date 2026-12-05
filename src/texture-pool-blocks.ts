@@ -1,4 +1,4 @@
-import { decodeBcpackBc1 } from "./bcpack";
+import { bcpackBc7MaximumBytes, decodeBcpackBc1, decodeBcpackBc7 } from "./bcpack";
 import { decodeBcpackColor } from "./bcpack-color";
 import {
   bc1,
@@ -135,10 +135,13 @@ async function* readPoolMips(
         const decode =
           codec === 1
             ? decodeBcpackBc1
-            : codec === 7 || codec === 4
-              ? undefined
-              : (data: Uint8Array, length: number) => decodeBcpackColor(data, length, codec);
-        chunk = readTextureChunk(pack, row, 2 * 1024 * 1024, decode, codec * 4).catch(() => null);
+            : codec === 7
+              ? decodeBcpackBc7
+              : codec === 4
+                ? undefined
+                : (data: Uint8Array, length: number) => decodeBcpackColor(data, length, codec);
+        const limit = codec === 7 ? bcpackBc7MaximumBytes : 2 * 1024 * 1024;
+        chunk = readTextureChunk(pack, row, limit, decode, codec * 4).catch(() => null);
         chunks.set(row, chunk);
       }
       reads.push({ address, length, from, to, chunk });
@@ -284,7 +287,10 @@ const wideBc16Offsets = Uint16Array.from(
 );
 
 export async function readPoolBc16(pack: Pack, texture: Texture, target: number, codec: 3 | 5 | 7) {
-  if (poolBlockFormat(texture) !== codec && !(codec === 7 && texture.surface?.format === 98))
+  if (
+    poolBlockFormat(texture) !== codec &&
+    !(codec === 7 && (texture.surface?.format === 98 || texture.surface?.format === 99))
+  )
     return null;
   const level = await readPoolMip(pack, texture, target, codec);
   if (!level) return null;

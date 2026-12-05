@@ -1,3 +1,5 @@
+import { StreetWebgpuPipelineTimer } from "./street-webgpu-pipeline-timer";
+import { streetGpuTrace, streetRendererTrace } from "./street-pipeline-trace";
 import {
   planTerrainTable,
   reuseTerrainTableBanks,
@@ -29,6 +31,7 @@ import {
   StreetFrameInspector,
   type StreetInspectionRegion,
   type StreetInspectionView,
+  type StreetStreamingTints,
 } from "./street-frame-inspector";
 import { StreetFrameInspectorTextureReader } from "./street-frame-inspector-texture";
 import { StreetWebgpuMeshMap, type StreetMeshMapItem } from "./street-webgpu-mesh-map";
@@ -38,8 +41,15 @@ import {
   streetImposterShapeMode,
 } from "./street-imposter-constants";
 import { rendererReview } from "./street-renderer-review";
+import { withinGarageSideOfExit } from "./street-garage-streaming";
 import type { StreetWaterHeightCoverage } from "./street-inland-water";
 import { StreetWebgpuVertexPacker } from "./street-webgpu-vertex-packing";
+import {
+  mayPrepareStreetInstanceRanges,
+  sameStreetInstanceRanges,
+  StreetVisibleInstances,
+  type StreetInstanceMotionSample,
+} from "./street-visible-instances";
 import {
   StreetWebgpuTextureAdmission,
   StreetWebgpuTextureRecoveryLeases,
@@ -79,8 +89,10 @@ import {
   streetWebgpuFoliageDirectShader,
   type StreetFoliageRaySource,
 } from "./street-webgpu-foliage-rays";
+import type { StreetCanopyFocusShape } from "./street-canopy-focus";
 import { streetWebgpuFoliageRays as foliageRayConstants } from "./street-webgpu-foliage-ray-constants";
 import {
+  sameStreetOcclusionView,
   StreetWebgpuOcclusion,
   StreetWebgpuSolidDepth,
   type StreetDepthTiles,
@@ -122,6 +134,7 @@ import {
   streetWebgpuShadowMapTextureCount,
   streetWebgpuShadowSamplingShader,
   streetWebgpuSoftContactShadowShader,
+  type StreetNearShadowOmission,
   type StreetWebgpuShadowCaster,
 } from "./street-webgpu-shadows";
 import type { StreetShadowSample, StreetShadowTarget } from "./street-shadows";
@@ -201,6 +214,8 @@ import { streetHorizon, type StreetStreamView } from "./street-priority";
 import {
   standardPaletteMaterial,
   terrainNormalPrefix,
+  dynamicTerrainPrefix,
+  terrainTexturePrefix,
   type StreetBlockTexture,
   type StreetTextureImage,
   type StreetSectorReliefImage,
@@ -399,10 +414,15 @@ ${
 @group(${bindless ? streetWebgpuShadowBindGroup : 1}) @binding(4) var detailNormalSampler: sampler;
 override alphaCutout: bool = false;
 override foliageEdgePass: u32 = 0u;
+override inspectionPremultiply: bool = false;
+fn inspectionOutput(color: vec4f) -> vec4f {
+  if (inspectionPremultiply) { return vec4f(color.rgb * color.a, color.a); }
+  return color;
+}
 fn foliageEdgeColor(color: vec4f, alpha: f32) -> vec4f {
   if (foliageEdgePass != ${streetWebgpuFoliageEdgePass.edge}u) { return color; }
   let coverage = smoothstep(${streetWebgpuFoliageEdgeAlpha.start},${streetWebgpuFoliageEdgeAlpha.end},alpha);
-  return vec4f(color.rgb,coverage);
+  return inspectionOutput(vec4f(color.rgb,coverage));
 }
 fn rejectsDiffuse(alpha: f32, v: Vertex) -> bool {
   if (!alphaCutout) { return false; }
@@ -772,7 +792,10 @@ fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: 
   }
   if(interiorPortalEnabled&&!insideInteriorPortal(v.position.xy,frame.viewport.xy)){discard;}
   let opacity = sampled.a * v.decalOpacity * (1.0 - surfaceMaterial.normal.w);
-  return vec4(mix(shaded, fogColor, fog), select(1.0, opacity, alphaBlend));
+  let color = vec4(mix(shaded, fogColor, fog), select(1.0, opacity, alphaBlend));
+  // The foliage edge fragment applies its coverage after shading.
+  if (foliageEdgePass == ${streetWebgpuFoliageEdgePass.edge}u) { return color; }
+  return inspectionOutput(color);
 }
 fn shadeSurface(v: Vertex, sampled: vec4<f32>, textured: bool, layered: bool, normalOverride: vec3<f32>, useNormalForShade: bool) -> vec4<f32> {
   return shadeSurfaceWithRoom(v,sampled,textured,layered,normalOverride,useNormalForShade,vec4(0.0),false);
@@ -1080,9 +1103,12 @@ type GpuGeometry = {
   poses?: GPUBuffer;
   visiblePoses?: {
     buffer: GPUBuffer;
+    source: Float32Array<ArrayBuffer>;
+    stride: number;
     ranges: NonNullable<StreetWebgpuPropInputs["ranges"]>;
     count: number;
     frame: number;
+    revision: number;
   };
   canopyRemap?: {
     buffer: GPUBuffer;
@@ -1133,6 +1159,13 @@ type PropVertexMode =
   | "affineNormal"
   | "packedTint"
   | "packedTintNormal";
+export type StreetFocusCutoutDraw = {
+  canopy?: StreetCanopyFocusShape;
+  first: number;
+  count: number;
+  ranges?: StreetWebgpuPropInputs["ranges"];
+};
+
 export type StreetMeshDebugDraw = {
   color: GPUTextureView;
   cutout?: true;
@@ -1250,11 +1283,27 @@ export class StreetWebgpuPreview {
   private canopyAtlasKeys: ReadonlySet<string> = new Set();
   private visibleCanopyAtlasRank = new Map<string, number>();
   private canopyAtlasSourceBytes = 0;
+  private readonly rejectedCanopySources = new WeakMap<
+    NativeTextureInput,
+    { sourceKey: string; bytes: number }
+  >();
   private canopyAtlasTextureBytes = 0;
   private reclaimCanopyAtlasBytes = 0;
+  private readonly canopyAtlasReclaims = new Map<
+    NativeTextureInput,
+    { key: string; bytes: number }
+  >();
   private skyMotion?: StreetWebgpuSkyMotion;
   private canopyBandIndices?: GPUBuffer;
   private canopyRemapScratch = new Uint32Array(0);
+  private instancePreparation?: StreetVisibleInstances<GpuGeometry>;
+  private prepareInstancesThisFrame = false;
+  private garageInstancePreparation = false;
+  private instanceMotionSample?: StreetInstanceMotionSample;
+  private previousInstanceView?: { camera: StreetStreamView; time: number };
+  private instancePreparationWake?: () => void;
+  private visiblePoseRevision = 0;
+  private readonly instanceDrawStats = { uploadedBytes: 0, uploads: 0, hits: 0, savedDraws: 0 };
   private canopyEnvironment?: StreetWebgpuCanopyEnvironment;
   private readonly canopyParameters = new WeakMap<
     StreetChunk,
@@ -1279,7 +1328,9 @@ export class StreetWebgpuPreview {
   private readonly ordinaryTextureDraws = new WeakSet<StreetTextureHandle>();
   private textureAdmissionWake?: () => void;
   private textureReloadRecipe?: (handle: StreetTextureHandle) => object | undefined;
+  private geometryEvictionListener?: (owner: string) => void;
   private readonly detailArrays = new Map<string, GpuDetailArray>();
+  private readonly parallaxControlViews = new WeakMap<GPUTexture, GPUTextureView>();
   private readonly detailIds = new WeakMap<StreetTextureHandle, number>();
   private nextDetailId = 0;
   private geometryBytes = 0;
@@ -1313,7 +1364,11 @@ export class StreetWebgpuPreview {
   private shadowMaskTextureBytes = 0;
   private reclaimShadowMaskBytes = 0;
   private shadowMaskDeferred = false;
-  private shadowMaskRetry = false;
+  private drawingShadowGeometry = false;
+  private shadowGeometryReclaimPending = false;
+  private shadowGeometryUploadDeferred = false;
+  private shadowRetry = false;
+  private readonly missingShadowTextures = new WeakSet<NativeTextureInput>();
   private textureSourceBytes = 0;
   private surfaceSourceKeys: ReadonlySet<string> = new Set();
   private compactMaterialSides: ReadonlyMap<string, number> = new Map();
@@ -1321,6 +1376,8 @@ export class StreetWebgpuPreview {
   private coarsePropBytes = 0;
   private earlySurfaceSourceKeys: ReadonlySet<string> = new Set();
   private foregroundSourceKeys: ReadonlySet<string> = new Set();
+  private foregroundTerrainPages: readonly StreetTextureHandle[] = [];
+  private foregroundTerrainPage?: StreetTextureHandle;
   private groundSourceKeys: ReadonlySet<string> = new Set();
   private meshSourceKeys: ReadonlySet<string> = new Set();
   private frame = 0;
@@ -1356,6 +1413,7 @@ export class StreetWebgpuPreview {
   };
   private reclaimTextureBytes = 0;
   private reclaimReloadedTextureBytes = 0;
+  private reclaimForegroundTextureBytes = 0;
   private pendingPriorityTextures = new Set<NativeTextureInput>();
   private readonly missingTextureInputs = new Set<StreetTextureHandle>();
   private readonly missingVisibleColorInputs = new Set<StreetTextureHandle>();
@@ -1364,11 +1422,13 @@ export class StreetWebgpuPreview {
   private depth?: GPUTexture;
   private depthView?: GPUTextureView;
   private opaqueOcclusion?: StreetWebgpuOcclusion;
+  private recordFocusCutout?: (mesh: StreetChunk, draw: StreetFocusCutoutDraw) => void;
   private solidOcclusion?: { sampler: StreetWebgpuOcclusion; target: StreetWebgpuSolidDepth };
   private solidFrame?: {
     eye: [number, number, number];
     draws: StreetSolidDepthDraw[];
     nearby: WeakMap<StreetChunk, boolean>;
+    shell?: readonly StreetChunk[];
   };
   private waterFrame?: {
     color: GPUTexture;
@@ -1418,8 +1478,37 @@ export class StreetWebgpuPreview {
   private readonly inspectionLayers = new WeakMap<GPUBindGroup, readonly GPUTexture[]>();
 
   private frameInspection() {
-    return (this.inspection ??= new StreetFrameInspector(this.device, (pipeline) =>
-      this.inspectionDescriptors?.get(pipeline),
+    return (this.inspection ??= new StreetFrameInspector(
+      this.device,
+      (pipeline) =>
+        this.inspectionDescriptors?.get(pipeline) ?? this.water.inspectionDescriptor(pipeline),
+      (pipeline) => {
+        const waterTint = this.water.tintDescriptor(pipeline);
+        if (waterTint) return waterTint;
+        const original = this.inspectionDescriptors?.get(pipeline);
+        const fragment = original?.fragment;
+        if (!original || !fragment) return;
+        const targets = Array.from(fragment.targets);
+        const target = targets[0];
+        if (targets.length !== 1 || target?.blend !== decalBlend) return;
+        return {
+          ...original,
+          label: "Explore blended priority tint",
+          fragment: {
+            ...fragment,
+            constants: { ...fragment.constants, inspectionPremultiply: 1 },
+            targets: [
+              {
+                ...target,
+                blend: {
+                  color: { ...decalBlend.color, srcFactor: "constant" },
+                  alpha: decalBlend.alpha,
+                },
+              },
+            ],
+          },
+        };
+      },
     ));
   }
 
@@ -1429,6 +1518,11 @@ export class StreetWebgpuPreview {
 
   setFrameInspectionView(view: StreetInspectionView, onUnavailable?: () => void) {
     this.frameInspection().setView(view, onUnavailable);
+  }
+
+  setStreamingTints(tints?: StreetStreamingTints) {
+    if (tints) this.frameInspection().setStreamingTints(tints);
+    else this.inspection?.setStreamingTints();
   }
 
   frameInspectionBounds() {
@@ -1606,10 +1700,11 @@ export class StreetWebgpuPreview {
           streetWebgpuLocalShadowMapTextureCount;
     const bindlessFeature = streetWebgpuBindless.feature as GPUFeatureName;
     const useBindless = enableBindless && adapter.features.has(bindlessFeature);
+    const requiredFeatures: GPUFeatureName[] = ["texture-compression-bc"];
+    if (useBindless) requiredFeatures.push(bindlessFeature);
+    if (adapter.features.has("timestamp-query")) requiredFeatures.push("timestamp-query");
     const device = await adapter.requestDevice({
-      requiredFeatures: useBindless
-        ? ["texture-compression-bc", bindlessFeature]
-        : ["texture-compression-bc"],
+      requiredFeatures,
       requiredLimits: receiveShadows
         ? {
             maxSampledTexturesPerShaderStage:
@@ -3148,6 +3243,13 @@ ${bindings
     return this.quality.foliageCoverage === true;
   }
 
+  private pipelineTimer?: StreetWebgpuPipelineTimer;
+
+  stopPipelineTiming() {
+    this.pipelineTimer?.dispose();
+    this.pipelineTimer = undefined;
+  }
+
   begin(
     camera: StreetStreamView,
     width: number,
@@ -3158,13 +3260,27 @@ ${bindings
     interiorClips?: Iterable<Float32Array>,
     sceneReady = false,
     stationary = true,
-    collectSolidOcclusion = false,
+    collectSolidOcclusion: boolean | readonly StreetChunk[] = false,
+    nearShadowProof?: StreetNearShadowOmission & {
+      camera: StreetStreamView;
+      origin: StreetStreamView["eye"];
+      width: number;
+      height: number;
+    },
   ) {
     const [x, y, z] = camera.eye;
     this.solidFrame =
-      (rendererReview.solidDepthOcclusion || rendererReview.spanDepthOcclusion) &&
-      collectSolidOcclusion
-        ? { eye: [origin[0] + x, origin[1] + y, origin[2] + z], draws: [], nearby: new WeakMap() }
+      collectSolidOcclusion &&
+      (typeof collectSolidOcclusion !== "boolean" ||
+        rendererReview.solidDepthOcclusion ||
+        rendererReview.solidDepthStreaming ||
+        rendererReview.spanDepthOcclusion)
+        ? {
+            eye: [origin[0] + x, origin[1] + y, origin[2] + z],
+            draws: [],
+            nearby: new WeakMap(),
+            shell: typeof collectSolidOcclusion === "boolean" ? undefined : collectSolidOcclusion,
+          }
         : undefined;
     this.ready = false;
     this.foliageEdgeDraws.length = 0;
@@ -3173,12 +3289,41 @@ ${bindings
     this.missingVisibleColorInputs.clear();
     this.missingSkylineAtlasInputs.clear();
     this.missingDetailedCanopyInputs.clear();
-    if (this.disposed || !width || !height || camera.farPlane === undefined) return;
+    const drawable = !this.disposed && Boolean(width && height) && camera.farPlane !== undefined;
+    if (
+      rendererReview.garageInstanceRanges ||
+      this.garageInstancePreparation ||
+      (this.previousInstanceView && !rendererReview.asyncInstanceRanges)
+    )
+      this.updateInstancePreparationScope(camera, origin, drawable);
+    if (!drawable) return;
     this.frame++;
     this.orderedMeshBuilds = 0;
     if (this.orderedMeshCache.size && this.frame % orderedMesh.idleFrames === 0)
       this.releaseOrderedMeshBatches(this.frame - orderedMesh.idleFrames);
     this.initialSceneReady ||= sceneReady;
+    if (this.usesAsyncInstancePreparation) {
+      this.instancePreparation ??= new StreetVisibleInstances(() =>
+        this.instancePreparationWake?.(),
+      );
+      const time = performance.now();
+      const prepareWhileMoving =
+        rendererReview.stableAsyncInstanceRanges || this.garageInstancePreparation;
+      const requestPreparation =
+        this.initialSceneReady &&
+        !this.inspection?.filtersScene &&
+        !this.inspection?.capturing &&
+        (stationary || prepareWhileMoving);
+      this.prepareInstancesThisFrame =
+        requestPreparation &&
+        mayPrepareStreetInstanceRanges(camera, stationary, this.previousInstanceView, time);
+      // A settled camera may need one more frame after a resize or zoom.
+      if (requestPreparation && stationary && !this.prepareInstancesThisFrame)
+        this.instancePreparationWake?.();
+      this.instanceMotionSample =
+        prepareWhileMoving && !stationary ? { frame: this.frame, time } : undefined;
+      this.previousInstanceView = { camera, time };
+    }
     this.worldOrigin = origin;
     this.atlasIndices.clear();
     this.reserveAtlasOrigins(atlasCapacity);
@@ -3209,10 +3354,14 @@ ${bindings
         this.residency.textureBytes,
     );
     this.reclaimReloadedTextureBytes = 0;
+    this.reclaimForegroundTextureBytes = 0;
     this.reclaimShadowMaskBytes = 0;
     this.reclaimSkylineAtlasBytes = 0;
     this.reclaimCanopyAtlasBytes = 0;
+    this.canopyAtlasReclaims.clear();
     this.shadowMaskDeferred = false;
+    this.shadowGeometryReclaimPending = false;
+    this.shadowGeometryUploadDeferred = false;
     const { canvas, device, context } = this;
     if (!this.depth || canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
@@ -3296,12 +3445,27 @@ ${bindings
       uniform.set([origin[0], origin[1], lighting.cloudLayer[0], lighting.cloudLayer[1]], 56);
     }
     device.queue.writeBuffer(this.camera, 0, uniform);
-    if (lighting)
-      this.shadows?.paint(
-        encoder,
-        (caster) => this.shadowCaster(caster),
-        this.usesFoliageShadowHandoff,
-      );
+    if (lighting && this.shadows) {
+      this.drawingShadowGeometry = true;
+      try {
+        this.shadows.paint(
+          encoder,
+          (caster) => this.shadowCaster(caster),
+          this.usesFoliageShadowHandoff,
+          stationary &&
+            sceneReady &&
+            !this.inspection?.filtersScene &&
+            nearShadowProof?.width === width &&
+            nearShadowProof.height === height &&
+            nearShadowProof.origin.every((value, axis) => value === origin[axis]) &&
+            sameStreetOcclusionView(camera, nearShadowProof.camera)
+            ? nearShadowProof
+            : undefined,
+        );
+      } finally {
+        this.drawingShadowGeometry = false;
+      }
+    }
     const destination = context.getCurrentTexture();
     const mode = this.quality.antialiasing ?? "off";
     let color = destination;
@@ -3353,13 +3517,24 @@ ${bindings
     this.diffuse = undefined;
     this.roadGroup = undefined;
     this.stencilReference = undefined;
+    // Residency can change between texture plans. Skip pages already uploaded
+    // and handles whose backing source is still waiting to be staged.
+    const terrainPage = this.foregroundTerrainPages.find((handle) => {
+      const source = this.textureSources.get(handle);
+      return (
+        source &&
+        !this.textures.has(handle) &&
+        source.bytes <= this.residentTextureLimit(true, true)
+      );
+    });
+    this.foregroundTerrainPage = terrainPage;
     // Keep the compact inputs of a planned close surface until its other maps arrive.
     for (const handle of this.residentEarlyTextures) {
       const key = this.textures.get(handle)?.sourceKey;
       if (!key || !this.earlySurfaceSourceKeys.has(key)) this.residentEarlyTextures.delete(handle);
       else this.textureForDraw(handle);
     }
-    if (this.pendingPriorityTextures.size) {
+    if (terrainPage || this.pendingPriorityTextures.size) {
       const pending = this.pendingPriorityTextures;
       this.pendingPriorityTextures = new Set();
       // Foreground props have their own headroom, including on the frame
@@ -3369,6 +3544,10 @@ ${bindings
         if (!source?.sourceKey || !this.foregroundSourceKeys.has(source.sourceKey)) continue;
         pending.delete(handle);
         this.textureForDraw(handle);
+      }
+      if (terrainPage) {
+        pending.delete(terrainPage);
+        this.textureForDraw(terrainPage);
       }
       const canopy: { handle: NativeTextureInput; rank: number }[] = [];
       for (const handle of pending) {
@@ -3543,6 +3722,10 @@ ${bindings
     }
   }
 
+  invalidateWaterReflection() {
+    this.waterReflection.invalidate();
+  }
+
   drawWater(
     packets: readonly StreetWebgpuWaterPacket[],
     refraction: boolean,
@@ -3633,19 +3816,69 @@ ${bindings
     this.ready = true;
   }
 
+  get filtersInspectedScene() {
+    return this.inspection?.filtersScene ?? false;
+  }
+
   submittedSolidOccluders() {
     return this.solidFrame?.draws ?? [];
   }
 
+  retainsSolidGeometry(
+    draws: readonly StreetSolidDepthDraw[],
+    meshForOwner: (owner: string) => StreetChunk | undefined,
+  ) {
+    let owner: string | undefined;
+    let resident: GpuGeometry | undefined;
+    for (const draw of draws) {
+      if (owner !== draw.owner) {
+        owner = draw.owner;
+        const mesh = meshForOwner(owner);
+        resident = mesh && this.geometry.get(mesh);
+      }
+      if (!resident || resident.vertices !== draw.vertices || resident.indices !== draw.indices)
+        return false;
+    }
+    return true;
+  }
+
+  retainsGarageShell(shell: readonly StreetChunk[], draws: readonly StreetSolidDepthDraw[]) {
+    let retained = 0;
+    for (const mesh of shell) {
+      const geometry = this.geometry.get(mesh);
+      if (!geometry) return false;
+      let owner = false;
+      for (const draw of draws) {
+        if (draw.owner !== mesh.id) continue;
+        if (draw.vertices !== geometry.vertices || draw.indices !== geometry.indices) return false;
+        owner = true;
+        retained++;
+      }
+      if (!owner) return false;
+    }
+    return retained === draws.length && retained > 0;
+  }
+
+  canSampleOpaqueDepth(focusOnly: boolean) {
+    if (this.disposed) return false;
+    const sampler = this.opaqueOcclusion;
+    return !sampler || (focusOnly ? sampler.focusAvailable : sampler.available);
+  }
+
+  captureFocusCutouts(record?: (mesh: StreetChunk, draw: StreetFocusCutoutDraw) => void) {
+    this.recordFocusCutout = record;
+  }
+
   sampleOpaqueOcclusion(
     receive: (tiles: StreetDepthTiles, draws?: readonly StreetSolidDepthDraw[]) => void,
+    focusOnly = false,
   ) {
     const { pass, encoder, depth, depthView, waterFrame } = this;
     if (!pass || !encoder || !depth || !depthView || !waterFrame || this.disposed) return;
     this.opaqueOcclusion ??= new StreetWebgpuOcclusion(this.device);
-    if (!this.opaqueOcclusion.available) return;
+    if (!this.canSampleOpaqueDepth(focusOnly)) return;
     this.finishScenePass(pass);
-    const draws = this.solidFrame?.draws;
+    const draws = focusOnly ? undefined : this.solidFrame?.draws;
     const original = (tiles?: StreetDepthTiles) => {
       if (tiles && !this.disposed && !this.inspection?.filtersScene)
         receive(tiles, tiles.solid ? draws : undefined);
@@ -3674,7 +3907,7 @@ ${bindings
         cached = tiles;
         complete();
       });
-    } else this.opaqueOcclusion.sample(encoder, depth, original);
+    } else this.opaqueOcclusion.sample(encoder, depth, original, focusOnly);
     const attachments: GPURenderPassDescriptor & { resourceTable?: StreetGpuResourceTable } = {
       label: "Scene · After depth sampling",
       resourceTable: this.activeBindless?.textures.table,
@@ -3932,10 +4165,26 @@ ${bindings
     );
   }
 
-  takeShadowMaskRetry() {
-    const retry = this.shadowMaskRetry;
-    this.shadowMaskRetry = false;
+  takeShadowRetry() {
+    const retry = this.shadowRetry;
+    this.shadowRetry = false;
     return retry;
+  }
+
+  private scheduleShadowRetry(geometryReclaimed: boolean, textureReclaimed: boolean) {
+    // Ordinary frame retries do not invalidate cached cascades. Retry a
+    // shadow geometry miss when its resource budget can make progress.
+    if (
+      (this.shadowGeometryReclaimPending && geometryReclaimed) ||
+      this.shadowGeometryUploadDeferred ||
+      (this.shadowMaskDeferred && (textureReclaimed || this.deferredUpload))
+    )
+      this.shadowRetry = true;
+  }
+
+  private shadowTextureReady(handle: NativeTextureInput) {
+    // An upload may finish after the cascade that needed this coverage.
+    if (this.missingShadowTextures.delete(handle)) this.shadowRetry = true;
   }
 
   isCanopyShadowInput(handle: StreetTextureHandle) {
@@ -3978,7 +4227,10 @@ ${bindings
         : compact && this.hasTextureInput(compact)
           ? compact
           : mask;
-    if (input && !this.hasTextureInput(input)) return;
+    if (input && !this.hasTextureInput(input)) {
+      this.missingShadowTextures.add(input);
+      return;
+    }
     const geometry = this.mesh(mesh, !mask);
     if (
       !geometry ||
@@ -3986,7 +4238,10 @@ ${bindings
     )
       return;
     const texture = input ? this.textureForDraw(input) : undefined;
-    if (mask && !texture) return;
+    if (input && !texture) {
+      this.missingShadowTextures.add(input);
+      return;
+    }
     return { geometry, mask: texture?.group };
   }
 
@@ -4084,6 +4339,7 @@ ${bindings
     const needed = this.geometryBytes + bytes + reserved - this.residency.geometryBytes;
     if (needed > 0) {
       this.reclaimGeometryBytes = Math.max(this.reclaimGeometryBytes, needed);
+      if (this.drawingShadowGeometry) this.shadowGeometryReclaimPending = true;
       return false;
     }
     if (
@@ -4091,6 +4347,7 @@ ${bindings
       this.geometryUploadBytes + bytes > streetWebgpuGeometryUploadBytesPerFrame
     ) {
       this.deferredUpload = true;
+      if (this.drawingShadowGeometry) this.shadowGeometryUploadDeferred = true;
       return false;
     }
     return true;
@@ -4125,6 +4382,7 @@ ${bindings
     const bytes = vertexBytes + Math.ceil(mesh.indices.byteLength / 4) * 4;
     if (bytes > this.residency.geometryBytes) return;
     if (!this.geometryRoom(bytes, placedDecal)) return;
+    const endMesh = streetRendererTrace?.("Pack and upload mesh", mesh.id);
     const { device } = this;
     const computeVertices = this.vertexPacker.encodeBase(
       () => (this.mipEncoder ??= device.createCommandEncoder({ label: "Explore uploads" })),
@@ -4164,6 +4422,7 @@ ${bindings
     this.geometry.set(mesh, geometry);
     if (this.inspection?.active) this.inspection.registerMesh(indices, mesh);
     this.accountGeometryUpload(geometry, bytes, placedDecal);
+    endMesh?.();
     return geometry;
   }
 
@@ -4647,20 +4906,8 @@ ${bindings
       batch.indexRevision,
     );
     pass.drawIndexed(batch.indexCount);
-    if (
-      !rendererReview.solidDepthStreaming &&
-      this.solidFrame &&
-      this.solidFrame.draws.length < streetWebgpuOcclusion.maximumSolidDraws
-    ) {
-      this.solidFrame.draws.push({
-        vertices: batch.vertices,
-        indices: batch.indices,
-        format: "uint32",
-        first: 0,
-        count: batch.indexCount,
-        singleSided: first.singleSided,
-      });
-    }
+    // The terrain table can replace indices in place during this draw. It
+    // contributes to main depth but cannot support a retained solid proof.
     this.inspection?.endDraw();
     if (this.sceneDraws) this.sceneDraws.terrain++;
     pass.setBindGroup(0, live);
@@ -5228,7 +5475,9 @@ ${bindings
     singleSided: boolean,
     pipeline: GPURenderPipeline,
     material: GPUBindGroup | undefined,
+    opaqueObjectDepth?: true,
   ) {
+    if (frame.shell && !frame.shell.includes(mesh)) return;
     if (frame.draws.length >= streetWebgpuOcclusion.maximumSolidDraws) return;
     let nearby = frame.nearby.get(mesh);
     if (nearby === undefined) {
@@ -5244,6 +5493,7 @@ ${bindings
         owner: mesh.id,
         pipeline,
         material,
+        opaqueObjectDepth,
         vertices: geometry.vertices,
         indices: geometry.indices,
         format: geometry.indexFormat,
@@ -5308,6 +5558,7 @@ ${bindings
         this.inspection?.endDraw();
       }
       if (this.sceneDraws) this.sceneDraws[category] += inputs.length;
+      this.recordOrderedTerrainDepth(inputs);
       return;
     }
     pass.setPipeline(setup!.variants[Number(first.singleSided) + 2 * Number(first.cutout)]);
@@ -5331,11 +5582,31 @@ ${bindings
         batch.textures,
       );
     pass.drawIndexed(batch.count);
+    this.recordOrderedTerrainDepth(inputs);
     this.inspection?.endDraw();
     if (this.sceneDraws) this.sceneDraws[category]++;
     this.pipeline = undefined;
     this.boundGeometry = undefined;
     this.roadGroup = undefined;
+  }
+
+  private recordOrderedTerrainDepth(inputs: readonly OrderedMeshInput[]) {
+    const frame = this.solidFrame;
+    if (!frame || inputs[0].surface !== "terrain") return;
+    for (const { mesh, geometry, ranges, singleSided, pipeline, material } of inputs) {
+      if (mesh.interior) continue;
+      const { first, count } = ranges[0];
+      this.recordSolidOccluder(
+        frame,
+        mesh,
+        geometry,
+        first,
+        count,
+        singleSided,
+        pipeline,
+        material.group,
+      );
+    }
   }
 
   private prepareOrderedMeshBatch(inputs: readonly OrderedMeshInput[], layout: GPUBindGroupLayout) {
@@ -5895,19 +6166,7 @@ ${bindings
           texture.mipLevelCount - mip,
         ].join("/"),
       });
-      if (primary.ordinaryDirect && ordinaryColor) this.ordinaryTextureDraws.add(ordinaryColor);
-      if (orderedSurface === "terrain" && this.solidFrame && !mesh.interior) {
-        this.recordSolidOccluder(
-          this.solidFrame,
-          mesh,
-          geometry,
-          first,
-          count,
-          singleSided,
-          pipeline,
-          material.group,
-        );
-      }
+      if (ordinaryColor) this.ordinaryTextureDraws.add(ordinaryColor);
       if (mesh.kind === "terrain") this.terrainDebugDraws?.encoding.add(mesh);
       this.ready = true;
       return true;
@@ -5926,7 +6185,7 @@ ${bindings
       this.roadGroup = undefined;
     }
     const packedPoses =
-      poses && !palette && rendererReview.instanceRangeBatch
+      poses && !palette && (rendererReview.instanceRangeBatch || this.usesAsyncInstancePreparation)
         ? this.packVisiblePoses(
             geometry,
             poses,
@@ -5948,6 +6207,8 @@ ${bindings
         layers
           ? [...layers, texture ? sourceMaterial.texture : undefined, normal?.texture]
           : [texture ? sourceMaterial.texture : undefined, normal?.texture],
+        packedPoses?.revision,
+        packedPoses?.ranges,
       );
     }
     if (this.sceneDraws) {
@@ -5995,7 +6256,8 @@ ${bindings
           (surface === "road" && mesh.kind === "road")) &&
         (!road || surfaceLayer === "static") &&
         !skyline &&
-        !coverageWrite
+        !coverageWrite &&
+        foliagePass === streetWebgpuFoliageEdgePass.cutout
       ) {
         // On the ordinary opaque route the bound diffuse texture changes color
         // only. This code is reached after cutout, portal and projected coverage checks.
@@ -6008,6 +6270,22 @@ ${bindings
           !projected &&
           !terrain &&
           mesh.kind === "structure";
+        // Uninstanced object shaders use the same clip position and write
+        // ordinary opaque depth with or without the optional normal map.
+        // The distant-material discard belongs to skyline geometry.
+        const opaqueObjectDepth =
+          surface === "object" &&
+          !road &&
+          !surfaceLayer &&
+          !alternate &&
+          !projected &&
+          !terrain &&
+          !usesTable &&
+          !mesh.packedSlodCenter &&
+          !prop?.vegetationFade &&
+          !prop?.diffuseCutout &&
+          prop?.grassCoverageGain === undefined &&
+          (propMode === "ordinary" || propMode === "normal");
         // The static-layer fragment always outputs raster depth and opaque alpha.
         // Parallax moves UVs only. Blended decals and portal draws were excluded
         // by the enclosing eligibility check.
@@ -6015,20 +6293,20 @@ ${bindings
           surfaceLayer === "static" &&
           Boolean(road) &&
           (surface === "object" || surface === "terrain" || surface === "road");
-        const materialStamp =
-          rendererReview.solidDepthStreaming && (plainOpaque || staticLayers)
-            ? undefined
-            : (road ?? material.group);
-        this.recordSolidOccluder(
-          this.solidFrame,
-          mesh,
-          geometry,
-          first,
-          count,
-          singleSided,
-          pipeline,
-          materialStamp,
-        );
+        if (!this.solidFrame.shell || plainOpaque) {
+          const materialStamp = plainOpaque || staticLayers ? undefined : (road ?? material.group);
+          this.recordSolidOccluder(
+            this.solidFrame,
+            mesh,
+            geometry,
+            first,
+            count,
+            singleSided,
+            pipeline,
+            materialStamp,
+            opaqueObjectDepth ? true : undefined,
+          );
+        }
       }
     }
     this.inspection?.endDraw();
@@ -6042,7 +6320,20 @@ ${bindings
         instanced: poses ? true : undefined,
         ranges: poses ? prop?.ranges : undefined,
       });
-    if (ordinaryColor && primary?.ordinaryDirect) this.ordinaryTextureDraws.add(ordinaryColor);
+    if (
+      this.recordFocusCutout &&
+      cutout &&
+      texture &&
+      count &&
+      !projected &&
+      !skyline &&
+      !packedIndices &&
+      !decals &&
+      Boolean(mesh.instances) === Boolean(poses) &&
+      foliagePass !== streetWebgpuFoliageEdgePass.edge
+    )
+      this.recordFocusCutout(mesh, { first, count, ranges: poses ? prop?.ranges : undefined });
+    if (ordinaryColor && primary) this.ordinaryTextureDraws.add(ordinaryColor);
     this.ready = true;
     return true;
   }
@@ -6244,7 +6535,7 @@ ${bindings
       this.boundGeometry = geometry;
     }
     const packedPoses =
-      !remap && rendererReview.instanceRangeBatch
+      !remap && (rendererReview.instanceRangeBatch || this.usesAsyncInstancePreparation)
         ? this.packVisiblePoses(geometry, poses, streetAffineInstanceLayout.strideFloats, ranges)
         : undefined;
     pass.setVertexBuffer(1, remap?.buffer ?? packedPoses?.buffer ?? geometry.poses!);
@@ -6258,7 +6549,14 @@ ${bindings
     this.roadGroup = undefined;
     material.objectFrame = this.frame;
     const indexCount = bands ? canopyExtent.bands * canopyBand.indicesPerBand : count;
-    if (this.inspection?.active) this.inspection.describe(mesh, "Canopy atlas", [material.texture]);
+    if (this.inspection?.active)
+      this.inspection.describe(
+        mesh,
+        "Canopy atlas",
+        [material.texture],
+        packedPoses?.revision,
+        packedPoses?.ranges,
+      );
     const compact = remap ?? packedPoses;
     if (this.sceneDraws) this.sceneDraws.foliage += compact ? 1 : (ranges?.length ?? 1);
     if (compact) pass.drawIndexed(indexCount, compact.count, first);
@@ -6267,6 +6565,8 @@ ${bindings
     else
       pass.drawIndexed(indexCount, poses.length / streetAffineInstanceLayout.strideFloats, first);
     this.inspection?.endDraw();
+    if (indexCount && (!compact || compact.count))
+      this.recordFocusCutout?.(mesh, { first, count, ranges, canopy: { mode, fade } });
     if (this.meshDebugDraws && indexCount)
       this.recordMeshDebugDraw(mesh, {
         first,
@@ -6491,6 +6791,33 @@ ${bindings
     });
   }
 
+  private get usesAsyncInstancePreparation() {
+    return rendererReview.asyncInstanceRanges || this.garageInstancePreparation;
+  }
+
+  private updateInstancePreparationScope(
+    camera: StreetStreamView,
+    origin: readonly [number, number, number],
+    drawable: boolean,
+  ) {
+    const inside =
+      drawable &&
+      rendererReview.garageInstanceRanges &&
+      !rendererReview.asyncInstanceRanges &&
+      withinGarageSideOfExit(camera, origin);
+    if (
+      !inside &&
+      !rendererReview.asyncInstanceRanges &&
+      (this.garageInstancePreparation || this.previousInstanceView)
+    ) {
+      this.instancePreparation?.stop();
+      this.prepareInstancesThisFrame = false;
+      this.previousInstanceView = undefined;
+      this.instanceMotionSample = undefined;
+    }
+    this.garageInstancePreparation = inside;
+  }
+
   private packVisiblePoses(
     geometry: GpuGeometry,
     poses: Float32Array<ArrayBuffer>,
@@ -6500,14 +6827,13 @@ ${bindings
     if (!ranges || ranges.length < 2) return;
     const resident = geometry.visiblePoses;
     if (
-      resident &&
-      resident.ranges.length === ranges.length &&
-      ranges.every(
-        ({ first, count }, i) =>
-          first === resident.ranges[i].first && count === resident.ranges[i].count,
-      )
+      resident?.source === poses &&
+      resident.stride === stride &&
+      sameStreetInstanceRanges(resident.ranges, ranges)
     ) {
       resident.frame = this.frame;
+      this.instanceDrawStats.hits++;
+      this.instanceDrawStats.savedDraws += ranges.length - 1;
       return resident;
     }
     // A later span may use another selection. Keep the earlier draw's buffer intact.
@@ -6521,13 +6847,30 @@ ${bindings
       this.geometryBytes + additional > this.residency.geometryBytes
     )
       return;
-    const data = new Float32Array(count * stride);
-    let at = 0;
-    for (const range of ranges) {
-      const start = range.first * stride;
-      const length = range.count * stride;
-      data.set(poses.subarray(start, start + length), at);
-      at += length;
+    let data: Float32Array<ArrayBuffer>;
+    if (this.usesAsyncInstancePreparation) {
+      const preparation = this.instancePreparation;
+      if (!this.prepareInstancesThisFrame || !preparation) return;
+      const packet = preparation.get(geometry, poses, stride, ranges);
+      if (!packet) {
+        preparation.stage(geometry, poses, stride, ranges, this.instanceMotionSample);
+        return;
+      }
+      if (packet.data.byteLength !== bytes) {
+        preparation.consume(geometry);
+        return;
+      }
+      data = packet.data;
+      preparation.consume(geometry);
+    } else {
+      data = new Float32Array(count * stride);
+      let at = 0;
+      for (const range of ranges) {
+        const start = range.first * stride;
+        const length = range.count * stride;
+        data.set(poses.subarray(start, start + length), at);
+        at += length;
+      }
     }
     let buffer = resident?.buffer;
     if (!buffer || additional) {
@@ -6542,11 +6885,17 @@ ${bindings
     }
     this.device.queue.writeBuffer(buffer, 0, data);
     this.geometryUploadBytes += bytes;
+    this.instanceDrawStats.uploads++;
+    this.instanceDrawStats.uploadedBytes += bytes;
+    this.instanceDrawStats.savedDraws += ranges.length - 1;
     return (geometry.visiblePoses = {
       buffer,
+      source: poses,
+      stride,
       ranges: ranges.map(({ first, count }) => ({ first, count })),
       count,
       frame: this.frame,
+      revision: ++this.visiblePoseRevision,
     });
   }
 
@@ -7062,12 +7411,21 @@ ${bindings
       mask,
       maskClamp,
       atlas,
+      sectorBlend,
+      parallaxControl,
       details,
-      normals,
       tint,
       vertexTint,
     } = inputs;
     if (!this.pass || !this.terrainPipelines.has(surface) || colors.length !== 4) return false;
+    // Request the control even if another texture will defer this draw.
+    this.useTextureInput(parallaxControl);
+    if (sectorBlend && (!heights || !this.useTextureInput(sectorBlend.texture))) return false;
+    const parallax = parallaxControl ? material.parallax : undefined;
+    // Draw the authored color layers while optional normal maps are streaming.
+    const normals = inputs.normals?.map((normal) =>
+      normal && this.textures.has(normal) ? normal : undefined,
+    );
     const bound = this.layeredViews(
       [
         mask,
@@ -7089,36 +7447,40 @@ ${bindings
       false,
       false,
       { firstMip: this.textureFirstMip(mesh), slots: fourLayerColorSlots },
+      parallaxControl,
     );
     if (!bound) return false;
-    const mode = `${Number(Boolean(heights))}:${Number(Boolean(atlas))}:${Number(Boolean(tint))}:${Number(vertexTint)}:${bound.detailLayers.join(":")}`;
+    for (const normal of inputs.normals ?? [])
+      if (normal && !this.textures.has(normal) && this.useTextureInput(normal))
+        this.textureForDraw(normal);
+    const mode = `${Number(Boolean(heights))}:${Number(Boolean(atlas))}:${Number(Boolean(sectorBlend))}:${Number(Boolean(tint))}:${Number(vertexTint)}:${Number(Boolean(parallax))}:${bound.detailLayers.join(":")}`;
+    const sectorProjection = [0, 0, 0, 0];
+    if (sectorBlend) {
+      const [left, bottom, , right, top] = sectorBlend.bounds;
+      sectorProjection[0] = left + mesh.origin[0] - this.worldOrigin[0];
+      sectorProjection[1] = bottom + mesh.origin[1] - this.worldOrigin[1];
+      sectorProjection[2] = 1 / (right - left);
+      sectorProjection[3] = 1 / (top - bottom);
+    }
     const build = () => {
       const vertex = vertexTint ? material.vertexTint : undefined,
         sector = tint ? material.tint : undefined;
+      const parallaxOrigin = parallax?.origin;
       return [
         ...material.primary,
-        0,
-        0,
-        0,
-        0,
+        ...sectorProjection,
         ...(material.vertexWeightUV ?? material.layerUV ?? [0, 0, 0, 0]),
         ...material.powers,
         ...material.heightGain,
         ...material.heightBias,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
+        ...(material.sectorReroute ?? [0, 0, 0, 0]),
+        ...(parallax ? (material.secondaryTransform ?? [1, 1, 0, 0]) : [0, 0, 0, 0]),
         material.maskUV ?? 0,
         Number(Boolean(material.vertexWeightUV)),
         Number(Boolean(heights)),
-        0,
+        sectorBlend ? streetWebgpuTerrainSectorPageMode.blend : 0,
         Number(Boolean(details)),
-        Number(Boolean(normals)),
+        Number(Boolean(normals?.some(Boolean))),
         0,
         0,
         ...bound.detailLayers,
@@ -7134,23 +7496,16 @@ ${bindings
         ...(sector?.amount ?? [0, 0, 0, 0]),
         ...(vertex?.scale ?? [1, 1, 1, 1]),
         ...(vertex?.amount ?? [0, 0, 0, 0]),
-        // Terrain does not use the road parallax uniforms.
+        parallaxOrigin ? parallaxOrigin[0] - this.worldOrigin[0] : 0,
+        parallaxOrigin ? parallaxOrigin[1] - this.worldOrigin[1] : 0,
         0,
         0,
         0,
         0,
         0,
         0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
+        ...(parallax?.center ?? [0, 0, 0, 0]),
+        ...(parallax?.depthScale ?? [0, 0, 0, 0]),
         Number(Boolean(material.vertexBlend)),
         Number(Boolean(material.nativeLocalBlend)),
         Number(Boolean(atlas)),
@@ -7162,7 +7517,7 @@ ${bindings
         Number(Boolean(vertex)),
         Number(Boolean(vertex?.beforeSector)),
         Number(Boolean(vertex?.maskAlpha)),
-        0,
+        Number(Boolean(parallax)),
         ...(sector?.mode ?? [0, 0, 0, 0]),
         ...(vertex?.mode ?? [0, 0, 0, 0]),
         ...(vertex?.invertAlpha ?? [0, 0, 0, 0]),
@@ -7173,7 +7528,7 @@ ${bindings
       material,
       mode,
       bound,
-      true,
+      !material.tint?.repeat,
       maskClamp,
       build,
       this.roadSurfaceSampler,
@@ -7183,7 +7538,7 @@ ${bindings
       mesh,
       first,
       count,
-      atlas ?? null,
+      sectorBlend?.texture ?? atlas ?? null,
       singleSided,
       false,
       surface,
@@ -7440,6 +7795,7 @@ ${bindings
     recoverVisible = false,
     preserveAtlasOrder = false,
     colorMip?: ColorMip,
+    parallaxControl?: StreetTextureHandle,
   ) {
     let ready = true;
     for (const handle of handles) {
@@ -7479,9 +7835,20 @@ ${bindings
         this.terrainTableSources.set(view, { texture: texture.texture, mip });
       }
     }
+    const control = parallaxControl && this.textureForDraw(parallaxControl);
+    let controlView: GPUTextureView | undefined;
+    if (parallaxControl) {
+      if (!control) return;
+      controlView = this.parallaxControlViews.get(control.texture);
+      if (!controlView) {
+        controlView = control.texture.createView({ dimension: "2d-array" });
+        this.parallaxControlViews.set(control.texture, controlView);
+      }
+      inspectionLayers?.push(control.texture);
+    }
     const detailArray = details ? this.roadDetailArray(details, preserveAtlasOrder) : undefined;
     if (details && !detailArray) return;
-    views[detailIndex] = detailArray?.entry.view ?? this.emptyDetailArray;
+    views[detailIndex] = controlView ?? detailArray?.entry.view ?? this.emptyDetailArray;
     if (detailArray) inspectionLayers?.push(detailArray.entry.texture);
     return {
       views,
@@ -7812,6 +8179,12 @@ ${bindings
       this.antialiasingFrame = undefined;
     }
     this.inspection?.resolveProbe(this.encoder);
+    if (streetGpuTrace && this.device.features.has("timestamp-query"))
+      this.pipelineTimer ??= new StreetWebgpuPipelineTimer(this.device);
+    const gpuSample = streetGpuTrace
+      ? this.pipelineTimer?.sample(this.encoder, this.frame, streetGpuTrace)
+      : undefined;
+    const endSubmit = streetRendererTrace?.("Submit frame", String(this.frame));
     const scene = this.encoder.finish();
     if (this.atlasIndices.size)
       this.device.queue.writeBuffer(
@@ -7821,7 +8194,11 @@ ${bindings
         0,
         this.atlasIndices.size * streetWebgpuAtlasOriginFloats,
       );
-    this.device.queue.submit(this.mipEncoder ? [this.mipEncoder.finish(), scene] : [scene]);
+    const work = this.mipEncoder ? [this.mipEncoder.finish(), scene] : [scene];
+    if (gpuSample) work.unshift(gpuSample.start);
+    this.device.queue.submit(work);
+    endSubmit?.();
+    gpuSample?.collect();
     for (const texture of this.retiredTerrainTextures ?? []) texture.destroy();
     this.retiredTerrainTextures = undefined;
     if (this.terrainCellBatch?.invalid) this.releaseTerrainCellBatch();
@@ -7840,10 +8217,16 @@ ${bindings
     const meshes = this.meshDebugDraws;
     if (meshes) [meshes.encoding, meshes.submitted] = [meshes.submitted, meshes.encoding];
     this.textureAdmission?.allocate();
+    this.instancePreparation?.submit();
     // Destroyed textures can still occupy device memory until their last
     // submitted frame finishes. Bound how far the CPU can enqueue work.
     this.framesInFlight++;
+    const endDrain = streetGpuTrace?.(
+      "GPU queue drain",
+      `Frame ${this.frame} submitted to queue completion`,
+    );
     const completed = () => {
+      endDrain?.();
       this.framesInFlight--;
       const wake = this.wakeFrame;
       this.wakeFrame = undefined;
@@ -7860,9 +8243,14 @@ ${bindings
     this.canvas.hidden = !this.ready;
     const geometryReclaimed = this.reclaimGeometrySpace();
     const textureReclaimed = this.reclaimTextureSpace();
-    if (this.shadowMaskDeferred && (textureReclaimed || this.deferredUpload))
-      this.shadowMaskRetry = true;
-    return geometryReclaimed || textureReclaimed || this.deferredUpload || this.sky.needsFrame;
+    this.scheduleShadowRetry(geometryReclaimed, textureReclaimed);
+    return (
+      geometryReclaimed ||
+      textureReclaimed ||
+      this.deferredUpload ||
+      this.shadowRetry ||
+      this.sky.needsFrame
+    );
   }
 
   get acceptsStreamingSources() {
@@ -7929,8 +8317,21 @@ ${bindings
     if (this.textureAdmission) this.textureAdmissionWake = wake;
   }
 
+  setInstancePreparationWake(wake: () => void) {
+    if (rendererReview.asyncInstanceRanges || rendererReview.garageInstanceRanges)
+      this.instancePreparationWake = wake;
+  }
+
+  get instancePreparationStats() {
+    return { ...this.instanceDrawStats, ...this.instancePreparation?.stats };
+  }
+
   setTextureReloadRecipe(find: (handle: StreetTextureHandle) => object | undefined) {
-    if (this.textureAdmission) this.textureReloadRecipe = find;
+    this.textureReloadRecipe = find;
+  }
+
+  setGeometryEvictionListener(listener?: (owner: string) => void) {
+    this.geometryEvictionListener = listener;
   }
 
   setGroundTextureDemand(keys: ReadonlySet<string>) {
@@ -7980,6 +8381,10 @@ ${bindings
     );
   }
 
+  hasResidentTexture(handle: StreetTextureHandle) {
+    return this.textures.has(handle);
+  }
+
   private needsCoarsePromotion(resident: GpuDiffuse) {
     return Boolean(resident.coarseProp && !this.coarsePropKeys.has(resident.sourceKey!));
   }
@@ -8011,11 +8416,13 @@ ${bindings
     compactMaterialSides: ReadonlyMap<string, number> = new Map(),
     visibleCanopyAtlases: readonly string[] = [],
     coarseProps: ReadonlySet<string> = new Set(),
+    terrainPages: readonly StreetTextureHandle[] = [],
   ) {
     this.surfaceSourceKeys = keys;
     this.earlySurfaceSourceKeys = earlyKeys;
     this.meshSourceKeys = meshKeys;
     this.foregroundSourceKeys = foregroundKeys;
+    this.foregroundTerrainPages = terrainPages;
     this.skylineAtlasKeys = skylineKeys;
     this.canopyAtlasKeys = canopyKeys;
     this.visibleCanopyAtlasRank = new Map(visibleCanopyAtlases.map((id, rank) => [id, rank]));
@@ -8055,7 +8462,10 @@ ${bindings
     return (
       sourceKey &&
       this.earlySurfaceSourceKeys.has(sourceKey) &&
-      (blockSide > 1 || sourceBytes <= streetWebgpuEarlyUncompressedSurfaceBytes)
+      (blockSide > 1 ||
+        sourceBytes <= streetWebgpuEarlyUncompressedSurfaceBytes ||
+        sourceKey.startsWith(dynamicTerrainPrefix) ||
+        sourceKey.startsWith(terrainTexturePrefix))
     );
   }
 
@@ -8072,6 +8482,24 @@ ${bindings
   }
   get requestedDetailedCanopyInputs(): ReadonlySet<StreetTextureHandle> {
     return this.missingDetailedCanopyInputs;
+  }
+
+  canReloadCanopySource(handle: StreetTextureHandle, sourceKey: string, detailed: boolean) {
+    const input = detailed ? this.detailedCanopyInputs.get(handle) : handle;
+    const rejected = input && this.rejectedCanopySources.get(input);
+    if (!input || !rejected || rejected.sourceKey !== sourceKey) return true;
+    const limit = streetWebgpuCanopyResidency.sourceBudgetBytes;
+    if (rejected.bytes > limit) return false;
+    if (!Number.isFinite(this.residency.textureBytes)) return true;
+    let available = limit - this.canopyAtlasSourceBytes;
+    if (available >= rejected.bytes) return true;
+    for (const [other, source] of this.textureSources) {
+      if (!nativeCanopySource(source.sourceKey)) continue;
+      if (other === input || !this.retainCanopyAtlas(other, source.sourceKey))
+        available += source.sourceBytes;
+      if (available >= rejected.bytes) return true;
+    }
+    return false;
   }
 
   installDetailedCanopy(
@@ -8335,6 +8763,7 @@ ${bindings
       this.textureSourceBytes + sourceBytes <= streetWebgpuTextureSourceBudgetBytes;
     const reuseResidentSources = reload && !Number.isFinite(this.residency.textureBytes);
     if (canopy) {
+      this.rejectedCanopySources.delete(handle);
       for (const [oldest, source] of this.textureSources) {
         if (
           this.canopyAtlasSourceBytes + sourceBytes <=
@@ -8362,8 +8791,13 @@ ${bindings
             this.forgetResidentTextureSource(oldest, source);
         }
       }
-      if (this.canopyAtlasSourceBytes + sourceBytes > streetWebgpuCanopyResidency.sourceBudgetBytes)
+      if (
+        this.canopyAtlasSourceBytes + sourceBytes >
+        streetWebgpuCanopyResidency.sourceBudgetBytes
+      ) {
+        this.rejectedCanopySources.set(handle, { sourceKey: sourceKey!, bytes: sourceBytes });
         return;
+      }
     }
     if (skyline) {
       const rank = this.skylineAtlasKeys.get(sourceKey!) ?? Infinity;
@@ -8619,7 +9053,9 @@ ${bindings
     ) {
       const needed =
         this.canopyAtlasTextureBytes + bytes - streetWebgpuCanopyResidency.textureBudgetBytes;
-      this.reclaimCanopyAtlasBytes = Math.max(this.reclaimCanopyAtlasBytes, needed);
+      if (rendererReview.canopyRankedResidency)
+        this.canopyAtlasReclaims.set(handle, { key: sourceKey!, bytes });
+      else this.reclaimCanopyAtlasBytes = Math.max(this.reclaimCanopyAtlasBytes, needed);
       return resident;
     }
     if (
@@ -8647,9 +9083,12 @@ ${bindings
     const compactMesh = !skyline && this.compactMeshSource(sourceKey, bytes);
     const foreground =
       early &&
-      bytes <= streetWebgpuForegroundTextureHeadroomBytes &&
-      sourceKey !== undefined &&
-      this.foregroundSourceKeys.has(sourceKey);
+      // The world nominates one waiting terrain page. A large page can use
+      // the first upload of a frame even when it exceeds the per-frame allowance.
+      (handle === this.foregroundTerrainPage ||
+        (bytes <= streetWebgpuForegroundTextureHeadroomBytes &&
+          sourceKey !== undefined &&
+          this.foregroundSourceKeys.has(sourceKey)));
     const limit = this.residentTextureLimit(
       early || compactMesh || visibleCanopy || coarseProp,
       foreground,
@@ -8720,8 +9159,11 @@ ${bindings
       return resident;
     const needed = this.textureBytes + bytes - limit;
     if (needed > 0) {
+      if (bytes > limit) return resident;
       this.reclaimTextureBytes = Math.max(this.reclaimTextureBytes, needed);
-      if (shadow) this.shadowMaskDeferred = true;
+      if (foreground)
+        this.reclaimForegroundTextureBytes = Math.max(this.reclaimForegroundTextureBytes, needed);
+      if (shadow || this.drawingShadowGeometry) this.shadowMaskDeferred = true;
       if ((early || compactMesh || coarseProp) && this.reloadedTextureInputs.has(handle))
         this.reclaimReloadedTextureBytes = Math.max(this.reclaimReloadedTextureBytes, needed);
       if (!shadow && (priority || compactMesh || visibleCanopy || coarseProp))
@@ -8740,7 +9182,7 @@ ${bindings
       (stagingBytes && !this.compactMip.canStage(stagingBytes))
     ) {
       this.deferredUpload = true;
-      if (shadow) this.shadowMaskDeferred = true;
+      if (shadow || this.drawingShadowGeometry) this.shadowMaskDeferred = true;
       if (!shadow && (priority || compactMesh || visibleCanopy || coarseProp))
         this.pendingPriorityTextures.add(handle);
       return resident;
@@ -8816,13 +9258,17 @@ ${bindings
         publish: (diffuse) => {
           if (resident) this.evictTexture(handle, resident);
           this.textures.set(handle, diffuse);
+          this.shadowTextureReady(handle);
           this.textureBytes += bytes;
           this.reloadedTextureInputs.delete(handle);
           if (early) this.residentEarlyTextures.add(handle);
         },
       });
       if (accepted) this.textureRecoveryLeases.release(handle, source);
-      else this.deferredUpload = true;
+      else {
+        this.deferredUpload = true;
+        if (this.drawingShadowGeometry) this.shadowMaskDeferred = true;
+      }
       return resident;
     }
     const texture = this.device.createTexture(descriptor);
@@ -8871,6 +9317,8 @@ ${bindings
     if (resident) this.evictTexture(handle, resident);
     if (coarseProp) this.coarsePropBytes += bytes;
     this.textures.set(handle, diffuse);
+    this.shadowTextureReady(handle);
+    if (canopy) this.canopyAtlasReclaims.delete(handle);
     if (shadow) this.shadowMaskTextureBytes += bytes;
     else if (skyline) this.skylineAtlasTextureBytes += bytes;
     else if (canopy) this.canopyAtlasTextureBytes += bytes;
@@ -8947,41 +9395,46 @@ ${bindings
   }
 
   private writeTextureLevels(texture: GPUTexture, source: GpuTextureSource, layer = 0) {
-    const { levels, blockSide, blockBytes, mipLevelCount, cube, tileLayout, expandRgbaMips } =
-      source;
-    if (expandRgbaMips && tileLayout) {
-      const encoder = (this.mipEncoder ??= this.device.createCommandEncoder({
-        label: "Explore mip uploads",
-      }));
-      this.blockUntile.expand(encoder, texture, levels[0], tileLayout, 1, layer);
-      this.encodeTextureMips(texture, mipLevelCount, layer, encoder);
-      return;
-    }
-    if (tileLayout) {
-      const encoder = (this.mipEncoder ??= this.device.createCommandEncoder({
-        label: "Explore mip uploads",
-      }));
-      this.blockUntile.encode(encoder, texture, levels, tileLayout, layer);
-      return;
-    }
-    for (const [mipLevel, level] of levels.entries()) {
-      const columns = Math.ceil(level.width / blockSide),
-        rows = Math.ceil(level.height / blockSide);
-      const rowBytes = columns * blockBytes,
-        faceBytes = rowBytes * rows;
-      for (let face = 0; face < (cube ? streetCubeFaceCount : 1); face++) {
-        const bytes = cube
-          ? level.bytes.subarray(face * faceBytes, (face + 1) * faceBytes)
-          : level.bytes;
-        this.device.queue.writeTexture(
-          { texture, mipLevel, origin: [0, 0, layer + face] },
-          bytes,
-          { bytesPerRow: rowBytes },
-          [columns * blockSide, rows * blockSide],
-        );
+    const endUpload = streetRendererTrace?.("Submit texture upload", source.sourceKey ?? "Texture");
+    try {
+      const { levels, blockSide, blockBytes, mipLevelCount, cube, tileLayout, expandRgbaMips } =
+        source;
+      if (expandRgbaMips && tileLayout) {
+        const encoder = (this.mipEncoder ??= this.device.createCommandEncoder({
+          label: "Explore mip uploads",
+        }));
+        this.blockUntile.expand(encoder, texture, levels[0], tileLayout, 1, layer);
+        this.encodeTextureMips(texture, mipLevelCount, layer, encoder);
+        return;
       }
+      if (tileLayout) {
+        const encoder = (this.mipEncoder ??= this.device.createCommandEncoder({
+          label: "Explore mip uploads",
+        }));
+        this.blockUntile.encode(encoder, texture, levels, tileLayout, layer);
+        return;
+      }
+      for (const [mipLevel, level] of levels.entries()) {
+        const columns = Math.ceil(level.width / blockSide),
+          rows = Math.ceil(level.height / blockSide);
+        const rowBytes = columns * blockBytes,
+          faceBytes = rowBytes * rows;
+        for (let face = 0; face < (cube ? streetCubeFaceCount : 1); face++) {
+          const bytes = cube
+            ? level.bytes.subarray(face * faceBytes, (face + 1) * faceBytes)
+            : level.bytes;
+          this.device.queue.writeTexture(
+            { texture, mipLevel, origin: [0, 0, layer + face] },
+            bytes,
+            { bytesPerRow: rowBytes },
+            [columns * blockSide, rows * blockSide],
+          );
+        }
+      }
+      if (mipLevelCount > levels.length) this.encodeTextureMips(texture, mipLevelCount, layer);
+    } finally {
+      endUpload?.();
     }
-    if (mipLevelCount > levels.length) this.encodeTextureMips(texture, mipLevelCount, layer);
   }
 
   private encodeTextureMips(
@@ -9022,6 +9475,41 @@ ${bindings
     }
   }
 
+  private canopyResidencyRank(handle: NativeTextureInput, key: string) {
+    if ("webgl" in handle && this.isCanopyShadowInput(handle)) return -Infinity;
+    return this.visibleCanopyAtlasRank.get(key) ?? Infinity;
+  }
+
+  private reclaimRankedCanopyAtlases() {
+    if (!this.canopyAtlasReclaims.size) return 0;
+    const contenders = [...this.canopyAtlasReclaims].map(([handle, { key, bytes }]) => ({
+      rank: this.canopyResidencyRank(handle, key),
+      bytes,
+    }));
+    contenders.sort((a, b) => a.rank - b.rank);
+    const victims: { handle: NativeTextureInput; entry: GpuDiffuse; rank: number }[] = [];
+    for (const [handle, entry] of this.textures) {
+      if (entry.frame !== this.frame && nativeCanopySource(entry.sourceKey))
+        victims.push({ handle, entry, rank: this.canopyResidencyRank(handle, entry.sourceKey!) });
+    }
+    victims.sort((a, b) => b.rank - a.rank);
+    for (const { rank, bytes } of contenders) {
+      const needed =
+        this.canopyAtlasTextureBytes + bytes - streetWebgpuCanopyResidency.textureBudgetBytes;
+      if (needed <= 0) continue;
+      let available = 0;
+      for (const [index, { rank: victimRank, entry }] of victims.entries()) {
+        if (victimRank <= rank) break;
+        available += entry.bytes;
+        if (available < needed) continue;
+        for (const { handle, entry } of victims.slice(0, index + 1))
+          this.evictTexture(handle, entry);
+        return available;
+      }
+    }
+    return 0;
+  }
+
   private reclaimTextureSpace() {
     let reclaimed = 0;
     if (this.reclaimShadowMaskBytes)
@@ -9055,6 +9543,7 @@ ${bindings
       }
       reclaimed += canopyReclaimed;
     }
+    reclaimed += this.reclaimRankedCanopyAtlases();
     if (!this.reclaimTextureBytes) return reclaimed > 0;
     // Submit all references from this frame before destroying textures.
     // Prefer evicting resources that this frame did not use.
@@ -9083,11 +9572,17 @@ ${bindings
       reclaimed += diffuse.bytes;
       this.evictTexture(handle, diffuse);
     }
-    // At a full frame, a returned foreground surface can still be waiting for
-    // space. Reclaim only recoverable ordinary prop inputs, after submission.
-    const urgent = this.reclaimReloadedTextureBytes - reclaimed;
+    // Foreground inputs can arrive when every entry was drawn in the current
+    // frame. Release recoverable lower-priority inputs after submission.
+    const urgent =
+      Math.max(
+        this.reclaimForegroundTextureBytes,
+        Math.min(this.reclaimReloadedTextureBytes, streetWebgpuTextureReturnReclaimBytes),
+      ) - reclaimed;
     if (urgent > 0) {
       let replaced = 0;
+      const foreground = this.reclaimForegroundTextureBytes > reclaimed;
+      const reloadable: { handle: StreetTextureHandle; entry: GpuDiffuse }[] = [];
       for (const [handle, entry] of this.textures) {
         if (replaced >= urgent) break;
         if (
@@ -9096,10 +9591,23 @@ ${bindings
           !entry.sourceKey ||
           this.surfaceSourceKeys.has(entry.sourceKey) ||
           this.compactMeshSource(entry.sourceKey, entry.bytes) ||
-          !this.textureSources.has(handle) ||
-          replaced + entry.bytes > streetWebgpuTextureReturnReclaimBytes
+          (!foreground && replaced + entry.bytes > streetWebgpuTextureReturnReclaimBytes)
         )
           continue;
+        if (!this.textureSources.has(handle)) {
+          if (foreground && "webgl" in handle && this.ordinaryTextureDraws.has(handle))
+            reloadable.push({ handle, entry });
+          continue;
+        }
+        replaced += entry.bytes;
+        this.evictTexture(handle, entry);
+      }
+      // A settled scene may retain GPU objects after their staging payloads
+      // have all been dropped. Keep a reload route for any additional victim.
+      for (const { handle, entry } of reloadable) {
+        if (replaced >= urgent) break;
+        const recipe = this.textureReloadRecipe?.(handle);
+        if (!recipe || !this.textureRecoveryLeases.reserve(handle, recipe, entry.bytes)) continue;
         replaced += entry.bytes;
         this.evictTexture(handle, entry);
       }
@@ -9137,6 +9645,7 @@ ${bindings
     geometry.decal?.destroy();
     geometry.poses?.destroy();
     geometry.visiblePoses?.buffer.destroy();
+    this.instancePreparation?.forget(geometry);
     geometry.canopyRemap?.buffer.destroy();
     geometry.tangents?.destroy();
     geometry.bands?.points.destroy();
@@ -9150,11 +9659,13 @@ ${bindings
     this.geometry.delete(mesh);
     this.geometryBytes -= geometry.bytes;
     this.placedDecalGeometryBytes -= geometry.placedDecalBytes ?? 0;
+    this.geometryEvictionListener?.(mesh.id);
   }
 
   deleteTexture(handle: StreetTextureHandle) {
     this.textureAdmission?.cancel(handle);
     this.textureRecoveryLeases.cancel(handle);
+    this.missingShadowTextures.delete(handle);
     const detailId = this.detailIds.get(handle);
     if (detailId !== undefined) {
       for (const [key, entry] of this.detailArrays)
@@ -9168,6 +9679,7 @@ ${bindings
     const shadow = this.shadowMaskInputs.get(handle);
     if (shadow) {
       this.shadowMaskInputs.delete(handle);
+      this.missingShadowTextures.delete(shadow);
       this.forgetTextureSource(shadow);
       const resident = this.textures.get(shadow);
       if (resident) this.evictTexture(shadow, resident);
@@ -9228,6 +9740,7 @@ ${bindings
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.stopPipelineTiming();
     this.inspection?.clear();
     for (const resolve of this.inspectionImageReaders ?? []) resolve(null);
     this.inspectionImageReaders = undefined;
@@ -9235,7 +9748,10 @@ ${bindings
     this.canvas.remove();
     this.wakeFrame = undefined;
     this.textureAdmissionWake = undefined;
+    this.instancePreparationWake = undefined;
+    this.instancePreparation?.dispose();
     this.textureReloadRecipe = undefined;
+    this.geometryEvictionListener = undefined;
     this.textureAdmission?.dispose();
     this.textureRecoveryLeases.clear();
     this.waterFrame = undefined;

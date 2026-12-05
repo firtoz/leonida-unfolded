@@ -1,3 +1,8 @@
+import {
+  beginExploreWorkerJob,
+  installExploreWorkerTrace,
+  type WorkerTraceInit,
+} from "./street-worker-tracing";
 import { Archive } from "./archive";
 import {
   openStreetIndexCache,
@@ -83,6 +88,7 @@ async function pack({ file, key, total }: PackRequest) {
 worker.onmessage = ({
   data,
 }: MessageEvent<
+  | WorkerTraceInit
   | ScanRequest
   | PackRequest
   | GraphicsRequest
@@ -95,19 +101,26 @@ worker.onmessage = ({
   | NativeInteriorsQuery
   | NativeWorldCollisionQuery
 >) => {
+  if ("kind" in data) return installExploreWorkerTrace(data);
   if ("catalog" in data) {
     if (data.catalog === "open") {
       catalog = new StreetNativeCatalog(data.file, data.executable, data.common, true);
-      void catalog.prepare().catch(() => {});
+      const end = beginExploreWorkerJob("Scan archive catalog", "Prepare catalog");
+      void catalog
+        .prepare()
+        .catch(() => {})
+        .finally(end);
     } else if (data.catalog === "worldCollision" && catalog) {
       const source = catalog;
+      const end = beginExploreWorkerJob("Scan archive catalog", "World collision entries");
       void source
         .takeRegisteredCollisionSources()
         .then((worldCollision) => {
           if (catalog === source && worldCollision?.length)
             worker.postMessage({ worldCollision } satisfies NativeWorldCollisionReply);
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(end);
     } else if (data.catalog === "cancel") {
       catalogQuery = 0;
       wideCatalogQuery = 0;
@@ -120,6 +133,7 @@ worker.onmessage = ({
       const source = catalog;
       interiorQuery = data.id;
       const active = () => catalog === source && interiorQuery === data.id;
+      const end = beginExploreWorkerJob("Scan archive catalog", "Interiors");
       void source
         .queryInteriors(data.eye, data.radius, active)
         .then(({ interiors }) => {
@@ -134,7 +148,8 @@ worker.onmessage = ({
         .catch(() => {
           if (active())
             worker.postMessage({ interiors: true, id: data.id } satisfies NativeInteriorsReply);
-        });
+        })
+        .finally(end);
     } else if (data.catalog === "plants" && catalog) {
       plantQuery = data.id;
       const active = () => plantQuery === data.id;
@@ -142,6 +157,7 @@ worker.onmessage = ({
         data.altitude === undefined
           ? catalog.queryPlants(data.point, active)
           : catalog.queryCanopyPreview([...data.point, data.altitude], active, true);
+      const end = beginExploreWorkerJob("Scan archive catalog", "Vegetation placements");
       void query
         .then((result) => {
           if (active())
@@ -154,10 +170,12 @@ worker.onmessage = ({
         .catch(() => {
           if (active())
             worker.postMessage({ plants: true, id: data.id } satisfies NativeVegetationReply);
-        });
+        })
+        .finally(end);
     } else if (data.catalog === "packedModels" && catalog) {
       packedModelsQuery = data.id;
       const active = () => packedModelsQuery === data.id && !!catalog;
+      const end = beginExploreWorkerJob("Scan archive catalog", "Packed vegetation models");
       void catalog
         .queryPackedModels(data.keys, active)
         .catch(() => new Map())
@@ -168,11 +186,16 @@ worker.onmessage = ({
               id: data.id,
               models,
             } satisfies NativePackedModelsReply);
-        });
+        })
+        .finally(end);
     } else if (catalog) {
       if (data.catalog !== "query") return;
       if (data.wide) wideCatalogQuery = data.id;
       else catalogQuery = data.id;
+      const end = beginExploreWorkerJob(
+        "Scan archive catalog",
+        data.wide ? "Wide scene catalog" : "Nearby scene catalog",
+      );
       const started = performance.now();
       const active = () => (data.wide ? wideCatalogQuery : catalogQuery) === data.id;
       const query =
@@ -197,18 +220,21 @@ worker.onmessage = ({
               id: data.id,
               error: error.message,
             } satisfies NativeCatalogReply);
-        });
+        })
+        .finally(end);
     }
     return;
   }
   if ("pack" in data) {
-    void pack(data).catch((error) =>
-      worker.postMessage({ error: (error as Error).message } satisfies PackReply),
-    );
+    const end = beginExploreWorkerJob("Pack index", "Index bundle");
+    void pack(data)
+      .catch((error) => worker.postMessage({ error: (error as Error).message } satisfies PackReply))
+      .finally(end);
     return;
   }
   archive ??= new Archive("levels.rpf", data.file);
   if ("graphics" in data) {
+    const end = beginExploreWorkerJob("Read mesh graphics", data.job);
     void indexedGraphicsPages(archive, data.offset, data.range)
       .then(({ pages, end }) => {
         worker.postMessage(
@@ -221,14 +247,17 @@ worker.onmessage = ({
           job: data.job,
           error: (error as Error).message,
         } satisfies GraphicsReply),
-      );
+      )
+      .finally(end);
     return;
   }
   directory ??= new StreetRpf9(archive, data.executable);
+  const end = beginExploreWorkerJob("Scan index segment", data.segment);
   void directory
     .readSegment(data.segment, data.scope, () => true, data.point)
     .then(
       (result) => worker.postMessage({ result } satisfies ScanReply),
       (error) => worker.postMessage({ error: (error as Error).message } satisfies ScanReply),
-    );
+    )
+    .finally(end);
 };

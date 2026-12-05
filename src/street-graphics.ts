@@ -1,3 +1,4 @@
+import { traceExploreWorker } from "./street-worker-tracing";
 import type { Archive } from "./archive";
 import { streetBudgets } from "./street-capacity";
 import { indexedGraphicsPages, type IndexedGraphicsRange } from "./street-index-scan";
@@ -13,15 +14,18 @@ class GraphicsReader {
   private unavailable = false;
   private closed = false;
 
-  constructor(private readonly archive: Archive) {
+  constructor(
+    private readonly archive: Archive,
+    private readonly index: number,
+  ) {
     this.start();
   }
 
   private start() {
     try {
-      const worker = (this.worker = new Worker(
-        new URL("./street-scan-worker.js", import.meta.url),
-        { type: "module" },
+      const worker = (this.worker = traceExploreWorker(
+        new Worker(new URL("./street-scan-worker.js", import.meta.url), { type: "module" }),
+        `Graphics worker ${this.index}`,
       ));
       worker.onmessage = ({ data }: MessageEvent<GraphicsReply>) => {
         const read = this.pending.get(data.job);
@@ -91,7 +95,7 @@ export function prepareStreetGraphics(archive: Archive) {
   if (streetBudgets.geometryReads < 2 || typeof Worker === "undefined") return;
   const readers = Array.from(
     { length: Math.min(4, streetBudgets.geometryReads) },
-    () => new GraphicsReader(archive),
+    (_, i) => new GraphicsReader(archive, i + 1),
   );
   graphicsReaders.set(archive, readers);
   return () => {

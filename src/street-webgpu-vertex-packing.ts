@@ -123,6 +123,7 @@ export class StreetWebgpuVertexPacker {
   private baseBatchOutputBytes = 0;
   private baseBatchWorkgroups = 0;
   private baseBatchScratch?: BaseBatchScratch;
+  private baseBatchScratchInUse = false;
   private baseBatchInput?: Uint8Array<ArrayBuffer>;
   private baseBatchJobs?: Uint32Array<ArrayBuffer>;
 
@@ -265,8 +266,8 @@ export class StreetWebgpuVertexPacker {
       input.byteLength,
       this.baseBatchOutputBytes,
     );
-    // The previous frame's submission precedes these writes on the same
-    // queue. Its compute and scatter copies consume the old contents first.
+    // Each dispatch reads its inputs when the encoder is submitted. A later
+    // flush in the same submission must write to different scratch buffers.
     device.queue.writeBuffer(metadata, 0, jobs);
     device.queue.writeBuffer(source, 0, input);
     const command = encoder();
@@ -284,6 +285,12 @@ export class StreetWebgpuVertexPacker {
   }
 
   private reserveBaseBatchScratch(metadataBytes: number, sourceBytes: number, outputBytes: number) {
+    if (this.baseBatchScratchInUse) {
+      const scratch = this.createBaseBatchScratch(metadataBytes, sourceBytes, outputBytes);
+      this.transient.push(scratch.metadata, scratch.source, scratch.output);
+      return scratch;
+    }
+    this.baseBatchScratchInUse = true;
     const prior = this.baseBatchScratch;
     if (
       prior &&
@@ -292,6 +299,20 @@ export class StreetWebgpuVertexPacker {
       prior.output.size >= outputBytes
     )
       return prior;
+    return (this.baseBatchScratch = this.createBaseBatchScratch(
+      metadataBytes,
+      sourceBytes,
+      outputBytes,
+      prior,
+    ));
+  }
+
+  private createBaseBatchScratch(
+    metadataBytes: number,
+    sourceBytes: number,
+    outputBytes: number,
+    prior?: BaseBatchScratch,
+  ): BaseBatchScratch {
     const { device } = this;
     const limit = Math.min(device.limits.maxStorageBufferBindingSize, config.batchedBaseLimitBytes);
     const reserve = (buffer: GPUBuffer | undefined, size: number, usage: GPUBufferUsageFlags) => {
@@ -313,7 +334,7 @@ export class StreetWebgpuVertexPacker {
         { binding: 2, resource: { buffer: output } },
       ],
     });
-    return (this.baseBatchScratch = { metadata, source, output, group });
+    return { metadata, source, output, group };
   }
 
   private clearBaseBatch() {
@@ -402,6 +423,7 @@ export class StreetWebgpuVertexPacker {
 
   releaseSubmitted() {
     this.clearBaseBatch();
+    this.baseBatchScratchInUse = false;
     for (const buffer of this.transient) buffer.destroy();
     this.transient.length = 0;
   }

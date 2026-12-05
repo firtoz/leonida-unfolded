@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { nativeCanopyAtlasPrefix } from "../src/street-canopy-atlas";
 import { StreetWebgpuPreview } from "../src/street-webgpu-preview";
 import {
   StreetWebgpuTextureAdmission,
@@ -6,12 +7,60 @@ import {
 } from "../src/street-webgpu-texture-admission";
 import {
   streetWebgpuTextureAdmission,
+  streetWebgpuCanopyResidency,
   streetWebgpuTextureUploadBytesPerFrame,
 } from "../src/street-webgpu-constants";
 
 class OutOfMemory extends Error {}
 Object.assign(globalThis, { GPUOutOfMemoryError: OutOfMemory });
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+test("a waiting foreground material can reclaim lower-priority textures from a full frame", () => {
+  const bytes = streetWebgpuTextureUploadBytesPerFrame;
+  const frame = 1;
+  const entry = (sourceKey: string, surface = false) => ({
+    bytes,
+    frame,
+    sourceKey,
+    objectFrame: frame,
+    surfaceFrame: surface ? frame : 0,
+  });
+  const surface = {},
+    wanted = {},
+    peripheral = {},
+    reloadable = { webgl: null };
+  const recipe = {};
+  const leases = new StreetWebgpuTextureRecoveryLeases();
+  const textures = new Map([
+    [surface, entry("ground", true)],
+    [wanted, entry("center")],
+    [peripheral, entry("peripheral")],
+    [reloadable, entry("reloadable")],
+  ]);
+  const sources = new Map(textures);
+  sources.delete(reloadable);
+  const state = {
+    frame,
+    textures,
+    textureSources: sources,
+    surfaceSourceKeys: new Set(["center"]),
+    detailArrays: new Map(),
+    reclaimTextureBytes: bytes * 2,
+    reclaimForegroundTextureBytes: bytes * 2,
+    reclaimReloadedTextureBytes: 0,
+    reclaimRankedCanopyAtlases: () => 0,
+    compactMeshSource: () => false,
+    ordinaryTextureDraws: new Set([reloadable]),
+    textureRecoveryLeases: leases,
+    textureReloadRecipe: (handle: object) => (handle === reloadable ? recipe : undefined),
+    evictTexture: (handle: object) => textures.delete(handle),
+  } as unknown as StreetWebgpuPreview;
+  expect(StreetWebgpuPreview.prototype["reclaimTextureSpace"].call(state)).toBeTrue();
+  expect([...textures.keys()]).toEqual([surface, wanted]);
+  const reloaded = {};
+  leases.stage(reloadable, recipe, reloaded, bytes);
+  expect(leases.get(reloadable, () => recipe)).toBe(reloaded);
+});
 
 function deferred() {
   let resolve!: () => void;
@@ -112,6 +161,7 @@ test("confirmed texture writes use the remaining allowance after oversized scene
     },
     reclaimGeometrySpace: () => false,
     reclaimTextureSpace: () => false,
+    scheduleShadowRetry: StreetWebgpuPreview.prototype["scheduleShadowRetry"],
     sky: { needsFrame: false },
   };
   expect(StreetWebgpuPreview.prototype.present.call(frame as unknown as StreetWebgpuPreview)).toBe(
@@ -423,4 +473,47 @@ test("failed restore, source replacement and retired recipes do not retain a pay
   leases.stage(handle, replacement, source, 16);
   leases.cancel(handle);
   expect([...leases.staged()]).toEqual([]);
+});
+
+test("canopy pressure reclaims a complete set of lower-ranked idle sources", () => {
+  const entry = (name: string, frame: number) => ({
+    sourceKey: nativeCanopyAtlasPrefix + name,
+    frame,
+    bytes: 8,
+  });
+  const frame = 2;
+  const requested = { webgl: null };
+  const shadow = { webgl: null };
+  const ownBase = entry("requested", 1);
+  const idle = entry("lower-ranked", 1);
+  const current = entry("current", frame);
+  const dependent = entry("shadow", 1);
+  const outside = entry("outside", 1);
+  const evicted: string[] = [];
+  const state = {
+    frame,
+    canopyAtlasTextureBytes: streetWebgpuCanopyResidency.textureBudgetBytes - 1,
+    visibleCanopyAtlasRank: new Map([
+      [ownBase.sourceKey, 0],
+      [idle.sourceKey, 1],
+    ]),
+    textures: new Map([
+      [{ webgl: null }, ownBase],
+      [{ webgl: null }, idle],
+      [{ webgl: null }, current],
+      [shadow, dependent],
+      [{ webgl: null }, outside],
+    ]),
+    canopyAtlasReclaims: new Map([[requested, { key: ownBase.sourceKey, bytes: 18 }]]),
+    isCanopyShadowInput: (handle: object) => handle === shadow,
+    evictTexture: (_handle: object, { sourceKey }: { sourceKey: string }) =>
+      evicted.push(sourceKey),
+  };
+  const preview: StreetWebgpuPreview = Object.setPrototypeOf(state, StreetWebgpuPreview.prototype);
+  expect(preview["reclaimRankedCanopyAtlases"]()).toBe(0);
+  expect(evicted).toEqual([]);
+
+  state.canopyAtlasReclaims.set(requested, { key: ownBase.sourceKey, bytes: 16 });
+  expect(preview["reclaimRankedCanopyAtlases"]()).toBe(16);
+  expect(evicted).toEqual([outside.sourceKey, idle.sourceKey]);
 });

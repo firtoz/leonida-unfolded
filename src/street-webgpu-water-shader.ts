@@ -317,6 +317,11 @@ fn rejectsWater(v:WaterVertex) -> bool {
   if(rejectsWater(v)){discard;}
   return color;
 }
+@fragment fn fragmentWaterTint(v:WaterVertex) -> @location(0) vec4<f32> {
+  let color=shadeWater(v);
+  if(rejectsWater(v)){discard;}
+  return vec4(color.rgb*color.a,color.a);
+}
 @fragment fn fragmentWaterDepth(v:WaterVertex){
   if(rejectsWater(v)){discard;}
 }

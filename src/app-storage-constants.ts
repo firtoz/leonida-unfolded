@@ -6,3 +6,7 @@ export const devSnapshotStorageKey = "terrain-atlas-dev-view-v1";
 export const streetRendererStorageKey = "leonida-unfolded.explore-renderer";
 export const streetBindlessTexturesStorageKey = "leonida-unfolded.explore-bindless-textures";
 export const streetWebgpuQualityStorageKey = "leonida-unfolded.explore-webgpu-quality";
+export const streetPipelineStorageKey = "leonida-unfolded.explore-pipeline";
+export const streetTerrainSchedulerStorageKey = "leonida-unfolded.explore-terrain-scheduler";
+export const streetTerrainBakeWorkersStorageKey = "leonida-unfolded.explore-terrain-bake-workers";
+export const streetWebgpuResidencyStorageKey = "leonida-unfolded.explore-webgpu-residency";

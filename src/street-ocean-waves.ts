@@ -1,3 +1,4 @@
+import { traceExploreWorker } from "./street-worker-tracing";
 import type {
   StreetOceanReply,
   StreetOceanRequest,
@@ -51,9 +52,10 @@ export class StreetOceanWaves {
   private open() {
     if (this.worker || !this.available) return;
     try {
-      const worker = new Worker(new URL("./street-ocean-worker.js", import.meta.url), {
-        type: "module",
-      });
+      const worker = traceExploreWorker(
+        new Worker(new URL("./street-ocean-worker.js", import.meta.url), { type: "module" }),
+        "Ocean worker",
+      );
       this.worker = worker;
       worker.onmessage = ({ data }: MessageEvent<StreetOceanReply>) => {
         if (this.worker !== worker) return;

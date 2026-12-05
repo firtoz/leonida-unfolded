@@ -1,9 +1,14 @@
+import { traceExploreWorker } from "./street-worker-tracing";
+import { streetRendererTrace } from "./street-pipeline-trace";
 import { prepareStreetTextureDemand, type StreetTextureDemand } from "./street-texture-demand";
 import { streetImposterBandGeometry } from "./street-imposter-constants";
 import type { StreetWebgpuQualityOptions } from "./street-webgpu-quality";
 import { streetMeshLodEconomy, streetModelDistanceScale } from "./street-webgpu-quality";
 import { StreetTerrainLipShadows } from "./street-terrain-lip-shadows";
-import { streetTerrainLipShadow } from "./street-shadow-constants";
+import {
+  streetShadowReceiverWorkerInputBytes,
+  streetTerrainLipShadow,
+} from "./street-shadow-constants";
 import type { StreetTextureHandle } from "./street-texture-handle";
 import type { StreetWebgpuCanopyEnvironment } from "./street-webgpu-canopy";
 import {
@@ -38,9 +43,27 @@ import {
   streetSkylineDepthBias,
   streetSkylineStencil,
 } from "./street-stencil-constants";
-import type { StreetWebgpuPreview, StreetWebgpuSurface } from "./street-webgpu-preview";
-import type { StreetWebgpuShadowCaster } from "./street-webgpu-shadows";
-import type { StreetShadowSample, StreetShadowTarget } from "./street-shadows";
+import { streetCanopyCardDepth, streetCanopyFocusPlacement } from "./street-canopy-focus";
+import type {
+  StreetFocusCutoutDraw,
+  StreetWebgpuPreview,
+  StreetWebgpuSurface,
+} from "./street-webgpu-preview";
+import type { StreetNearShadowOmission, StreetWebgpuShadowCaster } from "./street-webgpu-shadows";
+import {
+  streetDecalReceiverInView,
+  streetShadowReceiverFootprints,
+  validStreetShadowReceiverBounds,
+  type collectStreetShadowReceivers,
+  type StreetShadowReceiverJob,
+} from "./street-shadow-receivers";
+import {
+  sameStreetShadowContributionVolumes,
+  streetShadowContributionVolumes,
+  streetShadowIntersectsBounds,
+  type StreetShadowSample,
+  type StreetShadowTarget,
+} from "./street-shadows";
 import type { StreetWebgpuSkyMotion } from "./street-webgpu-sky";
 import type { StreetCloudAssets } from "./street-cloud-assets";
 import {
@@ -48,16 +71,39 @@ import {
   streetDecalDepthBias,
   surfacePaletteMode,
   streetDrawColorRoute,
+  vehiclePropPaintEffects,
 } from "./street-material-constants";
 import { StreetOcclusionReview } from "./street-occlusion-review";
+import { prepareGarageMotionOcclusion } from "./street-garage-motion";
+import {
+  isGarageViewCovered,
+  keepNeighborhoodGarageTexture,
+  streetGarageOccluder,
+  streetGarageDepthOwners,
+} from "./street-garage-visibility";
+import {
+  StreetGarageDeparture,
+  garageStreamingViewBoundaryChanged,
+  withinGarageSideOfExit,
+} from "./street-garage-streaming";
 import { streetCameraClipDepths } from "./street-camera-projection";
-import { streetMeshDebugRange } from "./street-terrain-debug";
+import {
+  streetMeshDebugRange,
+  streetStreamingTint,
+  type TerrainStreamingPage,
+} from "./street-terrain-debug";
+import { streetTerrainStreamingViewportPages } from "./street-culling-debug-constants";
 import {
   retainsStreetSolidDepth,
   sameStreetOcclusionView,
+  streetConfirmedObjectOccluder,
+  streetConfirmedSolidDepth,
+  streetHasStaticOcclusionBounds,
+  streetOcclusionLodParticipants,
   streetOpaqueOccluder,
-  type StreetSolidDepthDraw,
+  trackStreetSolidDepth,
   type StreetDepthTiles,
+  type StreetSolidDepthDraw,
 } from "./street-webgpu-occlusion";
 import { beginOpaque, chooseOpaque, endOpaque, registerOpaqueMesh } from "./street-opaque-program";
 import { rendererReview } from "./street-renderer-review";
@@ -91,6 +137,7 @@ import {
   streetBlueNoiseId,
   terrainDetailUnits,
   terrainNormalPrefix,
+  terrainParallaxControlPrefix,
   terrainTexturePrefix,
   terrainWeightPrefix,
   type StreetBlockTexture,
@@ -128,12 +175,19 @@ import {
   streetTerrainTileSize,
 } from "./street-grid";
 import { maximumWalkSlope } from "./walk-surface";
-import { streetTexturePlanning } from "./street-streaming-constants";
+import {
+  isolatedCenterTerrainPage,
+  streetStreamingFocus,
+  streetTexturePlanning,
+  type CenterTerrainLookahead,
+} from "./street-streaming-constants";
 import {
   streetDistance,
   streetScreenMipSide,
   streetScreenProjector,
   streetFrustum,
+  streetFocusPriority,
+  streetCenterSurface,
   streetHorizon,
   streetRegionSize,
   streetScreenBounds,
@@ -174,6 +228,12 @@ import {
 } from "./street-lod";
 import { defaultStreetFov, streetProjection } from "./street-destination";
 import { StreetWaterReflection } from "./street-water-reflection";
+import {
+  streetWaterReflectionCandidate,
+  streetWaterReflectionDrawable,
+  streetWaterReflectionSpan,
+  streetWaterReflectionReceiverBounds,
+} from "./street-water-reflection-view";
 import type { StreetOceanWaves } from "./street-ocean-waves";
 import {
   streetWaterHeightCoveragePrefix,
@@ -227,6 +287,7 @@ type NativeTextureRecipe = { id: string; ground: boolean } & (
 type NativeTextureReload = {
   handle: StreetTextureHandle;
   recipe: NativeTextureRecipe;
+  focus?: number;
   shadowMask?: true;
   skyline?: true;
   canopyShadow?: true;
@@ -250,9 +311,9 @@ type Chunk = {
   mesh: StreetChunk;
   bounds: Bounds;
   tiles?: InstanceTile[];
-  sectorPageBounds?: Map<string, Bounds>;
+  sectorPageBounds?: [string, Bounds][];
   fullTileRange?: { bounds: Bounds; ranges: InstanceRange[] };
-  textureBounds?: Map<string, Bounds>;
+  textureBounds?: [string, Bounds][];
   visibilityCell?: VisibilityCell;
   visibilityPass: number;
   horizon: number;
@@ -271,6 +332,19 @@ type Chunk = {
   drawDistance: number;
 };
 type InstanceRange = Pick<InstanceTile, "first" | "count">;
+type StreetDrawSpan = NonNullable<StreetChunk["appearance"]>["spans"][number];
+type StreamingDebugItem = {
+  chunk: Chunk;
+  span?: StreetDrawSpan;
+  bounds: Bounds;
+  range: number;
+  anchor?: readonly [number, number];
+};
+type CenterSurfaceHit = {
+  chunk: Chunk;
+  span: StreetDrawSpan;
+  depth: number;
+};
 type VisibilityPlan = {
   camera: StreetStreamView;
   flightTerrain: boolean;
@@ -292,7 +366,13 @@ type VisibilityPlan = {
   placedCanopyReplacements: Map<Chunk, Map<Chunk, ReturnType<typeof matchPlacedCanopyOrdinals>>>;
   drawOrder?: { selected: Chunk[]; sorted: Chunk[]; ready: Set<Chunk> };
 };
-type TexturePlan = { wanted: Set<string>; queue: string[]; foregroundRoad: string[] };
+type TexturePlan = {
+  wanted: Set<string>;
+  queue: string[];
+  foregroundRoad: string[];
+  dynamic: string[];
+  centerTerrainPage?: string;
+};
 type Face = { a: number; b: number; c: number; bounds: Bounds; groundBlend?: boolean };
 type CollisionIndex = { buckets: Map<string, Face[]>; wide: Face[]; side: number };
 type SharedGeometry = {
@@ -325,6 +405,7 @@ type Resident = {
   instanceStart: number;
   count: number;
   frame: number;
+  viewFrame?: number;
   bytes: number;
   shadowMaterials?: string[];
   shadowOnly?: true;
@@ -511,6 +592,19 @@ const ordinaryObjectSpan = (span: StreetMaterialSpan) =>
   !span.terrain &&
   !span.room;
 
+function hiddenOpaqueSpans(chunk: Chunk, occludes: (bounds: Bounds) => boolean) {
+  const bounds = staticObjectSpanBounds(chunk);
+  const spans = chunk.mesh.appearance?.spans;
+  if (!bounds || !spans) return;
+  let mask: Uint8Array | undefined;
+  for (let index = 0; index < spans.length; index++) {
+    const bound = bounds[index];
+    if (bound && ordinaryObjectSpan(spans[index]) && occludes(bound))
+      (mask ??= new Uint8Array(spans.length))[index] = 1;
+  }
+  return mask;
+}
+
 const supportsNativeSimpleDecal = (span: StreetMaterialSpan) =>
   !span.decalLayers &&
   !span.decalTintMasks &&
@@ -567,6 +661,8 @@ const distantShadowCaster = (mesh: StreetChunk) =>
 export class StreetWorld {
   shadowRevision = 0;
   private lightingMaterials = false;
+  private shadowLightDirection?: StreetLighting["sunDirection"];
+  private occlusionWaveStrength = 1;
   private get sectorTerrainDetail() {
     return this.webgpuPreview?.authoredTerrainDetail === true;
   }
@@ -582,6 +678,7 @@ export class StreetWorld {
   private readonly textures = new Map<string, StreetTextureHandle | null>();
   private readonly nativeTextureRecipes = new WeakMap<StreetTextureHandle, NativeTextureRecipe>();
   private nativeReloadWanted: ReadonlySet<string> = new Set();
+  private nativeReloadFocus = new Map<string, number>();
   private nativeEarlyReloadWanted: ReadonlySet<string> = new Set();
   private nativeMeshReloadWanted: ReadonlySet<string> = new Set();
   private nativeSkylineReloadWanted: ReadonlyMap<string, number> = new Map();
@@ -618,14 +715,27 @@ export class StreetWorld {
   private readonly terrainTextureSizes = new Map<string, number>();
   private terrainTextureBytes = 0;
   private readonly terrainPending = new Set<string>();
+  private foregroundTerrainTextures: readonly string[] = [];
   private readonly terrainMissing = new Set<string>();
   private readonly terrainWeightSizes = new Map<string, number>();
   private terrainWanted = new Set<string>();
   private layeredMaterialWanted = new Set<string>();
   private groundPlan?: TexturePlan;
   private materialPlan?: TexturePlan;
+  private centerTerrainPending?: string;
+  private terrainPageSchedulingActive = false;
+  private lastTerrainPageOrder?: readonly string[];
+  private materialPlanCamera?: StreetStreamView;
+  private terrainPageOrderCamera?: StreetStreamView;
+  private terrainPageSubmissionWaits?: Map<string, () => void>;
+  private streamingDebug?: {
+    tint: boolean;
+    camera?: StreetStreamView;
+    items: StreamingDebugItem[];
+  };
   private retireUnreferencedTextures = false;
   private textureView?: {
+    centerCutout?: StreetDrawSpan;
     x: number;
     y: number;
     z: number;
@@ -636,6 +746,7 @@ export class StreetWorld {
     fov: number;
     time: number;
     readyParents: Set<Chunk>;
+    cameraOcclusion?: Set<Chunk>;
   };
   private textureSelectionDirty = false;
   private readonly anisotropy: EXT_texture_filter_anisotropic | null;
@@ -674,12 +785,14 @@ export class StreetWorld {
   private meshBytes = 0;
   private frame = 0;
   private region = "";
+  private readonly garageDeparture = new StreetGarageDeparture();
   private navigationRegion = "";
   private vegetationRegion = "";
   private canopyView?: StreetStreamView;
   private showNavigation = false;
   private streamCamera?: StreetStreamView;
   private streamDepthCamera?: StreetStreamView;
+  private streamShadowAxes?: number[][][];
   private solidStreamPlan?: {
     draws: readonly StreetSolidDepthDraw[];
     owners: ReadonlySet<string>;
@@ -689,22 +802,73 @@ export class StreetWorld {
   private materialMipTargets = new Map<string, number>();
   private readonly materialMipAttempts = new WeakMap<StreetTextureHandle, number>();
   private readonly materialMipUpgrades = new Map<string, number>();
+  private textureProjections?: {
+    camera: StreetStreamView;
+    project: ReturnType<typeof streetScreenProjector>;
+    surfaces: WeakMap<Chunk, CenterSurfaceHit | null>[];
+  };
 
+  private focusView?: StreetStreamView;
+  private focusCutoutProof?: {
+    plan: VisibilityPlan;
+    camera: StreetStreamView;
+    materials: number;
+    stable: boolean;
+    hits: readonly (CenterSurfaceHit | undefined)[];
+  };
   private visibilityPlan?: VisibilityPlan;
   private visibilityPass = 0;
   private opaqueOcclusion?: {
     plan: VisibilityPlan;
+    camera: StreetStreamView;
     materials: number;
     width: number;
     height: number;
     hidden: Set<Chunk>;
     hiddenSpans?: ReadonlyMap<Chunk, Uint8Array>;
+    solidProof?: {
+      draws: readonly StreetSolidDepthDraw[];
+      owners: ReadonlySet<string>;
+      occludes: (bounds: Bounds) => boolean;
+    };
+    garageSupport?: readonly StreetSolidDepthDraw[];
+    garageCovered?: boolean;
   };
   private solidOcclusionFrame?: {
     camera: StreetStreamView;
     width: number;
     height: number;
   };
+  private garageDepthProof?: {
+    camera: StreetStreamView;
+    width: number;
+    height: number;
+    tiles: StreetDepthTiles;
+    draws: readonly StreetSolidDepthDraw[];
+    covered: boolean;
+    occludes: (bounds: Bounds) => boolean;
+    spanOccludes?: (bounds: Bounds) => boolean;
+    hiddenByChunk: WeakMap<Chunk, boolean>;
+    hiddenBySpan: WeakMap<Chunk, Uint8Array | null>;
+    nearShadows?: {
+      receiverRevision: number;
+      proof: ReturnType<StreetWorld["makeGarageShadowProof"]>;
+    };
+  };
+  private garageShadowFallback = false;
+  private garageReceiverWorker?: Worker;
+  private garageReceiverRevision = 0;
+  private garageReceiverBusy = false;
+  private garageReceiverUnavailable = false;
+  private readonly garageDecalGroups = new WeakMap<Chunk, Map<number, Bounds[]>>();
+  private garageMotionProof?: NonNullable<ReturnType<typeof prepareGarageMotionOcclusion>> & {
+    hiddenByChunk: WeakMap<Chunk, boolean>;
+  };
+  private garageMotionHiddenChunks = 0;
+  private readonly foliageTileCoverage = new WeakMap<
+    (bounds: Bounds) => boolean,
+    (bounds: Bounds) => boolean
+  >();
   private interiorCamera = new Map<string, InteriorCamera>();
   private interiorComplete = false;
   private readonly rollers = new Map<string, Chunk>();
@@ -726,7 +890,11 @@ export class StreetWorld {
   private occlusionRevision = 0;
   private occlusionLighting?: StreetLighting;
   private visibilityCells?: Map<string, VisibilityCell>;
-  private pendingBoxes = new Map<string, Bounds>();
+  private pendingBoxes = new Map<string, Pick<StreetPendingBox, "kind" | "bounds" | "archive">>();
+  private readingGeometry?: string;
+  private readingGeometryArchives = new Set<number>();
+  private readingTerrain: StreetPendingBox[] = [];
+  private terrainReadFailures = new Set<string>();
   private terrainPlan: StreetPendingBox[] = [];
   private readonly terrainThumbnails = new StreetTerrainThumbnails();
   private legacyTerrainDraws?: Set<StreetChunk>;
@@ -734,6 +902,24 @@ export class StreetWorld {
   private meshDebugFrame?: { plan: VisibilityPlan; occluded?: ReadonlySet<Chunk> };
   private collectingLegacyTerrainDraws = false;
   private boxBuffers?: { vao: WebGLVertexArrayObject; vertices: WebGLBuffer };
+  private scheduleTerrainPages = false;
+
+  stopPipelineTiming() {
+    this.terrainPageSubmissionWaits = undefined;
+    this.webgpuPreview?.stopPipelineTiming();
+  }
+
+  setTerrainScheduler(enabled: boolean) {
+    if (enabled === this.scheduleTerrainPages) return;
+    this.scheduleTerrainPages = enabled;
+    if (!enabled) {
+      this.terrainPageSchedulingActive = false;
+      this.terrainPageOrderCamera = undefined;
+      this.lastTerrainPageOrder = undefined;
+      this.reportTerrainPageOrder?.([]);
+    }
+  }
+
   loading = true;
   error = "";
 
@@ -749,6 +935,9 @@ export class StreetWorld {
       nativeSkyline?: true,
       nativeCanopyShadow?: true,
       mipSide?: number,
+      terrainNormalBlocksOnly?: true,
+      centerTerrainLookahead?: CenterTerrainLookahead,
+      terrainPageRank?: number,
     ) => void,
     private requestNavigation?: (point: readonly [number, number], known: string[]) => void,
     private readonly karstWalk = false,
@@ -765,11 +954,13 @@ export class StreetWorld {
       stockOnly?: true,
     ) => void,
     private readonly requestFrame?: () => void,
+    private readonly reportTerrainPageOrder?: (pages: readonly string[]) => void,
   ) {
     webgpuPreview?.setTextureReloadRecipe((handle) => {
       const recipe = this.nativeTextureRecipes.get(handle);
       return recipe?.kind === "color" && !recipe.ground ? recipe : undefined;
     });
+    webgpuPreview?.setGeometryEvictionListener((owner) => this.invalidateOcclusionSupport(owner));
     if (gl) {
       this.waterReflection = new StreetWaterReflection(gl);
       this.sceneDepth = new StreetSceneDepth(gl);
@@ -839,7 +1030,21 @@ export class StreetWorld {
             depth.pixelHeight !== camera.pixelHeight))),
     );
     if (depthInvalidated) this.invalidateStreamingDepth();
+    if (refresh || key !== this.region) this.garageDeparture.reset();
+    const garageDeparted =
+      camera &&
+      this.webgpuPreview &&
+      rendererReview.garageStreamingHandoff &&
+      this.garageDeparture.update(camera, this.origin);
+    if (garageDeparted) this.textureSelectionDirty = true;
     const previous = this.streamCamera;
+    const garageBoundaryChanged =
+      camera &&
+      previous &&
+      this.webgpuPreview &&
+      rendererReview.garageStreaming &&
+      !this.garageDeparture.departed &&
+      garageStreamingViewBoundaryChanged(previous, camera, this.origin);
     const canopyView = this.canopyView;
     const canopyViewChanged = Boolean(
       camera &&
@@ -854,6 +1059,8 @@ export class StreetWorld {
       (!previous ||
         refresh ||
         depthInvalidated ||
+        garageBoundaryChanged ||
+        garageDeparted ||
         key !== this.region ||
         priorCanopy !== this.distantCanopy ||
         canopyViewChanged ||
@@ -890,6 +1097,8 @@ export class StreetWorld {
       this.loading = true;
       this.error = "";
       this.terrainPlan = [];
+      this.readingTerrain = [];
+      this.terrainReadFailures.clear();
       this.request(
         point,
         refresh
@@ -1037,6 +1246,7 @@ export class StreetWorld {
                   visible: intersects(bounds),
                   resident: false,
                   rendered: false,
+                  detail: id.endsWith(":detail"),
                 },
               ],
         ),
@@ -1045,25 +1255,301 @@ export class StreetWorld {
     };
   }
 
+  setTerrainStreamingDebug(enabled: boolean, tint: boolean) {
+    this.streamingDebug = enabled ? { tint, items: [] } : undefined;
+    if (!enabled) {
+      this.readingGeometry = undefined;
+      this.readingGeometryArchives.clear();
+      this.readingTerrain = [];
+      this.terrainReadFailures.clear();
+    }
+    if (enabled) this.textureSelectionDirty = true;
+    if (!tint) this.webgpuPreview?.setStreamingTints();
+  }
+
+  terrainStreamingDebugView() {
+    const debug = this.streamingDebug;
+    const camera = debug?.camera ?? this.streamCamera;
+    if (!debug || !camera) return;
+    const inView = streetFrustum(camera);
+    const geometry: TerrainStreamingPage[] = [];
+    let rank = 0;
+    for (const [id, { kind, bounds, archive }] of this.pendingBoxes) {
+      rank++;
+      if (inView(bounds))
+        geometry.push({
+          bounds,
+          rank,
+          kind: kind ?? "mesh",
+          status:
+            archive !== undefined && this.readingGeometryArchives.has(archive)
+              ? "Reading archive"
+              : id === this.readingGeometry
+                ? "Decoding geometry"
+                : "Queued",
+          geometry: true,
+        });
+    }
+    if (this.loading || this.readingTerrain.length) {
+      const reading = new Set(this.readingTerrain.map(({ id }) => id));
+      const tiles = new Map(this.terrainPlan.map((tile) => [tile.id, tile]));
+      for (const tile of this.readingTerrain) tiles.set(tile.id, tile);
+      const [x, y, z] = this.origin;
+      const terrainInView = streetTerrainFrustum({ ...camera, flightTerrain: this.flightTerrain });
+      const focus = streetFocusPriority(camera);
+      const pending = [...tiles.values()].flatMap(({ id, bounds: [x0, y0, z0, x1, y1, z1] }) => {
+        const bounds: Bounds = [x0 - x, y0 - y, z0 - z, x1 - x, y1 - y, z1 - z];
+        return this.chunks.has(id) || !terrainInView(bounds)
+          ? []
+          : [{ id, bounds, score: focus(bounds) }];
+      });
+      pending.sort((a, b) => comparePriority(a.score, b.score) || compareKeys(a.id, b.id));
+      for (const [index, { id, bounds }] of pending.entries()) {
+        const detail = id.endsWith(":detail");
+        let status: TerrainStreamingPage["status"] = "Queued";
+        if (reading.has(id)) status = "Loading terrain";
+        else if (this.terrainReadFailures.has(id))
+          status =
+            detail && this.chunks.has(id.slice(0, -":detail".length))
+              ? "Fallback"
+              : "Source unavailable";
+        geometry.push({
+          bounds,
+          rank: index + 1,
+          kind: detail ? "Terrain detail" : "Terrain mesh",
+          status,
+          geometry: true,
+          terrainGeometry: true,
+        });
+      }
+    }
+    return {
+      camera,
+      pages: [
+        ...debug.items
+          .slice(0, streetTerrainStreamingViewportPages)
+          .map((item, index) => this.streamingDebugRow(item, index + 1)),
+        ...geometry,
+      ],
+    };
+  }
+
+  private streamingDebugRow(item: StreamingDebugItem, rank: number): TerrainStreamingPage {
+    const { bounds, chunk, span: selected, anchor } = item;
+    const { mesh } = chunk;
+    type TextureStatus = NonNullable<TerrainStreamingPage["textureStatus"]>;
+    let status: TextureStatus = "Resident";
+    let unsupportedEffect: number | undefined;
+    let pageRank: number | undefined;
+    const states: TextureStatus[] = [
+      "Resident",
+      "Not queued",
+      "Awaiting upload",
+      "Needs reload",
+      "Queued",
+      "Loading",
+      "Reloading",
+      "Baking",
+      "Source unavailable",
+      "Fallback",
+    ];
+    function track(next: TextureStatus) {
+      if (states.indexOf(next) > states.indexOf(status)) status = next;
+    }
+    const check = (id: string, groundDemand = false) => {
+      const page = id.startsWith(dynamicTerrainPrefix);
+      const ground = groundDemand && !page;
+      if (page) {
+        const index = this.materialPlan?.dynamic.indexOf(id) ?? -1;
+        if (index >= 0) pageRank = Math.min(pageRank ?? Infinity, index + 1);
+      }
+      const layer =
+        id.startsWith(terrainTexturePrefix) ||
+        id.startsWith(streetInteriorCubePrefix) ||
+        id.startsWith(detailAtlasSlicePrefix) ||
+        id.startsWith(streetWaterHeightCoveragePrefix);
+      const canopy = id.startsWith(canopyAtlasPrefix);
+      const handle = layer
+        ? this.terrainTextures.get(id)
+        : canopy
+          ? this.canopyTextures.get(id)
+          : ground
+            ? this.groundTextures.get(id)
+            : (this.closeTextures.get(id) ?? this.textures.get(id));
+      if (handle) {
+        const preview = this.webgpuPreview;
+        if (this.usesNativeRenderer && preview && !preview.hasResidentTexture(handle)) {
+          if (preview.hasTextureInput(handle)) track("Awaiting upload");
+          else if (!this.nativeTextureRecipes.has(handle)) track("Source unavailable");
+          else {
+            let reloading = false;
+            for (const request of this.nativeReloads.values())
+              if (
+                request.handle === handle &&
+                !request.shadowMask &&
+                !request.skyline &&
+                !request.canopyShadow &&
+                !request.canopyDetail
+              ) {
+                reloading = true;
+                break;
+              }
+            track(reloading ? "Reloading" : "Needs reload");
+          }
+        }
+        return;
+      }
+      const pending = layer
+        ? this.terrainPending
+        : canopy
+          ? this.canopyPending
+          : ground
+            ? this.groundPending
+            : this.pending;
+      if (pending.has(id)) track(page ? "Baking" : "Loading");
+      else if (handle === null || this.terrainMissing.has(id)) track("Fallback");
+      else {
+        const wanted = layer
+          ? this.terrainWanted
+          : canopy
+            ? this.canopyWanted
+            : ground
+              ? this.groundPlan?.wanted
+              : this.materialPlan?.wanted;
+        track(wanted?.has(id) ? "Queued" : "Not queued");
+      }
+    };
+    for (const span of selected ? [selected] : (mesh.appearance?.spans ?? [])) {
+      if (span.overlay && !selected) continue;
+      unsupportedEffect ??= span.unsupportedEffect;
+      if (span.overlay) {
+        if (span.texture) check(span.texture);
+        for (const id of span.decalLayers ?? []) if (id) check(id);
+        for (const id of span.decalTintMasks ?? []) check(id);
+        if (span.decalTintMask) check(span.decalTintMask);
+        if (span.surfaceDecalBlend) {
+          check(span.surfaceDecalBlend.control);
+          check(span.surfaceDecalBlend.dirt);
+        }
+      } else if (span.terrain) {
+        const { sectorPage, sectorBlendPage, textures } = span.terrain;
+        if (
+          sectorPage &&
+          this.sectorTerrainDetail &&
+          this.usesNativeRenderer &&
+          span.textureBounds
+        ) {
+          check(sectorPage);
+          const color = this.textures.get(sectorPage);
+          const normal = color && this.detailNormals.get(color);
+          const preview = this.webgpuPreview;
+          if (color && preview?.hasResidentTexture(color)) {
+            if (!normal) track("Fallback");
+            else if (preview.hasResidentTexture(normal)) continue;
+            else track(preview.hasTextureInput(normal) ? "Awaiting upload" : "Source unavailable");
+          }
+        }
+        if (sectorBlendPage) check(sectorBlendPage);
+        for (const id of textures) check(id);
+      } else if (span.road) {
+        for (const id of span.road.textures) check(id);
+        if (span.road.height && !span.road.height.optional)
+          for (const id of span.road.height.textures) if (id) check(id);
+      } else if (span.staticLayers) {
+        for (const id of staticLayerTextures(span.staticLayers)) check(id);
+      } else if (span.propLayers) {
+        for (const id of propLayerTextures(span.propLayers)) check(id);
+      } else if (span.room) {
+        check(streetInteriorCubePrefix + span.room.colorCube);
+        check(terrainTexturePrefix + "diffuse:" + span.room.projected);
+        if (span.room.glass) for (const id of roomGlassTextures(span.room.glass)) check(id);
+      } else if (span.texture) check(span.texture, span.ground ?? mesh.kind === "terrain");
+      else if (span.fallback || mesh.kind === "prop") track("Fallback");
+    }
+    if (rendererReview.waterHeightCoverage && mesh.inlandWater?.uv)
+      for (const part of mesh.inlandWater.parts) {
+        if (selected && part.first !== selected.first) continue;
+        const id = waterHeightCoverageKey(part);
+        if (id) check(id);
+      }
+    const kind = selected?.overlay ? "decal" : selected?.water ? "water" : mesh.kind;
+    if (unsupportedEffect !== undefined)
+      return {
+        bounds,
+        rank,
+        pageRank,
+        kind,
+        status: "Unsupported material",
+        anchor,
+        materialIssue: vehiclePropPaintEffects.has(unsupportedEffect)
+          ? "Paint data unavailable"
+          : undefined,
+        textureStatus: status,
+      };
+    return { bounds, rank, pageRank, kind, status, anchor };
+  }
+
   installPending(boxes: StreetPendingBox[]) {
     if (!this.loading) return false;
-    const next = new Map<string, Bounds>();
+    const next = new Map<string, Pick<StreetPendingBox, "kind" | "bounds" | "archive">>();
     const [x, y, z] = this.origin;
     for (const {
       id,
+      kind,
+      archive,
       bounds: [x0, y0, z0, x1, y1, z1],
     } of boxes)
-      if (!this.chunks.has(id)) next.set(id, [x0 - x, y0 - y, z0 - z, x1 - x, y1 - y, z1 - z]);
+      if (!this.chunks.has(id))
+        next.set(id, { kind, archive, bounds: [x0 - x, y0 - y, z0 - z, x1 - x, y1 - y, z1 - z] });
     const inView = this.streamCamera && streetFrustum(this.streamCamera);
+    const order = this.streamingDebug ? [...this.pendingBoxes.keys()] : undefined;
     const changed =
-      [...this.pendingBoxes].some(([id, bounds]) => !next.has(id) && (!inView || inView(bounds))) ||
+      [...this.pendingBoxes].some(
+        ([id, { bounds }]) => !next.has(id) && (!inView || inView(bounds)),
+      ) ||
       [...next].some(
-        ([id, bounds]) =>
+        ([id, { bounds }]) =>
           (!inView || inView(bounds)) &&
-          bounds.some((value, i) => value !== this.pendingBoxes.get(id)?.[i]),
+          bounds.some((value, i) => value !== this.pendingBoxes.get(id)?.bounds[i]),
+      ) ||
+      Boolean(
+        order &&
+        [...next].some(
+          ([id, { bounds, archive }], index) =>
+            (order[index] !== id || this.pendingBoxes.get(id)?.archive !== archive) &&
+            (!inView || inView(bounds)),
+        ),
       );
     this.pendingBoxes = next;
+    if (!next.size) {
+      this.readingGeometry = undefined;
+      this.readingGeometryArchives.clear();
+    }
     return changed;
+  }
+
+  installGeometryRead(
+    id: string | undefined,
+    archives: number[],
+    terrain: StreetPendingBox[] = [],
+    terrainFailures: string[] = [],
+  ) {
+    if (
+      !this.streamingDebug ||
+      (id === this.readingGeometry &&
+        archives.length === this.readingGeometryArchives.size &&
+        archives.every((archive) => this.readingGeometryArchives.has(archive)) &&
+        terrain.length === this.readingTerrain.length &&
+        terrain.every((tile, index) => tile.id === this.readingTerrain[index].id) &&
+        terrainFailures.length === this.terrainReadFailures.size &&
+        terrainFailures.every((id) => this.terrainReadFailures.has(id)))
+    )
+      return false;
+    this.readingGeometry = id;
+    this.readingGeometryArchives = new Set(archives);
+    this.readingTerrain = terrain;
+    this.terrainReadFailures = new Set(terrainFailures);
+    return true;
   }
 
   hasOverviewGround(x: number, y: number) {
@@ -1175,26 +1661,45 @@ export class StreetWorld {
       y1 + dy,
       z1 + dz,
     ];
-    let textureBounds: Map<string, Bounds> | undefined,
+    let textureBounds: Chunk["textureBounds"],
       sectorPageBounds: Chunk["sectorPageBounds"],
       terrainLayers: Chunk["terrainLayers"],
       groundRoads: Chunk["groundRoads"];
     const spans = mesh.appearance?.spans;
+    const spanBounds = !instances
+      ? spans?.map((span) => span.textureBounds && local(span.textureBounds))
+      : undefined;
     const drawColorRoutes = spans && new Uint8Array(spans.length);
     const ordinaryStructure = mesh.kind === "structure" && !instances;
     const rigidProp = mesh.kind === "prop" && instances && !instances.affine;
     let fallbackAtlasKeys: string[] | undefined;
     for (let index = 0; spans && index < spans.length; index++) {
       const span = spans[index];
-      if (span.texture?.startsWith(dynamicTerrainPrefix) && span.textureBounds)
-        (textureBounds ??= new Map()).set(span.texture, local(span.textureBounds));
-      if (span.terrain?.sectorPage && span.textureBounds)
-        (sectorPageBounds ??= new Map()).set(span.terrain.sectorPage, local(span.textureBounds));
+      const dynamicPage = span.texture?.startsWith(dynamicTerrainPrefix) ? span.texture : undefined;
+      const blendPage = span.terrain?.sectorBlendPage;
+      const closePage = span.terrain?.sectorPage;
+      let terrainBounds = span.textureBounds && local(span.textureBounds);
+      if (!instances && mesh.kind === "terrain" && span.count && (span.terrain || dynamicPage)) {
+        // Projected texture bounds can cover a whole part, including triangles
+        // assigned to another material. Rank the work against this draw's mesh.
+        const bounds = emptyBounds();
+        for (let at = span.first; at < span.first + span.count; at++) {
+          const vertex = mesh.indices[at] * 4;
+          for (let axis = 0; axis < 3; axis++) {
+            bounds[axis] = Math.min(bounds[axis], vertices[vertex + axis]);
+            bounds[axis + 3] = Math.max(bounds[axis + 3], vertices[vertex + axis]);
+          }
+        }
+        terrainBounds = bounds;
+        if (spanBounds) spanBounds[index] = bounds;
+      }
+      if (terrainBounds) {
+        if (dynamicPage) (textureBounds ??= []).push([dynamicPage, terrainBounds]);
+        if (blendPage) (textureBounds ??= []).push([blendPage, terrainBounds]);
+        if (closePage) (sectorPageBounds ??= []).push([closePage, terrainBounds]);
+      }
       if (span.terrain)
-        (terrainLayers ??= []).push({
-          terrain: span.terrain,
-          bounds: span.textureBounds && local(span.textureBounds),
-        });
+        (terrainLayers ??= []).push({ terrain: span.terrain, bounds: terrainBounds });
       if (span.road?.primaryLayers && span.textureBounds)
         (groundRoads ??= []).push({ road: span.road, bounds: local(span.textureBounds) });
       const ground = span.ground ?? mesh.kind === "terrain";
@@ -1252,9 +1757,7 @@ export class StreetWorld {
       drawOrder: 0,
       drawRank: 0,
       drawDistance: 0,
-      spanBounds: !instances
-        ? mesh.appearance?.spans.map((span) => span.textureBounds && local(span.textureBounds))
-        : undefined,
+      spanBounds,
       lodParent: mesh.modelName ? authoredLodParent(mesh.modelName) : undefined,
       lod: !mesh.modelName
         ? undefined
@@ -1321,7 +1824,7 @@ export class StreetWorld {
       // Packed selections can be refreshed by a turn or nearby cell change
       // even when this group's authored instances are identical.
       if (previous && samePackedFoliage(previous.mesh, mesh, this.origin)) continue;
-      if (this.solidStreamPlan?.owners.has(mesh.id)) this.revokeSolidStreamingDepth();
+      this.invalidateOcclusionSupport(mesh.id);
       this.visibilityPlan = undefined;
       if (mesh.placementLod || previous?.mesh.placementLod) this.attachedLodFamilies = undefined;
       if (previous) {
@@ -1336,6 +1839,7 @@ export class StreetWorld {
       const chunk = this.locate(mesh);
       this.addVisibilityCell(chunk);
       this.chunks.set(mesh.id, chunk);
+      this.garageReceiverRevision++;
       this.webgpuPreview?.updateFoliageCoverage(mesh, chunk.bounds);
       const priorMotion = this.rollerMotion.get(mesh.id);
       this.rollerMotion.delete(mesh.id);
@@ -1377,7 +1881,7 @@ export class StreetWorld {
       if (keep.has(key) || owner !== lane) continue;
       const alternate = key.endsWith(":lod") ? key.slice(0, -4) : `${key}:lod`;
       if (lane === "region" && keep.has(alternate) && !this.chunks.has(alternate)) continue;
-      if (this.solidStreamPlan?.owners.has(key)) this.revokeSolidStreamingDepth();
+      this.invalidateOcclusionSupport(key);
       const gpu = this.cache.get(chunk);
       if (gpu) {
         this.release(gpu);
@@ -1386,6 +1890,7 @@ export class StreetWorld {
       this.collision.delete(chunk);
       this.removeVisibilityCell(chunk);
       this.chunks.delete(key);
+      this.garageReceiverRevision++;
       this.webgpuPreview?.removeFoliageCoverage(key);
       if (this.usesNativeRenderer) {
         this.retireUnreferencedTextures = true;
@@ -1399,6 +1904,7 @@ export class StreetWorld {
   }
 
   resetInteriorCamera() {
+    this.invalidateViewDepth();
     if (!this.interiorCamera.size) return;
     this.interiorCamera.clear();
     this.visibilityPlan = undefined;
@@ -1463,6 +1969,8 @@ export class StreetWorld {
       started: now,
       duration: duration * Math.abs(to - fraction),
     });
+    // Reopen streaming for the aperture before the next animation frame.
+    if (this.usesNativeRenderer) this.invalidateRenderingDepth();
     return true;
   }
 
@@ -1492,10 +2000,7 @@ export class StreetWorld {
         this.gl.bufferSubData(this.gl.ARRAY_BUFFER, 0, mesh.vertices);
       }
       this.webgpuPreview?.updateRollerGeometry(mesh);
-      if (this.usesNativeRenderer) {
-        this.reflectionMaterials++;
-        this.invalidateStreamingDepth();
-      }
+      if (this.usesNativeRenderer) this.invalidateRenderingDepth();
       this.shadowRevision++;
     }
     return moving;
@@ -1505,6 +2010,103 @@ export class StreetWorld {
     if (!this.solidStreamPlan) return;
     this.solidStreamPlan = undefined;
     this.reportDepth?.(undefined, true);
+  }
+
+  private clearGarageDepthProof() {
+    if (!this.garageDepthProof) return;
+    this.garageDepthProof = undefined;
+    if (this.opaqueOcclusion?.garageSupport) this.opaqueOcclusion = undefined;
+    this.textureSelectionDirty = true;
+    this.invalidateStreamingDepth();
+  }
+
+  private invalidateOcclusionSupport(owner: string) {
+    if (
+      this.solidStreamPlan?.owners.has(owner) ||
+      this.opaqueOcclusion?.solidProof?.owners.has(owner) ||
+      this.garageDepthProof?.draws.some((draw) => draw.owner === owner) ||
+      this.garageMotionProof?.draws.some((draw) => draw.owner === owner)
+    )
+      this.invalidateRenderingDepth();
+  }
+
+  private invalidateRenderingDepth() {
+    this.reflectionMaterials++;
+    this.focusCutoutProof = undefined;
+    this.solidOcclusionFrame = undefined;
+    this.opaqueOcclusion = undefined;
+    this.garageMotionProof = undefined;
+    this.invalidateStreamingDepth();
+    this.clearGarageDepthProof();
+    this.textureSelectionDirty = true;
+  }
+
+  invalidateViewDepth() {
+    if (
+      this.focusCutoutProof ||
+      this.solidOcclusionFrame ||
+      this.opaqueOcclusion ||
+      this.streamDepthCamera ||
+      this.garageDepthProof ||
+      this.garageMotionProof
+    )
+      this.invalidateRenderingDepth();
+  }
+
+  private reportOccludingDepth(
+    camera: StreetStreamView,
+    { width, height, columns, values, solid }: StreetDepthTiles,
+    draws?: readonly StreetSolidDepthDraw[],
+    garageShell?: true,
+  ) {
+    if (!this.reportDepth) return;
+    const view = {
+      ...camera,
+      eye: camera.eye.map((value, axis) => value + this.origin[axis]) as [number, number, number],
+    };
+    if (solid && !sameStreetOcclusionView(camera, this.streamCamera)) {
+      this.streamCamera = camera;
+      this.reportView?.({
+        ...view,
+        flightTerrain: this.flightTerrain,
+        distantCanopy: this.distantCanopy,
+      });
+    }
+    this.streamDepthCamera = camera;
+    if (solid && draws) {
+      this.solidStreamPlan = {
+        draws,
+        owners: new Set(draws.map(({ owner }) => owner)),
+        width,
+        height,
+      };
+    }
+    this.reportDepth({
+      camera: view,
+      tiles: {
+        width,
+        height,
+        columns,
+        // The worker transfer detaches these buffers. Camera proofs and the
+        // garage shell must retain their original depth tiles for later draws.
+        values: values.slice(),
+        solid: solid?.slice(),
+        retainSolid: solid && draws ? true : undefined,
+        priorityWaveStrength: solid && draws ? this.occlusionWaveStrength : undefined,
+        ...(garageShell && { garageShell: true }),
+        priorityShadowVolumes:
+          solid && draws
+            ? this.streamShadowAxes?.map((axes) =>
+                axes.map(([a, b, c, d]) => [
+                  a,
+                  b,
+                  c,
+                  d - a * this.origin[0] - b * this.origin[1] - c * this.origin[2],
+                ]),
+              )
+            : undefined,
+      },
+    });
   }
 
   private invalidateStreamingDepth() {
@@ -1642,6 +2244,7 @@ export class StreetWorld {
     for (const texture of this.canopyTextures.values())
       if (texture) this.deleteMaterialTexture(texture);
     this.nativeReloads.clear();
+    this.nativeReloadFocus.clear();
     this.visibleReloadNext = false;
     this.textures.clear();
     this.pending.clear();
@@ -1659,21 +2262,38 @@ export class StreetWorld {
     this.groundPending.clear();
     this.terrainTextures.clear();
     this.terrainPending.clear();
+    this.foregroundTerrainTextures = [];
     this.terrainMissing.clear();
     this.terrainWeightSizes.clear();
     this.terrainTextureSizes.clear();
     this.terrainTextureBytes = 0;
   }
 
-  setLighting(enabled: boolean) {
-    if (this.lightingMaterials === enabled) return;
+  setLighting(lighting?: Pick<StreetLighting, "sunDirection" | "sunlight" | "waveStrength">) {
+    const enabled = lighting !== undefined;
+    const direction = lighting && lighting.sunlight[0] > 0 ? lighting.sunDirection : undefined;
+    const previous = this.shadowLightDirection;
+    const sameDirection =
+      direction === previous ||
+      (direction && previous && direction.every((value, axis) => value === previous[axis]));
+    const waveStrength = Math.fround(lighting?.waveStrength ?? 1);
+    if (
+      this.lightingMaterials === enabled &&
+      sameDirection &&
+      waveStrength === this.occlusionWaveStrength
+    )
+      return;
     this.lightingMaterials = enabled;
-    this.textureSelectionDirty = true;
+    this.shadowLightDirection = direction;
+    this.occlusionWaveStrength = waveStrength;
+    this.streamShadowAxes = undefined;
+    this.invalidateRenderingDepth();
   }
 
   setLiveGraphicsQuality(quality: StreetWebgpuQualityOptions) {
     const preview = this.webgpuPreview;
     if (!preview) return;
+    this.invalidateRenderingDepth();
     const needsCoverage = quality.foliageCoverage && !preview.usesFoliageCoverage;
     const handoff = preview.usesFoliageShadowHandoff;
     const terrainLips = preview.usesTerrainLipShadows;
@@ -1872,6 +2492,20 @@ export class StreetWorld {
     );
   }
 
+  private stageNativeRoadControl(
+    texture: StreetTextureHandle,
+    id: string,
+    ground: boolean,
+    image: StreetTextureImage,
+  ) {
+    const preview = this.webgpuPreview;
+    if (!preview?.acceptsStreamingSources) return;
+    const red = new Uint8Array(image.width * image.height);
+    for (let i = 0; i < red.length; i++) red[i] = image.rgba[i * 4];
+    this.nativeTextureRecipes.set(texture, { id, ground, kind: "roadControl" });
+    preview.installRoadControl(texture, image.width, image.height, red, id);
+  }
+
   private terrainColorBlockFormats(id: string) {
     if (id.startsWith(authoredDiffusePrefix)) return this.gpuRoadColorFormats;
     if (id.startsWith(materialMaskChainPrefix)) return this.gpuMaterialFormats;
@@ -1934,8 +2568,13 @@ export class StreetWorld {
     ) => {
       for (const handle of handles) {
         const recipe = this.nativeTextureRecipes.get(handle);
+        const focus =
+          recipe && (!kind || kind === "canopyDetail")
+            ? this.nativeReloadFocus.get(recipe.id)
+            : undefined;
         const visibleColor =
           !kind &&
+          focus === undefined &&
           recipe?.kind === "color" &&
           !this.nativeReloadWanted.has(recipe.id) &&
           preview.wantsVisibleColorTexture(handle);
@@ -1947,6 +2586,7 @@ export class StreetWorld {
             : kind === "skyline"
               ? recipe.kind !== "color" || !this.nativeSkylineReloadWanted.has(recipe.id)
               : !this.nativeReloadWanted.has(recipe.id) &&
+                focus === undefined &&
                 !preview.isCanopyShadowInput(handle) &&
                 !visibleColor)
         )
@@ -1956,11 +2596,19 @@ export class StreetWorld {
           next = Math.min(next, after);
           continue;
         }
+        if (
+          rendererReview.canopySourceBudget &&
+          recipe.id.startsWith(nativeCanopyAtlasPrefix) &&
+          (kind === undefined || kind === "canopyDetail") &&
+          !preview.canReloadCanopySource(handle, recipe.id, kind === "canopyDetail")
+        )
+          continue;
         if (visibleColor && !this.visibleReloadOrder.has(handle))
           this.visibleReloadOrder.set(handle, ++this.visibleReloadSequence);
         (visibleColor ? visibleCandidates : candidates).push({
           handle,
           recipe,
+          focus,
           shadowMask: kind === "shadow" ? true : undefined,
           skyline: kind === "skyline" ? true : undefined,
           canopyShadow: kind === "canopyShadow" ? true : undefined,
@@ -1995,21 +2643,26 @@ export class StreetWorld {
               : this.nativeMeshReloadWanted.has(id)
                 ? 0
                 : 1;
-    candidates.sort((a, b) => priority(b) - priority(a));
+    candidates.sort(
+      (a, b) =>
+        comparePriority(a.focus ?? Infinity, b.focus ?? Infinity) || priority(b) - priority(a),
+    );
     visibleCandidates.sort(
       (a, b) => this.visibleReloadOrder.get(a.handle)! - this.visibleReloadOrder.get(b.handle)!,
     );
     let planned = 0,
       visible = 0;
-    // Alternate actual dispatches while both lanes have work. Retain the
-    // next turn across batches so one free slot is enough to make progress.
+    // Serve the sampled surfaces first, then alternate planned and visible
+    // work even when only one slot becomes free at a time.
     while (
       this.nativeReloads.size < streetWebgpuTextureReloadSlots &&
       (planned < candidates.length || visible < visibleCandidates.length)
     ) {
       const visibleReady = visible < visibleCandidates.length;
       const reload =
-        visibleReady && (this.visibleReloadNext || planned === candidates.length)
+        visibleReady &&
+        (planned === candidates.length ||
+          (this.visibleReloadNext && candidates[planned].focus === undefined))
           ? visibleCandidates[visible++]
           : candidates[planned++];
       if (reload.skyline && skylineInFlight) continue;
@@ -2024,6 +2677,18 @@ export class StreetWorld {
       const compression =
         recipe.kind === "color" && recipe.format && !useRgba
           ? this.textureRequestCompression(id, ground)
+          : undefined;
+      const compactCanopy =
+        rendererReview.canopyCompactReload &&
+        canopy &&
+        !reload.canopyDetail &&
+        !reload.canopyShadow &&
+        recipe.kind === "color" &&
+        !recipe.baseOnly;
+      const mipSide = compactCanopy
+        ? streetWebgpuCanopyResidency.maximumWidth
+        : !canopy && recipe.kind === "color"
+          ? recipe.mipSide
           : undefined;
       if (reload.visibleColor) {
         this.visibleReloadOrder.delete(handle);
@@ -2040,7 +2705,7 @@ export class StreetWorld {
         serial,
         reload.skyline,
         reload.canopyShadow,
-        recipe.kind === "color" ? recipe.mipSide : undefined,
+        mipSide,
       );
     }
     return this.nativeReloads.size < streetWebgpuTextureReloadSlots && Number.isFinite(next)
@@ -2113,6 +2778,7 @@ export class StreetWorld {
     const canopyShadow = preview.isCanopyShadowInput(handle);
     if (
       (!this.nativeReloadWanted.has(id) &&
+        !this.nativeReloadFocus.has(id) &&
         !canopyShadow &&
         !(pending.visibleColor && preview.wantsVisibleColorTexture(handle))) ||
       preview.hasTextureReloadInput(handle)
@@ -2277,6 +2943,8 @@ export class StreetWorld {
       if (!this.terrainPending.delete(id)) return;
       const roomGlass = id.startsWith(roomGlassTexturePrefix);
       const weights = id.startsWith(terrainWeightPrefix);
+      const blocksOnlyNormal =
+        !image && this.usesNativeRenderer && id.startsWith(terrainNormalPrefix);
       const standaloneFormat =
         weights && compressed?.format === "bc1"
           ? this.gpuMaterialFormats.bc1
@@ -2287,7 +2955,8 @@ export class StreetWorld {
         compressed &&
         (standaloneFormat !== undefined ||
           (!legacy &&
-            ((weights && compressed.format === "bc1") ||
+            (blocksOnlyNormal ||
+              (weights && compressed.format === "bc1") ||
               (roomGlass && compressed.format === "bc7"))))
       ) {
         const texture: StreetTextureHandle = { webgl: legacy ? gl.createTexture() : null };
@@ -2331,7 +3000,15 @@ export class StreetWorld {
         this.terrainTextures.set(id, texture);
         this.terrainTextureSizes.set(id, bytes);
         this.terrainTextureBytes += bytes;
-        this.stageNativeColor(texture, id, ground, null, compressed, weights, !weights);
+        this.stageNativeColor(
+          texture,
+          id,
+          ground,
+          null,
+          compressed,
+          weights || (blocksOnlyNormal && compressed.levels.length === 1),
+          !weights && !blocksOnlyNormal,
+        );
         this.trimTerrainTextures();
         return;
       }
@@ -2463,7 +3140,9 @@ export class StreetWorld {
           channel: normal ? 0 : 2,
         });
         this.webgpuPreview?.installRoadHeight(texture, nativePacked, !authoredChain, id);
-      } else if (
+      } else if (id.startsWith(terrainParallaxControlPrefix))
+        this.stageNativeRoadControl(texture, id, ground, image);
+      else if (
         compressed ||
         tint ||
         diffuse ||
@@ -2666,13 +3345,10 @@ export class StreetWorld {
         gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
       }
     } else if (id.startsWith(roadControlPrefix)) {
-      const red = new Uint8Array(image.width * image.height);
-      for (let i = 0; i < red.length; i++) red[i] = image.rgba[i * 4];
-      if (this.webgpuPreview?.acceptsStreamingSources) {
-        this.nativeTextureRecipes.set(texture, { id, ground, kind: "roadControl" });
-        this.webgpuPreview.installRoadControl(texture, image.width, image.height, red, id);
-      }
+      this.stageNativeRoadControl(texture, id, ground, image);
       if (legacy) {
+        const red = new Uint8Array(image.width * image.height);
+        for (let i = 0; i < red.length; i++) red[i] = image.rgba[i * 4];
         gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
         gl.texImage2D(
           gl.TEXTURE_2D,
@@ -2752,6 +3428,7 @@ export class StreetWorld {
     }
     if (image.alphaCutout) this.alphaTextures.add(texture);
     textures.set(key, texture);
+    if (id.startsWith(dynamicTerrainPrefix)) this.textureSelectionDirty = true;
     if (this.webgpuPreview && image.sectorRelief) {
       this.sectorReliefs.set(texture, {
         image: image.sectorRelief,
@@ -2818,71 +3495,408 @@ export class StreetWorld {
     }
   }
 
+  private textureProjector(camera: StreetStreamView) {
+    const previous = this.textureProjections;
+    if (previous && sameStreetOcclusionView(camera, previous.camera)) return previous.project;
+    // Texture arrivals can rebuild priorities without changing the view.
+    // Located chunk and span bounds are replaced when geometry is relocated.
+    const sampledCamera: StreetStreamView = { ...camera, eye: [...camera.eye] };
+    const project = streetScreenProjector(sampledCamera);
+    const projections = new WeakMap<Bounds, NonNullable<ReturnType<typeof project>> | null>();
+    const cachedProject = (bounds: Bounds) => {
+      const cached = projections.get(bounds);
+      if (cached !== undefined) return cached ?? undefined;
+      const rectangle = project(bounds);
+      projections.set(bounds, rectangle ?? null);
+      return rectangle;
+    };
+    this.textureProjections = {
+      camera: sampledCamera,
+      project: cachedProject,
+      surfaces: [],
+    };
+    return cachedProject;
+  }
+
+  private closestCenterSurface(
+    visible: readonly Chunk[],
+    ray: ReturnType<typeof streetCenterSurface>,
+    sample: number,
+    occluded?: ReadonlySet<Chunk>,
+  ) {
+    const caches = this.textureProjections!.surfaces;
+    const cached = (caches[sample] ??= new WeakMap());
+    let nearest: CenterSurfaceHit | null = null;
+    for (const chunk of visible) {
+      const { mesh } = chunk;
+      if (
+        mesh.kind === "foliage" ||
+        mesh.kind === "skyline" ||
+        occluded?.has(chunk) ||
+        this.superseded(mesh)
+      )
+        continue;
+      if (!ray.intersects(chunk.bounds, nearest?.depth ?? Infinity)) continue;
+      let hit = cached.get(chunk);
+      if (hit === undefined) {
+        hit = null;
+        let closestDepth = Infinity;
+        const spans = (mesh.appearance?.spans ?? []).flatMap((span, index) =>
+          span.overlay || span.water || span.cutout ? [] : [{ span, index }],
+        );
+        const trace = (local: Pick<typeof ray, "intersects" | "depth">) => {
+          for (const { index, span } of spans) {
+            const bounds = mesh.instances ? span.textureBounds : chunk.spanBounds?.[index];
+            if (bounds && !local.intersects(bounds, closestDepth)) continue;
+            const depth = local.depth(
+              mesh.vertices,
+              mesh.indices,
+              span.first,
+              span.count,
+              closestDepth,
+            );
+            if (depth < closestDepth) {
+              closestDepth = depth;
+              hit = { chunk, span, depth };
+            }
+          }
+        };
+        if (!mesh.instances) trace(ray);
+        else if (spans.length) {
+          const { poses, affine } = mesh.instances;
+          const stride = (affine ? streetAffineInstanceLayout : streetRigidInstanceLayout)
+            .strideFloats;
+          const poseRay = affine ? ray.affinePose : ray.rigidPose;
+          for (const { bounds, first, count } of chunk.tiles ?? [
+            { bounds: chunk.bounds, first: 0, count: poses.length / stride },
+          ]) {
+            if (!ray.intersects(bounds, closestDepth)) continue;
+            for (let at = first * stride; at < (first + count) * stride; at += stride) {
+              const local = poseRay(poses, at);
+              if (local) trace(local);
+            }
+          }
+        }
+        cached.set(chunk, hit);
+      }
+      if (
+        hit &&
+        (!nearest ||
+          hit.depth < nearest.depth ||
+          (hit.depth === nearest.depth && compareKeys(chunk.mesh.id, nearest.chunk.mesh.id) < 0))
+      )
+        nearest = hit;
+    }
+    return nearest;
+  }
+
+  private matchFocusCutouts(
+    camera: StreetStreamView,
+    visible: readonly Chunk[],
+    rendered: ReadonlyMap<Chunk, StreetFocusCutoutDraw[]>,
+    { width, height, focus }: StreetDepthTiles,
+    occluded?: ReadonlySet<Chunk>,
+  ) {
+    if (!focus?.length || !rendered.size) return [];
+    const { surfaceSamples, surfaceDepthTolerance } = streetStreamingFocus;
+    const { scale, near, far } = streetCameraClipDepths(camera);
+    const pixel = (size: number, coord: number) =>
+      Math.floor(Math.fround(size * Math.fround(0.5 + Math.fround(coord) * 0.5)));
+    this.textureProjector(camera);
+    return surfaceSamples.map(([x, y], sample) => {
+      const depth = focus[sample];
+      if (!(depth >= 0 && depth < 1)) return;
+      const ndcX = (2 * (pixel(width, x) + 0.5)) / width - 1;
+      const ndcY = 1 - (2 * (pixel(height, -y) + 0.5)) / height;
+      const ray = streetCenterSurface(camera, ndcX, ndcY);
+      // Keep pixel-aligned cache entries separate from the nominal streaming rays.
+      const opaque = this.closestCenterSurface(
+        visible,
+        ray,
+        sample + surfaceSamples.length,
+        occluded,
+      );
+      if (
+        opaque &&
+        Math.abs(scale - streetNearPlane / opaque.depth - depth) <= surfaceDepthTolerance
+      )
+        return;
+      const min = Math.max(near, streetNearPlane / (scale - depth + surfaceDepthTolerance));
+      const max =
+        streetNearPlane / Math.max(streetNearPlane / far, scale - depth - surfaceDepthTolerance);
+      let match: CenterSurfaceHit | undefined;
+      for (const [chunk, draws] of rendered) {
+        if (!ray.intersects(chunk.bounds, max, min)) continue;
+        const { mesh } = chunk;
+        for (const [index, span] of (mesh.appearance?.spans ?? []).entries()) {
+          if (span.overlay || span.water || !span.texture) continue;
+          const bounds = mesh.instances ? span.textureBounds : chunk.spanBounds?.[index];
+          let hit = max;
+          const trace = (local: Pick<typeof ray, "intersects" | "depth">) => {
+            if (bounds && !local.intersects(bounds, hit, min)) return;
+            hit = local.depth(mesh.vertices, mesh.indices, span.first, span.count, hit, min);
+          };
+          for (const draw of draws) {
+            // Ordinary draws can merge adjacent spans with the same inputs.
+            if (span.first < draw.first || span.first + span.count > draw.first + draw.count)
+              continue;
+            if (!mesh.instances) {
+              trace(ray);
+              continue;
+            }
+            const { affine, poses } = mesh.instances;
+            const stride = (affine ? streetAffineInstanceLayout : streetRigidInstanceLayout)
+              .strideFloats;
+            const poseRay = affine ? ray.affinePose : ray.rigidPose;
+            for (const tile of chunk.tiles ?? [
+              { bounds: chunk.bounds, first: 0, count: poses.length / stride },
+            ]) {
+              if (!ray.intersects(tile.bounds, hit, min)) continue;
+              for (let instance = tile.first; instance < tile.first + tile.count; instance++) {
+                if (
+                  draw.ranges &&
+                  !draw.ranges.some(
+                    ({ first, count }) => instance >= first && instance < first + count,
+                  )
+                )
+                  continue;
+                const offset = instance * stride;
+                const shape = draw.canopy;
+                if (shape && !streetCanopyFocusPlacement(mesh, poses, offset, camera.eye, shape))
+                  continue;
+                const local = poseRay(poses, offset);
+                if (!local) continue;
+                if (!shape) trace(local);
+                else {
+                  const { indicesPerBand } = streetImposterBandGeometry;
+                  for (
+                    let at = span.first;
+                    at + indicesPerBand <= span.first + span.count;
+                    at += indicesPerBand
+                  )
+                    hit = streetCanopyCardDepth(
+                      local.eye,
+                      local.direction,
+                      mesh,
+                      mesh.indices[at],
+                      shape,
+                      min,
+                      hit,
+                    );
+                }
+              }
+            }
+          }
+          if (hit >= max) continue;
+          if (match) return;
+          match = { chunk, span, depth: hit };
+        }
+      }
+      return match;
+    });
+  }
+
   private prepareTextures(
     visible: Chunk[],
     camera: StreetStreamView,
     inView: (bounds: Bounds, horizon: number) => boolean,
     fallbackAtlases: readonly string[],
+    garageHidden?: (chunk: Chunk) => boolean,
+    occluded?: ReadonlySet<Chunk>,
   ) {
     const eye = camera.eye;
     const [x, y, z] = eye;
     const nativeRenderer = this.usesNativeRenderer;
-    const project = streetScreenProjector(camera);
-    const projections = new Map<Bounds, ReturnType<typeof project>>();
-    const projectedBounds = (bounds: Bounds) => {
-      if (projections.has(bounds)) return projections.get(bounds);
-      const rectangle = project(bounds);
-      projections.set(bounds, rectangle);
-      return rectangle;
+    const projectedBounds = this.textureProjector(camera);
+    const focus = streetFocusPriority(camera, projectedBounds);
+    const samples = streetStreamingFocus.surfaceSamples;
+    const proof = this.focusCutoutProof;
+    const cutoutHits =
+      proof && proof.plan === this.visibilityPlan && sameStreetOcclusionView(camera, proof.camera)
+        ? proof.hits
+        : undefined;
+    const sampledChunks = new Map<Chunk, number>();
+    const sampledSpans = new Map<StreetDrawSpan, number>();
+    const debugChunkAnchors = this.streamingDebug && new Map<Chunk, readonly [number, number]>();
+    const debugSpanAnchors =
+      this.streamingDebug && new Map<StreetDrawSpan, readonly [number, number]>();
+    const sampledPages = new Map<string, number>();
+    const sampledOuterPages = new Map<string, number>();
+    const sampledLayers = new Map<TerrainLayers, number>();
+    const sampledRoads = new Map<RoadLayers, number>();
+    const sampledGround = new Map<string, number>();
+    const sampledMaterials = new Map<string, number>();
+    const sampledPropMaterials = new Map<string, number>();
+    const sampledCutoutNormals = new Map<string, number>();
+    const sampledCanopies = new Map<string, number>();
+    const promote = <Key>(ranks: Map<Key, number>, key: Key, rank: number) => {
+      if (rank < (ranks.get(key) ?? Infinity)) ranks.set(key, rank);
+    };
+    for (const [index, [screenX, screenY]] of samples.entries()) {
+      let hit = cutoutHits?.[index];
+      if (!hit || !visible.includes(hit.chunk) || occluded?.has(hit.chunk))
+        hit =
+          this.closestCenterSurface(
+            visible,
+            streetCenterSurface(camera, screenX, screenY),
+            index,
+            occluded,
+          ) ?? undefined;
+      if (!hit) continue;
+      const { chunk, span, depth } = hit;
+      const rank = index === 0 ? -1 : -1 / (1 + depth);
+      const outer = index >= streetStreamingFocus.centerSurfaceSamples;
+      for (const page of [
+        span.texture,
+        span.terrain?.sectorBlendPage,
+        this.sectorTerrainDetail ? span.terrain?.sectorPage : undefined,
+      ])
+        if (page?.startsWith(dynamicTerrainPrefix))
+          promote(outer ? sampledOuterPages : sampledPages, page, rank);
+      if (outer) continue;
+      if (rank < (sampledChunks.get(chunk) ?? Infinity))
+        debugChunkAnchors?.set(chunk, [screenX, screenY]);
+      if (rank < (sampledSpans.get(span) ?? Infinity))
+        debugSpanAnchors?.set(span, [screenX, screenY]);
+      promote(sampledChunks, chunk, rank);
+      promote(sampledSpans, span, rank);
+      if (span.terrain) promote(sampledLayers, span.terrain, rank);
+      if (span.road) promote(sampledRoads, span.road, rank);
+      if (span.texture) {
+        const ground = span.ground ?? chunk.mesh.kind === "terrain";
+        const visibleMaterials = span.texture.startsWith(nativeCanopyAtlasPrefix)
+          ? sampledCanopies
+          : ground
+            ? sampledGround
+            : sampledMaterials;
+        promote(visibleMaterials, span.texture, rank);
+      }
+      if (
+        hit === cutoutHits?.[index] &&
+        span.bump &&
+        chunk.mesh.terrainTangents &&
+        this.lightingMaterials &&
+        (chunk.mesh.kind !== "foliage" || this.webgpuPreview?.authoredTreeNormals)
+      )
+        promote(sampledCutoutNormals, span.bump, rank);
+    }
+    const chunkFocus = (chunk: Chunk) => {
+      if (occluded?.has(chunk)) return Infinity;
+      const sampled = sampledChunks.get(chunk);
+      if (sampled !== undefined) return sampled;
+      let score = Infinity;
+      for (const tile of chunk.tiles ?? [])
+        if (inView(tile.bounds, chunk.horizon)) score = Math.min(score, focus(tile.bounds));
+      return Number.isFinite(score) ? score : focus(chunk.bounds);
     };
     const distance = ([left, bottom, , right, top]: Bounds) =>
       Math.max(0, left - x, x - right) ** 2 + Math.max(0, bottom - y, y - top) ** 2;
     const ordered = visible
-      .map((chunk) => ({ chunk, range: distance(chunk.bounds) }))
+      .map((chunk) => ({ chunk, range: chunkFocus(chunk) }))
       .sort(
         (a, b) =>
-          Number(b.chunk.mesh.kind === "terrain") - Number(a.chunk.mesh.kind === "terrain") ||
           Number(a.chunk.mesh.kind === "skyline") - Number(b.chunk.mesh.kind === "skyline") ||
           comparePriority(a.range, b.range) ||
           compareKeys(a.chunk.mesh.id, b.chunk.mesh.id),
       )
       .map(({ chunk }) => chunk);
-    this.canopyWanted = new Set();
+    this.canopyWanted = new Set(textureOrder(sampledCanopies));
     for (const { mesh, textureDemand } of ordered) {
       if (mesh.vegetation === undefined) continue;
       for (const id of textureDemand?.canopy ?? []) this.canopyWanted.add(id);
     }
     // Fill the visible queue first, then retain the textures for resident
     // packed groups so a quick turn can use their atlases immediately.
-    for (const { mesh, textureDemand } of this.chunks.values()) {
+    for (const chunk of this.chunks.values()) {
+      const { mesh, textureDemand } = chunk;
       if (!mesh.packedSlodCenter) continue;
-      for (const id of textureDemand?.canopy ?? []) this.canopyWanted.add(id);
+      const hidden = garageHidden?.(chunk);
+      for (const id of textureDemand?.canopy ?? [])
+        if (!hidden || this.canopyTextures.has(id) || this.canopyPending.has(id))
+          this.canopyWanted.add(id);
     }
     const roadDetailVisible = streetFrustum(camera, 1, roadDetailFarDepth);
     const dynamic = new Map<string, number>();
+    if (this.streamingDebug) {
+      this.streamingDebug.camera = camera;
+      const items: StreamingDebugItem[] = [];
+      for (const chunk of ordered) {
+        const { mesh, bounds } = chunk;
+        if (
+          mesh.kind === "collision" ||
+          mesh.kind === "navigation" ||
+          occluded?.has(chunk) ||
+          this.superseded(mesh)
+        )
+          continue;
+        const spans = mesh.appearance?.spans ?? [];
+        const splitTerrain = mesh.kind === "terrain" && mesh.replaces && spans.length;
+        if (!splitTerrain)
+          items.push({
+            chunk,
+            bounds,
+            range: chunkFocus(chunk),
+            anchor: debugChunkAnchors?.get(chunk),
+          });
+        for (const [index, span] of spans.entries()) {
+          if (span.overlay) {
+            if (span.noDecalColor || this.webgpuPreview?.decalsEnabled === false) continue;
+          } else if (!splitTerrain) continue;
+          const extent = chunk.spanBounds?.[index] ?? (span.overlay ? bounds : undefined);
+          if (!extent || !inView(extent, streetHorizon)) continue;
+          items.push({
+            chunk,
+            span,
+            bounds: extent,
+            range: sampledSpans.get(span) ?? focus(extent),
+            anchor: debugSpanAnchors?.get(span),
+          });
+        }
+      }
+      items.sort(
+        (a, b) =>
+          Number(a.chunk.mesh.kind === "skyline") - Number(b.chunk.mesh.kind === "skyline") ||
+          comparePriority(a.range, b.range) ||
+          compareKeys(a.chunk.mesh.id, b.chunk.mesh.id),
+      );
+      this.streamingDebug.items = items;
+    }
+    function rankPage(id: string, bounds: Bounds) {
+      const near = sampledPages.get(id) ?? focus(bounds);
+      if (near >= (dynamic.get(id) ?? Infinity)) return;
+      dynamic.set(id, near);
+    }
     const visibleSectorPages =
       nativeRenderer && this.sectorTerrainDetail ? new Set<string>() : undefined;
     for (const { textureBounds, sectorPageBounds } of ordered) {
       if (visibleSectorPages && sectorPageBounds)
         for (const [id, bounds] of sectorPageBounds) {
           if (this.textures.get(id) === null || !roadDetailVisible(bounds)) continue;
-          const near = streetDistance(bounds, camera.eye);
           visibleSectorPages.add(id);
-          if (near < (dynamic.get(id) ?? Infinity)) dynamic.set(id, near);
+          rankPage(id, bounds);
         }
       if (!textureBounds) continue;
       for (const [id, bounds] of textureBounds) {
         if (this.textures.get(id) === null || !inView(bounds, streetHorizon)) continue;
-        const near = distance(bounds);
-        if (near < (dynamic.get(id) ?? Infinity)) dynamic.set(id, near);
+        rankPage(id, bounds);
       }
     }
-    const nearbyDynamic = textureOrder(dynamic, dynamicTextureLimit);
+    const rankedPages = textureOrder(dynamic, dynamicTextureLimit);
+    // Edge hits can recover a page that missed the bounds-only cutoff. Keep
+    // the first lookahead batch for the center and nearest geometry.
+    const edgePages = textureOrder(sampledOuterPages).filter((id) => dynamic.has(id));
+    const nearbyDynamic = [
+      ...new Set([
+        ...rankedPages.slice(0, streetTexturePlanning.terrainPagesInFlight),
+        ...edgePages,
+        ...rankedPages,
+      ]),
+    ].slice(0, dynamicTextureLimit);
     const rankedRoads: { group: NonNullable<Chunk["groundRoads"]>[number]; range: number }[] = [];
     for (const chunk of visible)
       for (const group of chunk.groundRoads ?? []) {
         if (inView(group.bounds, streetHorizon))
-          rankedRoads.push({ group, range: distance(group.bounds) });
+          rankedRoads.push({ group, range: sampledRoads.get(group.road) ?? focus(group.bounds) });
       }
     rankedRoads.sort(
       (a, b) =>
@@ -2890,7 +3904,7 @@ export class StreetWorld {
         compareKeys(a.group.road.textures[0], b.group.road.textures[0]),
     );
     const groundRoads = rankedRoads.map(({ group }) => group);
-    this.groundPlan = this.planTextureSet(ordered, true, []);
+    this.groundPlan = this.planTextureSet(ordered, true, [], [], textureOrder(sampledGround));
     this.webgpuPreview?.setGroundTextureDemand(this.groundPlan.wanted);
     const materials = new Map<string, number>(),
       nearbyMaterials = new Map<string, number>(),
@@ -2911,8 +3925,8 @@ export class StreetWorld {
       rendererReview.waterHeightCoverage && this.webgpuPreview?.acceptsStreamingSources
         ? new Map<string, number>()
         : undefined;
-    const objectNormals = new Map<string, number>();
-    const layeredMaterials: { ids: string[]; score: number }[] = [];
+    const objectNormals = new Map(sampledCutoutNormals);
+    const layeredMaterials: { ids: string[]; score: number; focus?: number }[] = [];
     const onScreen = streetFrustum(camera);
     const mipTargets = new Map<string, number>();
     function materialScore(bounds: Bounds, range: number, visible: boolean) {
@@ -2928,11 +3942,10 @@ export class StreetWorld {
     const roadNormalVisible = streetFrustum(camera, 1, 32);
     const nativeSurfaceSources = this.webgpuPreview ? new Set<string>() : undefined;
     const nativeEarlySurfaceSources = nativeSurfaceSources && new Set<string>();
-    for (const id of nearbyDynamic)
-      if (visibleSectorPages?.has(id)) {
-        nativeSurfaceSources?.add(id);
-        nativeEarlySurfaceSources?.add(id);
-      }
+    for (const id of nearbyDynamic) {
+      nativeEarlySurfaceSources?.add(id);
+      if (visibleSectorPages?.has(id)) nativeSurfaceSources?.add(id);
+    }
     const nativeRoadDecalMaskGroups =
       nativeSurfaceSources && new Map<string, { ids: [string, string]; score: number }>();
     const nativeVisibleRoadDecals =
@@ -3021,6 +4034,7 @@ export class StreetWorld {
         layeredMaterials.push({
           ids: [...new Set(road.detail.textures)],
           score: materialScore(bounds, streetDistance(bounds, camera.eye), true),
+          focus: sampledRoads.get(road),
         });
       if (road.normals && near) {
         this.terrainDetailSupported ??= Boolean(
@@ -3032,10 +4046,12 @@ export class StreetWorld {
           layeredMaterials.push({
             ids: [...new Set(road.normals.textures)],
             score: materialScore(bounds, streetDistance(bounds, camera.eye), true),
+            focus: sampledRoads.get(road),
           });
       }
     }
-    for (const { mesh, bounds, spanBounds, textureDemand } of visible) {
+    for (const chunk of visible) {
+      const { mesh, bounds, spanBounds, textureDemand } = chunk;
       if (
         nativeCanopyScores &&
         mesh.kind === "foliage" &&
@@ -3268,6 +4284,7 @@ export class StreetWorld {
         objectInFrame = onScreen(bounds, horizon);
       const objectScore = materialScore(bounds, objectRange, objectInFrame);
       const spans = mesh.appearance?.spans;
+      const propFocus = sampledChunks.get(chunk);
       const objectWithinRoadFrustum = roadNormalVisible(bounds);
       if (
         nativeEarlySurfaceSources &&
@@ -3348,6 +4365,9 @@ export class StreetWorld {
             : decodedStaticLayers;
         const extent = spanBounds?.[index];
         const inFrame = extent ? onScreen(extent, horizon) : objectInFrame;
+        const surfaceFocus = sampledSpans.get(span);
+        const demandLayers = (ids: string[]) =>
+          layeredMaterials.push({ ids, score: objectScore, focus: surfaceFocus });
         const closeFacade = Boolean(
           nativeEarlySurfaceSources &&
           mesh.kind === "structure" &&
@@ -3386,42 +4406,37 @@ export class StreetWorld {
             mesh.instances?.propLayerControls &&
             (!authored.dirt || mesh.instances.propDirtControls)
           )
-            layeredMaterials.push({ ids: propLayerTextures(authored), score: objectScore });
+            demandLayers(propLayerTextures(authored));
           if (staticLayers) {
             const ids = staticLayerTextures(staticLayers);
-            layeredMaterials.push({ ids, score: objectScore });
+            demandLayers(ids);
             const drawInputs = closeFacade ? [...ids] : undefined;
             const dirt = staticLayers.dirt ? authoredDiffusePrefix + staticLayers.dirt : undefined;
             if (dirt) {
-              layeredMaterials.push({ ids: [dirt], score: objectScore });
+              demandLayers([dirt]);
               drawInputs?.push(dirt);
             }
             const normalKeys = this.staticLayerNormalKeys(staticLayers);
             if (normalKeys) drawInputs?.push(...normalKeys.map((key) => terrainNormalPrefix + key));
             const details = this.staticLayerDetailInputs(staticLayers, ids);
             if (details.length) {
-              layeredMaterials.push({ ids: details, score: objectScore });
+              demandLayers(details);
               drawInputs?.push(...details);
             }
             if (drawInputs && !overlay)
               recordFacade(nativeLayeredFacades, [...new Set(drawInputs)], extent ?? bounds, dirt);
           }
-          if (decalTintMask) layeredMaterials.push({ ids: [decalTintMask], score: objectScore });
-          if (typeof surfacePalette === "string")
-            layeredMaterials.push({ ids: [surfacePalette], score: objectScore });
-          if (surfaceDecalBlend)
-            layeredMaterials.push({
-              ids: [surfaceDecalBlend.control, surfaceDecalBlend.dirt],
-              score: objectScore,
-            });
+          if (decalTintMask) demandLayers([decalTintMask]);
+          if (typeof surfacePalette === "string") demandLayers([surfacePalette]);
+          if (surfaceDecalBlend) demandLayers([surfaceDecalBlend.control, surfaceDecalBlend.dirt]);
           if (room && this.roomTexturesSupported) {
             const ids = [
               streetInteriorCubePrefix + room.colorCube,
               terrainTexturePrefix + "diffuse:" + room.projected,
             ];
-            layeredMaterials.push({ ids, score: objectScore });
+            demandLayers(ids);
             const glass = room.glass && roomGlassTextures(room.glass);
-            if (glass) layeredMaterials.push({ ids: glass, score: objectScore });
+            if (glass) demandLayers(glass);
             if (nativeRoomGroups) {
               const screen = projectedBounds(extent ?? bounds);
               if (screen) {
@@ -3554,6 +4569,9 @@ export class StreetWorld {
             const score = 1 / (1 + propRange);
             if (score > (visibleRigid.get(texture)?.score ?? 0))
               visibleRigid.set(texture, { score, bump });
+            // A sampled nearby prop owns these other visible opaque spans.
+            // Keep their inputs ahead of background work, after direct hits.
+            if (propFocus !== undefined) promote(sampledPropMaterials, texture, 1 + propFocus);
           }
           if (nativeEarlySurfaceSources && objectRange < 32 ** 2 && inFrame) {
             closePropInputs.add(
@@ -3749,7 +4767,7 @@ export class StreetWorld {
       ]);
     }
     for (const [id, texture] of this.closeTextures)
-      if (texture && !this.closeWanted.has(id)) {
+      if (texture && !this.closeWanted.has(id) && !garageHidden) {
         if (
           this.usesNativeRenderer &&
           mipTargets.has(id) &&
@@ -3780,6 +4798,8 @@ export class StreetWorld {
     const lowSkyline = textureOrder(lowSkylineMaterials, this.loading ? 0 : 4, true);
     const nearestGround = textureOrder(nearbyGroundMaterials, 4);
     const primary = new Set([
+      ...textureOrder(sampledMaterials),
+      ...textureOrder(sampledPropMaterials),
       ...fallbackAtlases,
       ...base.slice(0, 4),
       ...nearestGround,
@@ -3803,11 +4823,15 @@ export class StreetWorld {
       .slice(0, visibleLimit - panels.length))
       primary.add(id);
     this.materialMipTargets = mipTargets;
+    this.materialPlanCamera = { ...camera, eye: [...camera.eye] };
     this.materialPlan = this.planTextureSet(ordered, false, nearbyDynamic, groundRoads, [
       ...primary,
     ]);
+    const firstPage = nearbyDynamic[0];
+    if (firstPage && sampledPages.get(firstPage) === -1)
+      this.materialPlan.centerTerrainPage = firstPage;
     // A long tunnel can have several visible material groups at different depths.
-    const layers: { terrain: TerrainLayers; near: number; center: number }[] = [];
+    const layers: { terrain: TerrainLayers; near: number; center: number; focus?: number }[] = [];
     for (const chunk of visible) {
       for (const { terrain, bounds } of chunk.terrainLayers ?? []) {
         if (bounds && !inView(bounds, streetHorizon)) continue;
@@ -3823,11 +4847,14 @@ export class StreetWorld {
             layeredMaterials.push({
               ids: [...new Set(terrain.detail.textures)],
               score: materialScore(extent, streetDistance(extent, camera.eye), true),
+              focus: sampledLayers.get(terrain),
             });
         }
+        const surfaceFocus = sampledLayers.get(terrain);
         layers.push({
           terrain,
-          near: distance(extent) + Math.max(0, z0 - z, z - z1) ** 2,
+          focus: surfaceFocus,
+          near: surfaceFocus ?? focus(extent),
           center: (x - (x0 + x1) / 2) ** 2 + (y - (y0 + y1) / 2) ** 2 + (z - (z0 + z1) / 2) ** 2,
         });
       }
@@ -3840,7 +4867,10 @@ export class StreetWorld {
     );
     const visibleObjectNormals = textureOrder(objectNormals);
     layeredMaterials.sort(
-      (a, b) => comparePriority(b.score, a.score) || compareKeys(a.ids[0], b.ids[0]),
+      (a, b) =>
+        comparePriority(a.focus ?? 0, b.focus ?? 0) ||
+        comparePriority(b.score, a.score) ||
+        compareKeys(a.ids[0], b.ids[0]),
     );
     this.prepareTerrainTextures(
       layers,
@@ -3849,6 +4879,7 @@ export class StreetWorld {
       nativeSurfaceSources,
       waterCoverage ? textureOrder(waterCoverage) : undefined,
       visibleSectorPages,
+      nativeEarlySurfaceSources,
     );
     if (nativeSurfaceSources && nativeExteriorDecals) {
       for (const id of textureOrder(
@@ -3949,14 +4980,31 @@ export class StreetWorld {
       visibleFoliage &&
       visiblePackedGrass
     ) {
+      // Admit material uploads for actual central hits before peripheral groups.
+      const foregroundSources = new Set<string>();
+      for (const id of [...textureOrder(sampledMaterials), ...textureOrder(sampledPropMaterials)])
+        if (!id.startsWith(dynamicTerrainPrefix))
+          foregroundSources.add(this.closeTextures.get(id) ? closeMaterialPrefix + id : id);
+      for (const id of textureOrder(sampledCutoutNormals)) foregroundSources.add(id);
+      for (const { ids, focus } of layeredMaterials) {
+        if (focus === undefined) break;
+        for (const id of ids) foregroundSources.add(id);
+      }
       // Keep close palette groups small so they can stream together with the road.
       const closePaletteProps = [...nearPaletteProps].sort(
         (a, b) => comparePriority(a[1].range, b[1].range) || compareKeys(a[0], b[0]),
       );
-      const foregroundSources = new Set<string>();
-      const visibleCanopyAtlases = nativeCanopyScores
-        ? textureOrder(nativeCanopyScores, streetWebgpuCanopyResidency.atlasGroups, true)
-        : [];
+      const terrainPageUploads = nearbyDynamic
+        .map((id) => this.textures.get(id))
+        .filter((handle): handle is StreetTextureHandle => Boolean(handle));
+      const visibleCanopyAtlases = [
+        ...new Set([
+          ...textureOrder(sampledCanopies),
+          ...(nativeCanopyScores
+            ? textureOrder(nativeCanopyScores, streetWebgpuCanopyResidency.atlasGroups, true)
+            : []),
+        ]),
+      ].slice(0, streetWebgpuCanopyResidency.atlasGroups);
       if (nativeRoadDecalMaskGroups?.size) {
         const ranked = [...nativeRoadDecalMaskGroups.values()].sort((a, b) =>
           comparePriority(b.score, a.score),
@@ -4067,8 +5115,40 @@ export class StreetWorld {
         compactMaterialSides,
         visibleCanopyAtlases,
         nativeCoarsePropKeys,
+        terrainPageUploads,
       );
       this.nativeSkylineReloadWanted = nativeSkylineKeys;
+      const reloadFocus = this.nativeReloadFocus;
+      reloadFocus.clear();
+      for (const group of [sampledGround, sampledMaterials, sampledPages, sampledPropMaterials])
+        for (const [id, rank] of group) {
+          promote(reloadFocus, id, rank);
+          if (this.closeTextures.get(id)) promote(reloadFocus, closeMaterialPrefix + id, rank);
+        }
+      for (const [id, rank] of sampledCutoutNormals) promote(reloadFocus, id, rank);
+      for (const [id, rank] of sampledCanopies) promote(reloadFocus, id, rank);
+      for (const [terrain, rank] of sampledLayers) {
+        for (const id of terrain.textures) promote(reloadFocus, id, rank);
+        if (terrain.tint) promote(reloadFocus, terrain.tint.texture, rank);
+        if (terrain.parallax) promote(reloadFocus, terrain.parallax.control, rank);
+        if (this.lightingMaterials)
+          for (const id of terrain.normals?.textures ?? []) promote(reloadFocus, id, rank);
+      }
+      for (const [road, rank] of sampledRoads) {
+        for (const id of road.textures) {
+          promote(reloadFocus, id, rank);
+          if (this.closeTextures.get(id)) promote(reloadFocus, closeMaterialPrefix + id, rank);
+        }
+        for (const id of road.height?.textures ?? []) if (id) promote(reloadFocus, id, rank);
+        if (road.tint) promote(reloadFocus, road.tint.texture, rank);
+        if (road.parallax) promote(reloadFocus, road.parallax.texture, rank);
+        if (this.lightingMaterials)
+          for (const id of road.normals?.textures ?? []) promote(reloadFocus, id, rank);
+      }
+      for (const { ids, focus } of layeredMaterials) {
+        if (focus === undefined) break;
+        for (const id of ids) promote(reloadFocus, id, focus);
+      }
       this.nativeReloadWanted = new Set([
         ...nativeSurfaceSources,
         ...nativeMeshSources,
@@ -4096,6 +5176,7 @@ export class StreetWorld {
         []) {
         if (texture) referenced.add(texture);
         if (this.sectorTerrainDetail && terrain?.sectorPage) referenced.add(terrain.sectorPage);
+        if (terrain?.sectorBlendPage) referenced.add(terrain.sectorBlendPage);
         if (fallback) referenced.add(fallback);
         for (const id of decalLayers ?? []) if (id) referenced.add(id);
         if (!road) continue;
@@ -4124,24 +5205,30 @@ export class StreetWorld {
   }
 
   private prepareTerrainTextures(
-    ordered: readonly { terrain: TerrainLayers }[],
+    ordered: readonly { terrain: TerrainLayers; focus?: number }[],
     objectNormals: readonly string[],
-    layeredMaterials: readonly { ids: string[] }[],
+    layeredMaterials: readonly { ids: string[]; focus?: number }[],
     nativeSurfaceSources?: Set<string>,
     waterCoverage: readonly string[] = [],
     visibleSectorPages?: ReadonlySet<string>,
+    nativeEarlySurfaceSources?: Set<string>,
   ) {
     const wanted = new Set<string>(),
       masks = new Set<string>(),
       tints = new Set<string>(),
       normals = new Set<string>();
+    const focused = new Map<string, number>();
+    const promote = (id: string, rank?: number) => {
+      if (rank !== undefined && rank < (focused.get(id) ?? Infinity)) focused.set(id, rank);
+    };
+    let foreground: string[] = [];
     let weightPixels = 0;
-    for (const { terrain } of ordered) {
+    for (const { terrain, focus } of ordered) {
       const tint = terrain.tint?.texture;
-      const required =
-        (terrain.vertexWeightUV || terrain.nativeLocalBlend) && tint
-          ? [...terrain.textures, tint]
-          : terrain.textures;
+      const required = [...terrain.textures];
+      if ((terrain.vertexWeightUV || terrain.nativeLocalBlend || terrain.parallax) && tint)
+        required.push(tint);
+      if (terrain.parallax) required.push(terrain.parallax.control);
       if (required.some((id) => this.terrainMissing.has(id))) continue;
       const mask = terrain.vertexWeightUV ? undefined : terrain.textures[0];
       const extra =
@@ -4154,10 +5241,17 @@ export class StreetWorld {
         continue;
       if (mask) masks.add(mask);
       weightPixels += extra;
-      for (const id of required) wanted.add(id);
+      for (const id of required) {
+        wanted.add(id);
+        promote(id, focus);
+      }
+      if (!foreground.length && required.some((id) => !this.terrainTextures.has(id)))
+        foreground = required;
       // A terrain group can be far enough to miss road detail priority and
       // still cover visible ground. Preserve the inputs of planned groups.
       if (nativeSurfaceSources) for (const id of required) nativeSurfaceSources.add(id);
+      if (terrain.sectorBlendPage && nativeEarlySurfaceSources?.has(terrain.sectorBlendPage))
+        for (const id of required) nativeEarlySurfaceSources.add(id);
       if (
         tint &&
         !terrain.vertexWeightUV &&
@@ -4192,14 +5286,17 @@ export class StreetWorld {
       }
     }
     const layeredWanted = new Set<string>();
-    for (const { ids } of layeredMaterials) {
+    for (const { ids, focus } of layeredMaterials) {
       if (
         ids.some((id) => this.terrainMissing.has(id)) ||
         (this.loading &&
           layeredWanted.size + ids.filter((id) => !layeredWanted.has(id)).length > 32)
       )
         continue;
-      for (const id of ids) layeredWanted.add(id);
+      for (const id of ids) {
+        layeredWanted.add(id);
+        promote(id, focus);
+      }
     }
     for (const id of layeredWanted) wanted.add(id);
     for (const id of visibleSectorPages ?? []) {
@@ -4213,12 +5310,19 @@ export class StreetWorld {
     }
     for (const key of waterCoverage) nativeSurfaceSources?.add(key);
     this.terrainWanted = waterCoverage.length ? new Set([...waterCoverage, ...wanted]) : wanted;
+    const focusOrder = [...focused].sort((a, b) => comparePriority(a[1], b[1]));
+    this.foregroundTerrainTextures = [...new Set([...focusOrder.map(([id]) => id), ...foreground])];
     this.layeredMaterialWanted = layeredWanted;
     this.trimTerrainTextures();
   }
 
   private requestTerrainTextures() {
     if (this.terrainPending.size >= streetBudgets.terrainReads) return;
+    for (const id of this.foregroundTerrainTextures) {
+      if (this.terrainPending.size >= streetBudgets.terrainReads) return;
+      if (!this.terrainTextures.has(id) && !this.terrainPending.has(id))
+        this.requestTerrainTexture(id);
+    }
     // Finish visible material groups alongside the ground queue, so terrain
     // layers and optional normals cannot delay every input to an opaque surface.
     if (![...this.terrainPending].some((id) => this.layeredMaterialWanted.has(id))) {
@@ -4261,7 +5365,20 @@ export class StreetWorld {
   }
   private requestTerrainTexture(id: string) {
     this.terrainPending.add(id);
-    this.requestTexture(id, false, this.textureRequestCompression(id, false));
+    const blocksOnly =
+      rendererReview.terrainNormalBlocksOnly &&
+      this.usesNativeRenderer &&
+      id.startsWith(terrainNormalPrefix);
+    this.requestTexture(
+      id,
+      false,
+      this.textureRequestCompression(id, false),
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      blocksOnly ? true : undefined,
+    );
   }
   private requestCanopyTextures() {
     if (this.loading || this.canopyPending.size >= 4) return;
@@ -4404,19 +5521,118 @@ export class StreetWorld {
     const otherRequests = requests.filter((id) => !detailTextures.has(id));
     // Let structures and terrain make progress even when one tile has dozens of layers.
     const priority = new Set([...primary.slice(0, 8), ...nearestRoad, ...primary.slice(8)]);
-    const queue = [...priority].filter((id) => !textures.has(id) && !pending.has(id));
-    for (const id of dynamic) if (!textures.has(id)) queue.push(id);
+    const queue = [...priority].filter(
+      (id) => !id.startsWith(dynamicTerrainPrefix) && !textures.has(id) && !pending.has(id),
+    );
     for (let i = 0; i < Math.max(detailRequests.length, otherRequests.length); i++) {
       if (otherRequests[i] && !priority.has(otherRequests[i])) queue.push(otherRequests[i]);
       if (detailRequests[i]) queue.push(detailRequests[i]);
     }
-    return { wanted, queue, foregroundRoad: nearestRoad };
+    return { wanted, queue, foregroundRoad: nearestRoad, dynamic };
+  }
+
+  private updateTerrainPageOrder(plan: TexturePlan) {
+    const camera = this.materialPlanCamera;
+    if (!camera || sameStreetOcclusionView(camera, this.terrainPageOrderCamera)) return;
+    this.terrainPageOrderCamera = camera;
+    const previous = this.lastTerrainPageOrder;
+    if (
+      previous?.length === plan.dynamic.length &&
+      plan.dynamic.every((page, index) => page === previous[index])
+    )
+      return;
+    this.lastTerrainPageOrder = plan.dynamic;
+    this.reportTerrainPageOrder?.(plan.dynamic);
+  }
+
+  private trackTerrainPageSubmission(plan: TexturePlan) {
+    const trace = streetRendererTrace;
+    if (!trace) return;
+    const waits = (this.terrainPageSubmissionWaits ??= new Map());
+    const candidates = new Set(
+      plan.dynamic.filter((page) => !this.pending.has(page) && !this.textures.has(page)),
+    );
+    for (const [page, end] of waits) {
+      if (candidates.has(page)) continue;
+      end();
+      waits.delete(page);
+    }
+    for (const page of candidates) {
+      if (!waits.has(page)) waits.set(page, trace("Wait to submit page", page));
+    }
   }
 
   private requestTextureSet(ground: boolean, plan: TexturePlan) {
     const pending = ground ? this.groundPending : this.pending;
     const parallel = ground ? streetBudgets.groundReads : streetBudgets.materialReads;
     const textures = ground ? this.groundTextures : this.textures;
+    // A short lookahead overlaps page inputs while the worker builds each page.
+    // Ordinary archive reads retain their own slots.
+    let dynamicPending = 0;
+    if (!ground) {
+      dynamicPending = [...pending].filter((id) => id.startsWith(dynamicTerrainPrefix)).length;
+      // Let the first visible bake finish before overlapping more page inputs.
+      const hasBakedPage = plan.dynamic.some((page) => Boolean(textures.get(page)));
+      const scheduleFollowups =
+        this.scheduleTerrainPages &&
+        hasBakedPage &&
+        (!plan.centerTerrainPage || textures.has(plan.centerTerrainPage));
+      // Keep re-ranking after a view change even if the new center is still missing.
+      this.terrainPageSchedulingActive ||= scheduleFollowups;
+      if (this.terrainPageSchedulingActive) this.updateTerrainPageOrder(plan);
+      this.trackTerrainPageSubmission(plan);
+      const parallelPages = hasBakedPage
+        ? scheduleFollowups
+          ? streetTexturePlanning.terrainScheduledPagesAfterFirstBake
+          : streetTexturePlanning.terrainPagesInFlightAfterFirstBake
+        : streetTexturePlanning.terrainPagesInFlight;
+      for (const [rank, page] of plan.dynamic.entries()) {
+        if (pending.has(page) || textures.has(page)) continue;
+        const centerTerrainLookahead = dynamicPending >= parallelPages;
+        if (centerTerrainLookahead) {
+          // A confirmed center hit can change while the worker is busy with
+          // a previous view. Allow one such page beyond the regular queue.
+          if (
+            page !== plan.centerTerrainPage ||
+            dynamicPending >
+              Math.max(parallelPages, streetTexturePlanning.terrainPagesInFlightAfterFirstBake) ||
+            (this.centerTerrainPending && pending.has(this.centerTerrainPending))
+          )
+            break;
+          this.centerTerrainPending = page;
+        }
+        const isolateCenter =
+          !hasBakedPage && dynamicPending === 0 && page === plan.centerTerrainPage;
+        pending.add(page);
+        dynamicPending++;
+        this.terrainPageSubmissionWaits?.get(page)?.();
+        this.terrainPageSubmissionWaits?.delete(page);
+        this.requestTexture(
+          page,
+          false,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          isolateCenter ? isolatedCenterTerrainPage : centerTerrainLookahead ? true : undefined,
+          this.terrainPageSchedulingActive && !isolateCenter
+            ? page === plan.centerTerrainPage
+              ? -1
+              : rank
+            : undefined,
+        );
+      }
+      streetRendererTrace?.snapshot?.({
+        queue: "visible-pages",
+        planned: plan.dynamic.length,
+        waitingToSubmit: plan.dynamic.filter((page) => !pending.has(page) && !textures.has(page))
+          .length,
+        pending: dynamicPending,
+        pageLimit: parallelPages,
+      });
+    }
     // A road needs its full material group before it can draw. Give the first
     // visible group its own admission while the region is still receiving meshes.
     if (!ground && this.loading && !this.foregroundRoadPending.size) {
@@ -4427,16 +5643,13 @@ export class StreetWorld {
         this.requestTexture(id, false, this.textureRequestCompression(id, false));
       }
     }
-    const scheduled = () => pending.size - (ground ? 0 : this.foregroundRoadPending.size);
+    const scheduled = () =>
+      pending.size - (ground ? 0 : this.foregroundRoadPending.size + dynamicPending);
     if (scheduled() >= parallel) return;
-    let dynamicPending = [...pending].some((id) => id.startsWith(dynamicTerrainPrefix));
     for (const id of plan.queue) {
       if (scheduled() >= parallel) break;
       if (pending.has(id) || textures.has(id)) continue;
-      const dynamic = id.startsWith(dynamicTerrainPrefix);
-      if (dynamic && dynamicPending) continue;
       pending.add(id);
-      dynamicPending ||= dynamic;
       const mipSide = ground ? undefined : this.materialMipTargets.get(id);
       this.requestTexture(
         id,
@@ -4923,6 +6136,201 @@ export class StreetWorld {
   }
 
   private readonly reprojectShadow = new WeakMap<StreetChunk, boolean>();
+  takeGarageShadowFallback() {
+    const fallback = this.garageShadowFallback;
+    this.garageShadowFallback = false;
+    return fallback;
+  }
+
+  private queueGarageShadowProof(depth: NonNullable<StreetWorld["garageDepthProof"]>) {
+    if (this.garageReceiverBusy || this.garageReceiverUnavailable) return;
+    const receiverRevision = this.garageReceiverRevision;
+    const scope: NonNullable<typeof depth.nearShadows> = { receiverRevision, proof: undefined };
+    depth.nearShadows = scope;
+    if (!depth.covered || !depth.spanOccludes || typeof Worker === "undefined") return;
+    const confirmed = streetConfirmedSolidDepth(depth.tiles);
+    if (!confirmed) return;
+    const inView = streetFrustum(depth.camera, 1 + 2 / Math.min(depth.width, depth.height));
+    const makeJob = (): StreetShadowReceiverJob => ({
+      camera: depth.camera,
+      tiles: depth.tiles,
+      confirmed,
+      canopy: [],
+      decalFallback: [],
+      cachedDecals: [],
+      decals: [],
+    });
+    const makeBatch = () => ({
+      job: makeJob(),
+      decalSources: [] as { chunk: Chunk; spans: number[] }[],
+    });
+    let batch = makeBatch();
+    const batches = [batch];
+    const included = new Set<ArrayBufferLike>();
+    let bytes = 0;
+    const admit = (...arrays: ArrayBufferView[]) => {
+      const buffers = [...new Set(arrays.map(({ buffer }) => buffer))];
+      const addedBytes = buffers.reduce(
+        (total, buffer) => total + (included.has(buffer) ? 0 : buffer.byteLength),
+        0,
+      );
+      if (bytes + addedBytes > streetShadowReceiverWorkerInputBytes) {
+        bytes = buffers.reduce((total, buffer) => total + buffer.byteLength, 0);
+        if (bytes > streetShadowReceiverWorkerInputBytes) return false;
+        included.clear();
+        batches.push((batch = makeBatch()));
+      } else bytes += addedBytes;
+      for (const buffer of buffers) {
+        included.add(buffer);
+      }
+      return true;
+    };
+    // Read installed receivers even if their textures are still pending.
+    for (const chunk of this.chunks.values()) {
+      const { mesh } = chunk;
+      const ranges: StreetShadowReceiverJob["decals"][number]["ranges"] = [];
+      const spans: number[] = [];
+      const cached = this.garageDecalGroups.get(chunk);
+      let canopy = false;
+      for (const [index, span] of (mesh.appearance?.spans ?? []).entries()) {
+        canopy ||= span.texture?.startsWith(canopyAtlasPrefix) === true;
+        if (!span.overlay || !span.texture || span.noDecalColor) continue;
+        const bounds = chunk.spanBounds?.[index] ?? chunk.bounds;
+        if (!validStreetShadowReceiverBounds(bounds)) return;
+        if (!streetDecalReceiverInView(bounds, inView)) continue;
+        const groups = cached?.get(index);
+        if (groups) {
+          batch.job.cachedDecals.push(groups);
+          continue;
+        }
+        ranges.push({ first: span.first, count: span.count, bounds });
+        spans.push(index);
+      }
+      if (ranges.length) {
+        if (mesh.instances || mesh.roller) {
+          // The indexed vertices do not describe the placed decal. Send
+          // only its conservative fallback box.
+          for (const { bounds } of ranges) batch.job.decalFallback.push(bounds);
+        } else {
+          if (!admit(mesh.vertices, mesh.indices)) return;
+          batch.job.decals.push({ vertices: mesh.vertices, indices: mesh.indices, ranges });
+          batch.decalSources.push({ chunk, spans });
+        }
+      }
+      if (!canopy || !mesh.instances?.affine) continue;
+      const uv = mesh.appearance?.uv;
+      if (!uv || !admit(mesh.vertices, mesh.instances.poses, uv)) return;
+      const { affine, poses, tiles } = mesh.instances;
+      batch.job.canopy.push({
+        vertices: mesh.vertices,
+        appearance: { uv },
+        instances: { affine, poses, tiles },
+      });
+    }
+
+    const failed = () => {
+      this.garageReceiverWorker?.terminate();
+      this.garageReceiverWorker = undefined;
+      this.garageReceiverUnavailable = true;
+      this.garageReceiverBusy = false;
+    };
+    try {
+      const path = import.meta.hot
+        ? "./street-shadow-receivers-worker.ts"
+        : "./street-shadow-receivers-worker.js";
+      const worker = (this.garageReceiverWorker ??= traceExploreWorker(
+        new Worker(new URL(path, import.meta.url), { type: "module" }),
+        "Shadow receivers worker",
+      ));
+      worker.onerror = failed;
+      worker.onmessageerror = failed;
+      const exceptional: Bounds[] = [];
+      let next = 0;
+      const current = () =>
+        this.garageDepthProof === depth && this.garageReceiverRevision === receiverRevision;
+      worker.onmessage = ({
+        data,
+      }: MessageEvent<ReturnType<typeof collectStreetShadowReceivers>>) => {
+        if (data) {
+          for (const [index, { chunk, spans }] of batches[next - 1].decalSources.entries()) {
+            let cached = this.garageDecalGroups.get(chunk);
+            if (!cached) this.garageDecalGroups.set(chunk, (cached = new Map()));
+            spans.forEach((span, range) => cached!.set(span, data.decalGroups[index][range]));
+          }
+        }
+        if (data && current()) {
+          for (const bounds of data.exceptional) exceptional.push(bounds);
+          if (next < batches.length) {
+            try {
+              worker.postMessage(batches[next++].job);
+            } catch {
+              failed();
+            }
+            return;
+          }
+          scope.proof = this.makeGarageShadowProof(depth, confirmed, exceptional);
+          if (scope.proof) this.shadowRevision++;
+        }
+        worker.onmessage = null;
+        this.garageReceiverBusy = false;
+        this.requestFrame?.();
+      };
+      this.garageReceiverBusy = true;
+      worker.postMessage(batches[next++].job);
+    } catch {
+      failed();
+    }
+  }
+
+  private makeGarageShadowProof(
+    depth: NonNullable<StreetWorld["garageDepthProof"]>,
+    confirmed: Float32Array,
+    exceptional: readonly Bounds[],
+  ) {
+    const project = streetShadowReceiverFootprints(
+      depth.camera,
+      depth.tiles,
+      confirmed,
+      exceptional,
+    );
+    if (!project) return;
+    const projected = new WeakMap<
+      number[][],
+      { size: number; excludes: ReturnType<typeof project> }
+    >();
+    const excludedRanges: StreetNearShadowOmission["excludedRanges"] = ({ mesh }, axes, size) => {
+      let cached = projected.get(axes);
+      if (cached?.size !== size)
+        projected.set(axes, (cached = { size, excludes: project(axes, size, "near") }));
+      const excludes = cached.excludes;
+      const chunk = this.chunks.get(mesh.id);
+      if (!excludes || chunk?.mesh !== mesh || !mesh.instances?.affine) return;
+      return chunk.tiles?.length
+        ? chunk.tiles
+            .filter(({ bounds }) => excludes(bounds))
+            .map(({ first, count }) => ({ first, count }))
+        : excludes(chunk.bounds)
+          ? [
+              {
+                first: 0,
+                count: mesh.instances.poses.length / streetAffineInstanceLayout.strideFloats,
+              },
+            ]
+          : undefined;
+    };
+    return {
+      camera: depth.camera,
+      width: depth.width,
+      height: depth.height,
+      origin: this.origin,
+      excludedRanges,
+      unavailable: () => {
+        this.garageShadowFallback = true;
+        this.requestFrame?.();
+      },
+    };
+  }
+
   private readonly terrainLipShadows = new StreetTerrainLipShadows(() => {
     this.shadowRevision++;
     this.requestFrame?.();
@@ -4932,8 +6340,35 @@ export class StreetWorld {
     distant: StreetShadowSample | undefined,
     detail?: StreetShadowSample,
     overhead?: StreetShadowSample,
+    samplesComplete = true,
   ) {
     this.webgpuPreview?.setShadowSampling(near, distant, detail, overhead);
+    if (
+      !rendererReview.solidDepthOcclusion &&
+      !rendererReview.occlusionStreamPriority &&
+      !rendererReview.garageOcclusion &&
+      !rendererReview.garageStreaming &&
+      !rendererReview.garageMotionOcclusion
+    )
+      return;
+    // The ray pass and ground foliage field read the vegetation independently
+    // of the cascades. Their influence is unknown to this streaming proof.
+    const axes =
+      !samplesComplete ||
+      this.webgpuPreview?.usesFoliageRayShadows ||
+      this.webgpuPreview?.usesFoliageCoverage
+        ? undefined
+        : streetShadowContributionVolumes(near, distant, detail, overhead);
+    if (sameStreetShadowContributionVolumes(axes, this.streamShadowAxes)) return;
+    this.streamShadowAxes = axes;
+    const garageStreaming = rendererReview.garageStreaming && this.garageDepthProof;
+    if (garageStreaming) this.textureSelectionDirty = true;
+    if ((rendererReview.occlusionStreamPriority || garageStreaming) && this.solidStreamPlan) {
+      // The worker also needs the caster volumes. The camera still verifies
+      // its opaque support against the draws recorded in the current frame.
+      this.textureSelectionDirty = true;
+      this.revokeSolidStreamingDepth();
+    }
   }
 
   get presentsNativeShadows() {
@@ -5256,34 +6691,16 @@ export class StreetWorld {
 
   private *waterReflectionPackets(camera: StreetStreamView, plane: number, visible: Chunk[]) {
     const settings = reflectionSettings;
-    const inView = streetFrustum(camera, settings.casterFrustumScale);
     const candidates = visible
-      .filter(
-        ({ mesh, bounds }) =>
-          bounds[5] > plane + settings.casterPlaneClearanceMeters &&
-          (mesh.kind === "structure" ||
-            mesh.kind === "skyline" ||
-            (mesh.kind === "road" && bounds[5] > plane + settings.elevatedRoadMeters)) &&
-          inView(
-            [
-              bounds[0],
-              bounds[1],
-              2 * plane - bounds[5],
-              bounds[3],
-              bounds[4],
-              2 * plane - Math.max(plane, bounds[2]),
-            ],
-            settings.casterRadiusMeters,
-          ),
-      )
+      .filter(streetWaterReflectionCandidate(camera, plane))
       .sort((a, b) => a.drawDistance - b.drawDistance);
     let remainingIndices: number = settings.maximumIndices,
       remainingDraws: number = settings.maximumDraws;
     for (const chunk of candidates) {
       const gpu = this.cache.get(chunk);
-      if (!gpu || gpu.frame !== this.frame || gpu.instances) continue;
+      if (!gpu || gpu.viewFrame !== this.frame || gpu.instances) continue;
       for (const span of chunk.mesh.appearance?.spans ?? []) {
-        if (span.overlay || span.water || span.terrain || span.count > remainingIndices) continue;
+        if (!streetWaterReflectionSpan(span, remainingIndices)) continue;
         const texture = span.texture ? (this.textures.get(span.texture) ?? null) : null;
         if (span.cutout && !texture) continue;
         yield {
@@ -6068,41 +7485,224 @@ export class StreetWorld {
     let cropFadeStart = 0,
       cropFadeEnd = 0;
     const hasStencil = nativeRenderer || Boolean(legacyGl?.getContextAttributes()?.stencil);
-    if (rendererReview.solidDepthOcclusion || rendererReview.spanDepthOcclusion)
-      this.solidOcclusionFrame = moving
-        ? undefined
-        : { camera, width: frameWidth, height: frameHeight };
+    const canUseOpaqueProof = nativeRenderer && !this.webgpuPreview?.filtersInspectedScene;
+    const scopedGarage =
+      canUseOpaqueProof &&
+      (rendererReview.garageOcclusion ||
+        rendererReview.garageShadowReceivers ||
+        rendererReview.garageStreaming ||
+        rendererReview.garageMotionOcclusion) &&
+      (!moving || (rendererReview.garageMotionOcclusion && this.garageMotionProof)) &&
+      withinGarageSideOfExit(camera, this.origin) &&
+      this.rollerOutsideView(camera)
+        ? streetGarageDepthOwners.flatMap((id) => this.chunks.get(id) ?? [])
+        : undefined;
     const visibility = this.visibleChunks(camera, inView, hasStencil);
+    const focusViewUnchanged = sameStreetOcclusionView(camera, this.focusView);
+    this.focusView = camera;
+    const focusProof = this.focusCutoutProof;
+    if (
+      focusProof &&
+      (focusProof.plan !== visibility || !sameStreetOcclusionView(camera, focusProof.camera))
+    )
+      this.focusCutoutProof = undefined;
+    const garageShell =
+      scopedGarage?.length === streetGarageDepthOwners.length &&
+      scopedGarage.every((chunk) => visibility.visible.includes(chunk))
+        ? scopedGarage.map(({ mesh }) => mesh)
+        : undefined;
+    const cameraSolidOcclusion =
+      rendererReview.solidDepthOcclusion || rendererReview.spanDepthOcclusion;
+    this.solidOcclusionFrame =
+      !moving && (cameraSolidOcclusion || rendererReview.solidDepthStreaming || garageShell)
+        ? { camera, width: frameWidth, height: frameHeight }
+        : undefined;
     this.webgpuPreview?.setBridgeCoverage(visibility.bridgeCoverage);
+    const garageDepth = this.garageDepthProof;
+    const validGarageDepth =
+      garageDepth &&
+      !moving &&
+      garageShell &&
+      sameStreetOcclusionView(camera, garageDepth.camera) &&
+      frameWidth === garageDepth.width &&
+      frameHeight === garageDepth.height &&
+      this.webgpuPreview?.retainsGarageShell(garageShell, garageDepth.draws)
+        ? garageDepth
+        : undefined;
+    if (garageDepth && !validGarageDepth) this.clearGarageDepthProof();
+    const garageMotion = this.garageMotionProof;
+    const validGarageMotion =
+      garageMotion &&
+      rendererReview.garageMotionOcclusion &&
+      garageShell?.includes(garageMotion.proxy[0]) &&
+      garageMotion.contains(camera) &&
+      this.webgpuPreview?.retainsGarageShell(garageMotion.proxy, garageMotion.draws)
+        ? garageMotion
+        : undefined;
+    if (garageMotion && !validGarageMotion) this.garageMotionProof = undefined;
     const priorOcclusion = this.opaqueOcclusion;
     const occlusionMaterials = this.reflectionMaterials;
     const solidStream = this.solidStreamPlan;
+    const meshForSolidOwner = (id: string) => this.chunks.get(id)?.mesh;
+    let retainedStreamDraws: readonly StreetSolidDepthDraw[] | undefined;
     if (solidStream) {
       if (
+        !canUseOpaqueProof ||
         moving ||
         !sameStreetOcclusionView(camera, this.streamDepthCamera) ||
         solidStream.width !== frameWidth ||
-        solidStream.height !== frameHeight
+        solidStream.height !== frameHeight ||
+        !this.webgpuPreview?.retainsSolidGeometry(solidStream.draws, meshForSolidOwner)
       )
         this.invalidateStreamingDepth();
+      else retainedStreamDraws = solidStream.draws;
     }
-    const validOcclusion =
-      nativeRenderer &&
+    const validStockOcclusion =
+      canUseOpaqueProof &&
       !moving &&
+      !garageShell &&
+      !priorOcclusion?.garageSupport &&
       priorOcclusion?.plan === visibility &&
+      sameStreetOcclusionView(camera, priorOcclusion.camera) &&
       priorOcclusion.materials === occlusionMaterials &&
       priorOcclusion.width === frameWidth &&
-      priorOcclusion.height === frameHeight;
-    const occluded = validOcclusion ? priorOcclusion.hidden : undefined;
+      priorOcclusion.height === frameHeight &&
+      (!rendererReview.solidDepthOcclusion ||
+        !priorOcclusion.hidden.size ||
+        priorOcclusion.solidProof) &&
+      (!priorOcclusion.solidProof ||
+        priorOcclusion.solidProof.draws === retainedStreamDraws ||
+        this.webgpuPreview?.retainsSolidGeometry(
+          priorOcclusion.solidProof.draws,
+          meshForSolidOwner,
+        ));
+    const validOcclusion = Boolean(validGarageDepth || validStockOcclusion);
+    let garageHidden: Set<Chunk> | undefined;
+    this.garageMotionHiddenChunks = 0;
+    if (validGarageDepth && garageShell) {
+      if (
+        priorOcclusion?.garageSupport === validGarageDepth.draws &&
+        priorOcclusion.plan === visibility
+      ) {
+        garageHidden = priorOcclusion.hidden;
+      } else {
+        garageHidden = new Set();
+        const { hiddenByChunk, occludes } = validGarageDepth;
+        for (const chunk of visibility.visible) {
+          let hidden = hiddenByChunk.get(chunk);
+          if (hidden === undefined) {
+            const { mesh } = chunk;
+            const { kind } = mesh;
+            hidden =
+              !garageShell.includes(mesh) &&
+              !mesh.interior &&
+              streetHasStaticOcclusionBounds(mesh) &&
+              (kind === "structure" ||
+                kind === "prop" ||
+                kind === "foliage" ||
+                kind === "skyline" ||
+                kind === "terrain" ||
+                kind === "road") &&
+              occludes(chunk.bounds);
+            hiddenByChunk.set(chunk, hidden);
+          }
+          if (hidden) garageHidden.add(chunk);
+        }
+        this.opaqueOcclusion = {
+          plan: visibility,
+          camera,
+          materials: occlusionMaterials,
+          width: frameWidth,
+          height: frameHeight,
+          hidden: garageHidden,
+          garageSupport: validGarageDepth.draws,
+          garageCovered: validGarageDepth.covered,
+        };
+      }
+    }
+    const seaLevel = -this.origin[2];
+    const aboveOcean = z + this.origin[2] > 0.3;
+    // Reflection packets still require the camera loop to prepare their geometry.
+    const reflectionCandidate =
+      (garageHidden?.size ||
+        validGarageDepth?.spanOccludes ||
+        (moving && validGarageMotion) ||
+        priorOcclusion?.hidden.size) &&
+      lighting &&
+      !this.loading &&
+      aboveOcean &&
+      z - seaLevel < reflectionSettings.maximumHeightMeters &&
+      visibility.visible.some(({ mesh }) => mesh.id.startsWith("ocean:"))
+        ? streetWaterReflectionCandidate(camera, seaLevel)
+        : undefined;
+    const needsReflectionPreparation =
+      reflectionCandidate &&
+      ((chunk: Chunk) =>
+        reflectionCandidate(chunk) &&
+        // Keep representation and room participants in the selection walk.
+        (!validStockOcclusion ||
+          !priorOcclusion.solidProof ||
+          chunk.mesh.kind !== "structure" ||
+          chunk.mesh.interior ||
+          chunk.mesh.roller ||
+          chunk.mesh.aggregate ||
+          chunk.mesh.overview ||
+          chunk.mesh.replaces ||
+          chunk.mesh.placementLod ||
+          chunk.lodParent ||
+          chunk.lodClone ||
+          streetWaterReflectionDrawable(chunk.mesh)));
+    const needsShadowResidency = (chunk: Chunk) =>
+      lighting &&
+      this.webgpuPreview?.acceptsShadows &&
+      (shadowCaster(chunk.mesh) || distantShadowCaster(chunk.mesh)) &&
+      (!this.streamShadowAxes ||
+        this.streamShadowAxes.some((axes) => streetShadowIntersectsBounds(axes, chunk.bounds)));
+    const garageTextureHidden =
+      validGarageDepth &&
+      garageHidden &&
+      rendererReview.garageStreaming &&
+      !this.garageDeparture.departed
+        ? (chunk: Chunk) =>
+            (garageHidden.has(chunk) ||
+              (validGarageDepth?.covered === true &&
+                chunk.mesh.packedSlodCenter !== undefined &&
+                !inView(chunk.bounds, chunk.horizon))) &&
+            !keepNeighborhoodGarageTexture(eye, chunk.bounds) &&
+            !needsReflectionPreparation?.(chunk) &&
+            !needsShadowResidency(chunk)
+        : undefined;
+    const pendingSolidProof = validStockOcclusion ? priorOcclusion.solidProof : undefined;
+    const pendingHidden =
+      rendererReview.solidDepthOcclusion && validStockOcclusion && pendingSolidProof
+        ? priorOcclusion.hidden
+        : undefined;
+    const occluded = validStockOcclusion && !pendingHidden ? priorOcclusion.hidden : undefined;
+    const confirmSolidDepth = pendingSolidProof && trackStreetSolidDepth(pendingSolidProof.draws);
+    const activeGarageProof = validGarageDepth ?? (moving ? validGarageMotion : undefined);
+    const confirmGarageDepth = activeGarageProof && trackStreetSolidDepth(activeGarageProof.draws);
+    const verifiedHidden = pendingHidden && this.meshDebugEnabled ? new Set<Chunk>() : undefined;
+    const cameraDepthReady = () =>
+      Boolean(preview && confirmSolidDepth?.(preview.submittedSolidOccluders()));
+    const garageDepthReady = () =>
+      Boolean(preview && confirmGarageDepth?.(preview.submittedSolidOccluders()));
     const occludedSpans =
-      rendererReview.spanDepthOcclusion && validOcclusion && !this.loading
+      rendererReview.spanDepthOcclusion && validStockOcclusion && !this.loading
         ? priorOcclusion.hiddenSpans
         : undefined;
     const needsSpanProof =
-      rendererReview.spanDepthOcclusion && !occludedSpans && !moving && !this.loading;
+      !garageShell &&
+      rendererReview.spanDepthOcclusion &&
+      !occludedSpans &&
+      !moving &&
+      !this.loading;
+    const needsStreamingProof =
+      !garageShell &&
+      rendererReview.occlusionStreamPriority &&
+      this.streamShadowAxes !== undefined &&
+      !this.solidStreamPlan;
     if (!validOcclusion && priorOcclusion) {
       this.opaqueOcclusion = undefined;
-      if (priorOcclusion.hidden.size) this.textureSelectionDirty = true;
     }
     let preview: StreetWebgpuPreview | undefined;
     let portalClip: Float32Array | undefined,
@@ -6134,9 +7734,12 @@ export class StreetWorld {
       placedCanopyChildren,
       placedCanopyReplacements,
     } = visibility;
-    let visible = visibility.visible.filter((chunk) => {
+    const bridgeCanDraw = (chunk: Chunk) => {
       const parent = bridgeFallbacks.get(chunk);
-      return !occluded?.has(chunk) && (!parent || !this.cache.has(parent));
+      return !parent || this.cache.get(parent)?.viewFrame === undefined;
+    };
+    let visible = visibility.visible.filter((chunk) => {
+      return (!occluded?.has(chunk) || needsReflectionPreparation?.(chunk)) && bridgeCanDraw(chunk);
     });
     let instanceRanges = visibility.instanceRanges;
     const room = visibility.indoorFoliage;
@@ -6245,8 +7848,19 @@ export class StreetWorld {
       ranges?: InstanceRange[];
       ocean: boolean;
       clip?: Float32Array;
+      coveredByOpaqueDepth: boolean;
     }[] = [];
     let animateWater = false;
+    const waterWaveStrength = lighting?.waveStrength ?? 1;
+    const stockWaterDepth =
+      rendererReview.solidDepthOcclusion && validStockOcclusion
+        ? priorOcclusion.solidProof
+        : undefined;
+    const scopedWaterDepth = validGarageDepth?.spanOccludes ? validGarageDepth : undefined;
+    const waterOccludes = scopedWaterDepth?.spanOccludes ?? stockWaterDepth?.occludes;
+    const waterDepthProof = Number.isFinite(Math.fround(waterWaveStrength))
+      ? (scopedWaterDepth ?? stockWaterDepth)
+      : undefined;
     const queueWater = (
       chunk: Chunk,
       gpu: Resident,
@@ -6262,6 +7876,12 @@ export class StreetWorld {
         ranges,
         ocean: chunk.mesh.id.startsWith("ocean:"),
         clip: visibility.interiorClips.get(chunk),
+        coveredByOpaqueDepth:
+          (waterDepthProof &&
+            waterOccludes?.(
+              streetWaterReflectionReceiverBounds(chunk.bounds, waterWaveStrength),
+            )) ??
+          false,
       });
       if (chunk.drawDistance < streetWaterWave.farMeters ** 2) animateWater = true;
     };
@@ -6295,7 +7915,8 @@ export class StreetWorld {
         if (!keys?.length) continue;
         // Keep the priority slots tied to the authored keys. A failed key
         // is already recorded in the texture cache and won't be requested again.
-        for (const id of keys) if (fallbackAtlases.size < 16) fallbackAtlases.add(id);
+        if (!garageTextureHidden?.(parent))
+          for (const id of keys) if (fallbackAtlases.size < 16) fallbackAtlases.add(id);
         if (!keys.every((id) => this.textures.get(id))) continue;
         readyParents.add(parent);
         const name = parent.mesh.modelName!;
@@ -6375,6 +7996,10 @@ export class StreetWorld {
       }
     const time = performance.now(),
       previous = this.textureView;
+    const cameraOcclusion = occluded?.size ? occluded : undefined;
+    // A solid proof validated later in the frame cannot trim this texture plan.
+    if (previous && previous.cameraOcclusion !== cameraOcclusion) this.textureSelectionDirty = true;
+    const centerCutout = this.focusCutoutProof?.hits[0]?.span;
     const planInterval =
       nativeRenderer && !this.loading
         ? streetTexturePlanning.warmWebgpuMilliseconds
@@ -6386,7 +8011,9 @@ export class StreetWorld {
         z !== previous.z ||
         yaw !== previous.yaw ||
         pitch !== previous.pitch);
-    if (previous && fov !== previous.fov) this.textureSelectionDirty = true;
+    // Retain small camera changes until the throttled replan can run, even if
+    // nothing else will redraw the settled view.
+    if (changed || (previous && fov !== previous.fov)) this.textureSelectionDirty = true;
     if (
       previous &&
       (readyParents.size !== previous.readyParents.size ||
@@ -6397,6 +8024,7 @@ export class StreetWorld {
     // larger camera changes and viewport resizes still need current priorities.
     if (
       !previous ||
+      (centerCutout && centerCutout !== previous.centerCutout) ||
       aspect !== previous.aspect ||
       camera.pixelHeight !== previous.pixelHeight ||
       Math.abs(fov - previous.fov) > streetTexturePlanning.immediateZoomDegrees ||
@@ -6404,7 +8032,7 @@ export class StreetWorld {
         streetTexturePlanning.immediateMoveMeters ** 2 ||
       Math.abs(previous.yaw - yaw) + Math.abs(previous.pitch - pitch) >
         streetTexturePlanning.immediateTurnRadians ||
-      (time - previous.time >= planInterval && (changed || this.textureSelectionDirty))
+      (time - previous.time >= planInterval && this.textureSelectionDirty)
     ) {
       const preload = streetFrustum(camera, 1.18);
       const approaching = this.usesNativeRenderer
@@ -6415,11 +8043,13 @@ export class StreetWorld {
               !inView(bounds) &&
               preload(bounds),
           );
+      const endTexturePlan = streetRendererTrace?.("Plan visible textures", "Visible scene");
       this.prepareTextures(
         [
           ...visible.filter(
             (chunk) =>
               (chunk.mesh.vegetationLod?.fallback || !replacements.has(chunk)) &&
+              !garageTextureHidden?.(chunk) &&
               !coveredClones.has(chunk) &&
               !coveredPrefabs.has(chunk),
           ),
@@ -6428,8 +8058,12 @@ export class StreetWorld {
         camera,
         preload,
         [...fallbackAtlases],
+        garageTextureHidden,
+        cameraOcclusion,
       );
+      endTexturePlan?.();
       this.textureView = {
+        centerCutout,
         x,
         y,
         z,
@@ -6440,6 +8074,7 @@ export class StreetWorld {
         fov,
         time,
         readyParents,
+        cameraOcclusion,
       };
       this.textureSelectionDirty = false;
     }
@@ -6609,7 +8244,58 @@ export class StreetWorld {
       );
     }
     preview = !this.occlusionReview && !rendererReview.opaque ? this.webgpuPreview : undefined;
+    const priorFocusProof = this.focusCutoutProof;
+    const captureCutoutDepth =
+      nativeRenderer &&
+      (!moving || focusViewUnchanged) &&
+      redraw &&
+      preview?.canSampleOpaqueDepth(moving) &&
+      !preview.filtersInspectedScene &&
+      !(
+        priorFocusProof?.plan === visibility &&
+        priorFocusProof.materials === occlusionMaterials &&
+        priorFocusProof.stable
+      );
+    const cutoutDraws = captureCutoutDepth ? new Map<Chunk, StreetFocusCutoutDraw[]>() : undefined;
+    preview?.captureFocusCutouts(
+      cutoutDraws &&
+        ((mesh, draw) => {
+          const chunk = this.chunks.get(mesh.id);
+          if (chunk?.mesh !== mesh) return;
+          const draws = cutoutDraws.get(chunk);
+          if (draws) draws.push(draw);
+          else cutoutDraws.set(chunk, [draw]);
+        }),
+    );
     const drawLegacyOpaque = Boolean(legacyGl);
+    const collectSolidOcclusion =
+      canUseOpaqueProof &&
+      !moving &&
+      Boolean(
+        this.solidStreamPlan ||
+        (validStockOcclusion && priorOcclusion.solidProof) ||
+        (redraw && (!validOcclusion || needsSpanProof || needsStreamingProof)),
+      );
+    if (
+      rendererReview.garageShadowReceivers &&
+      validGarageDepth &&
+      validGarageDepth.nearShadows?.receiverRevision !== this.garageReceiverRevision
+    ) {
+      this.queueGarageShadowProof(validGarageDepth);
+    }
+    if (preview && this.streamingDebug?.tint) {
+      const tints = new Map<StreetChunk, { mesh?: GPUColor; spans?: Map<number, GPUColor> }>();
+      for (const [index, item] of this.streamingDebug.items.entries()) {
+        const { chunk, span } = item;
+        const rank = index + 1;
+        const tint = streetStreamingTint(this.streamingDebugRow(item, rank).status, rank);
+        let meshTints = tints.get(chunk.mesh);
+        if (!meshTints) tints.set(chunk.mesh, (meshTints = {}));
+        if (span) (meshTints.spans ??= new Map()).set(span.first, tint);
+        else meshTints.mesh = tint;
+      }
+      preview.setStreamingTints(tints);
+    }
     preview?.begin(
       camera,
       frameWidth,
@@ -6620,8 +8306,11 @@ export class StreetWorld {
       visibility.interiorClips.values(),
       !this.loading,
       !moving,
-      !moving &&
-        (((!validOcclusion || needsSpanProof) && !!redraw) || Boolean(this.solidStreamPlan)),
+      garageShell ?? collectSolidOcclusion,
+      rendererReview.garageShadowReceivers &&
+        validGarageDepth?.nearShadows?.receiverRevision === this.garageReceiverRevision
+        ? validGarageDepth.nearShadows.proof
+        : undefined,
     );
     if (gl && rendererReview.opaque) beginOpaque(gl);
     // Draw distances are stable within the visibility plan. Bridge residency
@@ -6722,9 +8411,43 @@ export class StreetWorld {
       roadDraws -= reduction.roads;
       textured -= reduction.roads;
     };
+    const motionOcclusion = moving ? validGarageMotion : undefined;
     let collectingTerrain = Boolean(preview);
     for (const chunk of visible) {
       if (reviewCoarse?.has(chunk)) continue;
+      const garageCovered = garageHidden?.has(chunk);
+      const stockCovered = pendingHidden?.has(chunk);
+      const reflection = (garageCovered || stockCovered) && needsReflectionPreparation?.(chunk);
+      // Later depth writes can only put more opaque depth in front. Until the
+      // supporting draws are recorded, keep the ordinary order and render.
+      const depthHidden = stockCovered && !reflection && cameraDepthReady();
+      let cameraHidden = depthHidden || (garageCovered && !reflection && garageDepthReady());
+      if (!cameraHidden && motionOcclusion && garageShell) {
+        const { hiddenByChunk, occludes } = motionOcclusion;
+        let hidden = hiddenByChunk.get(chunk);
+        if (hidden === undefined) {
+          const { mesh } = chunk;
+          hidden =
+            !garageShell.includes(mesh) &&
+            !mesh.interior &&
+            streetHasStaticOcclusionBounds(mesh) &&
+            !mesh.instances &&
+            (mesh.kind === "structure" ||
+              mesh.kind === "road" ||
+              mesh.kind === "skyline" ||
+              mesh.kind === "terrain") &&
+            occludes(chunk.bounds);
+          hiddenByChunk.set(chunk, hidden);
+        }
+        if (hidden && !needsReflectionPreparation?.(chunk) && garageDepthReady()) {
+          this.garageMotionHiddenChunks++;
+          cameraHidden = true;
+        }
+      }
+      if (cameraHidden && !needsShadowResidency(chunk)) {
+        if (depthHidden) verifiedHidden?.add(chunk);
+        continue;
+      }
       if (
         collectingTerrain &&
         (chunk.mesh.kind !== "terrain" ||
@@ -6748,7 +8471,8 @@ export class StreetWorld {
         fallbackBridge?.mesh.placementLod?.children === 1 ? fallbackBridge : undefined;
       if (
         bridgeParent &&
-        (this.cache.get(bridgeParent)?.frame === this.frame || replacedBridges.has(bridgeParent))
+        (this.cache.get(bridgeParent)?.viewFrame === this.frame ||
+          replacedBridges.has(bridgeParent))
       )
         continue;
       let parentReady = false;
@@ -6780,7 +8504,8 @@ export class StreetWorld {
       if (bridgeParents.has(chunk)) {
         if (
           children?.every(
-            (detail) => this.cache.get(detail)?.frame === this.frame || replacedBridges.has(detail),
+            (detail) =>
+              this.cache.get(detail)?.viewFrame === this.frame || replacedBridges.has(detail),
           )
         ) {
           replacedBridges.add(chunk);
@@ -6878,7 +8603,8 @@ export class StreetWorld {
           ready(children[0])
         )
           continue;
-      } else if (children?.some((detail) => this.cache.get(detail)?.frame === this.frame)) continue;
+      } else if (children?.some((detail) => this.cache.get(detail)?.viewFrame === this.frame))
+        continue;
       const ground = chunk.mesh.kind === "terrain";
       const foliage = chunk.mesh.kind === "foliage";
       const fallback = fallbackTerrain.has(chunk);
@@ -6905,15 +8631,47 @@ export class StreetWorld {
         settling = true;
         continue;
       }
-      if (bridgeParent) bridgesCoveredThisFrame.add(bridgeParent);
       gpu.frame = this.frame;
-      gpu.shadowOnly = undefined;
       visibleCount++;
       visibleBytes += gpu.bytes;
       if (gpu.shared && gpu.shared.visibleFrame !== this.frame) {
         gpu.shared.visibleFrame = this.frame;
         visibleBytes += gpu.shared.bytes;
       }
+      // Shadow collection starts from this resident set, even when the
+      // camera draw is hidden. Keep the caster without encoding its color.
+      if (cameraHidden) {
+        if (depthHidden) verifiedHidden?.add(chunk);
+        continue;
+      }
+      gpu.viewFrame = this.frame;
+      gpu.shadowOnly = undefined;
+      if (bridgeParent) bridgesCoveredThisFrame.add(bridgeParent);
+      // Representation selection and reflection residency have already run.
+      // Only omit ordinary camera spans; the other material passes still run.
+      const reflectionOnlyColor =
+        preview &&
+        needsReflectionPreparation?.(chunk) &&
+        chunk.mesh.kind === "structure" &&
+        !chunk.mesh.interior &&
+        !chunk.mesh.instances &&
+        !chunk.mesh.roller &&
+        !chunk.mesh.aggregate &&
+        !chunk.mesh.overview &&
+        !chunk.mesh.replaces &&
+        !fallbackBridge &&
+        !visibility.interiorClips.has(chunk);
+      const reflectionWholeHidden =
+        reflectionOnlyColor &&
+        ((garageHidden?.has(chunk) && garageDepthReady()) ||
+          (rendererReview.solidDepthOcclusion && pendingHidden?.has(chunk) && cameraDepthReady()));
+      const garageReflectionProof =
+        reflectionOnlyColor &&
+        !reflectionWholeHidden &&
+        !garageShell?.includes(chunk.mesh) &&
+        garageDepthReady()
+          ? validGarageDepth
+          : undefined;
       if (chunk.mesh.overview) {
         fills.push({ gpu, chunk, first: 0, count: gpu.count, texture: null });
         continue;
@@ -7037,7 +8795,7 @@ export class StreetWorld {
         }
         continue;
       }
-      const colorRanges =
+      let colorRanges =
         hiddenFoliage &&
         foliage &&
         gpu.instances &&
@@ -7049,6 +8807,48 @@ export class StreetWorld {
         )
           ? visibleIndoorFoliage(ranges, chunk.tiles, chunk.bounds, gpu.instances, hiddenFoliage)
           : ranges;
+      if (
+        (validGarageDepth?.spanOccludes || pendingSolidProof) &&
+        !this.loading &&
+        gpu.instances &&
+        chunk.tiles &&
+        nativeMeshFoliage(chunk.mesh) &&
+        !chunk.mesh.interior &&
+        !chunk.mesh.vegetationLod &&
+        !placedCanopyChildren.has(chunk) &&
+        !placedCanopyReplacements.has(chunk) &&
+        streetHasStaticOcclusionBounds(chunk.mesh)
+      ) {
+        const occludes =
+          (validGarageDepth?.spanOccludes && garageDepthReady()
+            ? validGarageDepth.spanOccludes
+            : undefined) ??
+          (pendingSolidProof && cameraDepthReady() ? pendingSolidProof.occludes : undefined);
+        if (occludes) {
+          let covered = this.foliageTileCoverage.get(occludes);
+          if (!covered) {
+            const coverage = new WeakMap<Bounds, boolean>();
+            covered = (bounds) => {
+              const known = coverage.get(bounds);
+              if (known !== undefined) return known;
+              const hidden = occludes(bounds);
+              coverage.set(bounds, hidden);
+              return hidden;
+            };
+            this.foliageTileCoverage.set(occludes, covered);
+          }
+          // Limit only the camera ranges. Cascades still visit the ordinary
+          // resident tiles, and canopy replacement decisions keep their input.
+          colorRanges = visibleIndoorFoliage(
+            colorRanges,
+            chunk.tiles,
+            chunk.bounds,
+            gpu.instances,
+            covered,
+          );
+          if (colorRanges?.length === 0) continue;
+        }
+      }
       const priorVegetationDraws = vegetationDraws;
       const placedCanopy = placedCanopyChildren.has(chunk);
       const missingCanopyMaterials =
@@ -7150,7 +8950,7 @@ export class StreetWorld {
         const coarseSkyline = nativeKey?.startsWith(closeMaterialPrefix)
           ? (this.textures.get(nativeKey.slice(closeMaterialPrefix.length)) ?? undefined)
           : undefined;
-        const native =
+        let native =
           drawNativeSkyline && skylineState
             ? nativeSkyline.drawSkyline(
                 chunk.mesh,
@@ -7219,6 +9019,18 @@ export class StreetWorld {
                     nativeSurface,
                     projected,
                   );
+        if (!native && propDraw && ground && detailNormal && texture) {
+          // A generated normal or its tangents can arrive after the diffuse page.
+          native = previewChunk?.draw(
+            chunk.mesh,
+            first,
+            count,
+            texture,
+            singleSided,
+            alphaMasked,
+            nativeSurface,
+          );
+        }
         if (trackNativeDetail && native) nativeDetailIndices += count;
         if (placedCanopy && texture && native) drawnPlacedCanopy = true;
         if (drawNativeSkyline) {
@@ -7336,7 +9148,14 @@ export class StreetWorld {
           chunk.spanBounds &&
           (spans.length < 4 ||
             (!chunk.visibilityCell?.contained && !inView.contains(chunk.bounds)));
-        const hiddenSpans = previewChunk && occludedSpans?.get(chunk);
+        const pendingSpans = previewChunk && occludedSpans?.get(chunk);
+        const hiddenSpans = pendingSpans && cameraDepthReady() ? pendingSpans : undefined;
+        let hiddenReflectionSpans = garageReflectionProof?.hiddenBySpan.get(chunk);
+        const spanOccludes = garageReflectionProof?.spanOccludes;
+        if (garageReflectionProof && spanOccludes && hiddenReflectionSpans === undefined) {
+          hiddenReflectionSpans = hiddenOpaqueSpans(chunk, spanOccludes) ?? null;
+          garageReflectionProof.hiddenBySpan.set(chunk, hiddenReflectionSpans);
+        }
         for (let spanIndex = 0; spanIndex < spans.length; spanIndex++) {
           const span = spans[spanIndex];
           const spanBounds = cullSpans && chunk.spanBounds?.[spanIndex];
@@ -7344,7 +9163,11 @@ export class StreetWorld {
             if (!compactGround) flush();
             continue;
           }
-          if (hiddenSpans?.[spanIndex]) {
+          if (
+            hiddenSpans?.[spanIndex] ||
+            hiddenReflectionSpans?.[spanIndex] ||
+            (reflectionWholeHidden && ordinaryObjectSpan(span))
+          ) {
             flush();
             continue;
           }
@@ -7391,11 +9214,21 @@ export class StreetWorld {
               }
             }
             const layers = material.textures.map((id) => this.terrainTextures.get(id));
+            const blendPage =
+              material.sectorBlendPage && this.textures.get(material.sectorBlendPage);
+            const sectorBlend =
+              previewChunk && blendPage && span.textureBounds
+                ? { texture: blendPage, bounds: span.textureBounds }
+                : undefined;
             const tint = material.tint,
               tintTexture = tint && this.terrainTextures.get(tint.texture);
+            const parallaxControl =
+              material.parallax && this.terrainTextures.get(material.parallax.control);
             const atlas =
               material.projectedDetail && span.fallback && this.groundTextures.get(span.fallback);
             if (
+              (!material.sectorBlendPage || sectorBlend) &&
+              (!material.parallax || (parallaxControl && tintTexture)) &&
               (!material.projectedDetail || atlas) &&
               layers.every((layer) => layer) &&
               (!(material.vertexWeightUV || material.nativeLocalBlend) || !tint || tintTexture)
@@ -7405,7 +9238,7 @@ export class StreetWorld {
               const firstLayer = vertexWeightUV ? 0 : 1;
               const hasHeights = layers.length === firstLayer + 8;
               const nativeBlend = Boolean(material.nativeLocalBlend);
-              const wrapMask = nativeBlend && material.maskUV === 3;
+              const wrapMask = (nativeBlend || material.parallax) && material.maskUV === 3;
               const detail = material.detail;
               const maps = this.terrainDetailSupported
                 ? detail?.textures.map((id) => this.terrainTextures.get(id))
@@ -7437,6 +9270,8 @@ export class StreetWorld {
                     mask: vertexWeightUV ? undefined : layers[0],
                     maskClamp: !wrapMask && material.textures[0]?.startsWith(terrainWeightPrefix),
                     atlas: atlas || undefined,
+                    sectorBlend,
+                    parallaxControl: parallaxControl || undefined,
                     details: readyDetails,
                     normals: hasNormalMaps ? normalMaps || undefined : undefined,
                     tint: tintTexture,
@@ -7553,6 +9388,7 @@ export class StreetWorld {
               if (tint && tintTexture) {
                 legacyGl?.activeTexture(legacyGl.TEXTURE11);
                 legacyGl?.bindTexture(legacyGl.TEXTURE_2D, tintTexture?.webgl ?? null);
+                if (tint.repeat) legacyGl?.bindSampler(11, this.wrappingTerrainMask ?? null);
                 legacyGl?.activeTexture(legacyGl.TEXTURE1);
                 legacyGl?.uniform1i(uniform("terrainTintUVMode"), tint.uv ?? 1);
                 legacyGl?.uniform1i(uniform("terrainTintInset"), tint.inset ? 1 : 0);
@@ -7568,6 +9404,7 @@ export class StreetWorld {
                 this.drawTriangles(gpu, span.first, span.count, ranges);
               }
               if (wrapMask) legacyGl?.bindSampler(2, null);
+              if (tint?.repeat) legacyGl?.bindSampler(11, null);
               legacyGl?.uniform1i(uniform("terrainEnabled"), 0);
               terrainDraws++;
               continue;
@@ -8163,9 +10000,19 @@ export class StreetWorld {
             }
             continue;
           }
-          const replacement =
-            span.fallback && !primary ? (this.groundTextures.get(span.fallback) ?? null) : null;
-          const texture = primary ?? replacement;
+          const atlasFallback = span.fallback
+            ? (this.groundTextures.get(span.fallback) ?? null)
+            : null;
+          // Decoded terrain pages still need GPU admission. Keep the atlas
+          // drawn on the same triangles until their page can be sampled.
+          const texture =
+            primary &&
+            atlasFallback &&
+            previewChunk &&
+            span.texture?.startsWith(dynamicTerrainPrefix)
+              ? previewChunk.preferRefinedColor(atlasFallback, primary)
+              : (primary ?? atlasFallback);
+          const replacement = texture === atlasFallback ? atlasFallback : null;
           if ((foliage || placedCanopy) && span.count && span.texture && !texture)
             missingCanopyMaterials?.add(span.texture);
           if (parentReady && span.texture && !texture) {
@@ -8682,98 +10529,182 @@ export class StreetWorld {
       canSampleOcclusion && !settling && !uploads,
       redraw,
     );
+    if (validGarageDepth && !garageDepthReady()) {
+      this.clearGarageDepthProof();
+      redraw?.();
+    } else if (
+      validGarageDepth &&
+      rendererReview.garageStreaming &&
+      !this.garageDeparture.departed &&
+      !this.solidStreamPlan
+    ) {
+      this.reportOccludingDepth(camera, validGarageDepth.tiles, validGarageDepth.draws, true);
+    }
+    if (
+      validGarageMotion &&
+      !(activeGarageProof === validGarageMotion
+        ? garageDepthReady()
+        : retainsStreetSolidDepth(
+            validGarageMotion.draws,
+            preview?.submittedSolidOccluders() ?? [],
+          ))
+    ) {
+      this.garageMotionProof = undefined;
+      redraw?.();
+    }
     if (
       solidStream &&
       this.solidStreamPlan === solidStream &&
-      !retainsStreetSolidDepth(solidStream.draws, preview?.submittedSolidOccluders() ?? [])
+      !(solidStream.draws === pendingSolidProof?.draws
+        ? cameraDepthReady()
+        : retainsStreetSolidDepth(solidStream.draws, preview?.submittedSolidOccluders() ?? []))
     )
-      this.revokeSolidStreamingDepth();
+      this.invalidateStreamingDepth();
     if (
-      preview &&
-      !moving &&
-      (!validOcclusion || (needsSpanProof && !settling && !uploads)) &&
-      redraw
+      validStockOcclusion &&
+      priorOcclusion.solidProof &&
+      this.opaqueOcclusion === priorOcclusion &&
+      !cameraDepthReady()
     ) {
+      this.opaqueOcclusion = undefined;
+      redraw?.();
+    }
+    preview?.captureFocusCutouts();
+    const sampleOcclusion =
+      !moving &&
+      (!validOcclusion || ((needsSpanProof || needsStreamingProof) && !settling && !uploads));
+    if (preview && (sampleOcclusion || cutoutDraws?.size) && redraw) {
       const solidFrame = this.solidOcclusionFrame;
       const leaseRenderer = preview;
       preview.sampleOpaqueOcclusion((tiles, draws) => {
-        if (this.visibilityPlan !== visibility || this.reflectionMaterials !== occlusionMaterials)
-          return;
-        if (tiles.solid || rendererReview.solidDepthStreaming) {
+        if (this.reflectionMaterials !== occlusionMaterials) return;
+        if (
+          cutoutDraws &&
+          this.visibilityPlan === visibility &&
+          sameStreetOcclusionView(camera, this.focusView) &&
+          this.webgpuPreview === leaseRenderer
+        ) {
+          const hits = this.matchFocusCutouts(camera, visible, cutoutDraws, tiles, occluded);
+          const previous =
+            this.focusCutoutProof?.plan === visibility ? this.focusCutoutProof.hits : [];
+          this.focusCutoutProof = {
+            plan: visibility,
+            camera,
+            materials: occlusionMaterials,
+            stable: !moving && !settling && !uploads && !this.loading,
+            hits,
+          };
+          if (
+            hits.some((hit, index) => hit?.span !== previous[index]?.span) ||
+            previous.some((hit, index) => hit?.span !== hits[index]?.span)
+          ) {
+            this.textureSelectionDirty = true;
+            redraw();
+          }
+        }
+        if (!sampleOcclusion) return;
+        if (tiles.solid || rendererReview.solidDepthStreaming || garageShell) {
           const current = this.solidOcclusionFrame;
-          const sampled = solidFrame?.camera;
           if (
             !current ||
-            !sampled ||
+            !solidFrame ||
             current.width !== tiles.width ||
             current.height !== tiles.height ||
-            current.camera.eye.some((value, axis) => value !== sampled.eye[axis]) ||
-            current.camera.yaw !== sampled.yaw ||
-            current.camera.pitch !== sampled.pitch ||
-            current.camera.fov !== sampled.fov ||
-            current.camera.aspect !== sampled.aspect ||
-            current.camera.pixelHeight !== sampled.pixelHeight ||
-            current.camera.farPlane !== sampled.farPlane
+            !sameStreetOcclusionView(solidFrame.camera, current.camera)
           )
             return;
         }
+        if (garageShell) {
+          // Unrelated textures and geometry invalidate the visibility plan
+          // without changing which opaque surfaces protect the garage.
+          const occludes = streetGarageOccluder(camera, tiles);
+          if (
+            this.garageDepthProof ||
+            !draws?.length ||
+            !occludes ||
+            !garageShell.every((mesh) => this.chunks.get(mesh.id)?.mesh === mesh) ||
+            !leaseRenderer.retainsGarageShell(garageShell, draws) ||
+            !retainsStreetSolidDepth(draws, leaseRenderer.submittedSolidOccluders())
+          )
+            return;
+          const confirmedSolid = streetConfirmedSolidDepth(tiles);
+          this.garageDepthProof = {
+            camera,
+            width: tiles.width,
+            height: tiles.height,
+            tiles,
+            draws,
+            covered: isGarageViewCovered(tiles),
+            occludes,
+            spanOccludes: confirmedSolid
+              ? streetOpaqueOccluder(camera, { ...tiles, solid: confirmedSolid }, true)
+              : undefined,
+            hiddenByChunk: new WeakMap(),
+            hiddenBySpan: new WeakMap(),
+          };
+          if (rendererReview.garageMotionOcclusion && !this.garageMotionProof) {
+            const proxy = garageShell.find((mesh) => mesh.id === streetGarageDepthOwners[1]);
+            const motion = proxy && prepareGarageMotionOcclusion(proxy, draws, camera);
+            this.garageMotionProof = motion && { ...motion, hiddenByChunk: new WeakMap() };
+          }
+          if (rendererReview.garageStreaming && !this.garageDeparture.departed) {
+            if (rendererReview.garageStreamingHandoff) this.garageDeparture.noteProof();
+            this.reportOccludingDepth(camera, tiles, draws, true);
+          }
+          this.textureSelectionDirty = true;
+          redraw();
+          return;
+        }
+        if (this.visibilityPlan !== visibility) return;
         const lease =
           tiles.solid &&
-          rendererReview.solidDepthStreaming &&
           draws?.length &&
           retainsStreetSolidDepth(draws, leaseRenderer.submittedSolidOccluders())
             ? draws
             : undefined;
-        const solid = !rendererReview.solidDepthStreaming || lease ? tiles.solid : undefined;
+        const solid = lease ? streetConfirmedSolidDepth(tiles) : undefined;
+        const streamSolid =
+          rendererReview.solidDepthStreaming &&
+          (!rendererReview.occlusionStreamPriority || this.streamShadowAxes !== undefined)
+            ? solid
+            : undefined;
+        this.reportOccludingDepth(
+          camera,
+          { ...tiles, solid: streamSolid },
+          streamSolid ? lease : undefined,
+        );
+        if (validStockOcclusion && needsStreamingProof && !needsSpanProof) {
+          // A streaming-only readback should not replace an existing camera
+          // proof, including when the solid sampler was temporarily busy.
+          if (!streamSolid && this.streamShadowAxes !== undefined) redraw();
+          return;
+        }
+        const solidProof =
+          cameraSolidOcclusion && solid && lease
+            ? {
+                draws: lease,
+                owners: new Set(lease.map(({ owner }) => owner)),
+                occludes: streetOpaqueOccluder(camera, { ...tiles, solid }, true),
+              }
+            : undefined;
+        const solidOwners = solidProof?.owners;
         const hidden = new Set<Chunk>();
-        const occludes = streetOpaqueOccluder(camera, {
-          ...tiles,
-          solid: rendererReview.solidDepthOcclusion ? solid : undefined,
-        });
+        const occludes = rendererReview.solidDepthOcclusion
+          ? streetConfirmedObjectOccluder(camera, tiles, solid)
+          : streetOpaqueOccluder(camera, { ...tiles, solid: undefined });
+        const lodParticipants = rendererReview.solidDepthOcclusion
+          ? streetOcclusionLodParticipants(visibility)
+          : undefined;
         for (const chunk of visibility.visible) {
           const { kind } = chunk.mesh;
           if (
             (kind === "structure" || kind === "prop" || kind === "foliage" || kind === "skyline") &&
-            occludes(chunk.bounds)
+            (!rendererReview.solidDepthOcclusion || streetHasStaticOcclusionBounds(chunk.mesh)) &&
+            !lodParticipants?.has(chunk) &&
+            !solidOwners?.has(chunk.mesh.id) &&
+            occludes?.(chunk.bounds)
           )
             hidden.add(chunk);
-        }
-        if (this.reportDepth) {
-          const eye = camera.eye.map((value, axis) => value + this.origin[axis]) as [
-            number,
-            number,
-            number,
-          ];
-          const workerSolid = rendererReview.solidDepthStreaming ? solid : undefined;
-          const view = { ...camera, eye };
-          if (workerSolid && !sameStreetOcclusionView(camera, this.streamCamera)) {
-            this.streamCamera = camera;
-            this.reportView?.({
-              ...view,
-              flightTerrain: this.flightTerrain,
-              distantCanopy: this.distantCanopy,
-            });
-          }
-          this.streamDepthCamera = camera;
-          if (workerSolid && lease) {
-            this.solidStreamPlan = {
-              draws: lease,
-              owners: new Set(lease.flatMap(({ owner }) => (owner ? [owner] : []))),
-              width: tiles.width,
-              height: tiles.height,
-            };
-          }
-          this.reportDepth({
-            camera: view,
-            tiles: {
-              width: tiles.width,
-              height: tiles.height,
-              columns: tiles.columns,
-              values: tiles.values,
-              solid: workerSolid,
-              retainSolid: workerSolid && lease ? true : undefined,
-            },
-          });
         }
         if (hidden.size < streetWebgpuOcclusion.minimumHiddenChunks) {
           if (settling || uploads) return;
@@ -8787,54 +10718,63 @@ export class StreetWorld {
           !this.loading
             ? new Map<Chunk, Uint8Array>()
             : undefined;
-        if (hiddenSpans && solid) {
-          const occludesSpan = streetOpaqueOccluder(camera, { ...tiles, solid }, true);
+        if (hiddenSpans && solidProof) {
           for (const chunk of visibility.visible) {
-            if (hidden.has(chunk)) continue;
-            const bounds = staticObjectSpanBounds(chunk);
-            const spans = chunk.mesh.appearance?.spans;
-            if (!bounds || !spans) continue;
-            let mask: Uint8Array | undefined;
-            for (let index = 0; index < spans.length; index++) {
-              const bound = bounds[index];
-              if (bound && ordinaryObjectSpan(spans[index]) && occludesSpan(bound))
-                (mask ??= new Uint8Array(spans.length))[index] = 1;
-            }
+            if (hidden.has(chunk) || solidOwners?.has(chunk.mesh.id)) continue;
+            const mask = hiddenOpaqueSpans(chunk, solidProof.occludes);
             if (mask) hiddenSpans.set(chunk, mask);
           }
         }
+        // An empty result can cache the camera without tracking every support
+        // draw again. Streaming has its own proof and validates it separately.
+        const retainSolidProof =
+          solidProof &&
+          (hidden.size ||
+            hiddenSpans?.size ||
+            (rendererReview.solidDepthOcclusion &&
+              water.some(({ mesh }) => {
+                const chunk = this.chunks.get(mesh.id);
+                return chunk?.mesh === mesh && solidProof.occludes(chunk.bounds);
+              })));
         this.opaqueOcclusion = {
           plan: visibility,
+          camera,
           materials: occlusionMaterials,
           width: tiles.width,
           height: tiles.height,
           hidden,
           hiddenSpans,
+          solidProof: retainSolidProof ? solidProof : undefined,
         };
-        if (hidden.size) {
-          this.textureSelectionDirty = true;
-        }
-        if (hidden.size || hiddenSpans?.size) {
+        if (hidden.size || hiddenSpans?.size || this.textureView?.cameraOcclusion) {
           redraw();
         }
-      });
+      }, !sampleOcclusion);
     }
     if (drawLegacyOpaque) drawSky?.();
     preview?.drawSky();
     drawOverlays(overlays, true, true);
     preview?.drawFoliageEdges();
-    const ocean = z + this.origin[2] > 0.3 && water.some((entry) => entry.ocean);
+    const ocean = aboveOcean && water.some((entry) => entry.ocean);
     const aerialBackdrop = ocean && !animateWater && this.flightTerrain;
     const waveWind = lighting?.oceanBeaufort;
     const nativeOcean = aerialBackdrop && waveWind !== undefined && this.oceanWaves?.available;
     const oceanPhase = nativeOcean
       ? this.oceanWaves?.update(time, waveWind!, allowWaterReplay)
       : undefined;
-    const seaLevel = -this.origin[2];
+    const useWaterDepthProof =
+      waterDepthProof !== undefined &&
+      (this.garageDepthProof === waterDepthProof ||
+        this.opaqueOcclusion?.solidProof === waterDepthProof);
+    // Only occlusion-proved receivers may be dropped from the camera water passes.
+    const reflectionReceiversHidden =
+      useWaterDepthProof && water.length > 0 && water.every((entry) => entry.coveredByOpaqueDepth);
+    if (reflectionReceiversHidden) preview?.invalidateWaterReflection();
     const reflectionRequest =
       ocean &&
       animateWater &&
       lighting &&
+      !reflectionReceiversHidden &&
       !this.loading &&
       z - seaLevel < reflectionSettings.maximumHeightMeters
         ? {
@@ -8851,7 +10791,7 @@ export class StreetWorld {
 
     if (preview && water.length) {
       const packets = water
-        .slice()
+        .filter((entry) => !useWaterDepthProof || !entry.coveredByOpaqueDepth)
         .sort((a, b) => Number(a.ocean) - Number(b.ocean))
         .flatMap(({ mesh, first, count, ranges, ocean, clip }) => {
           const packet = { mesh, first, count, ranges, ocean, clip };
@@ -8883,9 +10823,10 @@ export class StreetWorld {
       );
     }
     const nativeUploadPending = preview?.present();
-    if (this.meshDebugEnabled) this.meshDebugFrame = { plan: visibility, occluded };
+    if (this.meshDebugEnabled)
+      this.meshDebugFrame = { plan: visibility, occluded: verifiedHidden ?? occluded };
     const nativeColor = Boolean(preview);
-    if (preview?.takeShadowMaskRetry()) this.shadowRevision++;
+    if (preview?.takeShadowRetry()) this.shadowRevision++;
     const nativeReloadDelay = this.requestNativeTextureReloads();
     let depthTexture: WebGLTexture | undefined;
     const readSceneDepth = (rows?: number) => (depthTexture ??= this.sceneDepth?.capture(rows));
@@ -9130,6 +11071,7 @@ export class StreetWorld {
     uniform: (name: string) => WebGLUniformLocation | null,
   ) {
     const bounds = [...this.pendingBoxes.values()]
+      .map(({ bounds }) => bounds)
       .filter((box) => inView(box))
       .sort((a, b) => streetDistance(a, eye) - streetDistance(b, eye))
       .slice(0, 16);
@@ -9542,6 +11484,11 @@ export class StreetWorld {
   }
 
   dispose() {
+    for (const end of this.terrainPageSubmissionWaits?.values() ?? []) end();
+    this.terrainPageSubmissionWaits?.clear();
+    if (this.lastTerrainPageOrder?.length) this.reportTerrainPageOrder?.([]);
+    this.garageReceiverWorker?.terminate();
+    this.webgpuPreview?.setGeometryEvictionListener(undefined);
     this.terrainLipShadows.stop();
     if (this.wrappingTerrainMask) this.gl?.deleteSampler(this.wrappingTerrainMask);
     this.occlusionReview?.dispose();

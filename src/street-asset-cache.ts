@@ -1,9 +1,14 @@
+import { streetWorkerActivityTrace } from "./street-pipeline-trace";
 import {
   decodedStreetDatabaseVersion,
   decodedStreetNamespaceVersion,
 } from "./street-cache-versions";
 import type { StreetChunk } from "./street-mesh";
-import type { StreetBlockTexture, StreetTextureImage } from "./street-terrain-material";
+import {
+  dynamicTerrainPrefix,
+  type StreetBlockTexture,
+  type StreetTextureImage,
+} from "./street-terrain-material";
 import { streetBudgets } from "./street-capacity";
 import type { StreetWaterTileIndex } from "./street-water-tiles";
 import type { RoadHeightMip } from "./street-road-material";
@@ -89,6 +94,8 @@ export class StreetAssetCache {
   }
 
   async get<K extends keyof Assets>(kind: K, id: string): Promise<Assets[K] | undefined> {
+    const trace = streetWorkerActivityTrace?.enabled ? streetWorkerActivityTrace : undefined;
+    const end = trace?.("Asset cache lookup", id);
     try {
       const prefix = `${await this.namespace}:${kind}:`;
       const key = prefix + id;
@@ -96,20 +103,26 @@ export class StreetAssetCache {
       const db = this.db;
       if (!db) return;
       // Avoid a storage transaction for every absent asset in a cold scene.
-      const keys = await this.cachedKeys(db, kind, prefix);
+      const terrainTrace = id.includes(dynamicTerrainPrefix) ? trace : undefined;
+      const endInventory = terrainTrace?.("Cache key inventory", id);
+      const keys = await this.cachedKeys(db, kind, prefix).finally(endInventory);
       if (keys && !keys.has(key)) return;
-      return await new Promise((resolve) => {
+      const endResult = terrainTrace?.("IndexedDB result", id);
+      return await new Promise<Assets[K] | undefined>((resolve) => {
         this.reads.push({
           key,
           complete: (value, failed) => {
+            if (value !== undefined) trace?.("Cache hit", id)();
             if (value === undefined && !failed) keys?.delete(key);
             resolve(value as Assets[K] | undefined);
           },
         });
         if (this.reads.length === 1) queueMicrotask(() => this.readPending(db));
-      });
+      }).finally(endResult);
     } catch {
       return;
+    } finally {
+      end?.();
     }
   }
 

@@ -1,4 +1,33 @@
 export const vertexBlendedGroundEffect = 0x61e09df7;
+export const vertexBlendedUv3GroundEffect = 0x0ad54cb9;
+export const parallaxUv3GroundEffect = 0x27e5c49d;
+export const terrainParallaxControls = {
+  center: 0xd0,
+  depthScale: 0xe0,
+  tintFieldShift: 0x10,
+  controlSlot: 3,
+  maxSteps: 15,
+  marchLimit: 35,
+  baseSteps: 8,
+  uvStepReduction: 7,
+  layerWeightScale: 0.02,
+  minimumViewZ: -0.5,
+} as const;
+export const terrainTertiaryUvDescriptor = 0x38;
+// Material b10 fields read by the ordinary deferred DPM shader family.
+export const dpmTerrainControls = {
+  primaryTransform: 0x00,
+  secondaryTransform: 0x10,
+  layerUv: 0x20,
+  sectorReroute: 0x30,
+  maskAndTintSampling: 0x70,
+  tintMode: 0x130,
+  tintAmount: 0x150,
+  primaryUv: 1,
+  secondaryUv: 2,
+  tertiaryUv: 3,
+  multiplyTint: 1,
+} as const;
 export const terrainSectorWeightChannel = {
   vertexDescriptor: 0x34,
   blueByte: 2,
@@ -6,6 +35,18 @@ export const terrainSectorWeightChannel = {
   firstNonzeroWeight: 0x10,
   nibbleShift: 4,
   fullWeight: 15,
+} as const;
+export const terrainSectorTopNormalMin = 0.7001;
+export const terrainSectorWeightShape = {
+  minimumPeak: 0.00001,
+  minimumHeightScale: 0.01,
+} as const;
+
+export const terrainAuxiliaryBlend = {
+  localFadeStart: 0.8,
+  localFadeScale: 5,
+  heightMidpoint: 126 / 255,
+  power: 10,
 } as const;
 export const sectorBlendedGroundEffect = 0x388f8fb6;
 export const uberGroundEffect = 0x4a579bbf;
@@ -33,6 +74,12 @@ export const projectedRoadEffect = 0x360e396b;
 export const standardDecalEffect = 0xe0b4c573;
 export const layeredGroundEffect = 0xcd8ceb5e;
 export const staticTwoLayerEffect = 0x77d8ab27;
+export const vehiclePropPaintEffect = 0xf25d4644; // standard_vehicle_2lyr_prop
+export const vehicleReflectorPropPaintEffect = 0x4f1964cc; // standard_vehicle_2lyr_reflector_prop
+export const vehiclePropPaintEffects: ReadonlySet<number> = new Set([
+  vehiclePropPaintEffect,
+  vehicleReflectorPropPaintEffect,
+]);
 export const emissiveLightmapEffect = 0xf5ba53da;
 export const emissivePaletteEffect = 0xf119f925;
 export const windDecalEffect = 0x8d44f1d6;
@@ -166,7 +213,7 @@ export const objectDecalEffects = new Set([
 export const objectDirtEffects = new Set([0xc18881f1, 0xaf83d7c6, 0x5d3b9bfa, 0xcbe2712d]);
 export const layeredGroundEffects = new Set([
   vertexBlendedGroundEffect,
-  0x0ad54cb9,
+  vertexBlendedUv3GroundEffect,
   sectorBlendedGroundEffect,
 ]);
 export const mixedProjectedGroundEffect = 0x6f968246;
@@ -176,7 +223,7 @@ export const fixedUVLandscapeEffect = 0xb21f1ba5; // standard_uber_4lyr_pxm_hbb_
 export const singleSidedLandscapeEffects = new Set([
   projectedRoadEffect,
   uv3LandscapeEffect,
-  0x0ad54cb9,
+  vertexBlendedUv3GroundEffect,
   spxUV3LandscapeEffect,
 ]);
 export const uberGroundEffects = new Set([

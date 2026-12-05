@@ -1,3 +1,5 @@
+import type { AcquireTerrainShade } from "./street-terrain-scheduler";
+import type { StreetPipelineTrace } from "./street-pipeline-trace";
 import { streetTextureCacheVersions } from "./street-cache-versions";
 import { view } from "./archive";
 import type { Image } from "./texture";
@@ -9,14 +11,89 @@ import {
   type StreetTextureImage,
 } from "./street-terrain-material";
 import { terrainSectorBounds, terrainSectorMeters } from "./street-grid";
+import {
+  dpmTerrainControls as dpm,
+  terrainAuxiliaryBlend,
+  terrainSectorWeightShape,
+} from "./street-material-constants";
+import { streetBudgets } from "./street-capacity";
+import {
+  isolatedCenterTerrainPage,
+  streetTexturePlanning,
+  type CenterTerrainLookahead,
+} from "./street-streaming-constants";
+
+type ControlsVector = [number, number, number, number];
+
+export function readDpmTerrainFields(values: (offset: number) => number[]) {
+  const vector = (offset: number) => {
+    const field = values(offset);
+    if (field.length === 4 && field.every(Number.isFinite)) return field as ControlsVector;
+  };
+  const primary = vector(dpm.primaryTransform),
+    secondary = vector(dpm.secondaryTransform),
+    selectors = vector(dpm.layerUv),
+    reroute = vector(dpm.sectorReroute),
+    sampling = vector(dpm.maskAndTintSampling),
+    tintMode = vector(dpm.tintMode);
+  if (
+    !primary ||
+    !secondary ||
+    !selectors ||
+    !reroute ||
+    !sampling ||
+    !tintMode ||
+    reroute.some((value) => value < 0 || value > 1)
+  )
+    return;
+  const [maskUv, maskSampling, tintUv, tintSampling] = sampling;
+  // Each layer selects transformed UV0 on equality with 1, otherwise UV1.
+  const primaryMask = selectors.reduce(
+    (mask, value, i) => (value === dpm.primaryUv ? mask | (1 << i) : mask),
+    0,
+  );
+  return {
+    primary,
+    secondary,
+    primaryMask,
+    reroute,
+    maskUv,
+    maskSampling,
+    tintUv,
+    tintSampling,
+    tintMode,
+  };
+}
+
+export function packLocalDpmTriangles(
+  indices: number[],
+  first: number,
+  baseVertex: number,
+  local: Uint8Array,
+) {
+  let next = first;
+  const fallback: number[] = [];
+  for (let at = first; at < indices.length; at += 3) {
+    const a = indices[at],
+      b = indices[at + 1],
+      c = indices[at + 2];
+    if (local[a - baseVertex] && local[b - baseVertex] && local[c - baseVertex]) {
+      indices[next++] = a;
+      indices[next++] = b;
+      indices[next++] = c;
+    } else fallback.push(a, b, c);
+  }
+  for (const index of fallback) indices[next++] = index;
+  return next - fallback.length - first;
+}
 
 type Control = {
   id: string;
   sector: { origin: readonly [number, number] };
-  layerMask: number;
-  primaryMask: number;
+  fields: NonNullable<ReturnType<typeof readDpmTerrainFields>>;
   authoredTint?: true;
-  maskUV: string;
+  tintUsesThirdUv?: true;
+  planar?: true;
 };
 
 export function dynamicTerrainControl(
@@ -26,39 +103,43 @@ export function dynamicTerrainControl(
   values: (offset: number) => number[],
 ): Control | undefined {
   const match = /^([ns]\d{2})_([ew]\d{2})_\d{3}_hd$/.exec(drawable);
-  if (!match || values(0x10).join() !== "1,1,0,0") return;
-  const primary = values(0).join(),
-    selectors = values(0x20),
-    coefficients = values(0x30);
-  const maskUV = values(0x70).join();
-  if (
-    selectors.some((value) => value !== 1 && value !== 2) ||
-    coefficients.some((value) => value !== 0 && value !== 1)
-  )
-    return;
-  const primaryMask = selectors.reduce(
-    (mask, value, i) => (value === 1 ? mask | (1 << i) : mask),
-    0,
-  );
-  const layerMask = coefficients.reduce(
-    (mask, value, i) => (value === 1 ? mask | (1 << i) : mask),
-    0,
-  );
-  const compact = primary === "128,128,0,0";
-  const localTint = compact && (maskUV === "1,0,1,2" || maskUV === "3,0,1,2");
+  const fields = readDpmTerrainFields(values);
+  if (!match || !fields || fields.maskSampling !== 0) return;
+  const { maskUv, tintUv, tintSampling, tintMode, primaryMask, reroute } = fields;
+  const primaryMaskUv = maskUv === dpm.primaryUv;
+  const tertiaryMaskUv = maskUv === dpm.tertiaryUv;
+  const insetTint = tintUv === dpm.primaryUv && tintSampling === 2;
+  const localTint =
+    (primaryMaskUv || tertiaryMaskUv) && insetTint && tintMode.every((mode) => mode === 0);
+  const tintUsesThirdUv =
+    (primaryMaskUv || tertiaryMaskUv) &&
+    tintUv === dpm.tertiaryUv &&
+    (tintSampling === 0 || tintSampling === 1);
   const thirdLayer =
-    compact && maskUV === "3,0,2,0" && layerMask === 4 && (primaryMask === 15 || primaryMask === 4);
+    tertiaryMaskUv &&
+    tintUv === dpm.secondaryUv &&
+    tintSampling === 0 &&
+    reroute[2] === 1 &&
+    reroute[0] === 0 &&
+    reroute[1] === 0 &&
+    reroute[3] === 0 &&
+    (primaryMask === 15 || primaryMask === 4);
   const planar =
-    primary === "128,128,128,128" && maskUV === "1,0,1,2" && layerMask === 8 && primaryMask === 0;
-  if (!layerMask || !(localTint || thirdLayer || planar)) return;
+    primaryMaskUv &&
+    insetTint &&
+    primaryMask === 0 &&
+    reroute[3] === 1 &&
+    reroute.slice(0, 3).every((weight) => weight === 0) &&
+    values(dpm.tintAmount).every((weight) => weight === 0);
+  if (!localTint && !tintUsesThirdUv && !thirdLayer && !planar) return;
   const [x, y] = terrainSectorBounds(match[1], match[2]);
   return {
-    id: `${dynamicTerrainPrefix}${drawable}:${ordinal}:${part.toString(16).padStart(6, "0")}`,
+    id: `${dynamicTerrainPrefix}${drawable}:${ordinal}:${part.toString(16).padStart(6, "0")}:v${streetTextureCacheVersions.composedTerrainPage}`,
     sector: { origin: [x, y] },
-    layerMask,
-    primaryMask,
-    maskUV,
-    authoredTint: localTint ? true : undefined,
+    fields,
+    authoredTint: (localTint && !planar) || tintUsesThirdUv ? true : undefined,
+    tintUsesThirdUv: tintUsesThirdUv ? true : undefined,
+    planar: planar ? true : undefined,
   };
 }
 
@@ -70,6 +151,7 @@ type TerrainPageSource = {
   bounds: [number, number, number, number];
   sectorOnly: true;
   localDetail?: true;
+  blend?: true;
 };
 
 export type ComposedTerrainSource = {
@@ -85,6 +167,7 @@ export type ComposedTerrainSource = {
   strength: number[];
   localMask?: { key: string; alpha: Uint8Array; uv?: Float32Array };
   auxiliary?: Uint8Array;
+  requireSector?: true;
   localTint?: {
     rgb: Uint8Array;
     scale: number[];
@@ -93,6 +176,7 @@ export type ComposedTerrainSource = {
       scale: number[];
       amount: number[];
       vertexAmount: number[];
+      uv?: Float32Array;
     };
   };
   localNormals?: {
@@ -110,7 +194,7 @@ export function sectorTerrainPage(
   ordinal: number,
   part: number,
   bounds: TerrainPageSource["bounds"],
-  localDetail?: true,
+  mode?: "close" | "blend",
 ): TerrainPageSource | undefined {
   const match = /^([ns]\d{2})_([ew]\d{2})_\d{3}_hd$/.exec(drawable);
   if (!match) return;
@@ -125,19 +209,24 @@ export function sectorTerrainPage(
     north > top + 0.0001
   )
     return;
+  const pageKey =
+    mode === "blend"
+      ? `blend-v${streetTextureCacheVersions.sectorBlendPage}`
+      : `page-v${streetTextureCacheVersions.dynamicTerrainPage}${mode === "close" ? "-close" : ""}`;
   return {
     sectorOnly: true,
-    localDetail,
+    localDetail: mode === "close" ? true : undefined,
+    blend: mode === "blend" ? true : undefined,
     bounds,
     control: {
-      id: `${dynamicTerrainPrefix}${drawable}:page-v${streetTextureCacheVersions.dynamicTerrainPage}${localDetail ? "-close" : ""}:${ordinal}:${part.toString(16)}`,
+      id: `${dynamicTerrainPrefix}${drawable}:${pageKey}:${ordinal}:${part.toString(16)}`,
       sector: { origin: [x, y] },
     },
   };
 }
 
 export type DynamicTerrainSource = ComposedTerrainSource | TerrainPageSource;
-type Input = (id: string) => Promise<StreetTextureImage | null>;
+type Input = (id: string, baseOnly?: boolean) => Promise<StreetTextureImage | null>;
 export type TerrainSectorReader = (name: string) => Promise<Uint8Array | undefined>;
 const side = 512;
 const toLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
@@ -244,8 +333,14 @@ async function loadSectorInputs(name: string, input: Input, read: TerrainSectorR
   const bytes = await read(name);
   const sector = bytes && readSector(bytes);
   if (!sector) return null;
-  const index = await input(terrainTexturePrefix + "indices:" + sector.index);
-  const weightMap = await input(terrainTexturePrefix + "weights:" + sector.weights);
+  const [indexRead, weightRead] = await Promise.allSettled([
+    input(terrainTexturePrefix + "indices:" + sector.index),
+    input(terrainTexturePrefix + "weights:" + sector.weights),
+  ]);
+  if (indexRead.status === "rejected") throw indexRead.reason;
+  if (weightRead.status === "rejected") throw weightRead.reason;
+  const index = indexRead.value;
+  const weightMap = weightRead.value;
   if (
     index?.width !== 1024 ||
     index.height !== 1024 ||
@@ -256,38 +351,82 @@ async function loadSectorInputs(name: string, input: Input, read: TerrainSectorR
   return { sector, index, weightMap, input };
 }
 
-const materialCacheBytes = 16 * 1024 * 1024;
-function cacheSectorMaterials(input: Input): Input {
-  const images = new Map<string, Promise<Image | null>>();
-  let retained = 0;
-  return (id) => {
-    const existing = images.get(id);
+function cacheTerrainMaterials(input: Input): Input {
+  type Entry = { image: StreetTextureImage | WeakRef<StreetTextureImage> | null; bytes: number };
+  const pending = new Map<string, ReturnType<Input>>();
+  const ready = new Map<string, Entry>();
+  const { terrainMaterialCacheBytes, terrainMaterialCacheEntries } = streetTexturePlanning;
+  let retainedBytes = 0;
+  const retain = (key: string, image: StreetTextureImage | null, bytes: number) => {
+    if (image && bytes > terrainMaterialCacheBytes) {
+      ready.set(key, { image: new WeakRef(image), bytes });
+    } else {
+      ready.set(key, { image, bytes });
+      retainedBytes += bytes;
+      for (const entry of ready.values()) {
+        if (retainedBytes <= terrainMaterialCacheBytes) break;
+        if (!entry.image || entry.image instanceof WeakRef) continue;
+        // An active bake can still share this image after it leaves the strong cache.
+        entry.image = new WeakRef(entry.image);
+        retainedBytes -= entry.bytes;
+      }
+    }
+    while (ready.size > terrainMaterialCacheEntries) {
+      const oldest = ready.keys().next().value!;
+      const entry = ready.get(oldest)!;
+      if (!(entry.image instanceof WeakRef)) retainedBytes -= entry.bytes;
+      ready.delete(oldest);
+    }
+  };
+  const lookup = (key: string) => {
+    const loading = pending.get(key);
+    if (loading) return loading;
+    const entry = ready.get(key);
+    if (!entry) return;
+    ready.delete(key);
+    if (!(entry.image instanceof WeakRef)) {
+      ready.set(key, entry);
+      return Promise.resolve(entry.image);
+    }
+    const image = entry.image.deref();
+    if (image) {
+      retain(key, image, entry.bytes);
+      return Promise.resolve(image);
+    }
+  };
+  return (id, baseOnly) => {
+    const fullKey = "mips:" + id;
+    const key = baseOnly ? "base:" + id : fullKey;
+    // A decoded mip chain can also serve a base-level read.
+    const existing = lookup(fullKey) ?? (baseOnly ? lookup(key) : undefined);
     if (existing) return existing;
-    // Missing inputs are stable for the current file selection. Successful inputs
-    // are retained only while this sector is live and within its image budget.
-    const pending = input(id).then(
-      (image) => {
-        if (image) {
-          const bytes =
-            image.rgba.byteLength +
-            (image.authoredMips?.reduce((total, mip) => total + mip.rgba.byteLength, 0) ?? 0);
-          if (retained + bytes > materialCacheBytes) images.delete(id);
-          else retained += bytes;
-        }
+    const loading = input(id, baseOnly)
+      .then((image) => {
+        const bytes = image
+          ? image.rgba.byteLength +
+            (image.authoredMips?.reduce((sum, mip) => sum + mip.rgba.byteLength, 0) ?? 0)
+          : 0;
+        retain(key, image, bytes);
         return image;
-      },
-      (error) => {
-        images.delete(id);
-        throw error;
-      },
-    );
-    images.set(id, pending);
-    return pending;
+      })
+      .finally(() => pending.delete(key));
+    pending.set(key, loading);
+    return loading;
   };
 }
 
 export class DynamicTerrainSectorCache {
   private readonly entries = new Map<string, ReturnType<typeof loadSectorInputs>>();
+  private materials = new WeakMap<Input, Input>();
+
+  materialInput(input: Input): Input {
+    let cached = this.materials.get(input);
+    if (!cached) {
+      cached = cacheTerrainMaterials(input);
+      this.materials.set(input, cached);
+    }
+    return cached;
+  }
 
   read(name: string, input: Input, read: TerrainSectorReader) {
     const existing = this.entries.get(name);
@@ -296,15 +435,12 @@ export class DynamicTerrainSectorCache {
       this.entries.set(name, existing);
       return existing;
     }
+    const materialInput = this.materialInput(input);
     const inputs = loadSectorInputs(name, input, read).then(
-      (data) =>
-        data && {
-          ...data,
-          input: cacheSectorMaterials(input),
-        },
+      (data) => data && { ...data, input: materialInput },
     );
     this.entries.set(name, inputs);
-    // Each of the two recent sectors holds 20 MiB of maps and up to 16 MiB of materials.
+    // Each cached sector holds 20 MiB of maps. Materials share a separate budget.
     if (this.entries.size > 2) this.entries.delete(this.entries.keys().next().value!);
     const discard = () => {
       if (this.entries.get(name) === inputs) this.entries.delete(name);
@@ -317,6 +453,7 @@ export class DynamicTerrainSectorCache {
 
   clear() {
     this.entries.clear();
+    this.materials = new WeakMap();
   }
 }
 
@@ -331,6 +468,8 @@ function raster(source: ComposedTerrainSource, keepFrames: boolean) {
   const frameBary = keepFrames ? new Float32Array(side * side * 2) : undefined;
   const maskAlpha = localMask ? new Float32Array(side * side) : undefined;
   const maskUV = localMask?.uv ? new Float32Array(side * side * 2) : undefined;
+  const tintCoordinates = localTint?.sector?.uv;
+  const tintUV = tintCoordinates ? new Float32Array(side * side * 2) : undefined;
   for (let at = 0; at < triangles.length; at += 3) {
     const ia = triangles[at],
       ib = triangles[at + 1],
@@ -390,6 +529,14 @@ function raster(source: ComposedTerrainSource, keepFrames: boolean) {
                 v * (localTint.rgb[ic * colorStride + lane] - base)) /
               255;
           }
+        if (tintCoordinates && tintUV)
+          for (let lane = 0; lane < 2; lane++) {
+            const base = tintCoordinates[ia * 2 + lane];
+            tintUV[i * 2 + lane] =
+              base +
+              u * (tintCoordinates[ib * 2 + lane] - base) +
+              v * (tintCoordinates[ic * 2 + lane] - base);
+          }
         for (let lane = 0; lane < 7; lane++) {
           const base = vertices[a + 2 + lane];
           attributes[i * 7 + lane] =
@@ -408,6 +555,7 @@ function raster(source: ComposedTerrainSource, keepFrames: boolean) {
     frameBary,
     maskAlpha,
     maskUV,
+    tintUV,
   };
 }
 
@@ -642,13 +790,30 @@ function mixTint(rgb: number[], tint: number[], gain: number, amount: number) {
   const light = luminance(rgb) * gain;
   for (let c = 0; c < 3; c++) rgb[c] += amount * (tint[c] * light - rgb[c]);
 }
+const { minimumPeak: minimumTerrainWeightPeak, minimumHeightScale: minimumSectorHeightWeight } =
+  terrainSectorWeightShape;
+
 function sharpen(values: number[], powers: number[], auxiliary?: number) {
-  const peak = Math.max(values[0], values[1], values[2], values[3], auxiliary ?? 0, 0.00001);
+  const peak = Math.max(
+    values[0],
+    values[1],
+    values[2],
+    values[3],
+    auxiliary ?? 0,
+    minimumTerrainWeightPeak,
+  );
   // Local terrain has a fifth powered lane, even when its authored weight is zero.
-  const powered = auxiliary === undefined ? 0 : (auxiliary / peak) ** 10 - 0.001;
+  const powered =
+    auxiliary === undefined ? 0 : (auxiliary / peak) ** terrainAuxiliaryBlend.power - 0.001;
   let total = powered;
   for (let i = 0; i < 4; i++) {
-    values[i] = (values[i] / peak) ** powers[i] - 0.001;
+    const normalized = values[i] / peak;
+    const power = powers[i];
+    const shaped =
+      power === 1 || ((normalized === 0 || normalized === 1) && Number.isFinite(power) && power > 0)
+        ? normalized
+        : normalized ** power;
+    values[i] = shaped - 0.001;
     total += values[i];
   }
   total = Math.max(total, 0.00001);
@@ -684,17 +849,20 @@ function extendEdges(rgba: Uint8ClampedArray, covered: Uint8Array, detailNormal?
 
 type SectorInputs = NonNullable<Awaited<ReturnType<typeof loadSectorInputs>>>;
 
+type SectorSamplingInputs = Pick<SectorInputs, "sector" | "index" | "weightMap">;
+
 type SectorMips = { base: Image; next?: Image; blend: number };
 
 function sectorMips(image: StreetTextureImage, du: number, dv: number): SectorMips {
   const mips = image.authoredMips;
-  if (!mips?.length || (!du && !dv)) return { base: image, blend: 0 };
+  const base = { width: image.width, height: image.height, rgba: image.rgba };
+  if (!mips?.length || (!du && !dv)) return { base, blend: 0 };
   const level = Math.min(
     mips.length,
     Math.max(0, Math.log2(Math.max(image.width * du, image.height * dv))),
   );
   const first = Math.floor(level);
-  return { base: first ? mips[first - 1] : image, next: mips[first], blend: level - first };
+  return { base: first ? mips[first - 1] : base, next: mips[first], blend: level - first };
 }
 
 function sampleSectorChannel(mips: SectorMips, u: number, v: number, channel: number) {
@@ -715,37 +883,59 @@ async function readSectorLayers(
   footprint?: readonly [number, number],
 ) {
   const { sector } = inputs;
-  const read = (role: string, key: string) => inputs.input(terrainTexturePrefix + role + ":" + key);
+  const read = (role: string, key: string) =>
+    inputs.input(terrainTexturePrefix + role + ":" + key, !footprint);
   const material = new Map<
     number,
     { color: SectorMips; height: SectorMips; normal?: SectorMips }
   >();
-  for (const id of needed) {
+  const ids = [...needed];
+  let tintInputs: Promise<[StreetTextureImage | null, StreetTextureImage | null]> | undefined;
+  const readLayer = async (id: number) => {
     const row = sector.rows[id];
     if (
       !row ||
       (row.selector !== 1 && row.selector !== 2) ||
       ![row.sx, row.sy, row.ox, row.oy, row.gain, row.bias, row.strength].every(Number.isFinite)
     )
-      continue;
-    const [color, height, normal] = await Promise.all([
+      return;
+    const pending = Promise.all([
       read("color", row.color),
       read("height", row.height),
       footprint && row.normalGain > 0 ? read("normal", row.normal) : null,
     ]);
-    if (!color || !height || (footprint && row.normalGain !== 0 && !normal)) continue;
+    // Tint inputs are shared by the page and can load alongside the layer
+    // images. Only successfully decoded layers determine whether they are used.
+    if (row.tint && !tintInputs) {
+      tintInputs = Promise.all([
+        read("tint", sector.tint),
+        read("tint-correction", sector.correction),
+      ]);
+      void tintInputs.catch(() => {});
+    }
+    const [color, height, normal] = await pending;
+    if (!color || !height || (footprint && row.normalGain !== 0 && !normal)) return;
     const du = Math.abs(row.sx) * (footprint?.[0] ?? 0),
       dv = Math.abs(row.sy) * (footprint?.[1] ?? 0);
-    material.set(id, {
+    return {
       color: sectorMips(color, du, dv),
       height: sectorMips(height, du, dv),
       normal: normal ? sectorMips(normal, du, dv) : undefined,
-    });
-  }
+    };
+  };
+  const layers: Awaited<ReturnType<typeof readLayer>>[] = [];
+  let nextLayer = 0;
+  const readLayers = async () => {
+    while (nextLayer < ids.length) {
+      const index = nextLayer++;
+      layers[index] = await readLayer(ids[index]);
+    }
+  };
+  const readers = Math.min(ids.length, streetBudgets.terrainReads);
+  await Promise.all(Array.from({ length: readers }, readLayers));
+  for (const [index, layer] of layers.entries()) if (layer) material.set(ids[index], layer);
   const hasTint = [...material.keys()].some((id) => sector.rows[id].tint);
-  const [tintMap, correctionMap] = hasTint
-    ? await Promise.all([read("tint", sector.tint), read("tint-correction", sector.correction)])
-    : [];
+  const [tintMap, correctionMap] = hasTint ? ((await tintInputs) ?? []) : [];
   return { material, tintMap, correctionMap, hasTint, authoredPage: Boolean(footprint) };
 }
 
@@ -772,6 +962,29 @@ function shapeSectorWeights(
 ) {
   const { material } = layers;
   const { ids, weights, powers } = scratch;
+  const [a, b, c, d] = weights;
+  const active =
+    a === 0 && b === 0 && c === 0
+      ? 3
+      : a === 0 && b === 0 && d === 0
+        ? 2
+        : a === 0 && c === 0 && d === 0
+          ? 1
+          : b === 0 && c === 0 && d === 0
+            ? 0
+            : -1;
+  // Above the peak floor, a single lane always sharpens to exactly one.
+  if (active >= 0 && weights[active] * minimumSectorHeightWeight >= minimumTerrainWeightPeak) {
+    const row = sector.rows[ids[active]];
+    if (!row || !material.has(ids[active])) return;
+    let gain = 0;
+    if (needsHeight) {
+      if (!Number.isFinite(row.surfaceGain) || !Number.isFinite(row.pageAlphaGain)) return;
+      gain = weights[active] * row.surfaceGain;
+    }
+    weights[active] = 1;
+    return gain;
+  }
   let surfaceGain = 0,
     auxiliaryInputs = true;
   for (let i = 0; i < 4; i++) {
@@ -786,7 +999,7 @@ function shapeSectorWeights(
     }
     if (!row || !item) continue;
     const h = sampleSectorChannel(item.height, u * row.sx + row.ox, v * row.sy + row.oy, 2);
-    weights[i] = unit(weights[i] * Math.max(0.01, (h - row.bias) * row.gain));
+    weights[i] = unit(weights[i] * Math.max(minimumSectorHeightWeight, (h - row.bias) * row.gain));
   }
   sharpen(weights, powers);
   if (
@@ -883,9 +1096,16 @@ function sampleSectorPage(
   return { pageAlpha, surfaceGain };
 }
 
+function sectorBlendHeight(pageAlpha: number, surfaceGain: number) {
+  const { heightMidpoint } = terrainAuxiliaryBlend;
+  return unit(heightMidpoint + (pageAlpha - heightMidpoint) * surfaceGain);
+}
+
 async function bakeSectorTerrainPage(
   source: TerrainPageSource,
   inputs: SectorInputs,
+  trace?: StreetPipelineTrace,
+  acquireShade?: AcquireTerrainShade,
 ): Promise<StreetTextureImage | null> {
   const { sector, index, weightMap } = inputs;
   const [left, bottom, right, top] = source.bounds;
@@ -894,26 +1114,16 @@ async function bakeSectorTerrainPage(
     scratch = sectorPageScratch();
   const adjacent = new Set<number>();
   const coefficients = [0, 0, 0, 0];
-  const blendedIds: number[] = [];
-  const blendedWeights: number[] = [];
-  const readFootprintTap = (east: number, north: number, tap: number) => {
-    corners(
-      index,
-      weightMap,
-      sectorFootprintWeightUV(east, index.width, weightMap.width, tap & 1),
-      sectorFootprintWeightUV(north, index.height, weightMap.height, tap >> 1),
-      scratch.ids,
-      scratch.weights,
-    );
-  };
-  const { ids, weights, native, normal } = scratch;
+  const readFootprintTap = sectorFootprintTap(index, weightMap, scratch);
+  const { ids, weights } = scratch;
   // Preserve close detail in the sector crop independently of its aspect ratio.
-  const density = source.localDetail
-    ? Math.min(
-        nativeTerrainPageSamplesPerMeter,
-        closeTerrainPageMaximumSide / Math.max(right - left, top - bottom),
-      )
-    : nativeTerrainPageSamplesPerMeter;
+  const density =
+    source.localDetail || source.blend
+      ? Math.min(
+          nativeTerrainPageSamplesPerMeter,
+          closeTerrainPageMaximumSide / Math.max(right - left, top - bottom),
+        )
+      : nativeTerrainPageSamplesPerMeter;
   const width = Math.ceil((right - left) * density);
   const height = Math.ceil((top - bottom) * density);
   const u = Float64Array.from(
@@ -924,6 +1134,7 @@ async function bakeSectorTerrainPage(
     { length: height },
     (_, row) => 1 - (bottom + ((row + 0.5) / height) * (top - bottom) - y) / 512,
   );
+  const endCoverage = trace?.("Scan sector layer coverage", source.control.id);
   for (const north of v)
     for (const east of u) {
       corners(index, weightMap, east, north, ids, weights);
@@ -936,22 +1147,81 @@ async function bakeSectorTerrainPage(
         for (let i = 0; i < 4; i++) if (weights[i] > 0) adjacent.add(ids[i]);
       }
     }
-  const layers = await readSectorLayers(inputs, new Set([...needed, ...adjacent]), [
-    (right - left) / (width * 512),
-    (top - bottom) / (height * 512),
-  ]);
+  endCoverage?.();
+  const endLayerWait = trace?.("Wait for sector layers", source.control.id);
+  const layers = await readSectorLayers(
+    inputs,
+    new Set([...needed, ...adjacent]),
+    source.blend ? undefined : [(right - left) / (width * 512), (top - bottom) / (height * 512)],
+  ).finally(endLayerWait);
   if (
     [...needed].some((id) => !layers.material.has(id)) ||
     (layers.hasTint && (!layers.tintMap || !layers.correctionMap))
   )
     return null;
+  const page = { source, inputs: { sector, index, weightMap }, layers, needed, u, v };
+  if (acquireShade?.sectorPage) return acquireShade.sectorPage(page);
+  const releaseShade = acquireShade ? await acquireShade() : undefined;
+  const endSectorShade = trace?.("Shade page pixels", source.control.id);
+  try {
+    return shadeSectorTerrainPage(page);
+  } finally {
+    endSectorShade?.();
+    releaseShade?.();
+  }
+}
+
+export type PreparedSectorPage = {
+  source: TerrainPageSource;
+  inputs: SectorSamplingInputs;
+  layers: Awaited<ReturnType<typeof readSectorLayers>>;
+  needed: Set<number>;
+  u: Float64Array;
+  v: Float64Array;
+};
+
+function sectorFootprintTap(
+  index: SectorInputs["index"],
+  weightMap: SectorInputs["weightMap"],
+  scratch: ReturnType<typeof sectorPageScratch>,
+) {
+  return (east: number, north: number, tap: number) => {
+    corners(
+      index,
+      weightMap,
+      sectorFootprintWeightUV(east, index.width, weightMap.width, tap & 1),
+      sectorFootprintWeightUV(north, index.height, weightMap.height, tap >> 1),
+      scratch.ids,
+      scratch.weights,
+    );
+  };
+}
+
+export function shadeSectorTerrainPage({
+  source,
+  inputs,
+  layers,
+  needed,
+  u,
+  v,
+}: PreparedSectorPage): StreetTextureImage | null {
+  const { sector, index, weightMap } = inputs;
+  const width = u.length;
+  const height = v.length;
+  const scratch = sectorPageScratch();
+  const coefficients = [0, 0, 0, 0];
+  const blendedIds: number[] = [];
+  const blendedWeights: number[] = [];
+  const readFootprintTap = sectorFootprintTap(index, weightMap, scratch);
+  const { ids, weights, native, normal } = scratch;
   const rgba = new Uint8ClampedArray(width * height * 4),
-    detailNormal = new Uint8Array(width * height * 2);
+    detailNormal = source.blend ? undefined : new Uint8Array(width * height * 2);
   for (let row = 0, p = 0; row < height; row++)
     for (let col = 0; col < width; col++, p++) {
       const east = u[col];
       const north = v[row];
       let total = 0;
+      let height = 1;
       if (source.localDetail && sectorMaterialFootprint(index, east, north, coefficients)) {
         blendedIds.length = 0;
         blendedWeights.length = 0;
@@ -993,19 +1263,22 @@ async function bakeSectorTerrainPage(
         corners(index, weightMap, east, north, ids, weights);
         // Full auxiliary coverage gives the sector unit weight. Only RGB and
         // normal XY are consumed by this draw.
-        if (!sampleSectorPage(sector, layers, east, north, false, scratch)) return null;
+        const page = sampleSectorPage(sector, layers, east, north, Boolean(source.blend), scratch);
+        if (!page) return null;
+        if (source.blend) height = sectorBlendHeight(page.pageAlpha, page.surfaceGain);
       }
       for (let i = 0; i < 3; i++) rgba[p * 4 + i] = display(native[i]);
-      rgba[p * 4 + 3] = 255;
-      for (let i = 0; i < 2; i++) detailNormal[p * 2 + i] = Math.round(unit(normal[i]) * 255);
+      rgba[p * 4 + 3] = Math.round(height * 255);
+      if (detailNormal)
+        for (let i = 0; i < 2; i++) detailNormal[p * 2 + i] = Math.round(unit(normal[i]) * 255);
     }
-  const sectorRelief = bakeSectorRelief(source, inputs, layers, needed);
+  const sectorRelief = source.blend ? undefined : bakeSectorRelief(source, inputs, layers, needed);
   return { width, height, rgba, detailNormal, sectorRelief };
 }
 
 function bakeSectorRelief(
   source: TerrainPageSource,
-  { sector, index, weightMap }: SectorInputs,
+  { sector, index, weightMap }: SectorSamplingInputs,
   layers: Awaited<ReturnType<typeof readSectorLayers>>,
   needed: ReadonlySet<number>,
 ): StreetSectorReliefImage | undefined {
@@ -1056,45 +1329,148 @@ export async function bakeDynamicTerrain(
   input: Input,
   readSector: TerrainSectorReader,
   cache: DynamicTerrainSectorCache,
+  centerTerrainLookahead?: CenterTerrainLookahead | false,
+  trace?: StreetPipelineTrace,
+  acquireShade?: AcquireTerrainShade,
 ): Promise<StreetTextureImage | null> {
   // Derive the sector from the material ID so cached meshes use the same lookup.
   const name = source.control.id.slice(
     dynamicTerrainPrefix.length,
     dynamicTerrainPrefix.length + 7,
   );
-  const inputs = await cache.read(name, input, readSector);
-  if (!inputs) return null;
-  if (source.sectorOnly) return bakeSectorTerrainPage(source, inputs);
-  const { control } = source;
-  const { sector, index, weightMap } = inputs;
-  const read = (role: string, key: string) => inputs.input(terrainTexturePrefix + role + ":" + key);
-  const localColors: Image[] = [],
-    localHeights: Image[] = [];
-  for (let i = 0; i < 4; i++) {
-    const color = await read("color", source.colors[i]),
-      height = await read("height", source.heights[i]);
-    if (!color || !height) return null;
-    localColors.push(color);
-    localHeights.push(height);
+  const endIndexWait = trace?.("Wait for sector index", source.control.id);
+  const sectorReady = cache.read(name, input, readSector).finally(endIndexWait);
+  if (source.sectorOnly) {
+    const inputs = await sectorReady;
+    return inputs && bakeSectorTerrainPage(source, inputs, trace, acquireShade);
   }
+  const overlapCenterInputs = centerTerrainLookahead === isolatedCenterTerrainPage;
+  let inputs = overlapCenterInputs ? undefined : await sectorReady;
+  if (!overlapCenterInputs && !inputs) return null;
+  const { control } = source;
+  const { primary, secondary, reroute, tintMode } = control.fields;
+  const materialInput = inputs?.input ?? cache.materialInput(input);
+  const read = (role: string, key: string) =>
+    materialInput(terrainTexturePrefix + role + ":" + key, true);
+  const localColors: (StreetTextureImage | null)[] = [];
+  const localHeights: (StreetTextureImage | null)[] = [];
   const localSector = source.localTint?.sector;
-  const localTintImage = localSector ? await read("tint", localSector.key) : undefined;
-  if (localSector && !localTintImage) return null;
-  const localMaskImage = source.localMask
-    ? source.localMask.key === sector.weights
-      ? weightMap
-      : await read("weights", source.localMask.key)
-    : undefined;
-  if (source.localMask && !localMaskImage) return null;
+  const localMask = source.localMask;
+  let localTintImage: StreetTextureImage | null | undefined;
+  let localMaskImage: StreetTextureImage | null | undefined;
   const normalStrength = source.localNormals?.strength;
-  const normalMaps =
-    source.localNormals && normalStrength
-      ? await Promise.all(
-          source.localNormals.keys.map((key, i) =>
-            key && normalStrength[i] > 0 ? read("normal", key).catch(() => null) : null,
-          ),
-        )
-      : [];
+  const normalKeys = source.localNormals?.keys ?? [];
+  const normalMaps: (StreetTextureImage | null)[] = [];
+  const readLocalNormal = (i: number) => {
+    const key = normalKeys[i];
+    return key && normalStrength && normalStrength[i] > 0
+      ? read("normal", key).catch(() => null)
+      : null;
+  };
+  const readLocalMask = (sectorInputs: SectorInputs) =>
+    localMask
+      ? localMask.key === sectorInputs.sector.weights
+        ? sectorInputs.weightMap
+        : read("weights", localMask.key)
+      : undefined;
+  const endLocalWait = trace?.("Wait for local layers", source.control.id);
+  try {
+    if (centerTerrainLookahead) {
+      // Drain color, height and normal reads together so a slow lane does not
+      // hold up the other inputs. Each job writes back to its authored lane.
+      const jobs: (() => Promise<void>)[] = [];
+      for (let i = 0; i < source.colors.length; i++) {
+        jobs.push(
+          async () => {
+            localColors[i] = await read("color", source.colors[i]);
+          },
+          async () => {
+            localHeights[i] = await read("height", source.heights[i]);
+          },
+        );
+        if (normalKeys[i] && normalStrength && normalStrength[i] > 0)
+          jobs.push(async () => {
+            normalMaps[i] = await readLocalNormal(i);
+          });
+      }
+      if (localSector)
+        jobs.push(async () => {
+          localTintImage = await read("tint", localSector.key);
+        });
+      if (localMask)
+        jobs.push(async () => {
+          const sectorInputs = await sectorReady;
+          if (sectorInputs) localMaskImage = await readLocalMask(sectorInputs);
+        });
+      let next = 0;
+      let failed = false;
+      const readJobs = async () => {
+        try {
+          while (!failed && next < jobs.length) await jobs[next++]();
+        } catch (error) {
+          failed = true;
+          throw error;
+        }
+      };
+      const { centerTerrainLocalReadsInFlight, centerTerrainSectorMapReads } =
+        streetTexturePlanning;
+      const startReaders = (count: number) =>
+        Array.from({ length: Math.min(count, jobs.length - next) }, readJobs);
+      // Leave room in the existing read budget for both sector maps while their
+      // metadata resolves. Once the maps settle, let local reads use all slots.
+      const readers = overlapCenterInputs
+        ? startReaders(centerTerrainLocalReadsInFlight - centerTerrainSectorMapReads)
+        : startReaders(centerTerrainLocalReadsInFlight);
+      const remaining = overlapCenterInputs
+        ? sectorReady.then(
+            async (ready) => {
+              if (!ready) {
+                failed = true;
+                return;
+              }
+              inputs = ready;
+              const settled = await Promise.allSettled(startReaders(centerTerrainSectorMapReads));
+              const failure = settled.find((reader) => reader.status === "rejected");
+              if (failure) throw failure.reason;
+            },
+            (error) => {
+              failed = true;
+              throw error;
+            },
+          )
+        : undefined;
+      // The reserved page keeps its slot until work already started has drained.
+      const results = await Promise.allSettled(remaining ? [...readers, remaining] : readers);
+      const failure = results.find((reader) => reader.status === "rejected");
+      if (failure) throw failure.reason;
+      if (!inputs) return null;
+    } else {
+      for (let i = 0; i < source.colors.length; i++) {
+        const [color, height] = await Promise.all([
+          read("color", source.colors[i]),
+          read("height", source.heights[i]),
+        ]);
+        if (!color || !height) return null;
+        localColors.push(color);
+        localHeights.push(height);
+      }
+      localTintImage = localSector ? await read("tint", localSector.key) : undefined;
+      if (localSector && !localTintImage) return null;
+      localMaskImage = await readLocalMask(inputs!);
+      if (localMask && !localMaskImage) return null;
+      normalMaps.push(...(await Promise.all(normalKeys.map((_, i) => readLocalNormal(i)))));
+    }
+    if (
+      !localColors.every((image) => image !== null) ||
+      !localHeights.every((image) => image !== null)
+    )
+      return null;
+    if ((localSector && !localTintImage) || (localMask && !localMaskImage)) return null;
+  } finally {
+    endLocalWait?.();
+  }
+  if (!inputs) return null;
+  const { sector, index, weightMap } = inputs;
   const frames = source.localNormals?.frames;
   const {
     attributes,
@@ -1106,9 +1482,12 @@ export async function bakeDynamicTerrain(
     frameBary,
     maskAlpha,
     maskUV,
+    tintUV,
   } = raster(
     source,
-    Boolean(frames && normalMaps.some((map, i) => map && (control.primaryMask & (1 << i)) === 0)),
+    Boolean(
+      frames && normalMaps.some((map, i) => map && (control.fields.primaryMask & (1 << i)) === 0),
+    ),
   );
   if (!covered.some(Boolean)) return null;
   const maskResidual =
@@ -1125,8 +1504,7 @@ export async function bakeDynamicTerrain(
     { length: side },
     (_, row) => 1 - (bottom + ((row + 0.5) / side) * (top - bottom) - y) / 512,
   );
-  const selected = (i: number) => (control.layerMask >>> i) & 1;
-  const [red, green, blue, residual] = [0, 1, 2, 3].map(selected);
+  const [red, green, blue, residual] = reroute;
   const authoredWeight = (at: number, p: number) => {
     const r = attributes[at + 4],
       g = attributes[at + 5],
@@ -1144,164 +1522,181 @@ export async function bakeDynamicTerrain(
     corners(index, weightMap, sectorU[p % side], sectorV[Math.floor(p / side)], ids, weights);
     for (let i = 0; i < 4; i++) if (weights[i] > 0) needed.add(ids[i]);
   }
-  const layers = await readSectorLayers(inputs, needed);
-  const { material } = layers;
-  const rgba = new Uint8ClampedArray(side * side * 4),
-    localPowers = source.strength.map(exponent);
-  const scratch = sectorPageScratch(ids, weights);
-  const { native, rowColor } = scratch;
-  const local = [0, 0, 0, 0],
-    base = [0, 0, 0],
-    vertexTint = [0, 0, 0];
-  const localTintSample = [0, 0, 0],
-    tintScale = source.localTint?.scale;
-  const detailNormal = normalMaps.some(Boolean) ? new Uint8Array(side * side * 2) : undefined;
-  const rowNormal = [0, 0, 0],
-    normalFrame = [0, 0, 0],
-    primaryFrame = [0, 0, 0, 0],
-    secondaryFrame = [0, 0, 0, 0],
-    rotation = [0, 0, 0];
-  for (let p = 0; p < covered.length; p++) {
-    if (!covered[p]) continue;
-    const at = p * 7,
-      up = attributes[at] * 128,
-      vp = attributes[at + 1] * 128,
-      us = attributes[at + 2],
-      vs = attributes[at + 3];
-    const r = attributes[at + 4],
-      g = attributes[at + 5],
-      b = attributes[at + 6];
-    local[0] = r;
-    local[1] = g;
-    local[2] = b;
-    local[3] = maskResidual?.[p] ?? unit(1 - r - g - b);
-    for (let i = 0; i < 4; i++) {
-      const primary = (control.primaryMask & (1 << i)) !== 0;
-      const h = samplePacked(localHeights[i], primary ? up : us, primary ? vp : vs);
-      local[i] = unit(local[i] * Math.max(0.01, (h - source.bias[i]) * source.gain[i]));
-    }
-    const auxiliary = auxiliaryWeights?.[p] ?? 0;
-    let auxiliaryWeight = 0,
-      sectorReady = false;
-    if (!auxiliary) sharpen(local, localPowers, 0);
-    if (
-      material.size &&
-      (auxiliary > 0 || (authoredWeight(at, p) > 0.01 && sectorWeight(local) > 0))
-    ) {
-      const u = sectorU[p % side],
-        v = sectorV[Math.floor(p / side)];
-      corners(index, weightMap, u, v, ids, weights);
-      const page = sampleSectorPage(sector, layers, u, v, auxiliary > 0, scratch);
-      if (page) {
-        const { pageAlpha, surfaceGain } = page;
-        sectorReady = true;
-        if (auxiliary) {
-          // In the top projection the page writer's normal/alpha target
-          // supplies the B channel for the deferred auxiliary height.
-          const midpoint = 126 / 255;
-          const height = Math.max(0.01, unit(midpoint + (pageAlpha - midpoint) * surfaceGain));
-          const localFade = unit(1 - 5 * (auxiliary - 0.8));
-          for (let i = 0; i < 4; i++) local[i] *= localFade;
-          auxiliaryWeight = sharpen(local, localPowers, auxiliary * height);
+  const endSectorWait = trace?.("Wait for sector layers", source.control.id);
+  const layers = await readSectorLayers(inputs, needed).finally(endSectorWait);
+  if (source.requireSector && layers.hasTint && (!layers.tintMap || !layers.correctionMap))
+    return null;
+  const releaseShade = acquireShade ? await acquireShade() : undefined;
+  const endShade = trace?.("Shade page pixels", source.control.id);
+  try {
+    const { material } = layers;
+    const rgba = new Uint8ClampedArray(side * side * 4),
+      localPowers = source.strength.map(exponent);
+    const scratch = sectorPageScratch(ids, weights);
+    const { native, rowColor } = scratch;
+    const local = [0, 0, 0, 0],
+      base = [0, 0, 0],
+      vertexTint = [0, 0, 0];
+    const localTintSample = [0, 0, 0],
+      tintScale = source.localTint?.scale;
+    const detailNormal = normalMaps.some(Boolean) ? new Uint8Array(side * side * 2) : undefined;
+    const rowNormal = [0, 0, 0],
+      normalFrame = [0, 0, 0],
+      primaryFrame = [0, 0, 0, 0],
+      secondaryFrame = [0, 0, 0, 0],
+      rotation = [0, 0, 0];
+    for (let p = 0; p < covered.length; p++) {
+      if (!covered[p]) continue;
+      const at = p * 7,
+        up = attributes[at] * primary[0] + primary[2],
+        vp = attributes[at + 1] * primary[1] + primary[3],
+        us = attributes[at + 2] * secondary[0] + secondary[2],
+        vs = attributes[at + 3] * secondary[1] + secondary[3];
+      const r = attributes[at + 4],
+        g = attributes[at + 5],
+        b = attributes[at + 6];
+      local[0] = r;
+      local[1] = g;
+      local[2] = b;
+      local[3] = maskResidual?.[p] ?? unit(1 - r - g - b);
+      for (let i = 0; i < 4; i++) {
+        const primary = (control.fields.primaryMask & (1 << i)) !== 0;
+        const h = samplePacked(localHeights[i], primary ? up : us, primary ? vp : vs);
+        local[i] = unit(local[i] * Math.max(0.01, (h - source.bias[i]) * source.gain[i]));
+      }
+      const auxiliary = auxiliaryWeights?.[p] ?? 0;
+      let auxiliaryWeight = 0,
+        sectorReady = false;
+      if (!auxiliary) sharpen(local, localPowers, 0);
+      if (
+        material.size &&
+        (auxiliary > 0 || (authoredWeight(at, p) > 0.01 && sectorWeight(local) > 0))
+      ) {
+        const u = sectorU[p % side],
+          v = sectorV[Math.floor(p / side)];
+        corners(index, weightMap, u, v, ids, weights);
+        const page = sampleSectorPage(sector, layers, u, v, auxiliary > 0, scratch);
+        if (page) {
+          const { pageAlpha, surfaceGain } = page;
+          sectorReady = true;
+          if (auxiliary) {
+            // In the top projection the page writer's normal/alpha target
+            // supplies the B channel for the deferred auxiliary height.
+            const height = Math.max(0.01, sectorBlendHeight(pageAlpha, surfaceGain));
+            const { localFadeScale, localFadeStart } = terrainAuxiliaryBlend;
+            const localFade = unit(1 - localFadeScale * (auxiliary - localFadeStart));
+            for (let i = 0; i < 4; i++) local[i] *= localFade;
+            auxiliaryWeight = sharpen(local, localPowers, auxiliary * height);
+          }
         }
       }
-    }
-    if (auxiliary && !sectorReady) sharpen(local, localPowers, 0);
-    base.fill(0);
-    let nx = 0,
-      ny = 0,
-      nz = 0;
-    if (colors && tintScale)
-      for (let c = 0; c < 3; c++) vertexTint[c] = toLinear(colors[p * colorStride + c]);
-    let sampledLocalTint = false;
-    let mixedFrameValid: boolean | undefined;
-    for (let i = 0; i < 4; i++) {
-      if (local[i] <= 0 || (sectorReady && selected(i))) continue;
-      const primary = (control.primaryMask & (1 << i)) !== 0;
-      const u = primary ? up : us,
-        v = primary ? vp : vs;
-      if (detailNormal && normalStrength) {
-        const map = normalMaps[i];
-        if (map) {
-          rowNormal.fill(0);
-          addColor(map, u, v, 1, rowNormal, unorm);
-          const x = (2 * rowNormal[0] - 1) * normalStrength[i],
-            y = (2 * rowNormal[1] - 1) * normalStrength[i];
-          const z = Math.sqrt(Math.max(0.0001, 1 - x * x - y * y));
-          const weight = local[i] / Math.sqrt(x * x + y * y + z * z);
-          if (frames && !primary && frameFaces && frameBary) {
-            mixedFrameValid ??= mixedFrameAt(
-              frames,
-              source.triangles,
-              frameFaces[p],
-              frameBary[p * 2],
-              frameBary[p * 2 + 1],
-              normalFrame,
-              primaryFrame,
-              secondaryFrame,
-              rotation,
-            );
-            if (mixedFrameValid) {
-              const [cos, sin, handedness] = rotation;
-              nx += (cos * x - sin * y * handedness) * weight;
-              ny += (sin * x + cos * y * handedness) * weight;
-              nz += z * weight;
-            } else nz += local[i];
-          } else {
-            nx += x * weight;
-            ny += y * weight;
-            nz += z * weight;
-          }
-        } else nz += local[i];
+      if (auxiliary && !sectorReady) {
+        if (source.requireSector) return null;
+        sharpen(local, localPowers, 0);
       }
-      if (colors && tintScale && (i < 3 || localSector)) {
-        rowColor.fill(0);
-        addColor(localColors[i], u, v, 1, rowColor);
-        const alpha = samplePacked(localHeights[i], u, v, 3);
-        const sectorAmount = localSector?.amount[i] ?? 0;
-        const vertexAmount = localSector?.vertexAmount[i] ?? 1;
-        mixTint(
-          rowColor,
-          vertexTint,
-          tintScale[i],
-          vertexAmount * (sectorAmount > 0 ? 1 - alpha : alpha),
-        );
-        if (localSector && localTintImage && sectorAmount > 0) {
-          if (!sampledLocalTint) {
-            localTintSample.fill(0);
-            const edge = 0.5 / 512;
-            const u = Math.max(edge, Math.min(1 - edge, attributes[at] * (508 / 512) + 2 / 512));
-            const v = Math.max(
-              edge,
-              Math.min(1 - edge, attributes[at + 1] * (508 / 512) + 2 / 512),
-            );
-            addColor(localTintImage, u, v, 1, localTintSample);
-            sampledLocalTint = true;
-          }
+      base.fill(0);
+      let nx = 0,
+        ny = 0,
+        nz = 0;
+      if (colors && tintScale)
+        for (let c = 0; c < 3; c++) vertexTint[c] = toLinear(colors[p * colorStride + c]);
+      let sampledLocalTint = false;
+      let mixedFrameValid: boolean | undefined;
+      for (let i = 0; i < 4; i++) {
+        const localWeight = local[i] * (sectorReady ? 1 - reroute[i] : 1);
+        if (localWeight <= 0) continue;
+        const primary = (control.fields.primaryMask & (1 << i)) !== 0;
+        const u = primary ? up : us,
+          v = primary ? vp : vs;
+        if (detailNormal && normalStrength) {
+          const map = normalMaps[i];
+          if (map) {
+            rowNormal.fill(0);
+            addColor(map, u, v, 1, rowNormal, unorm);
+            const x = (2 * rowNormal[0] - 1) * normalStrength[i],
+              y = (2 * rowNormal[1] - 1) * normalStrength[i];
+            const z = Math.sqrt(Math.max(0.0001, 1 - x * x - y * y));
+            const weight = localWeight / Math.sqrt(x * x + y * y + z * z);
+            if (frames && !primary && frameFaces && frameBary) {
+              mixedFrameValid ??= mixedFrameAt(
+                frames,
+                source.triangles,
+                frameFaces[p],
+                frameBary[p * 2],
+                frameBary[p * 2 + 1],
+                normalFrame,
+                primaryFrame,
+                secondaryFrame,
+                rotation,
+              );
+              if (mixedFrameValid) {
+                const [cos, sin, handedness] = rotation;
+                nx += (cos * x - sin * y * handedness) * weight;
+                ny += (sin * x + cos * y * handedness) * weight;
+                nz += z * weight;
+              } else nz += localWeight;
+            } else {
+              nx += x * weight;
+              ny += y * weight;
+              nz += z * weight;
+            }
+          } else nz += localWeight;
+        }
+        if (colors && tintScale && (i < 3 || localSector)) {
+          rowColor.fill(0);
+          addColor(localColors[i], u, v, 1, rowColor);
+          const alpha = samplePacked(localHeights[i], u, v, 3);
+          const sectorAmount = localSector?.amount[i] ?? 0;
+          const vertexAmount = localSector?.vertexAmount[i] ?? 1;
+          const multiplyTint = tintMode[i] === dpm.multiplyTint;
           mixTint(
             rowColor,
-            localTintSample,
-            localSector.scale[i],
-            sectorAmount * alpha * (1 - colors[p * colorStride + 3]),
+            vertexTint,
+            tintScale[i],
+            vertexAmount * (sectorAmount > 0 && !multiplyTint ? 1 - alpha : alpha),
           );
-        }
-        for (let c = 0; c < 3; c++) base[c] += local[i] * rowColor[c];
-      } else addColor(localColors[i], u, v, local[i], base);
+          if (localSector && localTintImage && sectorAmount > 0) {
+            if (!sampledLocalTint) {
+              localTintSample.fill(0);
+              const edge = 0.5 / 512;
+              const u =
+                tintUV?.[p * 2] ??
+                Math.max(edge, Math.min(1 - edge, attributes[at] * (508 / 512) + 2 / 512));
+              const v =
+                tintUV?.[p * 2 + 1] ??
+                Math.max(edge, Math.min(1 - edge, attributes[at + 1] * (508 / 512) + 2 / 512));
+              addColor(localTintImage, u, v, 1, localTintSample);
+              sampledLocalTint = true;
+            }
+            const amount = sectorAmount * alpha * (1 - colors[p * colorStride + 3]);
+            if (multiplyTint) {
+              for (let c = 0; c < 3; c++)
+                rowColor[c] +=
+                  amount *
+                  (unit(rowColor[c] * localTintSample[c] * localSector.scale[i]) - rowColor[c]);
+            } else mixTint(rowColor, localTintSample, localSector.scale[i], amount);
+          }
+          for (let c = 0; c < 3; c++) base[c] += localWeight * rowColor[c];
+        } else addColor(localColors[i], u, v, localWeight, base);
+      }
+      if (sectorReady) {
+        const amount = unit(sectorWeight(local) + auxiliaryWeight);
+        nz += amount;
+        for (let c = 0; c < 3; c++) base[c] += amount * native[c];
+      }
+      for (let c = 0; c < 3; c++) rgba[p * 4 + c] = display(base[c]);
+      rgba[p * 4 + 3] = 255;
+      if (detailNormal) {
+        // Preserve the authored mesh normal for missing maps and sector weight.
+        const scale = 127 / Math.max(Math.sqrt(nx * nx + ny * ny + nz * nz), 0.00001);
+        detailNormal[p * 2] = Math.round(128 + nx * scale);
+        detailNormal[p * 2 + 1] = Math.round(128 + ny * scale);
+      }
     }
-    if (sectorReady) {
-      const amount = unit(sectorWeight(local) + auxiliaryWeight);
-      nz += amount;
-      for (let c = 0; c < 3; c++) base[c] += amount * native[c];
-    }
-    for (let c = 0; c < 3; c++) rgba[p * 4 + c] = display(base[c]);
-    rgba[p * 4 + 3] = 255;
-    if (detailNormal) {
-      // Preserve the authored mesh normal for missing maps and sector weight.
-      const scale = 127 / Math.max(Math.sqrt(nx * nx + ny * ny + nz * nz), 0.00001);
-      detailNormal[p * 2] = Math.round(128 + nx * scale);
-      detailNormal[p * 2 + 1] = Math.round(128 + ny * scale);
-    }
+    extendEdges(rgba, covered, detailNormal);
+    return { width: side, height: side, rgba, detailNormal };
+  } finally {
+    endShade?.();
+    releaseShade?.();
   }
-  extendEdges(rgba, covered, detailNormal);
-  return { width: side, height: side, rgba, detailNormal };
 }

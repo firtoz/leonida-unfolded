@@ -41,12 +41,21 @@ export type TerrainLayers = {
   primary: Vec4;
   // Fully authored COLOR1. Each component selects the secondary UV for that layer.
   vertexWeightUV?: Vec4;
+  secondaryTransform?: Vec4;
   layerUV?: Vec4;
   vertexBlend?: true;
   projectedDetail?: true;
   nativeLocalBlend?: true;
   sectorHeightBlend?: true;
   sectorPage?: string;
+  sectorBlendPage?: string;
+  sectorReroute?: Vec4;
+  parallax?: {
+    control: string;
+    origin?: readonly [number, number];
+    center: Vec4;
+    depthScale: Vec4;
+  };
   detail?: RoadLayers["detail"];
   maskUV?: 3;
   heightGain: Vec4;
@@ -54,6 +63,7 @@ export type TerrainLayers = {
   powers: Vec4;
   normals?: { textures: string[]; strength: Vec4 };
   tint?: {
+    repeat?: true;
     texture: string;
     uv?: 2 | 3;
     inset: boolean;
@@ -84,6 +94,7 @@ export const materialMaskChainPrefix = terrainTexturePrefix + "material-mask-cha
 export const authoredDiffusePrefix = terrainTexturePrefix + "diffuse-chain:";
 export const terrainNormalPrefix = terrainTexturePrefix + "normal:";
 export const terrainWeightPrefix = terrainTexturePrefix + "weights:";
+export const terrainParallaxControlPrefix = terrainTexturePrefix + "parallax-control:";
 export const isTerrainBlockChain = (id: string) =>
   id.startsWith(authoredDiffusePrefix) ||
   id.startsWith(materialMaskChainPrefix) ||

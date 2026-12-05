@@ -13,6 +13,16 @@ export const streetNearPlane = 0.24;
 export const overviewTerrainTileSize = 512;
 export const terrainSectorMeters = 512;
 
+export function terrainSectorName([east, north]: readonly [number, number]) {
+  const axis = (coordinate: number, positive: string, negative: string) => {
+    const index = Math.floor(coordinate / terrainSectorMeters);
+    return (
+      (index < 0 ? negative : positive) + String(index < 0 ? -index : index + 1).padStart(2, "0")
+    );
+  };
+  return `${axis(north, "n", "s")}_${axis(east, "e", "w")}`;
+}
+
 export function detailShardKey([column, row]: DetailCell) {
   return `${Math.floor(column / detailCellSize)}_${Math.floor(row / detailCellSize)}`;
 }

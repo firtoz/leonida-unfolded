@@ -1,8 +1,8 @@
 // Cache version changes invalidate persisted data. Keep independent formats separate.
 export const streetMeshCacheVersions = {
-  detailedTerrain: 73,
+  detailedTerrain: 79,
   overviewTerrain: 7,
-  materialObject: 62,
+  materialObject: 64,
   bridgeMaterial: 2,
   object: 32,
   inlandWater: 1,
@@ -35,7 +35,9 @@ export const streetTextureCacheVersions = {
   signGlyphAtlas: 1,
   closeColorBlocks: 1,
   dynamicTerrainPage: 4,
+  composedTerrainPage: 1,
   sectorReliefImage: 2,
+  sectorBlendPage: 1,
 } as const;
 
 export const streetProxyCacheVersions = { bridge: 3, horizon: 4 } as const;

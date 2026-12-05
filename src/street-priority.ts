@@ -1,4 +1,4 @@
-import { streetMaterialStreaming } from "./street-streaming-constants";
+import { streetMaterialStreaming, streetStreamingFocus } from "./street-streaming-constants";
 import type { Bounds } from "./native-spatial";
 import {
   flightTerrainRadius,
@@ -8,6 +8,7 @@ import {
 } from "./street-grid";
 import { defaultStreetFov, streetProjection } from "./street-destination";
 import { streetCameraClipDepths } from "./street-camera-projection";
+import { streetAffineInstanceLayout } from "./street-instance-layout";
 
 export type StreetStreamView = {
   eye: readonly [number, number, number];
@@ -20,7 +21,7 @@ export type StreetStreamView = {
   flightTerrain?: boolean;
   distantCanopy?: boolean;
 };
-export type StreetPendingBox = { id: string; bounds: Bounds };
+export type StreetPendingBox = { id: string; bounds: Bounds; kind?: string; archive?: number };
 export const streetHorizon = 315;
 export const streetRegionSize = 64;
 
@@ -198,15 +199,83 @@ export type StreetDeferredGeometry = {
   bounds: Bounds[];
   minimumPixels?: number;
   detail?: Bounds;
+  reflectionIneligible?: true;
 };
+export type StreetGeometryContribution = (bounds: Bounds, job: StreetDeferredGeometry) => boolean;
 export type StreetGeometryGate = {
   view: StreetStreamView;
   visible: ReturnType<typeof streetFrustum>;
   occludes?: (bounds: Bounds) => boolean;
+  admits?: (bounds: Bounds) => boolean;
+  dependent?: StreetGeometryContribution;
 };
 
+export type StreetGeometryStreamingPriority = {
+  occludes: StreetGeometryContribution;
+  contribution: StreetGeometryContribution;
+};
+
+export function reorderStreetReadPriority<Job>(
+  stockOrder: readonly { job: Job; group: number }[],
+  waiting: Job[],
+  hidden: (job: Job) => boolean,
+  nextIndex?: number,
+) {
+  if (nextIndex !== undefined && (nextIndex >= waiting.length || !hidden(waiting[nextIndex])))
+    return false;
+  const pending = new Set(waiting);
+  const delayed: Job[] = [];
+  let group = stockOrder[0]?.group;
+  let next = 0;
+  for (const row of stockOrder) {
+    if (!pending.has(row.job)) continue;
+    if (row.group !== group) {
+      for (const job of delayed) waiting[next++] = job;
+      delayed.length = 0;
+      group = row.group;
+    }
+    if (hidden(row.job)) delayed.push(row.job);
+    else waiting[next++] = row.job;
+  }
+  for (const job of delayed) waiting[next++] = job;
+  return true;
+}
+
+export function streetGeometryDepthAdmission(
+  occludes: StreetGeometryGate["occludes"],
+  priority?: StreetGeometryStreamingPriority,
+) {
+  // The camera depth gate and dependent passes have different viewing volumes.
+  return {
+    occludes,
+    dependent: priority?.contribution,
+  };
+}
+
+export function isDistantStreetGeometryOccluded(
+  job: StreetDeferredGeometry,
+  eye: StreetStreamView["eye"],
+  warmMeters: number,
+  occludes: StreetGeometryContribution,
+) {
+  return (
+    job.bounds.length > 0 &&
+    job.bounds.every(
+      (bounds) => streetDistance(bounds, eye) >= warmMeters ** 2 && occludes(bounds, job),
+    )
+  );
+}
+
 export function allowsStreetGeometry(job: StreetDeferredGeometry, gate: StreetGeometryGate) {
-  if (!job.bounds.some((bounds) => gate.visible(bounds, Infinity) && !gate.occludes?.(bounds)))
+  if (
+    !job.bounds.some((bounds) => {
+      if (gate.admits?.(bounds) === false) return false;
+      return (
+        (gate.visible(bounds, Infinity) && !gate.occludes?.(bounds)) ||
+        (!job.detail && gate.dependent?.(bounds, job))
+      );
+    })
+  )
     return false;
   return !job.detail || streetProjectedPixels(job.detail, gate.view) >= (job.minimumPixels ?? 0);
 }
@@ -227,8 +296,158 @@ export function streetScreenMipSide(
 
 export function streetLoadPriority(camera: StreetStreamView) {
   const visible = streetFrustum(camera, 1.18);
+  const focused = streetFocusPriority(camera);
   return (bounds: Bounds, skyline = false) => {
-    const distance = streetDistance(bounds, camera.eye);
-    return distance + (visible(bounds, skyline ? skylineRadius : streetHorizon) ? 0 : 1_000_000);
+    return visible(bounds, skyline ? skylineRadius : streetHorizon)
+      ? focused(bounds)
+      : streetDistance(bounds, camera.eye) + 1_000_000;
   };
+}
+
+export function streetFocusPriority(
+  camera: StreetStreamView,
+  project = streetScreenProjector(camera),
+) {
+  return (bounds: Bounds) => {
+    const distance = streetDistance(bounds, camera.eye);
+    const rectangle = project(bounds);
+    if (!rectangle) return distance;
+    const [left, bottom, right, top] = rectangle;
+    // Score the closest part of the projected bounds to the middle of the view.
+    // A large foreground surface may cover the center while its midpoint is offscreen.
+    const x = Math.max(0, left, -right),
+      y = Math.max(0, bottom, -top);
+    const offset = Math.min(1, x * x + y * y);
+    const { edgeDistanceMultiplier, minimumDistanceMeters } = streetStreamingFocus;
+    return (
+      distance + Math.max(distance, minimumDistanceMeters ** 2) * offset * edgeDistanceMultiplier
+    );
+  };
+}
+
+// Test the actual center ray after a mesh has arrived. A wide part can overlap
+// the center in its bounds while leaving empty space between its triangles.
+export function streetCenterSurface(
+  { eye, yaw, pitch, aspect, fov }: StreetStreamView,
+  screenX = 0,
+  screenY = 0,
+) {
+  const projection = streetProjection(fov);
+  const right = (screenX * aspect) / projection;
+  const up = screenY / projection;
+  const cos = Math.cos(yaw),
+    sin = Math.sin(yaw),
+    ct = Math.cos(pitch),
+    st = Math.sin(pitch);
+  const dx = cos * (ct - up * st) + sin * right;
+  const dy = sin * (ct - up * st) - cos * right;
+  const dz = st + up * ct;
+  const direction = [dx, dy, dz] as const;
+  const originAt = (poses: Float32Array, offset: number) =>
+    [eye[0] - poses[offset], eye[1] - poses[offset + 1], eye[2] - poses[offset + 2]] as const;
+  return {
+    ...streetSurfaceRay(eye, direction),
+    rigidPose(poses: Float32Array, offset: number) {
+      const scaleXY = poses[offset + 7],
+        scaleZ = poses[offset + 8];
+      if (!scaleXY || !scaleZ) return;
+      const x = -poses[offset + 3],
+        y = -poses[offset + 4],
+        z = -poses[offset + 5],
+        w = poses[offset + 6];
+      const local = ([a, b, c]: readonly number[]) => {
+        const tx = 2 * (y * c - z * b),
+          ty = 2 * (z * a - x * c),
+          tz = 2 * (x * b - y * a);
+        return [
+          (a + w * tx + y * tz - z * ty) / scaleXY,
+          (b + w * ty + z * tx - x * tz) / scaleXY,
+          (c + w * tz + x * ty - y * tx) / scaleZ,
+        ] as const;
+      };
+      // Transform the ray into the model's coordinates without normalizing.
+      // Intersection depths then remain comparable across different scales.
+      return streetSurfaceRay(local(originAt(poses, offset)), local(direction));
+    },
+    affinePose(poses: Float32Array, offset: number) {
+      const start =
+        offset + streetAffineInstanceLayout.rowOffsetBytes[0] / Float32Array.BYTES_PER_ELEMENT;
+      const [a, b, c, d, e, f, g, h, i] = poses.subarray(start, start + 9);
+      const cx = [e * i - f * h, f * g - d * i, d * h - e * g];
+      const cy = [h * c - i * b, i * a - g * c, g * b - h * a];
+      const cz = [b * f - c * e, c * d - a * f, a * e - b * d];
+      const determinant = a * cx[0] + b * cx[1] + c * cx[2];
+      if (!determinant || !Number.isFinite(determinant)) return;
+      // The adjugate's columns are the cross products of the transform rows.
+      // Keep the ray's depth parameter in scene units, including for shears.
+      const local = ([x, y, z]: StreetStreamView["eye"]) =>
+        [
+          (cx[0] * x + cy[0] * y + cz[0] * z) / determinant,
+          (cx[1] * x + cy[1] * y + cz[1] * z) / determinant,
+          (cx[2] * x + cy[2] * y + cz[2] * z) / determinant,
+        ] as const;
+      return streetSurfaceRay(local(originAt(poses, offset)), local(direction));
+    },
+  };
+}
+
+function streetSurfaceRay(eye: StreetStreamView["eye"], direction: StreetStreamView["eye"]) {
+  const [dx, dy, dz] = direction;
+  const intersects = (bounds: Bounds, limit: number, minimum = streetNearPlane) => {
+    let near = minimum;
+    let far = limit;
+    for (let axis = 0; axis < 3; axis++) {
+      const start = bounds[axis] - eye[axis];
+      const end = bounds[axis + 3] - eye[axis];
+      const step = direction[axis];
+      if (step === 0) {
+        if (start > 0 || end < 0) return false;
+        continue;
+      }
+      near = Math.max(near, Math.min(start / step, end / step));
+      far = Math.min(far, Math.max(start / step, end / step));
+      if (near > far) return false;
+    }
+    return true;
+  };
+  const depth = (
+    vertices: ArrayLike<number>,
+    indices: ArrayLike<number>,
+    first: number,
+    count: number,
+    limit: number,
+    minimum = streetNearPlane,
+  ) => {
+    let closest = limit;
+    for (let at = first; at + 2 < first + count; at += 3) {
+      const a = indices[at] * 4,
+        b = indices[at + 1] * 4,
+        c = indices[at + 2] * 4;
+      const bx = vertices[b] - vertices[a],
+        by = vertices[b + 1] - vertices[a + 1],
+        bz = vertices[b + 2] - vertices[a + 2];
+      const cx = vertices[c] - vertices[a],
+        cy = vertices[c + 1] - vertices[a + 1],
+        cz = vertices[c + 2] - vertices[a + 2];
+      const px = dy * cz - dz * cy,
+        py = dz * cx - dx * cz,
+        pz = dx * cy - dy * cx;
+      const determinant = bx * px + by * py + bz * pz;
+      if (!determinant) continue;
+      const x = eye[0] - vertices[a],
+        y = eye[1] - vertices[a + 1],
+        z = eye[2] - vertices[a + 2];
+      const u = (x * px + y * py + z * pz) / determinant;
+      if (u < 0 || u > 1) continue;
+      const qx = y * bz - z * by,
+        qy = z * bx - x * bz,
+        qz = x * by - y * bx;
+      const v = (dx * qx + dy * qy + dz * qz) / determinant;
+      if (v < 0 || u + v > 1) continue;
+      const hit = (cx * qx + cy * qy + cz * qz) / determinant;
+      if (hit >= minimum && hit < closest) closest = hit;
+    }
+    return closest;
+  };
+  return { eye, direction, intersects, depth };
 }

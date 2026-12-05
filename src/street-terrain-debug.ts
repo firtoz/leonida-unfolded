@@ -3,9 +3,16 @@ import {
   streetMeshMapDefaultZoom,
   streetMeshMapMaximumRadiusMeters,
   streetMeshMapMinimumRadiusMeters,
+  streetStreamingTintBands,
+  streetTerrainStreamingViewportPages,
 } from "./street-culling-debug-constants";
 import { streetCameraFrustumCorners } from "./street-camera-projection";
-import { streetTerrainRange, type StreetStreamView } from "./street-priority";
+import {
+  streetDistance,
+  streetScreenProjector,
+  streetTerrainRange,
+  type StreetStreamView,
+} from "./street-priority";
 import type { Bounds } from "./native-spatial";
 
 type Point = readonly [number, number];
@@ -18,7 +25,227 @@ type TerrainTile = {
   detail?: boolean;
   image?: CanvasImageSource;
 };
-export type StreetDebugMode = "terrain" | "meshes" | "mesh-closeup";
+export type StreetDebugMode = "terrain" | "meshes" | "mesh-closeup" | "terrain-streaming";
+export type TerrainStreamingPage = {
+  bounds: Bounds;
+  rank: number;
+  pageRank?: number;
+  kind: string;
+  geometry?: true;
+  terrainGeometry?: true;
+  anchor?: readonly [number, number];
+  materialIssue?: string;
+  textureStatus?: Exclude<TerrainStreamingPage["status"], "Unsupported material">;
+  status:
+    | "Not queued"
+    | "Queued"
+    | "Loading"
+    | "Loading terrain"
+    | "Reading archive"
+    | "Decoding geometry"
+    | "Baking"
+    | "Awaiting upload"
+    | "Needs reload"
+    | "Reloading"
+    | "Source unavailable"
+    | "Resident"
+    | "Fallback"
+    | "Unsupported material";
+};
+
+function streamingStatusLabel({
+  status,
+  materialIssue,
+  textureStatus,
+  pageRank,
+}: TerrainStreamingPage) {
+  const label = materialIssue ?? status;
+  const material = textureStatus ? `${label} · Texture ${textureStatus.toLowerCase()}` : label;
+  return pageRank === undefined ? material : `${material} · Page #${pageRank}`;
+}
+
+const streamingPageColors: Record<TerrainStreamingPage["status"], string> = {
+  "Not queued": "#81899b",
+  Queued: "#97a5bb",
+  Loading: "#ffc177",
+  "Loading terrain": "#ffc177",
+  "Reading archive": "#ffc177",
+  "Decoding geometry": "#8ebaff",
+  Baking: "#ffc177",
+  "Awaiting upload": "#8ebaff",
+  "Needs reload": "#97a5bb",
+  Reloading: "#ffc177",
+  "Source unavailable": "#fa9ab8",
+  Resident: "#6ce6c4",
+  Fallback: "#fa9ab8",
+  "Unsupported material": "#dda0ff",
+};
+
+const streamingTints = streetStreamingTintBands.map(({ maximumRank, strength: falloff }) => ({
+  maximumRank,
+  colors: new Map(
+    Object.entries(streamingPageColors).map(([status, css]) => {
+      const color = Number.parseInt(css.slice(1), 16);
+      const strength = (status === "Resident" ? 0.24 : 0.55) * falloff;
+      const tint: GPUColor = [
+        1 - strength * (1 - ((color >>> 16) & 255) / 255),
+        1 - strength * (1 - ((color >>> 8) & 255) / 255),
+        1 - strength * (1 - (color & 255) / 255),
+        1,
+      ];
+      return [status, tint] as const;
+    }),
+  ),
+}));
+
+export function streetStreamingTint(status: TerrainStreamingPage["status"], rank: number) {
+  return streamingTints.find(({ maximumRank }) => rank <= maximumRank)!.colors.get(status)!;
+}
+
+export function paintStreetTerrainStreaming(
+  canvas: HTMLCanvasElement,
+  camera: StreetStreamView,
+  pages: readonly TerrainStreamingPage[],
+) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const { width, height } = canvas;
+  ctx.fillStyle = "#151c29";
+  ctx.fillRect(0, 0, width, height);
+  ctx.font = "14px system-ui";
+  ctx.textBaseline = "top";
+  const margin = 10;
+  const legendTop = height * 0.62;
+  const step = 17;
+  const limit = Math.floor((height - legendTop - margin) / step) - 1;
+  const geometry = pages
+    .filter((page) => page.geometry)
+    .sort(
+      (a, b) => Number(a.status === "Queued") - Number(b.status === "Queued") || a.rank - b.rank,
+    )
+    .slice(0, Math.floor(limit / 2));
+  const rows = [
+    ...pages.filter((page) => !page.geometry).slice(0, limit - geometry.length),
+    ...geometry,
+  ];
+  const [east, north] = camera.eye;
+  const viewHeight = legendTop - 2 * margin;
+  const viewWidth = width - 2 * margin;
+  // Fit the displayed bounds around the eye so close surfaces remain visible
+  // even when their volumes extend behind the camera.
+  let span = 1;
+  for (const {
+    bounds: [left, bottom, , right, top],
+  } of rows)
+    span = Math.max(
+      span,
+      east - left,
+      right - east,
+      ((north - bottom) * viewWidth) / viewHeight,
+      ((top - north) * viewWidth) / viewHeight,
+    );
+  const scale = (viewWidth / 2 - margin) / span;
+  const x = (u: number) => width / 2 + (u - east) * scale;
+  const y = (v: number) => legendTop / 2 - (v - north) * scale;
+  ctx.strokeStyle = "#657187";
+  ctx.strokeRect(margin, margin, viewWidth, viewHeight);
+  for (const {
+    bounds: [left, bottom, , right, top],
+    rank,
+    status,
+    geometry: queuedGeometry,
+    terrainGeometry,
+  } of [...rows].reverse()) {
+    const color = streamingPageColors[status];
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.strokeRect(x(left), y(top), x(right) - x(left), y(bottom) - y(top));
+    const tag = terrainGeometry ? `T${rank}` : queuedGeometry ? `G${rank}` : String(rank);
+    ctx.fillText(tag, x(left) + 3, y(top) + 2);
+  }
+  ctx.fillStyle = "#f0f5ff";
+  ctx.strokeStyle = "#f0f5ff";
+  ctx.beginPath();
+  ctx.arc(x(east), y(north), 2.5, 0, 2 * Math.PI);
+  ctx.fill();
+  ctx.beginPath();
+  ctx.moveTo(x(east), y(north));
+  ctx.lineTo(x(east) + 16 * Math.cos(camera.yaw), y(north) - 16 * Math.sin(camera.yaw));
+  ctx.stroke();
+  const caption = pages.length
+    ? `Loading priority · ${Math.round(viewWidth / scale)} m across`
+    : "No detail in view";
+  ctx.fillText(caption, margin, legendTop);
+  for (const [index, page] of rows.entries()) {
+    const { bounds, rank, kind, status, geometry, terrainGeometry } = page;
+    ctx.fillStyle = streamingPageColors[status];
+    const distance = Math.sqrt(streetDistance(bounds, camera.eye));
+    const details = page.textureStatus ? "" : ` · ${distance.toFixed(1)} m`;
+    ctx.fillText(
+      `${terrainGeometry ? "T" : geometry ? "G" : ""}${rank}. ${kind} · ${streamingStatusLabel(page)}${details}`,
+      margin,
+      legendTop + (index + 1) * step,
+      viewWidth,
+    );
+  }
+}
+
+export function paintStreetTerrainStreamingOverlay(
+  canvas: HTMLCanvasElement,
+  camera: StreetStreamView,
+  pages: readonly TerrainStreamingPage[],
+) {
+  const width = canvas.clientWidth,
+    height = canvas.clientHeight;
+  if (!width || !height) return;
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  ctx.clearRect(0, 0, width, height);
+  const project = streetScreenProjector(camera);
+  const labels = pages
+    .filter((page) => !page.geometry)
+    .slice(0, streetTerrainStreamingViewportPages)
+    .flatMap((page) => {
+      if (page.anchor) {
+        const [x, y] = page.anchor;
+        return [{ x: ((1 + x) * width) / 2, y: ((1 - y) * height) / 2, page }];
+      }
+      const rect = project(page.bounds);
+      if (!rect) return [];
+      const [left, bottom, right, top] = rect;
+      const x = (Math.max(-1, left) + Math.min(1, right)) / 2;
+      const y = (Math.max(-1, bottom) + Math.min(1, top)) / 2;
+      return [{ x: ((1 + x) * width) / 2, y: ((1 - y) * height) / 2, page }];
+    });
+  ctx.font = "bold 13px system-ui";
+  ctx.textBaseline = "middle";
+  const occupied: { x: number; y: number; width: number }[] = [];
+  const labelHeight = 20;
+  for (const { x, y, page } of labels) {
+    const text = `${page.rank}. ${page.kind} · ${streamingStatusLabel(page)}`;
+    const labelWidth = ctx.measureText(text).width + 12;
+    const left = Math.max(0, Math.min(width - labelWidth, x + 4));
+    let top = Math.max(0, y - labelHeight);
+    while (
+      occupied.some(
+        (label) =>
+          left < label.x + label.width &&
+          left + labelWidth > label.x &&
+          top < label.y + labelHeight &&
+          top + labelHeight > label.y,
+      )
+    )
+      top += labelHeight;
+    if (top + labelHeight > height) continue;
+    occupied.push({ x: left, y: top, width: labelWidth });
+    ctx.fillStyle = "#101725e8";
+    ctx.fillRect(left, top, labelWidth, labelHeight);
+    ctx.fillStyle = streamingPageColors[page.status];
+    ctx.fillText(text, left + 6, top + labelHeight / 2);
+  }
+}
 const terrainDebugCoverageMultiplier = 2;
 const meshDebugCloseupRadiusMeters = 32;
 const terrainDebugPalette = {

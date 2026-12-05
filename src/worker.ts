@@ -1,3 +1,14 @@
+import {
+  beginExploreWorkerJob,
+  bindExploreWorkerTrace,
+  reportExploreWorkerState,
+} from "./street-worker-tracing";
+import {
+  openStreetPipelineTrace,
+  streetPipelineClock,
+  type StreetPipelineTrace,
+} from "./street-pipeline-trace";
+import type { StreetPipelineConnection } from "./street-pipeline-trace";
 import { indexFileName } from "./street-index-bundle";
 import { Archive } from "./archive";
 import { rpf9ExecutableName, verifyRpf9Executable } from "./rpf9-prepare";
@@ -529,7 +540,12 @@ async function requestLayer(name: LayerName) {
   }
 }
 
-async function prepareStreet(files: Record<string, File>, reloading = false) {
+async function prepareStreet(
+  files: Record<string, File>,
+  reloading = false,
+  pipelineTrace?: StreetPipelineConnection,
+  shadeHelper?: boolean,
+) {
   const [{ rpf9ExecutableName, verifyRpf9Executable }, { createStreetWorker }, opened] =
     await Promise.all([
       import("./rpf9-prepare"),
@@ -538,10 +554,12 @@ async function prepareStreet(files: Record<string, File>, reloading = false) {
     ]);
   await verifyRpf9Executable(files[rpf9ExecutableName]);
   if (!opened.archives.has("levels.rpf")) throw new Error("levels.rpf is unavailable.");
-  const reader = createStreetWorker(send);
+  const reader = createStreetWorker(send, pipelineTrace, shadeHelper);
   reader.open(opened, files, reloading);
   return reader;
 }
+
+let materialTrace: StreetPipelineTrace | undefined;
 
 worker.onmessage = (event: MessageEvent<Request>) => {
   const request = event.data;
@@ -554,6 +572,12 @@ worker.onmessage = (event: MessageEvent<Request>) => {
     return;
   }
   if (request.kind === "streetMaterialsImport") {
+    materialTrace = openStreetPipelineTrace(
+      request.pipelineTrace,
+      "Materials worker",
+      reportExploreWorkerState,
+    );
+    bindExploreWorkerTrace(materialTrace, "Materials worker");
     materials = Promise.all([
       import("./street-material-loader"),
       import("./street-asset-cache"),
@@ -568,10 +592,16 @@ worker.onmessage = (event: MessageEvent<Request>) => {
     return;
   }
   if (request.kind === "streetTexture" && materials) {
+    const end = beginExploreWorkerJob("Load material texture", request.id);
     void materials
       .then((loader) => loader.read(request))
-      .then(({ event, transfer }) => send(event, transfer))
-      .catch(() => send({ ...request, image: null }));
+      .then(({ event, transfer }) => {
+        if (materialTrace?.enabled && event.kind === "streetTexture")
+          event.pipelineReadyAt = streetPipelineClock();
+        send(event, transfer);
+      })
+      .catch(() => send({ ...request, image: null }))
+      .finally(end);
     return;
   }
   if (request.kind === "streetIndexFile") {
@@ -580,7 +610,12 @@ worker.onmessage = (event: MessageEvent<Request>) => {
     return;
   }
   if (request.kind === "streetImport") {
-    street = prepareStreet(request.files, request.reloading);
+    street = prepareStreet(
+      request.files,
+      request.reloading,
+      request.pipelineTrace,
+      request.shadeHelper,
+    );
     void street
       .then(() => send({ kind: "streetImported" }))
       .catch((error) => send({ kind: "streetFailure", message: (error as Error).message }));

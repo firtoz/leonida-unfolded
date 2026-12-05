@@ -13,6 +13,48 @@ export type StreetShadowSample = {
   previousAxes?: number[][];
   previousWeight: number;
 };
+
+export function isValidStreetShadowAxes(axes: readonly (readonly number[])[]) {
+  return axes.length === 3 && axes.every((row) => row.length === 4 && row.every(Number.isFinite));
+}
+
+export function streetShadowContributionVolumes(
+  near: StreetShadowSample | undefined,
+  ...other: (StreetShadowSample | undefined)[]
+) {
+  if (near && near.previousWeight > 0 && !near.previousAxes) return;
+  const volumes = [
+    near?.axes,
+    near && near.previousWeight > 0 ? near.previousAxes : undefined,
+    ...other.map((sample) => sample?.axes),
+  ].filter((axes) => axes !== undefined);
+  // An invalid projection cannot prove that a caster misses the shadow pass.
+  if (volumes.some((axes) => !isValidStreetShadowAxes(axes))) return;
+  return volumes;
+}
+
+export function sameStreetShadowContributionVolumes(
+  volumes: readonly (readonly (readonly number[])[])[] | undefined,
+  previous: readonly (readonly (readonly number[])[])[] | undefined,
+) {
+  if (!volumes || !previous) return volumes === previous;
+  return (
+    volumes.length === previous.length &&
+    volumes.every((volume, index) => {
+      const prior = previous[index];
+      return (
+        volume.length === prior.length &&
+        volume.every((axis, axisIndex) => {
+          const priorAxis = prior[axisIndex];
+          return (
+            axis.length === priorAxis.length &&
+            axis.every((value, lane) => value === priorAxis[lane])
+          );
+        })
+      );
+    })
+  );
+}
 export type StreetShadowTarget = {
   size: number;
   layer: number;
@@ -24,6 +66,18 @@ export type StreetShadowTarget = {
 export const streetShadowUnit = streetShadowMap.nearSamplerUnit;
 export const streetDistantShadowUnit = streetShadowMap.distantSamplerUnit;
 const dot = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+export function streetShadowIntersectsBounds(
+  axes: readonly (readonly number[])[],
+  [x0, y0, z0, x1, y1, z1]: Bounds,
+) {
+  return axes.every(([a, b, c, d]) => {
+    const projected = (a * (x0 + x1) + b * (y0 + y1) + c * (z0 + z1)) * 0.5 + d;
+    const reach =
+      (Math.abs(a) * (x1 - x0) + Math.abs(b) * (y1 - y0) + Math.abs(c) * (z1 - z0)) * 0.5;
+    return Math.abs(projected) <= 1 + reach;
+  });
+}
+
 export function streetShadowCenter(
   eye: Vec,
   origin: Vec,
@@ -80,6 +134,10 @@ export class StreetShadows {
     this.previousAxes = undefined;
   }
 
+  mayCast(sun: Vec, sunIntensity: number, altitude: number) {
+    return !(sun[2] < 0.1 || sunIntensity <= 0 || (this.distant && altitude < 48));
+  }
+
   update(
     eye: Vec,
     origin: Vec,
@@ -103,7 +161,7 @@ export class StreetShadows {
     this.sample = undefined;
     if (gl && !enabled) return;
     gl?.uniform1i(enabled, 0);
-    if (sun[2] < 0.1 || sunIntensity <= 0 || (this.distant && altitude < 48)) return;
+    if (!this.mayCast(sun, sunIntensity, altitude)) return;
     if (this.distant && !settled && !this.target && !this.frame) return;
     if (gl && !this.target && !this.allocate(gl)) {
       if (this.distant || this.size <= streetShadowMap.nearDefaultSize) return;
@@ -184,13 +242,7 @@ export class StreetShadows {
         return [axis[0] * scale, axis[1] * scale, axis[2] * scale, -dot(center, axis) * scale];
       };
       const axes = [row(right, extent), row(up, extent), row(sun, extent + 100, -1)];
-      const inside = ([x0, y0, z0, x1, y1, z1]: Bounds) =>
-        axes.every(([a, b, c, d]) => {
-          const projected = (a * (x0 + x1) + b * (y0 + y1) + c * (z0 + z1)) * 0.5 + d;
-          const reach =
-            (Math.abs(a) * (x1 - x0) + Math.abs(b) * (y1 - y0) + Math.abs(c) * (z1 - z0)) * 0.5;
-          return Math.abs(projected) <= 1 + reach;
-        });
+      const inside = (bounds: Bounds) => streetShadowIntersectsBounds(axes, bounds);
       if (!this.distant && !this.projection) {
         // Keep the outgoing depth layer while the new projection takes over.
         this.previousAxes =

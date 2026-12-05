@@ -30,6 +30,19 @@ export function isStreetWebgpuResidency(value: string | null): value is StreetWe
 export const streetWebgpuGeometryUploadBytesPerFrame = 16 * 1024 * 1024;
 export const streetWebgpuPlacedDecalGeometryHeadroomBytes = 8 * 1024 * 1024;
 export const streetWebgpuMaxFramesInFlight = 2;
+export const streetWebgpuInstancePreparation = {
+  maximumInputBytesPerBatch: 256 * 1024,
+  movingInputBytesPerBatch: 64 * 1024,
+  workerSourceCacheBytes: 4 * 1024 * 1024,
+  workerSourceCacheEntries: 512,
+  minimumMovingRangeFrames: 3,
+  movingRangeStabilityMilliseconds: 120,
+  jobsPerBatch: 24,
+  maximumRangesPerJob: 64,
+  maximumSampleMilliseconds: 250,
+  maximumSpeedMetersPerSecond: 4,
+  maximumTurnRadiansPerSecond: Math.PI / 3,
+} as const;
 export const streetWebgpuTextureReturnHeadroomBytes = 4 * 1024 * 1024;
 export const streetWebgpuTextureReturnReclaimBytes = 2 * 1024 * 1024;
 export const streetWebgpuNearRoadDecalMaskGroups = 2;
@@ -205,7 +218,7 @@ export const streetWebgpuTerrainSectorPageUniform = {
   active: 8 * 4 + 3, // flags.w
   floats: 9 * 4,
 } as const;
-export const streetWebgpuTerrainSectorPageMode = { baked: 1, relief: 2 } as const;
+export const streetWebgpuTerrainSectorPageMode = { baked: 1, relief: 2, blend: 3 } as const;
 export const streetWebgpuTerrainReliefTextureSlot = 5;
 export const streetWebgpuTerrainMaterialFloats = 31 * 4;
 export const streetWebgpuDetailNormalStrengthWord = 14 * 4;

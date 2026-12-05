@@ -1,3 +1,6 @@
+import type { AcquireTerrainShade } from "./street-terrain-scheduler";
+import type { StreetPipelineTrace } from "./street-pipeline-trace";
+import type { ArchiveReader } from "./archive";
 import { streetBudgets } from "./street-capacity";
 import { streetTextureCacheVersions } from "./street-cache-versions";
 import { streetTextureAlphaCutout } from "./street-material-constants";
@@ -18,6 +21,7 @@ import {
   signGlyphPrefix,
   streetBlueNoiseId,
   terrainTexturePrefix,
+  terrainNormalPrefix,
   terrainWeightPrefix,
   type StreetBlockTexture,
   type StreetTextureImage,
@@ -55,14 +59,26 @@ export class StreetMaterialLoader {
   constructor(
     private readonly files: Record<string, File>,
     private readonly cache?: StreetAssetCache,
+    private readonly terrainInput?: (
+      id: string,
+      baseOnly?: boolean,
+    ) => Promise<StreetTextureImage | null>,
+    private readonly readArchive?: ArchiveReader,
+    private readonly trace?: StreetPipelineTrace,
   ) {}
+
+  readonly readTerrainInput = (id: string, baseOnly?: boolean) => {
+    return this.terrainInput
+      ? this.terrainInput(id, baseOnly)
+      : this.openTextures().image(id, false, true, baseOnly);
+  };
 
   private openTextures() {
     if (this.textures) return this.textures;
     const archives = new Map<string, Archive>();
     for (const path of textureProfiles.keys()) {
       const file = this.files[path];
-      if (file) archives.set(path, new Archive(path, file));
+      if (file) archives.set(path, new Archive(path, file, this.readArchive));
     }
     const profiled = new Set(archives.values());
     for (const [path, file] of Object.entries(this.files)) {
@@ -72,7 +88,7 @@ export class StreetMaterialLoader {
           path === streetSignFontPack) &&
         !archives.has(path)
       )
-        archives.set(path, new Archive(path, file));
+        archives.set(path, new Archive(path, file, this.readArchive));
     }
     return (this.textures = new StreetTextures(archives, new Map(), profiled, async (archive) => {
       const spec = textureProfiles.get(archive.path);
@@ -82,6 +98,10 @@ export class StreetMaterialLoader {
 
   prepare() {
     this.openTextures();
+  }
+
+  async prepareTerrainSector(name: string, readSector: TerrainSectorReader) {
+    await this.sectors.read(name, this.readTerrainInput, readSector);
   }
 
   readImposterMips(key: bigint, minimum: number) {
@@ -105,9 +125,12 @@ export class StreetMaterialLoader {
       nativeReload,
       nativeSkyline,
       mipSide,
+      terrainNormalBlocksOnly,
+      centerTerrainLookahead,
     }: Extract<Request, { kind: "streetTexture" }>,
     source?: DynamicTerrainSource,
     readSector?: TerrainSectorReader,
+    acquireShade?: AcquireTerrainShade,
   ) {
     if (
       !ground &&
@@ -279,6 +302,8 @@ export class StreetMaterialLoader {
     const glass = id.startsWith(roomGlassTexturePrefix);
     const terrainBlocks = compression && isTerrainBlockChain(id);
     const terrainBlockKey = `terrain-layer-blocks-v${streetTextureCacheVersions.terrainLayerBlocks}:${id}`;
+    const blocksOnlyNormal =
+      terrainNormalBlocksOnly && !ground && terrainBlocks && id.startsWith(terrainNormalPrefix);
     const roadColor = id.startsWith(closeMaterialPrefix + roadSurfacePrefix);
     if (roadColor && compression) {
       const key = `road-color-srgb-blocks-v${streetTextureCacheVersions.roadColorBlocks}:${id}`;
@@ -438,9 +463,12 @@ export class StreetMaterialLoader {
                 : readSector && source
                   ? await bakeDynamicTerrain(
                       source,
-                      (id) => textures.image(id, false),
+                      this.readTerrainInput,
                       readSector,
                       this.sectors,
+                      centerTerrainLookahead,
+                      this.trace,
+                      acquireShade,
                     )
                   : await textures.image(id, ground);
         }
@@ -533,6 +561,8 @@ export class StreetMaterialLoader {
         };
       }
     }
+    // The WebGPU normal upload uses the validated block chain directly.
+    if (blocksOnlyNormal && compressed) image = null;
     const event: Event = {
       kind: "streetTexture",
       epoch,

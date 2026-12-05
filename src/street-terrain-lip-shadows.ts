@@ -1,3 +1,4 @@
+import { traceExploreWorker } from "./street-worker-tracing";
 import type { StreetChunk } from "./street-mesh";
 import { streetTerrainLipShadow as settings } from "./street-shadow-constants";
 import type { StreetTerrainLip, StreetTerrainLipGeometry } from "./street-terrain-lip-geometry";
@@ -37,7 +38,10 @@ export class StreetTerrainLipShadows {
     const path = import.meta.hot
       ? "./street-terrain-lip-worker.ts"
       : "./street-terrain-lip-worker.js";
-    const worker = new Worker(new URL(path, import.meta.url), { type: "module" });
+    const worker = traceExploreWorker(
+      new Worker(new URL(path, import.meta.url), { type: "module" }),
+      "Terrain lips worker",
+    );
     this.worker = worker;
     worker.onmessage = ({ data }: MessageEvent<StreetTerrainLip[]>) => {
       if (this.worker !== worker || !this.pending) return;

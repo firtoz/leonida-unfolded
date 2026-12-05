@@ -2,11 +2,15 @@ import { streetWebgpuOcclusion } from "./street-webgpu-constants";
 import { streetGeometryStreaming } from "./street-streaming-constants";
 import {
   allowsStreetGeometry,
+  isDistantStreetGeometryOccluded,
+  reorderStreetReadPriority,
+  streetGeometryDepthAdmission,
   streetGeometryFrustum,
   streetDistance,
   streetProjectedPixels,
   type StreetDeferredGeometry,
   type StreetGeometryGate,
+  type StreetGeometryStreamingPriority,
 } from "./street-priority";
 import { streetMeshCacheVersions } from "./street-cache-versions";
 import {
@@ -20,6 +24,7 @@ import {
   standardDecalEffect,
   layeredGroundEffect,
   staticTwoLayerEffect,
+  vehiclePropPaintEffects,
   emissiveLightmapEffect,
   emissivePaletteEffect,
   windDecalEffect,
@@ -88,7 +93,13 @@ import {
   reflectedGroundDecals,
   roadDiffuseDecals,
   vertexBlendedGroundEffect,
+  vertexBlendedUv3GroundEffect,
+  parallaxUv3GroundEffect,
+  terrainParallaxControls as pxmControls,
+  dpmTerrainControls as dpm,
   terrainSectorWeightChannel,
+  terrainSectorTopNormalMin,
+  terrainTertiaryUvDescriptor,
   sectorBlendedGroundEffect,
   uberGroundEffect,
   dpmUberGroundEffect,
@@ -140,11 +151,14 @@ import {
   signGlyphPrefix,
   standardPaletteMaterial,
   terrainTexturePrefix,
+  terrainParallaxControlPrefix,
   waterScumTexturePrefix,
   type TerrainLayers,
 } from "./street-terrain-material";
 import {
   dynamicTerrainControl,
+  packLocalDpmTriangles,
+  readDpmTerrainFields,
   sectorTerrainPage,
   type ComposedTerrainSource,
   type DynamicTerrainSource,
@@ -172,6 +186,7 @@ import { readIndexedBounds } from "./street-index-scan";
 import { indexedTerrainTile } from "./street-index-placement";
 import { streetGraphicsPages } from "./street-graphics";
 import {
+  streetFocusPriority,
   streetFrustum,
   streetHorizon,
   streetLoadPriority,
@@ -264,6 +279,7 @@ type MaterialSpan = {
   first: number;
   count: number;
   texture: string | null;
+  unsupportedEffect?: number;
   vertexPalette?: true;
   bump?: string;
   bumpStrength?: number;
@@ -639,10 +655,24 @@ export async function loadStreetRegion(
   terrainObserver?: {
     plan: (tiles: StreetPendingBox[]) => void;
     watch: (refresh: () => void) => () => void;
+    reportRead?: (
+      tiles: ReadonlyMap<string, StreetPendingBox>,
+      failures: ReadonlySet<string>,
+    ) => void;
   },
   geometryStreaming?: {
     occluder: () => StreetGeometryGate["occludes"];
+    priority?: () => StreetGeometryStreamingPriority | undefined;
+    admit?: StreetGeometryGate["admits"];
+    admissionScope?: () => object | undefined;
+    watchAdmission?: (changed: () => void) => () => void;
+    reportRead?: (id: string | undefined, archives: ReadonlySet<number>) => void;
     waitForDepth: () => Promise<void>;
+    foreground?: {
+      supportIds: readonly string[];
+      installed?: () => Promise<readonly string[]>;
+      waitForProof: () => Promise<void>;
+    };
     deferred: (jobs: StreetDeferredGeometry[]) => void;
   },
 ) {
@@ -712,10 +742,32 @@ export async function loadStreetRegion(
   let outerTerrain = emptyTerrain;
   let skipped = 0;
   let detailProfile: DetailProfile | undefined;
+  const terrainReads = new Map<string, StreetPendingBox>();
+  const terrainFailures = new Set<string>();
   async function baseDrawable(entry: StreetAsset) {
     return [entry.placement!, await indexedDrawableBlocks(archive, entry)] as const;
   }
   async function loadTerrainCell(col: number, row: number, source: RegionCell, detail: boolean) {
+    const report = terrainObserver?.reportRead;
+    const bounds = report && terrainBounds(source);
+    if (!report || !bounds) return decodeTerrainCell(col, row, source, detail);
+    const id = detail ? `${col},${row}:detail` : `${col},${row}`;
+    terrainReads.set(id, { id, bounds });
+    terrainFailures.delete(id);
+    report(terrainReads, terrainFailures);
+    try {
+      const mesh = await decodeTerrainCell(col, row, source, detail);
+      if (!mesh) terrainFailures.add(id);
+      return mesh;
+    } catch (error) {
+      terrainFailures.add(id);
+      throw error;
+    } finally {
+      terrainReads.delete(id);
+      report(terrainReads, terrainFailures);
+    }
+  }
+  async function decodeTerrainCell(col: number, row: number, source: RegionCell, detail: boolean) {
     const id = `${col},${row}`;
     const key = `terrain-v${detail ? streetMeshCacheVersions.detailedTerrain : streetMeshCacheVersions.overviewTerrain}:${Number(withMaterials)}:${id}:${Number(detail)}:native`;
     const localCache = Math.abs(col - cx) <= 1 && Math.abs(row - cy) <= 1 ? assetCache : undefined;
@@ -882,6 +934,11 @@ export async function loadStreetRegion(
     }
     if (source.assets.length) return result;
   }
+  // Placement discovery and the first terrain reads use independent catalogs.
+  const additional = readStructures?.([x, y], structureRadius, (offset, table) => {
+    if (!tables.has(offset)) tables.set(offset, Promise.resolve(table));
+  });
+  void additional?.catch(() => {});
   const cameraCell = cellId([cx, cy]);
   if (progress && readTerrain && !surfaceOnly && !cached.has(cameraCell)) {
     const assets = await readTerrain([x, y], 0, -1).catch(() => []);
@@ -937,28 +994,38 @@ export async function loadStreetRegion(
     if (bounds) tileBounds.set(id, bounds);
     if (cached.has(id)) wanted.push(id);
   }
-  terrainObserver?.plan([...tileBounds].map(([id, bounds]) => ({ id, bounds })));
+  const plannedTerrain = new Map(
+    [...tileBounds].map(([id, bounds]) => [id, { id, bounds }] as const),
+  );
+  const publishTerrainPlan = () => terrainObserver?.plan([...plannedTerrain.values()]);
+  publishTerrainPlan();
   const queuedBase = new Set(cells.filter((cell) => pendingBase(cell, sources)));
   const baseDone = startWork("base", queuedBase.size);
   let baseView: StreetStreamView | undefined,
-    baseFrustum: ReturnType<typeof streetTerrainFrustum> | undefined;
+    baseFrustum: ReturnType<typeof streetTerrainFrustum> | undefined,
+    rankTerrainBounds: ReturnType<typeof streetFocusPriority> | undefined;
   function baseVisible(cell: DetailCell) {
     const bounds = tileBounds.get(cellId(cell));
     return !bounds || !baseFrustum || baseFrustum(bounds);
   }
-  async function loadQueuedBase(visibleOnly: boolean) {
+  function terrainCellPriority(cell: DetailCell) {
+    const bounds = tileBounds.get(cellId(cell));
+    return bounds && rankTerrainBounds ? rankTerrainBounds(bounds) : distanceToCell(cell);
+  }
+  async function loadQueuedBase(visibleOnly: boolean, firstBatchOnly = false) {
     while (queuedBase.size && active()) {
       const view = getCamera?.();
       if (view !== baseView) {
         baseView = view;
         baseFrustum = view && streetTerrainFrustum(view);
+        rankTerrainBounds = view && streetFocusPriority(view);
       }
-      const batch: DetailCell[] = [];
-      for (const cell of queuedBase) {
-        if (!baseVisible(cell)) continue;
-        batch.push(cell);
-        if (batch.length === streetBudgets.terrainReads) break;
-      }
+      const batch = [...queuedBase]
+        .filter(baseVisible)
+        .map((cell) => ({ cell, priority: terrainCellPriority(cell) }))
+        .sort((a, b) => a.priority - b.priority)
+        .slice(0, streetBudgets.terrainReads)
+        .map(({ cell }) => cell);
       if (!batch.length && !visibleOnly) {
         for (const cell of queuedBase) {
           batch.push(cell);
@@ -973,6 +1040,7 @@ export async function loadStreetRegion(
           if (active()) flush(1);
         }),
       );
+      if (firstBatchOnly) return;
     }
   }
   let visibleBase: Promise<void> | undefined;
@@ -981,7 +1049,10 @@ export async function loadStreetRegion(
       visibleBase = undefined;
     }));
   }
-  await loadVisibleBase();
+  const earlyDetail = Boolean(progress && readTerrain && !surfaceOnly && getCamera?.());
+  const publishedDetail = new Set<string>();
+  if (earlyDetail) await loadQueuedBase(true, true);
+  else await loadVisibleBase();
   if (!active()) return { wanted, meshes, skipped };
   const floorCell = near.find((cell) => cellId(cell) === cameraCell);
   if (floorCell && queuedBase.delete(floorCell)) {
@@ -990,11 +1061,19 @@ export async function loadStreetRegion(
     flush(1);
   }
   nearReady?.();
+  // Start the first visible detail cell after the foreground base batch, before
+  // the rest of the visible base cells have consumed the terrain queue.
+  if (earlyDetail) {
+    await loadNearbyDetail(true);
+    if (!active()) return { wanted, meshes, skipped };
+    await loadVisibleBase();
+    if (!active()) return { wanted, meshes, skipped };
+  }
   // Native detail shares the terrain directory already used for nearby base cells.
   // Its geometry can arrive while the separate structure catalog is still resolving.
   const nearbyDetail = readTerrain && !surfaceOnly ? loadNearbyDetail() : undefined;
   void nearbyDetail?.catch(() => {});
-  async function loadNearbyDetail() {
+  async function loadNearbyDetail(visibleFirstOnly = false) {
     if (!detailSources || !active()) return;
     detailProfile = await detailSources;
     const available = detailProfile;
@@ -1006,16 +1085,35 @@ export async function loadStreetRegion(
       })
       .sort(
         (a, b) =>
-          Number(baseVisible(b)) - Number(baseVisible(a)) || distanceToCell(a) - distanceToCell(b),
+          Number(baseVisible(b)) - Number(baseVisible(a)) ||
+          terrainCellPriority(a) - terrainCellPriority(b),
       )
       .slice(0, streetBudgets.detailCells);
-    for (const cell of detailedCells) wanted.push(`${cellId(cell)}:detail`);
-    const missing = detailedCells.filter((cell) => !cached.has(`${cellId(cell)}:detail`));
+    if (!visibleFirstOnly) for (const cell of detailedCells) wanted.push(`${cellId(cell)}:detail`);
+    const missing = detailedCells.filter((cell) => {
+      const id = `${cellId(cell)}:detail`;
+      return (
+        (!visibleFirstOnly || baseVisible(cell)) && !cached.has(id) && !publishedDetail.has(id)
+      );
+    });
+    if (visibleFirstOnly) missing.splice(1);
+    if (terrainObserver && missing.length) {
+      for (const cell of missing) {
+        const tile = plannedTerrain.get(cellId(cell));
+        if (tile) {
+          const id = `${tile.id}:detail`;
+          plannedTerrain.set(id, { id, bounds: tile.bounds });
+        }
+      }
+      publishTerrainPlan();
+    }
     for (let start = 0; start < missing.length && active(); start += streetBudgets.terrainReads) {
       await Promise.all(
         missing.slice(start, start + streetBudgets.terrainReads).map(async ([col, row]) => {
           const mesh = await loadTerrainCell(col, row, nearSources.get(`${col},${row}`)!, true);
           if (mesh && active()) {
+            publishedDetail.add(mesh.id);
+            if (visibleFirstOnly) wanted.push(mesh.id);
             meshes.push(mesh);
             flush(1);
           }
@@ -1226,13 +1324,7 @@ export async function loadStreetRegion(
     const plan = planFlightTerrain(view).then(async (result) => {
       if (!active() || !result) return;
       const cells = result.cells.filter((cell) => pendingBase(cell, result.sources));
-      const tiles = [...tileBounds].map(([id, bounds]) => ({ id, bounds }));
-      for (const cell of result.cells) {
-        const id = cellId(cell),
-          bounds = terrainBounds(result.sources.get(id)!);
-        if (bounds) tiles.push({ id, bounds });
-      }
-      terrainObserver?.plan(tiles);
+      publishFlightTerrain(result.cells, result.sources);
       for (let start = 0; start < cells.length && active(); start += streetBudgets.terrainReads) {
         await Promise.all(
           cells.slice(start, start + streetBudgets.terrainReads).map(async (cell) => {
@@ -1246,9 +1338,19 @@ export async function loadStreetRegion(
     earlyFlight = { view, plan };
     return plan;
   }
-  await startEarlyFlightTerrain();
-  if (!active()) return { wanted, meshes, skipped };
+  function publishFlightTerrain(cells: DetailCell[], sources: Map<string, RegionCell>) {
+    if (!terrainObserver) return;
+    for (const cell of cells) {
+      const id = cellId(cell);
+      const bounds = terrainBounds(sources.get(id)!);
+      if (bounds) plannedTerrain.set(id, { id, bounds });
+    }
+    publishTerrainPlan();
+  }
   reportWork?.("planning");
+  // Far base terrain can fill in while the nearby structure catalog resolves.
+  // It should never hold the first object reads behind the whole flight batch.
+  void startEarlyFlightTerrain()?.catch(() => {});
   if (!surfaceOnly && !geometryStreaming && readForeground && !known.length) {
     void Promise.all([readForeground([x, y], 48), assetCache?.hasCachedMeshes()])
       .then(([assets, hasMeshes]) => {
@@ -1292,10 +1394,6 @@ export async function loadStreetRegion(
       })
       .catch(() => {});
   }
-  const additional = readStructures?.([x, y], structureRadius, (offset, table) => {
-    if (!tables.has(offset)) tables.set(offset, Promise.resolve(table));
-  });
-  void additional?.catch(() => {});
   const stopTerrainWatch = terrainObserver?.watch(() => {
     void loadVisibleBase().catch((error) => {
       terrainError ??= error;
@@ -1308,6 +1406,8 @@ export async function loadStreetRegion(
     stopTerrainWatch?.();
   }
   await loadVisibleBase();
+  const foreground = geometryStreaming?.foreground;
+  if (foreground?.installed) for (const id of await foreground.installed()) cached.add(id);
   if (!active()) return { wanted, meshes, skipped };
   indexedTerrain = extras.filter((asset) => asset.kind === "terrain");
   outerTerrain = sources;
@@ -1479,10 +1579,16 @@ export async function loadStreetRegion(
     );
   };
   const remainingDone = startWork("remaining", structures.filter(([id]) => !cached.has(id)).length);
-  const structuresByResource = new Map<
-    string,
-    { remaining: number; blocks?: ReturnType<typeof drawableBlocks> }
-  >();
+  type StructureResource = {
+    remaining: number;
+    debugId: number;
+    blocks?: ReturnType<typeof drawableBlocks>;
+  };
+  const structuresByResource = new Map<string, StructureResource>();
+  let resourceSequence = 0;
+  const archiveReads = new Set<number>();
+  let decoding: string | undefined;
+  const reportRead = () => geometryStreaming?.reportRead?.(decoding, archiveReads);
   const placementBatches = new Map<string, ReturnType<typeof drawableBlocks>>();
   const resourceKey = (asset: StreetAsset) => `${asset.system}:${streamKey(asset.streams)}`;
   const batchShapes = new Map<string, string>(),
@@ -1507,10 +1613,21 @@ export async function loadStreetRegion(
       takeShape(placedShapes.keys().next().value!);
     return true;
   }
-  function loadResource(asset: StreetAsset, entry: { blocks?: ReturnType<typeof drawableBlocks> }) {
-    return (entry.blocks ??= asset.indexed
+  function loadResource(asset: StreetAsset, entry: StructureResource) {
+    if (entry.blocks) return entry.blocks;
+    const blocks = (entry.blocks = asset.indexed
       ? indexedDrawableBlocks(archive, asset)
       : drawableBlocks(archive, asset.streams, asset.system));
+    if (geometryStreaming?.reportRead) {
+      archiveReads.add(entry.debugId);
+      reportRead();
+      const complete = () => {
+        archiveReads.delete(entry.debugId);
+        reportRead();
+      };
+      void blocks.then(complete, complete);
+    }
+    return blocks;
   }
   for (const [id, batch] of structures) {
     const asset = batch[0];
@@ -1518,7 +1635,7 @@ export async function loadStreetRegion(
     const key = resourceKey(asset),
       entry = structuresByResource.get(key);
     if (entry) entry.remaining++;
-    else structuresByResource.set(key, { remaining: 1 });
+    else structuresByResource.set(key, { remaining: 1, debugId: ++resourceSequence });
     if (!asset.batchStreams && (asset.kind === "prop" || asset.kind === "foliage")) {
       const selector = sharedShapeTint(batch);
       const layer = sharedPlacementLayer(batch);
@@ -1538,9 +1655,18 @@ export async function loadStreetRegion(
   function notifyPending(current?: StreetPendingBox) {
     if (!showPending) return;
     const pending = current ? [current] : [];
-    for (const [id] of structures) {
+    for (let index = 0; index < structures.length; index++) {
+      const [id, batch] = structures[index];
       const bounds = boxes.get(id);
-      if (bounds) pending.push({ id, bounds });
+      if (!bounds) continue;
+      if (applyReadPriorityAt(index)) {
+        // Earlier jobs without boxes can also move, so read the preview again.
+        pending.length = current ? 1 : 0;
+        index = -1;
+        continue;
+      }
+      const archive = structuresByResource.get(resourceKey(batch[0]))?.debugId;
+      pending.push({ id, bounds, kind: batch[0].kind, archive });
       if (pending.length === 40) break;
     }
     showPending(pending);
@@ -1561,9 +1687,16 @@ export async function loadStreetRegion(
     return priority(boxes.get(id) ?? [ax, ay, az, ax, ay, az], asset.kind === "skyline");
   };
   const offscreenStructures = new Set<string>();
+  const readPriorityRanks = new Map<string, boolean>();
   const occluderSeeds = new Set<string>();
-  const deferred = new Map<string, StreetDeferredGeometry>();
+  const garageExterior = new Set<string>();
+  const deferred = new Map<string, { job: (typeof structures)[number]; bounds?: Bounds }>();
   let geometryGate: StreetGeometryGate | undefined;
+  let readPriority: StreetGeometryStreamingPriority | undefined;
+  let readOccluder: StreetGeometryGate["occludes"];
+  let readAdmissionScope: object | undefined;
+  let stockOrder: { job: (typeof structures)[number]; group: number }[] | undefined;
+  let rankedOrderApplied = false;
   const jobs = new Map<string, StreetDeferredGeometry>();
   if (geometryStreaming)
     for (const [id, batch] of structures) {
@@ -1578,22 +1711,67 @@ export async function loadStreetRegion(
       jobs.set(id, {
         bounds,
         detail: fine.get(id),
+        // Both decode paths always produce instances, which planar reflection skips.
+        reflectionIneligible: batch[0].batchStreams || batchShapes.has(id) ? true : undefined,
         minimumPixels: cached.has(id)
           ? streetGeometryStreaming.residentDetailPixels
           : streetGeometryStreaming.detailPixels,
       });
     }
   const streamBounds = new WeakMap<StreetAsset, Bounds | null>();
+  function isRankedRead([id, batch]: (typeof structures)[number]) {
+    if (!priorityCamera || !readPriority) return false;
+    const known = readPriorityRanks.get(id);
+    if (known !== undefined) return known;
+    const job = jobs.get(id);
+    const ranked =
+      !cached.has(id) &&
+      job !== undefined &&
+      !batch.some(({ name }) => rollerDrawable.test(name)) &&
+      isDistantStreetGeometryOccluded(
+        job,
+        priorityCamera.eye,
+        streetWebgpuOcclusion.minimumObjectDepthMeters,
+        readPriority.occludes,
+      );
+    readPriorityRanks.set(id, ranked);
+    return ranked;
+  }
+  function applyReadPriorityAt(index: number) {
+    if (!stockOrder || rankedOrderApplied || !readPriority) return false;
+    // The prefix before the first hidden job keeps its stock order.
+    rankedOrderApplied = reorderStreetReadPriority(stockOrder, structures, isRankedRead, index);
+    return rankedOrderApplied;
+  }
+  function restoreReadPriorityOrder() {
+    if (stockOrder && rankedOrderApplied) {
+      reorderStreetReadPriority(stockOrder, structures, () => false);
+      rankedOrderApplied = false;
+    }
+  }
+  function refreshReadPriority() {
+    restoreReadPriorityOrder();
+    readPriority = geometryStreaming?.priority?.();
+    readOccluder = geometryStreaming?.occluder();
+    if (geometryGate)
+      Object.assign(geometryGate, streetGeometryDepthAdmission(readOccluder, readPriority));
+    readPriorityRanks.clear();
+    readAdmissionScope = geometryStreaming?.admissionScope?.();
+  }
   function orderWork() {
+    // Keep stock tie order if the previous camera had an active ranking.
+    restoreReadPriorityOrder();
     priorityCamera = getCamera?.();
     geometryGate =
       priorityCamera && geometryStreaming
         ? {
             view: priorityCamera,
             visible: streetGeometryFrustum(priorityCamera),
-            occludes: geometryStreaming.occluder(),
+            ...streetGeometryDepthAdmission(geometryStreaming.occluder()),
+            admits: geometryStreaming.admit,
           }
         : undefined;
+    resumeDeferred();
     priority = priorityCamera
       ? streetLoadPriority(priorityCamera)
       : (bounds) =>
@@ -1610,6 +1788,7 @@ export async function loadStreetRegion(
               bounds = structureBounds(asset) ?? null;
               streamBounds.set(asset, bounds);
             }
+            // Keep ordinary offscreen work behind the camera's candidate reads.
             return bounds !== null && !inView(bounds, Infinity);
           })
         )
@@ -1617,6 +1796,19 @@ export async function loadStreetRegion(
       }
     }
     occluderSeeds.clear();
+    garageExterior.clear();
+    if (geometryGate && foreground)
+      for (const [id, { bounds }] of jobs) {
+        if (
+          !foreground.supportIds.includes(id) &&
+          bounds.every(
+            (box) =>
+              streetDistance(box, geometryGate!.view.eye) >=
+              streetWebgpuOcclusion.minimumObjectDepthMeters ** 2,
+          )
+        )
+          garageExterior.add(id);
+      }
     if (geometryGate)
       for (const [id] of structures) {
         const job = jobs.get(id);
@@ -1625,15 +1817,20 @@ export async function loadStreetRegion(
           !fine.has(id) &&
           job.bounds.some(
             (bounds) =>
-              geometryGate!.visible(bounds, Infinity) &&
               streetDistance(bounds, geometryGate!.view.eye) <
-                streetWebgpuOcclusion.minimumObjectDepthMeters ** 2,
+                streetWebgpuOcclusion.minimumObjectDepthMeters ** 2 &&
+              geometryGate!.visible(bounds, Infinity),
           )
         )
           occluderSeeds.add(id);
       }
-    const priorities = new Map(structures.map((job) => [job[0], objectPriority(job)]));
-    const rank = ([id]: (typeof structures)[number]) => {
+    // Only the legacy LOD order looks up other jobs' distance scores.
+    const priorities = geometryStreaming
+      ? undefined
+      : new Map(structures.map((job) => [job[0], objectPriority(job)]));
+    const rank = (job: (typeof structures)[number]) => {
+      if (!priorities) return objectPriority(job);
+      const [id] = job;
       const base = priorities.get(id)!;
       const finer = preferred.get(id);
       const authored = wantedAuthoredDetail(id, priorityCamera);
@@ -1646,16 +1843,24 @@ export async function loadStreetRegion(
           )
         : initial;
     };
-    structures.sort(
-      (a, b) =>
-        Number(offscreenStructures.has(a[0])) - Number(offscreenStructures.has(b[0])) ||
-        (geometryStreaming
-          ? Number(occluderSeeds.has(b[0])) - Number(occluderSeeds.has(a[0])) ||
-            Number(fine.has(a[0])) - Number(fine.has(b[0])) ||
-            Number(coarse.has(b[0])) - Number(coarse.has(a[0]))
-          : 0) ||
-        (geometryStreaming ? priorities.get(a[0])! - priorities.get(b[0])! : rank(a) - rank(b)),
-    );
+    const ordered = structures.map((job) => {
+      const [id] = job;
+      // Preserve the ordinary fallback and foreground tiers. A hidden
+      // proof only lowers priority within its tier.
+      const group = [
+        foreground && !foreground.supportIds.includes(id),
+        offscreenStructures.has(id),
+        foreground && garageExterior.has(id),
+        geometryStreaming && !occluderSeeds.has(id),
+        geometryStreaming && fine.has(id),
+        geometryStreaming && !coarse.has(id),
+      ].reduce((key, flag) => key * 2 + Number(Boolean(flag)), 0);
+      return { job, group, distance: rank(job) };
+    });
+    ordered.sort((a, b) => a.group - b.group || a.distance - b.distance);
+    for (const [index, { job }] of ordered.entries()) structures[index] = job;
+    stockOrder = geometryStreaming?.priority ? ordered : undefined;
+    refreshReadPriority();
     notifyPending();
   }
   orderWork();
@@ -1718,34 +1923,132 @@ export async function loadStreetRegion(
   let detailWork: Promise<void> | undefined;
   let foregroundObjects = 0;
   let primeDepth = Boolean(geometryStreaming && !known.length && occluderSeeds.size);
-  const mayRead = (id: string) => {
+  let primeGarage = Boolean(foreground?.supportIds.every((id) => cached.has(id)));
+  function mayRead(id: string) {
     const job = jobs.get(id);
-    if (cached.has(id) || !job || !geometryGate) return true;
-    geometryGate.occludes = geometryStreaming?.occluder();
+    if (cached.has(id) || foreground?.supportIds.includes(id) || !job || !geometryGate) return true;
+    Object.assign(
+      geometryGate,
+      streetGeometryDepthAdmission(geometryStreaming?.occluder(), geometryStreaming?.priority?.()),
+    );
     return allowsStreetGeometry(job, geometryGate);
-  };
-  function hold(id: string, key: string) {
-    deferred.set(id, jobs.get(id)!);
+  }
+  function resumeDeferred() {
+    if (!deferred.size) return false;
+    if (geometryGate)
+      Object.assign(
+        geometryGate,
+        streetGeometryDepthAdmission(
+          geometryStreaming?.occluder(),
+          geometryStreaming?.priority?.(),
+        ),
+      );
+    let resumed = false;
+    for (const [id, { job, bounds }] of deferred) {
+      if (geometryGate && !allowsStreetGeometry(jobs.get(id)!, geometryGate)) continue;
+      const key = resourceKey(job[1][0]);
+      const entry = structuresByResource.get(key);
+      if (entry) entry.remaining++;
+      else structuresByResource.set(key, { remaining: 1, debugId: ++resourceSequence });
+      if (bounds) boxes.set(id, bounds);
+      structures.push(job);
+      deferred.delete(id);
+      resumed = true;
+    }
+    return resumed;
+  }
+  function hold(job: (typeof structures)[number], key: string) {
+    const [id] = job;
+    deferred.set(id, { job, bounds: boxes.get(id) });
     const entry = structuresByResource.get(key)!;
     if (!--entry.remaining) structuresByResource.delete(key);
     boxes.delete(id);
-    remainingDone();
   }
-  while (structures.length) {
+  function structureOrderChanged() {
+    return (
+      getCamera?.() !== priorityCamera ||
+      geometryStreaming?.priority?.() !== readPriority ||
+      geometryStreaming?.occluder() !== readOccluder ||
+      geometryStreaming?.admissionScope?.() !== readAdmissionScope
+    );
+  }
+  function updateStructureOrder() {
+    if (getCamera?.() !== priorityCamera) {
+      orderWork();
+      return;
+    }
+    const rankedChanged = geometryStreaming?.priority?.() !== readPriority;
+    if (rankedChanged) refreshReadPriority();
+    else readOccluder = geometryStreaming?.occluder();
+    if (resumeDeferred()) orderWork();
+    else if (rankedChanged) notifyPending();
+    readAdmissionScope = geometryStreaming?.admissionScope?.();
+  }
+  let terrainTail: Promise<void> | undefined;
+  let terrainTailDone = false;
+  let admissionChanged = false;
+  while (true) {
     if (!active()) return { wanted, meshes, skipped };
     if (!detailWork && (foregroundObjects >= 5 || performance.now() > detailDeadline)) {
       detailWork = loadDetail();
       void detailWork.catch(() => {});
     }
-    if (getCamera?.() !== priorityCamera) {
+    if (!terrainTail && getCamera?.() !== priorityCamera) {
       await loadVisibleBase();
       if (!active()) return { wanted, meshes, skipped };
-      orderWork();
     }
-    const [headId, [head]] = structures[0];
-    if (primeDepth && !occluderSeeds.has(headId)) {
+    if (structureOrderChanged()) updateStructureOrder();
+    else if (admissionChanged && resumeDeferred()) orderWork();
+    admissionChanged = false;
+    if (!structures.length) {
+      if (terrainTailDone) break;
+      if (!terrainTail) {
+        detailWork ??= loadDetail();
+        void detailWork.catch(() => {});
+        terrainTail = loadQueuedBase(false)
+          .then(() => detailWork)
+          .then(() => {
+            terrainTailDone = true;
+          });
+      }
+      const watchAdmission = geometryStreaming?.watchAdmission;
+      if (deferred.size && watchAdmission) {
+        // Terrain can keep this region busy after its geometry queue drains.
+        let unwatch: (() => void) | undefined;
+        try {
+          await Promise.race([
+            terrainTail,
+            new Promise<void>((resolve) => {
+              unwatch = watchAdmission(() => {
+                admissionChanged = true;
+                resolve();
+              });
+            }),
+          ]);
+        } finally {
+          unwatch?.();
+        }
+      } else await terrainTail;
+      continue;
+    }
+    applyReadPriorityAt(0);
+    const headJob = structures[0];
+    const [headId, [head]] = headJob;
+    if (primeGarage && foreground && garageExterior.has(headId)) {
+      primeGarage = false;
       primeDepth = false;
-      if (foregroundObjects && !geometryStreaming!.occluder()) {
+      flush(1);
+      await foreground.waitForProof();
+      continue;
+    }
+    if (
+      primeDepth &&
+      !primeGarage &&
+      !occluderSeeds.has(headId) &&
+      !foreground?.supportIds.includes(headId)
+    ) {
+      primeDepth = false;
+      if (foregroundObjects && !readPriority && !geometryStreaming!.occluder()) {
         // Publish the foreground before spending archive slots on distant objects.
         flush(1);
         await geometryStreaming!.waitForDepth();
@@ -1753,19 +2056,32 @@ export async function loadStreetRegion(
       }
     }
     if (!mayRead(headId)) {
-      structures.shift();
-      hold(headId, resourceKey(head));
+      hold(structures.shift()!, resourceKey(head));
       continue;
     }
-    const visibleQueued = !offscreenStructures.has(structures[0][0]);
-    for (const [id, batch] of structures) {
+    const visibleQueued = !offscreenStructures.has(headId);
+    const preferUnoccluded = !isRankedRead(headJob);
+    const prefetchCamera = priorityCamera;
+    const prefetchPriority = readPriority;
+    for (let index = 0; index < structures.length; index++) {
       if (prefetching.size >= streetBudgets.geometryReads) break;
+      applyReadPriorityAt(index);
+      const job = structures[index];
+      const [id, batch] = job;
       if (visibleQueued && offscreenStructures.has(id)) break;
       if (!mayRead(id) || cached.has(id)) continue;
       if (geometryStreaming) {
-        if (primeDepth && !occluderSeeds.has(id)) break;
-        if (fine.has(id) && !fine.has(structures[0][0])) break;
+        if (
+          (primeGarage && garageExterior.has(id)) ||
+          (primeDepth &&
+            !primeGarage &&
+            !occluderSeeds.has(id) &&
+            !foreground?.supportIds.includes(id))
+        )
+          break;
+        if (fine.has(id) && !fine.has(headId)) break;
       } else if (preferred.has(id) || wantedAuthoredDetail(id, priorityCamera)) continue;
+      if (preferUnoccluded && isRankedRead(job)) continue;
       const shapeKey = batchShapes.get(id);
       if (shapeKey && placedShapes.has(shapeKey)) continue;
       const asset = batch[0];
@@ -1776,7 +2092,11 @@ export async function loadStreetRegion(
       const lookup = lookupMesh(id, batch, key);
       const work = lookup
         ? lookup.result.then((saved) =>
-            saved || !active() || !mayRead(id) || getCamera?.() !== priorityCamera
+            saved ||
+            !active() ||
+            getCamera?.() !== prefetchCamera ||
+            geometryStreaming?.priority?.() !== prefetchPriority ||
+            !mayRead(id)
               ? undefined
               : loadResource(asset, entry),
           )
@@ -1804,8 +2124,9 @@ export async function loadStreetRegion(
       const lookup = lookupMesh(id, batch, key);
       if (lookup) {
         const saved = await lookup.result;
-        meshLookups.delete(id);
+        if (!active()) return { wanted, meshes, skipped };
         if (saved) {
+          meshLookups.delete(id);
           if (shapeKey && !later) takeShape(shapeKey);
           if (shapeKey && saved.instances)
             saved.geometryKey = `placed:${Number(withMaterials)}:${shapeKey}`;
@@ -1826,25 +2147,41 @@ export async function loadStreetRegion(
       }
       if (showPending && asset.indexed && !boxes.has(id) && asset.placement) {
         const metadata = await indexedMetadata(archive, asset).catch(() => undefined);
+        if (!active()) return { wanted, meshes, skipped };
         const localBounds = metadata && readIndexedBounds(metadata, asset.name);
         const bounds = localBounds && structureBounds({ ...asset, localBounds });
-        if (bounds && active()) {
+        if (bounds) {
           boxes.set(id, bounds);
-          notifyPending({ id, bounds });
+          notifyPending({ id, bounds, kind: asset.kind, archive: entry.debugId });
         }
       }
       // Cache and metadata lookups can yield to a new camera or depth sample.
-      const current = getCamera?.();
-      if (geometryGate && geometryStreaming) {
-        if (current && current !== geometryGate.view) orderWork();
+      if (geometryStreaming) {
+        if (structureOrderChanged()) {
+          // Reconsider this job with the waiting queue before starting its
+          // archive read. The cache result can be reused if it moves back.
+          structures.unshift(job);
+          updateStructureOrder();
+          applyReadPriorityAt(0);
+          if (structures[0] !== job) {
+            wanted.pop();
+            if (shapeKey) shapeUses.set(shapeKey, later + 1);
+            continue;
+          }
+          structures.shift();
+        }
         if (!mayRead(id)) {
+          meshLookups.delete(id);
           wanted.pop();
-          hold(id, key);
-          if (shapeKey && !later) takeShape(shapeKey);
+          hold(job, key);
+          if (shapeKey) shapeUses.set(shapeKey, later + 1);
           continue;
         }
       }
+      meshLookups.delete(id);
       let decoded: StreetChunk | undefined;
+      decoding = id;
+      reportRead();
       try {
         if (asset.batchStreams) {
           const key = streamKey(asset.batchStreams);
@@ -1890,6 +2227,9 @@ export async function loadStreetRegion(
         }
       } catch {
         skipped++;
+      } finally {
+        decoding = undefined;
+        reportRead();
       }
       if (!active()) return { wanted, meshes, skipped };
       if (decoded) {
@@ -1905,12 +2245,16 @@ export async function loadStreetRegion(
       flush(decoded && foregroundObjects++ < 5 ? 1 : 6);
     }
   }
-  geometryStreaming?.deferred([...deferred.values()]);
+  for (const id of deferred.keys()) {
+    remainingDone();
+    const shape = batchShapes.get(id);
+    if (!shape) continue;
+    const later = (shapeUses.get(shape) ?? 1) - 1;
+    shapeUses.set(shape, later);
+    if (!later) takeShape(shape);
+  }
+  geometryStreaming?.deferred([...deferred.keys()].map((id) => jobs.get(id)!));
   if (deferred.size) notifyPending();
-  detailWork ??= loadDetail();
-  void detailWork.catch(() => {});
-  await loadQueuedBase(false);
-  await detailWork;
   const prepared = await earlyFlight?.plan;
   if (!active()) return { wanted, meshes, skipped };
   if (terrainError) {
@@ -1924,6 +2268,7 @@ export async function loadStreetRegion(
     if (!active()) return { wanted, meshes, skipped };
     const sources = plan?.sources ?? emptyTerrain;
     const selected = plan?.cells ?? [];
+    if (plan && plan !== prepared) publishFlightTerrain(selected, sources);
     const complete = startWork(
       "remaining",
       selected.filter((cell) => pendingBase(cell, sources)).length,
@@ -2735,12 +3080,14 @@ function terrainLayers(
   vertexWeights: boolean,
   hasGroundAtlas: boolean,
   placement: Placement,
+  localDpm = false,
 ): TerrainLayers | undefined {
   if (material < 0) return;
   const effect = data.getUint32(material, true);
   const mixedProjected = effect === mixedProjectedGroundEffect && hasGroundAtlas;
   const spx = effect === spxUV3LandscapeEffect;
-  if (uberGroundEffects.has(effect) || mixedProjected || spx) {
+  const pxm = effect === parallaxUv3GroundEffect;
+  if (uberGroundEffects.has(effect) || mixedProjected || spx || pxm) {
     const parameters = systemReference(data, material + 0x20, 8 + 17 * 8);
     if (vertexWeights || parameters < 0 || data.getUint8(parameters + 1) < 17) return;
     // These terrain passes bind the same layer layout despite the extra
@@ -2765,6 +3112,7 @@ function terrainLayers(
   ];
   const channels = vec(0x30);
   if (
+    !pxm &&
     channels.some((value) => value !== 0) &&
     (!mixedProjected || channels.some((value) => value !== 0 && value !== 1))
   )
@@ -2772,6 +3120,15 @@ function terrainLayers(
   const primary = vec(0),
     selectors = vec(0x20);
   const [maskUV, maskSampling, tintUV, tintSampling] = vec(0x70);
+  const dpmFields = localDpm || pxm ? readDpmTerrainFields(vec) : undefined;
+  if (
+    localDpm &&
+    (!dpmFields ||
+      dpmFields.reroute.some((weight) => weight !== 0) ||
+      tintUV !== dpm.tertiaryUv ||
+      (tintSampling !== 0 && tintSampling !== 1))
+  )
+    return;
   const mixedLocal = effect === vertexBlendedGroundEffect && selectors.includes(2);
   if (
     mixedLocal &&
@@ -2831,7 +3188,8 @@ function terrainLayers(
   const projectedDetail = hasGroundAtlas && (sectorStrip || (mixedSector && !nativeLocalBlend));
   const vertexBlend =
     !vertexWeights &&
-    ((projectedDetail && mixedSector) ||
+    (pxm ||
+      (projectedDetail && mixedSector) ||
       nativeBlend ||
       mixedLocal ||
       effect === uberGroundEffect ||
@@ -2842,11 +3200,12 @@ function terrainLayers(
     const [scaleU, scaleV, offsetU, offsetV] = primary;
     // These tiled layers have either zero offset or a whole number of repeats.
     if (
-      selectors.some((v) => v !== 1 && v !== 2) ||
-      scaleU !== 128 ||
-      scaleV !== 128 ||
-      ((offsetU !== 0 || offsetV !== 0) && (offsetU !== 128 || offsetV !== 128)) ||
-      vec(0x10).join() !== "1,1,0,0" ||
+      (!localDpm &&
+        (selectors.some((v) => v !== 1 && v !== 2) ||
+          scaleU !== 128 ||
+          scaleV !== 128 ||
+          ((offsetU !== 0 || offsetV !== 0) && (offsetU !== 128 || offsetV !== 128)) ||
+          vec(0x10).join() !== "1,1,0,0")) ||
       (maskUV !== 1 && maskUV !== 3) ||
       maskSampling !== 0 ||
       systemReference(data, buffers + 8, 0x1ac) !== constants ||
@@ -2860,8 +3219,7 @@ function terrainLayers(
     if (
       (maskSampling !== 0 && !fixedMask) ||
       (maskUV !== 1 && maskUV !== 3) ||
-      selectors.some((v) => v !== 1 && v !== 2) ||
-      vec(0x10).join() !== "1,1,0,0"
+      (!pxm && (selectors.some((v) => v !== 1 && v !== 2) || vec(0x10).join() !== "1,1,0,0"))
     )
       return;
   } else if (maskUV !== 1 || selectors.some((v) => v !== 1)) return;
@@ -2875,6 +3233,7 @@ function terrainLayers(
   // The DFM/DM material has a shorter constant layout than the fixed-UV PXM effect.
   const tail = nativeLocalBlend ? -0x20 : 0;
   const field = (offset: number) => vec(offset + tail);
+  const tintField = (offset: number) => field(offset - (pxm ? pxmControls.tintFieldShift : 0));
   const heightGain = field(0xf0),
     heightBias = field(0x100),
     powers = field(0x110);
@@ -2911,7 +3270,9 @@ function terrainLayers(
       : undefined;
   let tint: TerrainLayers["tint"];
   const authoredTint =
-    vertexWeights && tintSampling === 1 && (tintUV === 1 || tintUV === 2 || tintUV === 3);
+    (vertexWeights || pxm) &&
+    (tintSampling === 1 || ((localDpm || pxm) && tintSampling === 0)) &&
+    (tintUV === 1 || tintUV === 2 || tintUV === 3);
   if (
     !nativeBlend &&
     !projectedDetail &&
@@ -2920,10 +3281,14 @@ function terrainLayers(
         (tintSampling === 0 || tintSampling === 2))) &&
     systemReference(data, buffers + 8, 0x1a8 + tail) === constants
   ) {
-    const amount = field(0x150),
-      mode = field(0x130),
-      scale = field(0x140);
-    const maskAlpha = data.getFloat32(constants + 0x1a4 + tail, true);
+    const amount = tintField(dpm.tintAmount),
+      mode = (
+        dpmFields && !pxm
+          ? dpmFields.tintMode.map((value) => Number(value === dpm.multiplyTint))
+          : tintField(dpm.tintMode)
+      ) as TerrainLayers["primary"],
+      scale = tintField(0x140);
+    const maskAlpha = tintField(0x1a0)[1];
     const key = colorBinding(data, material, 16);
     if (
       key &&
@@ -2935,6 +3300,7 @@ function terrainLayers(
     )
       tint = {
         texture: terrainTexturePrefix + "tint:" + key,
+        repeat: (localDpm || pxm) && tintSampling === 0 ? true : undefined,
         uv: tintUV === 2 || tintUV === 3 ? tintUV : undefined,
         inset: tintSampling === 2,
         maskAlpha: maskAlpha === 1,
@@ -2945,13 +3311,13 @@ function terrainLayers(
   }
   let vertexTint: TerrainLayers["vertexTint"];
   if (!nativeBlend && !projectedDetail && systemReference(data, buffers + 8, 0x1ac) === constants) {
-    const [beforeSector, overlay] = field(0x190),
-      maskAlpha = field(0x1a0)[2];
-    const mode = field(0x160),
-      scale = field(0x170),
-      amount = field(0x180);
-    const sectorMode = field(0x130),
-      sectorAmount = field(0x150);
+    const [beforeSector, overlay] = tintField(0x190),
+      maskAlpha = tintField(0x1a0)[2];
+    const mode = tintField(0x160),
+      scale = tintField(0x170),
+      amount = tintField(0x180);
+    const sectorMode = tintField(dpm.tintMode),
+      sectorAmount = tintField(dpm.tintAmount);
     if (
       overlay === 0 &&
       (beforeSector === 0 || beforeSector === 1) &&
@@ -2963,7 +3329,7 @@ function terrainLayers(
       sectorAmount.every(Number.isFinite)
     ) {
       const invertAlpha = sectorMode.map((v, i) =>
-        v === 0 && sectorAmount[i] > 0 ? 1 : 0,
+        (dpmFields ? v !== dpm.multiplyTint : v === 0) && sectorAmount[i] > 0 ? 1 : 0,
       ) as TerrainLayers["primary"];
       vertexTint = {
         beforeSector: beforeSector === 1,
@@ -3061,15 +3427,35 @@ function terrainLayers(
   }
   if (
     ((mixedLocal || vertexWeights) && !vertexTint) ||
-    (vertexWeights && !tint && vec(0x150).some((v) => v !== 0))
+    (vertexWeights && !tint && vec(dpm.tintAmount).some((v) => v !== 0))
   )
     return;
-  const secondary = selectors.map((value) => value - 1) as TerrainLayers["primary"];
+  const secondary = selectors.map((value, layer) =>
+    dpmFields ? Number((dpmFields.primaryMask & (1 << layer)) === 0) : value - 1,
+  ) as TerrainLayers["primary"];
   const sectorHeightBlend =
     !vertexWeights && (effect === dpmUberGroundEffect || effect === vertexBlendedGroundEffect);
+  let parallax: TerrainLayers["parallax"];
+  if (pxm) {
+    const control = colorBinding(data, material, pxmControls.controlSlot);
+    const center = vec(pxmControls.center),
+      depthScale = vec(pxmControls.depthScale);
+    if (
+      !dpmFields ||
+      !control ||
+      !tint ||
+      !vertexTint ||
+      ![...center, ...depthScale].every(Number.isFinite)
+    )
+      return;
+    parallax = { control: terrainParallaxControlPrefix + control, center, depthScale };
+  }
   return {
     textures,
-    primary: vertexWeights ? [128, 128, 0, 0] : primary,
+    primary: dpmFields?.primary ?? (vertexWeights ? [128, 128, 0, 0] : primary),
+    secondaryTransform: dpmFields?.secondary,
+    sectorReroute: pxm ? dpmFields?.reroute : undefined,
+    parallax,
     heightGain,
     heightBias,
     powers,
@@ -3242,7 +3628,9 @@ function roadLayers(
       data.getFloat32(constants + offset + i, true),
     ) as RoadLayers["primary"];
   const projection = vec(0x70).join();
-  const sampling = vec(0x90).join();
+  const sampleControls = vec(0x90);
+  const sampling = sampleControls.join();
+  const [colorUV, sectorNormalSampling, sampleZ, sampleW] = sampleControls;
   // Opaque vertex weights with no auxiliary layer can supply the base color.
   const elevatedVertexBlend =
     elevated &&
@@ -3253,7 +3641,15 @@ function roadLayers(
   // authored tiled layers for close-up detail and retain that sector color.
   const projectedUV3 =
     ground &&
-    ((effect === projectedRoadEffect && projection === "3,0,1,1" && sampling === "1,1,0,0") ||
+    // The ordinary SPX effect tests the second selector separately for its
+    // sector-normal UV inset and sampler. The atlas color route does not read
+    // that normal, so changing either normal test leaves its color inputs valid.
+    ((effect === projectedRoadEffect &&
+      projection === "3,0,1,1" &&
+      colorUV === 1 &&
+      Number.isFinite(sectorNormalSampling) &&
+      sampleZ === 0 &&
+      sampleW === 0) ||
       (projection === "3,0,1,2" &&
         sampling === (effect === spxUV3LandscapeEffect ? "3,0,0,0" : "1,2,0,0")));
   // Local roads with an active sector tint can use the atlas for paint and
@@ -4720,14 +5116,19 @@ function appendDrawable(
       if (texture && ground === undefined && bucket === 2 && effect === layeredObjectDecalEffect)
         texture = reflectedColorBinding(data, binding, layerOneDiffuseBindingHash);
       const sharedUV = shared ? uvStream(gpu, v, vertexCount, 0x0c) : null;
+      const localDpm = ground === false && effect === vertexBlendedUv3GroundEffect;
+      const localPxm = ground === false && effect === parallaxUv3GroundEffect;
+      let localDpmCount: number | undefined;
+      let sectorBlendWeights: Uint8Array | undefined;
       let terrain =
         withColors && bucket === 0 && primaryUV && ground !== true
           ? terrainLayers(
               data,
               binding,
-              ground === undefined && effect !== uv3LandscapeEffect,
+              localDpm || (ground === undefined && effect !== uv3LandscapeEffect),
               Boolean(groundFallback),
               placement,
+              localDpm,
             )
           : undefined;
       const terrainChannels =
@@ -4750,6 +5151,30 @@ function appendDrawable(
       }
       if (terrain?.vertexBlend && (!terrainChannels || (terrain.maskUV === 3 && !tintCoordinates)))
         terrain = undefined;
+      if (terrain?.parallax && terrainChannels) {
+        const { vertexDescriptor, packedColorBytes, blueByte, nibbleShift, fullWeight } =
+          terrainSectorWeightChannel;
+        const extra = packedVertexColor(gpu, v, vertexCount, vertexDescriptor);
+        if (
+          !localPxm ||
+          extra === undefined ||
+          packedVertexColor(gpu, v, vertexCount, 4) === undefined
+        )
+          terrain = undefined;
+        else {
+          const auxiliary = Uint8Array.from(
+            { length: vertexCount },
+            (_, i) =>
+              ((gpu.getUint8(extra + i * packedColorBytes + blueByte) >>> nibbleShift) * 255) /
+              fullWeight,
+          );
+          const coverage = Uint8Array.from({ length: vertexCount }, (_, i) =>
+            gpu.getUint8(extra + i * packedColorBytes + 3),
+          );
+          (appearance.decalBlend ??= []).push({ first: base, values: auxiliary });
+          (appearance.decalOpacity ??= []).push({ first: base, values: coverage });
+        }
+      }
       if (terrain?.nativeLocalBlend) {
         const auxiliary = packedVertexColor(gpu, v, vertexCount, 0x34);
         if (
@@ -4785,12 +5210,40 @@ function appendDrawable(
           extra === undefined ||
           packedVertexColor(gpu, v, vertexCount, 4) === undefined ||
           (terrain.tint?.uv === 3 && !tintCoordinates) ||
-          terrainChannels.weights.some(
-            (alpha, i) =>
-              (i % 4 === 3 && alpha !== 255) || (i % 4 === 2 && gpu.getUint8(extra + i) >= 16),
-          )
+          (!localDpm &&
+            terrainChannels.weights.some(
+              (alpha, i) =>
+                (i % 4 === 3 && alpha !== 255) || (i % 4 === 2 && gpu.getUint8(extra + i) >= 16),
+            ))
         )
           terrain = undefined;
+        else if (terrain.secondaryTransform) {
+          const [sx, sy, ox, oy] = terrain.secondaryTransform;
+          const { blueByte, packedColorBytes, nibbleShift, fullWeight } =
+            terrainSectorWeightChannel;
+          const auxiliary = Uint8Array.from(
+            { length: vertexCount },
+            (_, i) => gpu.getUint8(extra + i * packedColorBytes + blueByte) >>> nibbleShift,
+          );
+          // The four-layer pass can drop slot 2 only at full COLOR1 coverage.
+          // Nonzero COLOR2.B auxiliary weight also needs the sector layer.
+          const local = Uint8Array.from({ length: vertexCount }, (_, i) =>
+            Number(terrainChannels.weights[i * 4 + 3] === 255 && auxiliary[i] === 0),
+          );
+          localDpmCount = packLocalDpmTriangles(indices, first, base, local);
+          if (
+            localDpmCount < indices.length - first &&
+            auxiliary.some(Boolean) &&
+            terrainChannels.weights.every((value, i) => i % 4 !== 3 || value === 255)
+          )
+            sectorBlendWeights = auxiliary.map((value) => (value * 255) / fullWeight);
+          if (!localDpmCount && !sectorBlendWeights) terrain = undefined;
+          else
+            for (let i = 0; i < terrainChannels.coordinates.length; i += 2) {
+              terrainChannels.coordinates[i] = terrainChannels.coordinates[i] * sx + ox;
+              terrainChannels.coordinates[i + 1] = terrainChannels.coordinates[i + 1] * sy + oy;
+            }
+        }
       }
       if (terrain?.nativeLocalBlend) {
         for (let i = 1; i < 5; i++)
@@ -5156,7 +5609,7 @@ function appendDrawable(
           values: roadSecondaryFrame,
         });
       }
-      if (terrain?.normals) {
+      if (terrain?.normals || terrain?.parallax) {
         const primaryTangent = terrainTangentStream(gpu, v, vertexCount, placement);
         const usesSecondary = (terrain.vertexWeightUV ?? terrain.layerUV)?.some(Boolean);
         const secondaryTangent =
@@ -5174,7 +5627,10 @@ function appendDrawable(
               first: base,
               values: secondaryTangent,
             });
-        } else terrain.normals = undefined;
+        } else {
+          terrain.normals = undefined;
+          if (terrain.parallax) terrain = undefined;
+        }
       }
       const treeWindBump =
         appearance.authoredTreeNormals && cutout && effect === treeWindCutout.effect;
@@ -5245,6 +5701,23 @@ function appendDrawable(
           high = Math.max(high, z);
         }
         textureBounds = [left, bottom, low, right, top, high];
+        if (terrain?.parallax) {
+          const page =
+            ordinal === undefined
+              ? undefined
+              : sectorTerrainPage(
+                  drawableName,
+                  ordinal,
+                  part,
+                  [left + origin[0], bottom + origin[1], right + origin[0], top + origin[1]],
+                  "blend",
+                );
+          if (page) {
+            terrain.parallax.origin = page.control.sector.origin;
+            terrain.sectorBlendPage = page.control.id;
+            (appearance.dynamic ??= []).push(page);
+          } else terrain = undefined;
+        }
         if (
           terrain &&
           ground === false &&
@@ -5262,7 +5735,7 @@ function appendDrawable(
             ordinal,
             part,
             [left + origin[0], bottom + origin[1], right + origin[0], top + origin[1]],
-            true,
+            "close",
           );
           if (source) {
             const pages = (appearance.dynamic ??= []);
@@ -5290,7 +5763,11 @@ function appendDrawable(
           opposingSurfaceFaces(vertices, indices, first, base, appearance.uv, alphaSurfaceOpacity),
         );
       const span = appearance.spans.at(-1);
+      // Vehicle prop paint needs the frame's remapped paint records. A loaded
+      // slot-zero image is still only a fallback for this material.
+      const unsupportedEffect = vehiclePropPaintEffects.has(effect) ? effect : undefined;
       if (
+        localDpmCount === undefined &&
         !road &&
         !terrain &&
         !decalLayers &&
@@ -5309,6 +5786,7 @@ function appendDrawable(
         !span.staticLayers &&
         !span.room &&
         span.texture === texture &&
+        span.unsupportedEffect === unsupportedEffect &&
         span.decalTintMask === decalTintMask &&
         span.surfacePalette === surfacePalette &&
         span.surfacePaletteMaskScale === dirtPalette?.scale &&
@@ -5343,11 +5821,12 @@ function appendDrawable(
               textureBounds[axis + 3],
             );
           }
-      } else
+      } else if (localDpmCount !== 0)
         appearance.spans.push({
           first,
-          count: indices.length - first,
+          count: localDpmCount ?? indices.length - first,
           texture,
+          unsupportedEffect,
           bump,
           bumpStrength,
           ground,
@@ -5381,6 +5860,68 @@ function appendDrawable(
           staticLayers,
           room,
         });
+      if (localDpmCount !== undefined && first + localDpmCount < indices.length) {
+        const tail = first + localDpmCount;
+        const flatNormals =
+          !placement.linear && placement.scale[0] === placement.scale[1] ? normals : undefined;
+        const composed =
+          ordinal !== undefined &&
+          flatNormals &&
+          appendDynamicTerrain(
+            data,
+            gpu,
+            binding,
+            v,
+            base,
+            vertexCount,
+            origin,
+            vertices,
+            indices,
+            tail,
+            appearance,
+            drawableName,
+            ordinal,
+            part,
+            fallback,
+            flatNormals,
+            placement,
+            true,
+          );
+        if (!composed)
+          appearance.spans.push({
+            first: tail,
+            count: indices.length - tail,
+            texture: null,
+            ground,
+            fallback,
+            textureBounds,
+          });
+        const residual = appearance.spans.at(-1)!;
+        if (
+          terrain &&
+          sectorBlendWeights &&
+          ordinal !== undefined &&
+          residual.first >= tail &&
+          !residual.texture &&
+          textureBounds
+        ) {
+          const [left, bottom, , right, top] = textureBounds;
+          const page = sectorTerrainPage(
+            drawableName,
+            ordinal,
+            part,
+            [left + origin[0], bottom + origin[1], right + origin[0], top + origin[1]],
+            "blend",
+          );
+          if (page) {
+            (appearance.dynamic ??= []).push(page);
+            // The decal blend attribute is idle on this opaque terrain draw.
+            (appearance.decalBlend ??= []).push({ first: base, values: sectorBlendWeights });
+            residual.textureBounds = textureBounds;
+            residual.terrain = { ...terrain, sectorBlendPage: page.control.id };
+          }
+        }
+      }
     }
   }
 }
@@ -5555,7 +6096,6 @@ function fullTerrainSectorProjection(
   const rerouteWeightsOffset = 0x30;
   const projectionOffset = 0x70;
   const topProjection = [1, 0, 1, 2];
-  const topProjectionNormalMin = 0.7001;
   if (
     topProjection.some((value, i) => {
       const offset = i * Float32Array.BYTES_PER_ELEMENT;
@@ -5568,7 +6108,10 @@ function fullTerrainSectorProjection(
     return false;
   for (let i = 0; i < count; i++) {
     const blue = gpu.getUint8(auxiliary + i * packedColorBytes + blueByte);
-    if (blue >>> nibbleShift !== fullWeight || normals[i * 3 + 2] <= topProjectionNormalMin * 32767)
+    if (
+      blue >>> nibbleShift !== fullWeight ||
+      normals[i * 3 + 2] <= terrainSectorTopNormalMin * 32767
+    )
       return false;
   }
   return true;
@@ -5661,6 +6204,7 @@ function appendDynamicTerrain(
   fallback: string | undefined,
   normals: Int16Array | undefined,
   placement: Placement,
+  auxiliaryOnly = false,
 ) {
   if (count < 3 || indices.length - first < 3) return false;
   const table = systemReference(data, binding + 8, 16);
@@ -5713,7 +6257,7 @@ function appendDynamicTerrain(
   let includeAuxiliary = false;
   // Vertices on the same side of this cone keep the triangle in the top
   // projection after normal interpolation and renormalization.
-  const flat = 0.7001 * 32767;
+  const flat = terrainSectorTopNormalMin * 32767;
   for (let i = first; i < indices.length; i += 3) {
     const a = indices[i] - base,
       b = indices[i + 1] - base,
@@ -5724,7 +6268,7 @@ function appendDynamicTerrain(
         gpu.getUint8(extra + c * 4 + 2)) <
       16;
     if (zero) {
-      eligible.push(a, b, c);
+      (auxiliaryOnly ? other : eligible).push(a, b, c);
       continue;
     }
     if (normals) {
@@ -5753,15 +6297,9 @@ function appendDynamicTerrain(
     if (!key) return false;
     const alpha = Uint8Array.from({ length: count }, (_, i) => gpu.getUint8(blend + i * 4 + 3));
     let uv: Float32Array | undefined;
-    if (control.maskUV === "3,0,1,2") {
-      const stream = uvStream(gpu, vertex, count, 0x38);
-      if (!stream) return false;
-      uv = new Float32Array(count * 2);
-      for (let i = 0; i < count; i++) {
-        uv[i * 2] = read(stream, i, 0);
-        uv[i * 2 + 1] = read(stream, i, 1);
-      }
-      if (!uv.every(Number.isFinite)) return false;
+    if (control.fields.maskUv === dpm.tertiaryUv) {
+      uv = materialUVCoordinates(gpu, vertex, count, terrainTertiaryUvDescriptor);
+      if (!uv) return false;
     }
     localMask = { key, alpha, uv };
   }
@@ -5796,14 +6334,13 @@ function appendDynamicTerrain(
     if (
       tintStart === undefined ||
       systemReference(data, table + 8, 0x1ac) !== constants ||
-      values(0x130).some((v) => v !== 0) ||
       values(0x160).some((v) => v !== 0) ||
       values(0x190).join() !== "1,0,0,0" ||
       values(0x1a0).join() !== "0,1,1,0"
     )
       return false;
     const sectorScale = values(0x140),
-      amount = values(0x150),
+      amount = values(dpm.tintAmount),
       scale = values(0x170),
       vertexAmount = values(0x180);
     const key = colorBinding(data, binding, 16);
@@ -5813,13 +6350,21 @@ function appendDynamicTerrain(
       ![...amount, ...vertexAmount].every((v) => v >= 0 && v <= 1)
     )
       return false;
+    const tintUV = control.tintUsesThirdUv
+      ? (localMask?.uv ?? materialUVCoordinates(gpu, vertex, count, terrainTertiaryUvDescriptor))
+      : undefined;
+    if (control.tintUsesThirdUv && !tintUV) return false;
     const rgb = new Uint8Array(gpu.buffer, gpu.byteOffset + tintStart, count * 4).slice();
-    localTint = { rgb, scale, sector: { key, scale: sectorScale, amount, vertexAmount } };
+    localTint = {
+      rgb,
+      scale,
+      sector: { key, scale: sectorScale, amount, vertexAmount, uv: tintUV },
+    };
   } else if (
-    control.layerMask === 8 &&
+    control.planar &&
     tintStart !== undefined &&
     systemReference(data, table + 8, 0x1ac) === constants &&
-    values(0x150).every((v) => v === 0) &&
+    values(dpm.tintAmount).every((v) => v === 0) &&
     values(0x160).every((v) => v === 0) &&
     values(0x180).join() === "1,1,1,0" &&
     values(0x190).join() === "1,0,0,0" &&
@@ -5834,9 +6379,10 @@ function appendDynamicTerrain(
     }
   }
   let localNormals: ComposedTerrainSource["localNormals"];
+  let pageTangents: Int16Array | undefined;
   const normalStrength = values(0x60);
-  const primaryFrame = control.primaryMask === 15,
-    secondaryFrame = control.primaryMask === 0,
+  const primaryFrame = control.fields.primaryMask === 15,
+    secondaryFrame = control.fields.primaryMask === 0,
     mixedFrames = control.authoredTint && !primaryFrame && !secondaryFrame;
   if (
     normals &&
@@ -5858,7 +6404,7 @@ function appendDynamicTerrain(
         ? dynamicTangentStream(gpu, vertex, count, placement)
         : undefined;
       if (!mixedFrames || secondary) {
-        (appearance.terrainTangents ??= []).push({ first: base, values: tangent });
+        pageTangents = tangent;
         localNormals = {
           keys,
           strength: normalStrength,
@@ -5878,14 +6424,45 @@ function appendDynamicTerrain(
     bias,
     strength,
     auxiliary,
+    requireSector: auxiliaryOnly ? true : undefined,
     localTint,
     localNormals,
     localMask,
   });
-  appearance.uv.push(...uv);
   let cursor = first;
-  for (const group of [eligible, other])
-    for (const index of group) indices[cursor++] = base + index;
+  if (auxiliaryOnly) {
+    // Shared vertices keep their authored UVs for the layered terrain draw.
+    // The baked draw uses a second vertex only where its projected UV is needed.
+    const cloned = new Map<number, number>();
+    const start = vertices.length / 4;
+    const clonedNormals: number[] = [],
+      clonedTangents: number[] = [];
+    for (const index of eligible) {
+      let target = cloned.get(index);
+      if (target === undefined) {
+        target = vertices.length / 4;
+        cloned.set(index, target);
+        const at = (base + index) * 4;
+        vertices.push(vertices[at], vertices[at + 1], vertices[at + 2], vertices[at + 3]);
+        appearance.uv.push(uv[index * 2], uv[index * 2 + 1]);
+        if (normals) clonedNormals.push(...normals.subarray(index * 3, index * 3 + 3));
+        if (pageTangents) clonedTangents.push(...pageTangents.subarray(index * 4, index * 4 + 4));
+      }
+      indices[cursor++] = target;
+    }
+    if (normals) appearance.normals?.push({ first: start, values: Int16Array.from(clonedNormals) });
+    if (pageTangents)
+      (appearance.terrainTangents ??= []).push({
+        first: start,
+        values: Int16Array.from(clonedTangents),
+      });
+  } else {
+    appearance.uv.push(...uv);
+    if (pageTangents)
+      (appearance.terrainTangents ??= []).push({ first: base, values: pageTangents });
+    for (const index of eligible) indices[cursor++] = base + index;
+  }
+  for (const index of other) indices[cursor++] = base + index;
   appearance.spans.push({
     first,
     count: eligible.length,

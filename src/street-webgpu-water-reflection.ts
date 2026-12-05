@@ -164,6 +164,10 @@ export class StreetWebgpuWaterReflection {
     return new StreetWebgpuWaterReflection(device, parameters, pipelines);
   }
 
+  invalidate() {
+    this.view.reset();
+  }
+
   draw(
     encoder: GPUCommandEncoder,
     request: StreetWebgpuReflectionRequest,
@@ -203,7 +207,11 @@ export class StreetWebgpuWaterReflection {
     }
     const { plane, revision, now, moving } = request,
       { color, colorView, surface, depthView } = this.target;
-    if (!this.view.needsRefresh(camera, revision, lighting, now, moving)) return this.sample;
+    if (
+      this.sample?.plane === plane &&
+      !this.view.needsRefresh(camera, revision, lighting, now, moving)
+    )
+      return this.sample;
     const matrix = project();
     this.parameters.set(matrix);
     this.parameters[16] = plane;

@@ -1,3 +1,8 @@
+import {
+  beginExploreWorkerJob,
+  installExploreWorkerTrace,
+  type WorkerTraceInit,
+} from "./street-worker-tracing";
 import { Archive } from "./archive";
 import { drawableNameKey } from "./street-drawable-identity";
 import { findTextureDescriptor } from "./layers";
@@ -329,7 +334,12 @@ const worker = self as DedicatedWorkerGlobalScope;
 let source: Awaited<ReturnType<typeof openSpectrum>> | undefined;
 let spectrum: ReturnType<NonNullable<typeof source>> | undefined;
 let wind = -1;
-worker.onmessage = async ({ data }: MessageEvent<StreetOceanRequest>) => {
+worker.onmessage = async ({ data }: MessageEvent<StreetOceanRequest | WorkerTraceInit>) => {
+  if ("kind" in data) return installExploreWorkerTrace(data);
+  const end =
+    "source" in data
+      ? beginExploreWorkerJob("Load ocean spectrum", "Ocean sources")
+      : beginExploreWorkerJob("Simulate ocean waves", data.ticks);
   try {
     if ("source" in data) {
       source = await openSpectrum(data.source);
@@ -357,5 +367,7 @@ worker.onmessage = async ({ data }: MessageEvent<StreetOceanRequest>) => {
     );
   } catch {
     worker.postMessage({ error: true } satisfies StreetOceanReply);
+  } finally {
+    end();
   }
 };

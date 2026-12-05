@@ -1,0 +1,174 @@
+import { expect, test } from "bun:test";
+import type { Bounds } from "../src/native-spatial";
+import {
+  allowsStreetGeometry,
+  streetFrustum,
+  streetGeometryDepthAdmission,
+  type StreetStreamView,
+} from "../src/street-priority";
+import { streetWaterWave } from "../src/street-water-constants";
+import {
+  streetWaterReflectionCandidate,
+  streetWaterReflectionDrawable,
+  streetWaterReflectionReceiverBounds,
+  streetWaterReflectionSpan,
+  streetWaterReflectionStreamCandidate,
+  StreetWaterReflectionView,
+} from "../src/street-water-reflection-view";
+import { streetWaterReflection } from "../src/street-water-constants";
+import { streetWebgpuOcclusion } from "../src/street-webgpu-constants";
+import { streetConfirmedSolidDepth, streetOpaqueOccluder } from "../src/street-webgpu-occlusion";
+import { StreetWorld } from "../src/street-world";
+
+test("reflection projection changes refresh immediately during movement", () => {
+  const view = new StreetWaterReflectionView();
+  const lighting = {};
+  const camera: StreetStreamView = {
+    eye: [0, 0, 3],
+    yaw: 0,
+    pitch: 0,
+    fov: 60,
+    aspect: 1.6,
+    farPlane: 500,
+  };
+  view.store(camera, "same", lighting, 100);
+  expect(view.needsRefresh(camera, "same", lighting, 101, true)).toBe(false);
+  for (const projection of [{ aspect: 1.61 }, { fov: 59 }, { farPlane: 600 }])
+    expect(view.needsRefresh({ ...camera, ...projection }, "same", lighting, 101, true)).toBe(true);
+  view.reset();
+  expect(view.needsRefresh(camera, "same", lighting, 101, true)).toBe(true);
+});
+
+test("a building outside the camera frustum can intersect the reflected frustum", () => {
+  const camera: StreetStreamView = {
+    eye: [0, 0, 4],
+    yaw: 0,
+    pitch: -0.5,
+    fov: 30,
+    aspect: 1,
+    farPlane: 500,
+  };
+  const bounds: Bounds = [10, -1, 2, 12, 1, 4];
+  const reflectionCandidate = streetWaterReflectionCandidate(camera, 0);
+
+  expect(streetFrustum(camera)(bounds)).toBe(false);
+  expect(reflectionCandidate({ mesh: { kind: "structure" }, bounds })).toBe(true);
+  expect(reflectionCandidate({ mesh: { kind: "foliage" }, bounds })).toBe(false);
+  expect(
+    reflectionCandidate({ mesh: { kind: "structure" }, bounds: [-12, -1, 2, -10, 1, 4] }),
+  ).toBe(false);
+
+  const priority = {
+    contribution: streetWaterReflectionStreamCandidate(camera, 0),
+    occludes: () => false,
+  };
+  const gate = {
+    view: camera,
+    visible: streetFrustum(camera),
+    ...streetGeometryDepthAdmission(undefined, priority),
+  };
+  expect(allowsStreetGeometry({ bounds: [bounds] }, gate)).toBe(true);
+  expect(
+    allowsStreetGeometry(
+      { bounds: [bounds] },
+      {
+        ...gate,
+        ...streetGeometryDepthAdmission(undefined),
+      },
+    ),
+  ).toBe(false);
+  const instances = { bounds: [bounds], reflectionIneligible: true as const };
+  expect(allowsStreetGeometry(instances, gate)).toBe(false);
+  expect(allowsStreetGeometry(instances, { ...gate, dependent: () => true })).toBe(true);
+});
+
+test("a reflection receiver proof includes the maximum vertex swell", () => {
+  const flat: Bounds = [10, -1, 0, 12, 1, 0];
+  const swell = 2 * (streetWaterWave.primaryHeight + streetWaterWave.secondaryHeight);
+  expect(streetWaterReflectionReceiverBounds(flat, 0)).toEqual(flat);
+  expect(streetWaterReflectionReceiverBounds(flat, 2)).toEqual([10, -1, -swell, 12, 1, swell]);
+  expect(streetWaterReflectionReceiverBounds(flat, -2)).toEqual([10, -1, -swell, 12, 1, swell]);
+});
+
+test("shadow-only residency does not put a mesh into the selected reflection packets", () => {
+  const camera: StreetStreamView = {
+    eye: [0, 0, 4],
+    yaw: 0,
+    pitch: -0.5,
+    fov: 30,
+    aspect: 1,
+    farPlane: 500,
+  };
+  const bounds: Bounds = [10, -1, 2, 12, 1, 4];
+  const chunk = {
+    bounds,
+    drawDistance: 10,
+    mesh: { kind: "structure", appearance: { spans: [{ first: 0, count: 6, texture: null }] } },
+  };
+  const gpu = { frame: 7, viewFrame: 6, instances: 0 };
+  const state = { frame: 7, cache: new Map([[chunk, gpu]]) };
+  const world = Object.setPrototypeOf(state, StreetWorld.prototype) as unknown as {
+    waterReflectionPackets(
+      view: StreetStreamView,
+      plane: number,
+      chunks: (typeof chunk)[],
+    ): Iterable<{
+      mesh: typeof chunk.mesh;
+      first: number;
+      count: number;
+    }>;
+  };
+  expect([...world.waterReflectionPackets(camera, 0, [chunk])]).toEqual([]);
+  gpu.viewFrame = state.frame;
+  expect([...world.waterReflectionPackets(camera, 0, [chunk])]).toMatchObject([
+    { mesh: chunk.mesh, first: 0, count: 6 },
+  ]);
+});
+
+test("only a feasible rigid span can require reflection geometry preparation", () => {
+  const span = { first: 0, count: 6, texture: null };
+  const excluded = [
+    { ...span, overlay: true },
+    { ...span, water: true },
+    { ...span, count: streetWaterReflection.maximumIndices + 3 },
+  ];
+  const draw = { appearance: { uv: new Float32Array(), spans: [...excluded, span] } };
+  expect(streetWaterReflectionDrawable(draw)).toBe(true);
+  expect(
+    streetWaterReflectionDrawable({ appearance: { ...draw.appearance, spans: excluded } }),
+  ).toBe(false);
+  expect(
+    streetWaterReflectionDrawable({ ...draw, instances: { poses: new Float32Array(16) } }),
+  ).toBe(false);
+  expect(streetWaterReflectionSpan(span, 3)).toBe(false);
+  expect(streetWaterReflectionSpan({ ...span, cutout: true }, 6)).toBe(true);
+});
+
+test("water that can swell across an uncovered depth tile keeps its reflection", () => {
+  const camera: StreetStreamView = { eye: [0, 0, 0], yaw: 0, pitch: 0, fov: 90, aspect: 1 };
+  const solid = new Float32Array(16).fill(0.8, 0, 8).fill(1, 8);
+  const size = 4 * streetWebgpuOcclusion.tilePixels;
+  const occluded = streetOpaqueOccluder(
+    camera,
+    { width: size, height: size, columns: 4, values: solid, solid },
+    true,
+  );
+  const flat: Bounds = [10, -1, 0.4, 11, 1, 0.4];
+
+  expect(occluded(flat)).toBe(true);
+  expect(occluded(streetWaterReflectionReceiverBounds(flat, 4))).toBe(false);
+});
+
+test("a hole in camera depth keeps the water receiver even when the shell covers it", () => {
+  const camera: StreetStreamView = { eye: [0, 0, 0], yaw: 0, pitch: 0, fov: 90, aspect: 1 };
+  const solid = new Float32Array(16).fill(0.8);
+  const values = solid.slice();
+  values[5] = 1;
+  const size = 4 * streetWebgpuOcclusion.tilePixels;
+  const sample = { width: size, height: size, columns: 4, values, solid };
+  const water = streetWaterReflectionReceiverBounds([10, -1, 0, 12, 1, 0], 1);
+
+  expect(streetOpaqueOccluder(camera, sample, true)(water)).toBe(true);
+  const confirmed = streetConfirmedSolidDepth(sample);
+  expect(streetOpaqueOccluder(camera, { ...sample, solid: confirmed }, true)(water)).toBe(false);
+});

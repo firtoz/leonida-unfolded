@@ -6,6 +6,7 @@ import { readPlacement } from "./street-placement";
 import { scanVegetation, type VegetationLocator, type VegetationModel } from "./street-vegetation";
 import type { Bounds } from "./native-spatial";
 import { readDrawableAliases, type DrawableAlias } from "./street-archetypes";
+import { streetGeometryStreaming } from "./street-streaming-constants";
 
 export type Footprint = [number, number, number, number];
 export type IndexedMap = { bounds: Footprint; streamingBounds?: Bounds; pages: MapPage[] };
@@ -497,6 +498,78 @@ function mapBounds(data: DataView) {
   return bounds && { bounds, streamingBounds };
 }
 
+type MemberWindow = { first: number; last: number; offset: number; length: number };
+
+function* memberWindows(
+  members: readonly StreetMemberRange[],
+  scope: ScanScope,
+): Generator<MemberWindow> {
+  const previewEnd = (range: StreetMemberRange) =>
+    Math.min(range.end, range.offset + (range.chunks?.[0] ?? (scope === "sample" ? 258 : 65536)));
+  for (let first = 0; first < members.length;) {
+    const start = members[first].offset;
+    let last = first;
+    let end = previewEnd(members[last]);
+    while (
+      last + 1 < members.length &&
+      members[last + 1].offset <= end + 16384 &&
+      members[last + 1].offset - start < 1024 * 1024
+    )
+      end = Math.max(end, previewEnd(members[++last]));
+    const offset = start - 16;
+    yield { first, last, offset, length: end - offset };
+    first = last + 1;
+  }
+}
+
+async function* readMemberWindows(
+  archive: Archive,
+  members: readonly StreetMemberRange[],
+  scope: ScanScope,
+  active: () => boolean,
+  readAhead: boolean,
+) {
+  const windows = memberWindows(members, scope);
+  if (!readAhead) {
+    for (const window of windows) {
+      if (!active()) return;
+      yield { ...window, bytes: await archive.read(window.offset, window.length) };
+    }
+    return;
+  }
+
+  const pending: {
+    window: MemberWindow;
+    read: Promise<{ bytes: Uint8Array } | { error: unknown }>;
+  }[] = [];
+  const fill = () => {
+    while (pending.length < streetGeometryStreaming.catalogModelHeaderWindowsInFlight && active()) {
+      const { value: window, done } = windows.next();
+      if (done) break;
+      const read = archive.read(window.offset, window.length).then(
+        (bytes) => ({ bytes }),
+        (error) => ({ error }),
+      );
+      pending.push({ window, read });
+    }
+  };
+  fill();
+  try {
+    // Consume in archive order while the next windows are being read.
+    while (pending.length && active()) {
+      const { window, read } = pending.shift()!;
+      const result = await read;
+      if (!active()) return;
+      if ("error" in result) throw result.error;
+      fill();
+      yield { ...window, bytes: result.bytes };
+    }
+  } finally {
+    // A cancelled query retains its read allowance until issued reads finish.
+    await Promise.all(pending.map(({ read }) => read));
+  }
+}
+
 export async function scanStreetSegment(
   archive: Archive,
   segment: number,
@@ -504,6 +577,7 @@ export async function scanStreetSegment(
   scope: ScanScope = "full",
   members?: readonly StreetMemberRange[],
   visitMap?: VisitIndexedMap,
+  readAhead = false,
 ): Promise<ScanSegment> {
   const before = archive.bytesRead;
   const start = segment * indexSegmentSize,
@@ -718,22 +792,17 @@ export async function scanStreetSegment(
   }
 
   if (members) {
-    const previewEnd = (range: StreetMemberRange) =>
-      Math.min(range.end, range.offset + (range.chunks?.[0] ?? (scope === "sample" ? 258 : 65536)));
-    for (let cursor = 0; cursor < members.length && active();) {
-      const first = members[cursor].offset;
-      let last = cursor;
-      let end = previewEnd(members[last]);
-      while (
-        last + 1 < members.length &&
-        members[last + 1].offset <= end + 16384 &&
-        members[last + 1].offset - first < 1024 * 1024
-      )
-        end = Math.max(end, previewEnd(members[++last]));
-      windowStart = first - 16;
-      window = await archive.read(windowStart, end - windowStart);
+    for await (const { first, last, offset, bytes } of readMemberWindows(
+      archive,
+      members,
+      scope,
+      active,
+      readAhead,
+    )) {
+      windowStart = offset;
+      window = bytes;
       windowView = view(window);
-      for (; cursor <= last && active(); cursor++) {
+      for (let cursor = first; cursor <= last && active(); cursor++) {
         member = members[cursor];
         if (!prefix(member.offset)) continue;
         directPages = undefined;

@@ -1,3 +1,4 @@
+import { traceExploreWorker } from "./street-worker-tracing";
 import { legacyIndexScanVersions, unversionedIndexScanVersion } from "./street-cache-versions";
 import { gzipSync } from "fflate";
 import { Archive } from "./archive";
@@ -596,9 +597,9 @@ export class LocalStreetIndex {
       if (!this.closed) this.report();
     };
     try {
-      const worker = (this.packWorker = new Worker(
-        new URL("./street-scan-worker.js", import.meta.url),
-        { type: "module" },
+      const worker = (this.packWorker = traceExploreWorker(
+        new Worker(new URL("./street-scan-worker.js", import.meta.url), { type: "module" }),
+        "Index writer",
       ));
       this.packing = { done: 0 };
       this.report();
@@ -733,9 +734,10 @@ export class LocalStreetIndex {
           else
             try {
               // Each lane retains a reader and processes one segment at a time.
-              worker ??= new Worker(new URL("./street-scan-worker.js", import.meta.url), {
-                type: "module",
-              });
+              worker ??= traceExploreWorker(
+                new Worker(new URL("./street-scan-worker.js", import.meta.url), { type: "module" }),
+                `Index scan worker ${id + 1}`,
+              );
               const reader = worker;
               result = await new Promise<ScanSegment>((resolve, reject) => {
                 reader.onmessage = ({ data }: MessageEvent<ScanReply>) =>

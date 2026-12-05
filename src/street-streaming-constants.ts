@@ -1,8 +1,16 @@
 export const streetGeometryStreaming = {
+  catalogModelHeaderWindowsInFlight: 3,
+  deferredVegetationBytes: 4 * 1024 * 1024,
   detailPixels: 48,
   residentDetailPixels: 36,
   turnReplayMilliseconds: 40,
   foregroundDepthWaitMilliseconds: 320,
+  debugReadIntervalMilliseconds: 80,
+  garageProofWaitMilliseconds: 640,
+  garageExitPrewarmMeters: 24,
+  garageExitPrewarmRetryMeters: 4,
+  garageExitWoodyRangeMeters: 72,
+  garageExitReplayWindowMilliseconds: 640,
 } as const;
 
 export const streetTerrainIndexBlockSize = 256;
@@ -12,10 +20,62 @@ export const streetMaterialStreaming = {
   texelsPerPixel: 1.5,
 } as const;
 
+export const terrainBakeHelperQuery = { key: "terrainBakeWorkers", enabledValue: "2" };
+
 export const streetTexturePlanning = {
+  terrainPagesInFlight: 4,
+  terrainPagesInFlightAfterFirstBake: 6,
+  terrainScheduledPagesAfterFirstBake: 8,
+  centerTerrainLocalReadsInFlight: 4,
+  centerTerrainSectorMapReads: 2,
+  terrainMaterialCacheBytes: 32 * 1024 * 1024,
+  terrainMaterialCacheEntries: 256,
   regularMilliseconds: 100,
   warmWebgpuMilliseconds: 200,
   immediateTurnRadians: 0.35,
   immediateMoveMeters: 8,
   immediateZoomDegrees: 2,
+} as const;
+
+const surfaceSampleOffset = 0.35;
+const outerSurfaceSampleOffset = 0.8;
+const centerSurfaceSamples = [
+  [0, 0],
+  [-surfaceSampleOffset, 0],
+  [surfaceSampleOffset, 0],
+  [0, -surfaceSampleOffset],
+  [0, surfaceSampleOffset],
+] as const;
+const outerSurfaceSampleRows = [-surfaceSampleOffset, 0, surfaceSampleOffset];
+
+export const streetStreamingFocus = {
+  edgeDistanceMultiplier: 3,
+  minimumDistanceMeters: 4,
+  // NDC offsets sample the center and the edges of the viewport independently.
+  surfaceSamples: [
+    ...centerSurfaceSamples,
+    ...outerSurfaceSampleRows.flatMap(
+      (offset) =>
+        [
+          [offset, -outerSurfaceSampleOffset],
+          [offset, outerSurfaceSampleOffset],
+          [-outerSurfaceSampleOffset, offset],
+          [outerSurfaceSampleOffset, offset],
+        ] as const,
+    ),
+  ],
+  centerSurfaceSamples: centerSurfaceSamples.length,
+  // Scene projection and readback round differently on the CPU and GPU.
+  surfaceDepthTolerance: 0.000002,
+} as const;
+
+export const isolatedCenterTerrainPage = "isolated" as const;
+export type CenterTerrainLookahead = true | typeof isolatedCenterTerrainPage;
+
+export const streetTerrainArchiveReads = { inFlight: 4, backgroundInFlight: 3 } as const;
+
+export const streetPipelineCapture = {
+  maxEvents: 80000,
+  trimEvents: 8000,
+  gpuSampleIntervalMilliseconds: 250,
 } as const;
