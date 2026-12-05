@@ -5,6 +5,11 @@ const options =
 
 const occlusionStreamPriority = options.includes("occlusionStreamPriority");
 const explicitSolidDepthStreaming = options.includes("solidDepthStreaming");
+const instanceRangeBatch = options.includes("instanceRangeBatch");
+const garageInstanceRanges = options.includes("garageInstanceRanges");
+const stableAsyncInstanceRanges = options.includes("stableAsyncInstanceRanges");
+const settledInstancePacking =
+  !instanceRangeBatch && !garageInstanceRanges && !options.includes("noAsyncInstanceRanges");
 
 export const rendererReview = {
   opaque: options.includes("opaque"),
@@ -37,11 +42,11 @@ export const rendererReview = {
   layeredTerrainBatch: options.includes("layeredTerrainBatch"),
   terrainWorkerBounds: options.includes("terrainWorkerBounds"),
   canopyInstanceRemap: options.includes("canopyInstanceRemap"),
-  instanceRangeBatch: options.includes("instanceRangeBatch"),
+  instanceRangeBatch,
   asyncInstanceRanges:
-    options.includes("asyncInstanceRanges") || options.includes("stableAsyncInstanceRanges"),
-  stableAsyncInstanceRanges: options.includes("stableAsyncInstanceRanges"),
-  garageInstanceRanges: options.includes("garageInstanceRanges"),
+    options.includes("asyncInstanceRanges") || stableAsyncInstanceRanges || settledInstancePacking,
+  stableAsyncInstanceRanges,
+  garageInstanceRanges,
   orderedMeshBatch: options.includes("orderedMeshBatch"),
   ambientOcclusion: options.includes("ambientOcclusion"),
   waterHeightCoverage: options.includes("waterHeightCoverage"),

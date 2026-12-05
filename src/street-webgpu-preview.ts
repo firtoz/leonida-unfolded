@@ -6867,18 +6867,16 @@ ${bindings
     const count = ranges.reduce((total, range) => total + range.count, 0);
     const bytes = count * stride * Float32Array.BYTES_PER_ELEMENT;
     const additional = Math.max(0, bytes - (resident?.buffer.size ?? 0));
-    if (
-      !count ||
-      this.geometryUploadBytes + bytes > streetWebgpuGeometryUploadBytesPerFrame ||
-      this.geometryBytes + additional > this.residency.geometryBytes
-    )
-      return;
+    if (!count || this.geometryBytes + additional > this.residency.geometryBytes) return;
+    const canUpload = this.geometryUploadBytes + bytes <= streetWebgpuGeometryUploadBytesPerFrame;
     let data: Float32Array<ArrayBuffer>;
     if (this.usesAsyncInstancePreparation) {
       const preparation = this.instancePreparation;
       if (!this.prepareInstancesThisFrame || !preparation) return;
       const packet = preparation.get(geometry, poses, stride, ranges);
       if (!packet) {
+        // CPU preparation can overlap a frame that used its upload allowance
+        // on scene geometry. Keep drawing the original ranges in that frame.
         preparation.stage(geometry, poses, stride, ranges, this.instanceMotionSample);
         return;
       }
@@ -6886,9 +6884,14 @@ ${bindings
         preparation.consume(geometry);
         return;
       }
+      if (!canUpload) {
+        this.instancePreparationWake?.();
+        return;
+      }
       data = packet.data;
       preparation.consume(geometry);
     } else {
+      if (!canUpload) return;
       data = new Float32Array(count * stride);
       let at = 0;
       for (const range of ranges) {

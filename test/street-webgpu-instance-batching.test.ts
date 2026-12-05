@@ -5,6 +5,7 @@ import { rendererReview } from "../src/street-renderer-review";
 import { streetGarageBookmarkEye } from "../src/street-garage-visibility";
 import { terrainArrayLayerBytes } from "../src/street-webgpu-terrain-batch";
 import {
+  streetWebgpuGeometryUploadBytesPerFrame,
   streetWebgpuOrderedMeshBatch as layout,
   streetWebgpuTerrainCellBatch as cells,
 } from "../src/street-webgpu-constants";
@@ -25,6 +26,7 @@ test("visible instance packing keeps submitted order and protects earlier span d
       },
     },
   });
+  Object.defineProperty(gpu, "usesAsyncInstancePreparation", { value: false });
   const buffer = { size: 64 };
   const geometry = { visiblePoses: { frame: 3, ranges: [], count: 0, buffer } };
   const poses = new Float32Array([0, 10, 1, 11, 2, 12, 3, 13]);
@@ -44,6 +46,7 @@ test("worker packing keeps original ranges pending and never uploads with a fast
   const uploads: number[][] = [];
   const stats = { uploadedBytes: 0, uploads: 0, hits: 0, savedDraws: 0 };
   let staged = 0;
+  let requestedRedraw = 0;
   let ready: { data: Float32Array } | undefined;
   const gpu = Object.assign(Object.create(StreetWebgpuPreview.prototype), {
     frame: 4,
@@ -59,6 +62,7 @@ test("worker packing keeps original ranges pending and never uploads with a fast
       stage: () => staged++,
     },
     prepareInstancesThisFrame: true,
+    instancePreparationWake: () => requestedRedraw++,
     visiblePoseRevision: 0,
     device: {
       queue: {
@@ -77,10 +81,16 @@ test("worker packing keeps original ranges pending and never uploads with a fast
   const previous = rendererReview.asyncInstanceRanges;
   rendererReview.asyncInstanceRanges = true;
   try {
+    gpu.geometryUploadBytes = streetWebgpuGeometryUploadBytesPerFrame;
     assert.equal(gpu.packVisiblePoses(geometry, poses, 2, ranges), undefined);
     assert.equal(staged, 1);
     assert.deepEqual(uploads, []);
     ready = { data: Float32Array.from([2, 12, 0, 10]) };
+    assert.equal(gpu.packVisiblePoses(geometry, poses, 2, ranges), undefined);
+    assert.equal(requestedRedraw, 1);
+    assert.equal(staged, 1);
+    assert.deepEqual(uploads, []);
+    gpu.geometryUploadBytes = 0;
     gpu.prepareInstancesThisFrame = false;
     assert.equal(gpu.packVisiblePoses(geometry, poses, 2, ranges), undefined);
     assert.deepEqual(uploads, []);

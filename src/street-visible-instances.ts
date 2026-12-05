@@ -144,7 +144,7 @@ function startWorker() {
   );
 }
 
-// Renderer identities stay on the main thread. The worker receives immutable jobs
+// Renderer identities stay on the render thread. The worker receives immutable jobs
 // and returns in dispatch order. Only an exact match can replace ordinary draws.
 export class StreetVisibleInstances<Geometry extends object> {
   private worker?: Worker;
@@ -210,20 +210,18 @@ export class StreetVisibleInstances<Geometry extends object> {
       !poses.length
     )
       return;
+    const source = this.sourceIds.get(poses);
+    const cached = source !== undefined && this.cachedSources.has(source);
     let budgetBytes = poses.byteLength;
+    // The settled camera can fill its batch with more selections once their
+    // backing poses have reached the worker. Charge for the reply instead.
+    if (cached && (!motion || this.previousBatchSources.has(source))) {
+      const instances = ranges.reduce((total, range) => total + range.count, 0);
+      budgetBytes = instances * stride * Float32Array.BYTES_PER_ELEMENT;
+      if (!Number.isSafeInteger(budgetBytes) || budgetBytes <= 0 || budgetBytes > poses.byteLength)
+        return;
+    }
     if (motion) {
-      const source = this.sourceIds.get(poses);
-      if (
-        source !== undefined &&
-        this.previousBatchSources.has(source) &&
-        this.cachedSources.has(source)
-      ) {
-        // A source from the last batch can use its packed reply size.
-        // Longer retention reduces transfers within the existing admission budget.
-        const instances = ranges.reduce((total, range) => total + range.count, 0);
-        budgetBytes = instances * stride * Float32Array.BYTES_PER_ELEMENT;
-        if (!Number.isSafeInteger(budgetBytes) || budgetBytes <= 0) return;
-      }
       // Observe even while a worker batch is busy. A stationary or fast frame
       // does not count toward a consecutive series of eligible moving frames.
       if (budgetBytes > settings.movingInputBytesPerBatch) {

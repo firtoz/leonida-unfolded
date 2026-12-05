@@ -302,6 +302,43 @@ test("moving preparation can reuse a large source with a bounded output", () => 
   expect(preparation.stats.motionInputBytes).toBe(0);
 });
 
+test("settled batches can pack many small selections of large cached sources", () => {
+  const sent: StreetInstanceWorkerJob[][] = [];
+  const worker = {
+    postMessage: (jobs: StreetInstanceWorkerJob[]) => sent.push(jobs),
+    onmessage: undefined as ((event: { data: StreetInstanceReply }) => void) | undefined,
+  };
+  const preparation = new StreetVisibleInstances(
+    () => {},
+    () => worker as unknown as Worker,
+  );
+  const geometries = [{}, {}];
+  const poses = new Float32Array((192 * 1024) / Float32Array.BYTES_PER_ELEMENT);
+  poses.set([1, 2, 3, 4, 5, 6]);
+  const selected = [
+    { first: 2, count: 1 },
+    { first: 0, count: 1 },
+  ];
+  const cache = new Map();
+  const reply = () => {
+    const { data, evictedSources } = prepareStreetInstanceBatch(sent.at(-1)!, cache);
+    worker.onmessage!({ data: { data, evictedSources, workerMilliseconds: 0 } });
+  };
+  preparation.stage(geometries[0], poses, 2, selected);
+  preparation.submit();
+  reply();
+
+  for (const geometry of geometries) preparation.stage(geometry, poses, 2, selected);
+  preparation.submit();
+  expect(sent[1].map((job) => job.poses)).toEqual([undefined, undefined]);
+  reply();
+  for (const geometry of geometries)
+    expect(preparation.get(geometry, poses, 2, selected)?.data).toEqual(
+      Float32Array.from([5, 6, 1, 2]),
+    );
+  expect(preparation.stats.inputBytes).toBe(poses.byteLength);
+});
+
 test("stopping drops ready and pending poses and can restart without accepting old replies", () => {
   let wakes = 0;
   const workers: ReturnType<typeof makeWorker>[] = [];
