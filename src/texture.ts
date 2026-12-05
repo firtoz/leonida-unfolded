@@ -1,4 +1,7 @@
 import { Archive, inflate, text, view } from "./archive";
+import { decodeBcpackBc1, decodeBcpackBc7 } from "./bcpack";
+import { streetWorkerActivityTrace } from "./street-pipeline-trace";
+import type { TextureExpandedBlockCache } from "./texture-expanded-block-cache";
 
 export type Texture = {
   id: string;
@@ -25,6 +28,12 @@ export type Pack = {
   codecs: Uint8Array;
   padding: Uint16Array;
 };
+
+let expandedBlockCache: TextureExpandedBlockCache | undefined;
+
+export function setTextureExpandedBlockCache(cache: TextureExpandedBlockCache) {
+  expandedBlockCache = cache;
+}
 
 export async function loadPack(source: Archive): Promise<Pack> {
   const header = await source.read(0, 32);
@@ -186,14 +195,41 @@ function readStoredTexture(pack: Pack, row: number, start: number, length: numbe
   );
 }
 
+type PackedDecoder = (
+  bytes: Uint8Array,
+  size: number,
+) => Uint8Array | null | Promise<Uint8Array | null>;
+
+async function expandTextureChunk(
+  pack: Pack,
+  row: number,
+  codec: number,
+  start: number,
+  length: number,
+  size: number,
+  decodePacked?: PackedDecoder,
+): Promise<Uint8Array | null> {
+  const bytes = await readStoredTexture(pack, row, start, length);
+  let data: Uint8Array | null | undefined;
+  if (codec === 0x20) {
+    const trace = streetWorkerActivityTrace;
+    const end = trace?.enabled ? trace("Inflate texture page", `${size} B`) : undefined;
+    try {
+      data = inflate(bytes, size);
+    } finally {
+      end?.();
+    }
+  } else {
+    data = codec === 0 ? bytes : await decodePacked?.(bytes, size);
+  }
+  return data?.length === size ? data : null;
+}
+
 export async function readTextureChunk(
   pack: Pack,
   row: number,
   limit: number,
-  decodePacked?: (
-    bytes: Uint8Array,
-    size: number,
-  ) => Uint8Array | null | Promise<Uint8Array | null>,
+  decodePacked?: PackedDecoder,
   packedCodec = 4,
 ): Promise<Uint8Array | null> {
   const codec = pack.codecs[row],
@@ -208,10 +244,19 @@ export async function readTextureChunk(
     length > size + 1024
   )
     return null;
-  const bytes = await readStoredTexture(pack, row, start, length);
-  const data =
-    codec === 0x20 ? inflate(bytes, size) : codec === 0 ? bytes : await decodePacked?.(bytes, size);
-  return data?.length === size ? data : null;
+  if (expandedBlockCache && codec !== 0 && codec !== 0x20 && codec === packedCodec) {
+    const bcpack =
+      decodePacked === decodeBcpackBc1
+        ? "BC1"
+        : decodePacked === decodeBcpackBc7
+          ? "BC7"
+          : undefined;
+    if (bcpack)
+      return expandedBlockCache.read(pack.source.file, start, length, size, codec, bcpack, () =>
+        expandTextureChunk(pack, row, codec, start, length, size, decodePacked),
+      );
+  }
+  return expandTextureChunk(pack, row, codec, start, length, size, decodePacked);
 }
 
 export function mipRecords(pack: Pack, texture: Texture) {

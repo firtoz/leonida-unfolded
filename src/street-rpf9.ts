@@ -236,7 +236,7 @@ export class StreetRpf9 {
     scope: ScanScope,
     active: () => boolean,
     visitMap?: VisitIndexedMap,
-    options?: { readAhead: boolean },
+    options?: { readAhead?: boolean; onMemberComplete?: (offset: number) => void },
   ) {
     return scanStreetSegment(
       this.archive,
@@ -246,6 +246,7 @@ export class StreetRpf9 {
       members.sort((a, b) => a.offset - b.offset),
       visitMap,
       options?.readAhead,
+      options?.onMemberComplete,
     );
   }
 

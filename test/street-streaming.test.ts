@@ -23,6 +23,7 @@ import {
   streetScreenMipSide,
 } from "../src/street-priority";
 import { StreetWorld } from "../src/street-world";
+import { waitWithStreetGeometryFlush } from "../src/street-mesh";
 import { streetStreamingFocus } from "../src/street-streaming-constants";
 import {
   vehiclePropPaintEffect,
@@ -30,6 +31,29 @@ import {
 } from "../src/street-material-constants";
 
 const view = { eye: [0, 0, 0] as const, yaw: 0, pitch: 0, aspect: 1.5, pixelHeight: 900 };
+
+test("a pending geometry publication is cancelled when the region or wait ends", async () => {
+  const blocked = Promise.withResolvers<void>();
+  const deadline = performance.now() + 1;
+  let active = true;
+  let publications = 0;
+  const timed = waitWithStreetGeometryFlush(
+    blocked.promise,
+    () => (active ? deadline : undefined),
+    () => publications++,
+  );
+  active = false;
+  await Bun.sleep(10);
+  blocked.resolve();
+  await timed;
+  await waitWithStreetGeometryFlush(
+    Promise.resolve(),
+    () => performance.now() + 1,
+    () => publications++,
+  );
+  await Bun.sleep(10);
+  expect(publications).toBe(0);
+});
 
 test("geometry priority shows the archive shared by pending placements and the active decode", () => {
   const world = new StreetWorld(

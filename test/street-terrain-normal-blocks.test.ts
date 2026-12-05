@@ -3,6 +3,7 @@ import type { Request } from "../src/protocol";
 import { StreetMaterialLoader } from "../src/street-material-loader";
 import { compressedMaterialFormats } from "../src/street-capacity";
 import {
+  terrainHeightPrefix,
   terrainNormalPrefix,
   terrainParallaxControlPrefix,
   type StreetBlockTexture,
@@ -53,6 +54,104 @@ test("native terrain normals transfer only validated blocks and keep the decoded
     blockChain.mockRestore();
   }
 });
+
+const heightId = terrainHeightPrefix + "fixture";
+const heightBase = Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8);
+const heightMip = Uint8Array.of(9, 10, 11, 12);
+const authoredHeight = { width: 1, height: 1, rgba: heightMip };
+
+test.each([
+  { name: "generated", imagePolicy: {}, generateMips: true, levels: 1, bytes: 6 },
+  {
+    name: "native base only",
+    imagePolicy: { baseLevelOnly: true as const, authoredMips: [authoredHeight] },
+    generateMips: false,
+    levels: 1,
+    bytes: 4,
+  },
+  {
+    name: "authored",
+    imagePolicy: { authoredMips: [authoredHeight] },
+    generateMips: false,
+    levels: 2,
+    bytes: 6,
+  },
+])(
+  "worker-packed terrain height keeps $name mip policy through install and reload",
+  async ({ imagePolicy, generateMips, levels, bytes }) => {
+    const image = { width: 2, height: 1, rgba: heightBase, ...imagePolicy };
+    const decode = spyOn(StreetTextures.prototype, "image").mockResolvedValue(image);
+    try {
+      const loader = new StreetMaterialLoader({});
+      const request = { kind: "streetTexture", epoch: 1, id: heightId, ground: false } as const;
+      const fallback = await loader.read(request);
+      const packed = await loader.read({ ...request, terrainHeightUpload: true });
+      const upload = packed.event.packedTerrainHeight!;
+      const expected = [{ width: 2, height: 1, channels: Uint8Array.of(3, 4, 7, 8) }];
+      if (levels === 2) expected.push({ width: 1, height: 1, channels: Uint8Array.of(11, 12) });
+      expect(fallback.event.image).toBe(image);
+      expect(fallback.transfer[0]).toBe(heightBase.buffer);
+      expect(packed.event.image).toBeNull();
+      expect(upload).toEqual({ levels: expected, generateMips });
+      expect(packed.transfer).toEqual(upload.levels.map((level) => level.channels.buffer));
+
+      const uploads: unknown[][] = [];
+      const world = Object.assign(Object.create(StreetWorld.prototype) as StreetWorld, {
+        webgpuPreview: {
+          acceptsStreamingSources: true,
+          installRoadHeight: (...args: unknown[]) => uploads.push(args),
+          isCanopyShadowInput: () => false,
+          hasTextureReloadInput: () => false,
+          markReloadedTexture: () => {},
+        },
+        nativeReloads: new Map(),
+        nativeTextureRecipes: new Map(),
+        nativeReloadWanted: new Set([heightId]),
+        terrainPending: new Set([heightId]),
+        terrainTextures: new Map(),
+        terrainTextureSizes: new Map(),
+        terrainTextureBytes: 0,
+      });
+      world.installTexture(
+        heightId,
+        null,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        upload,
+      );
+      const handle = world.terrainTextures.get(heightId);
+      const recipe = world.nativeTextureRecipes.get(handle);
+      expect(recipe).toEqual({ id: heightId, ground: false, kind: "terrainRG", channel: 2 });
+      expect(world.terrainTextureSizes.get(heightId)).toBe(bytes);
+      world.nativeReloads.set(1, { recipe, handle });
+      world.installTexture(
+        heightId,
+        null,
+        false,
+        undefined,
+        undefined,
+        undefined,
+        1,
+        undefined,
+        undefined,
+        undefined,
+        upload,
+      );
+      expect(uploads).toEqual([
+        [handle, expected, generateMips, heightId],
+        [handle, expected, generateMips, heightId],
+      ]);
+    } finally {
+      decode.mockRestore();
+    }
+  },
+);
 
 test("the WebGPU world stages a terrain parallax control as a linear texture", () => {
   const id = terrainParallaxControlPrefix + "fixture";

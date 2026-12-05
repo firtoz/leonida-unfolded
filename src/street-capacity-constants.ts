@@ -32,3 +32,15 @@ export const streetScheduleTiers = {
   uploadCount: [8, 16, 24],
   uploadMilliseconds: [3, 4, 5],
 } as const;
+
+export const streetParallelTerrainShade = {
+  minimumThreads: streetDeviceTierThresholds.highTierThreads,
+  minimumCoveredPixels: 128 * 128,
+  maximumHandoffBytes: 64 * bytesPerMiB,
+} as const;
+
+export const streetTerrainBcpack = {
+  minimumThreads: streetDeviceTierThresholds.highTierThreads,
+  minimumOutputBytes: bytesPerMiB,
+  expandedBlockCacheBytes: 24 * bytesPerMiB,
+} as const;

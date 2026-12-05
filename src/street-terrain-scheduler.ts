@@ -1,11 +1,19 @@
-import { shadeSectorTerrainPage, type PreparedSectorPage } from "./street-dynamic-terrain";
+import {
+  shadeSectorTerrainPage,
+  type PreparedComposedPage,
+  type PreparedSectorPage,
+} from "./street-dynamic-terrain";
 import type { StreetTextureImage } from "./street-terrain-material";
 import type { StreetPipelineTrace } from "./street-pipeline-trace";
 import { streetTexturePlanning } from "./street-streaming-constants";
 
 export type OffloadSectorShade = (page: PreparedSectorPage) => Promise<StreetTextureImage | null>;
+export type OffloadComposedShade = (
+  page: PreparedComposedPage,
+) => Promise<StreetTextureImage | null>;
 export type AcquireTerrainShade = (() => Promise<() => void>) & {
   sectorPage?: OffloadSectorShade;
+  composedPage?: OffloadComposedShade;
 };
 
 type QueuedJob = { id: string; rank: number; start: () => void };

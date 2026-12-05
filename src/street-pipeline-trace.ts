@@ -13,6 +13,9 @@ export const streetPipelineLanes = [
 export type StreetPipelineLane =
   | (typeof streetPipelineLanes)[number]
   | "Native catalog worker"
+  | "Center shade worker"
+  | "Terrain unpack"
+  | "Center unpack"
   | "Index writer"
   | "Cloud assets worker"
   | "Ocean worker"
@@ -33,6 +36,11 @@ export const streetPipelineActivity = {
   "Cache hit": "work",
   "Read archive directly": "in-flight",
   "Load scene geometry": "in-flight",
+  "Wait for geometry selection": "queue",
+  "Wait for drawable inputs": "dependency",
+  "Decode drawable geometry": "work",
+  "Wait to publish geometry": "queue",
+  "Prepare geometry transfer": "work",
   "Read vegetation mesh": "in-flight",
   "Load material texture": "in-flight",
   "Install scene meshes": "work",
@@ -42,8 +50,11 @@ export const streetPipelineActivity = {
   "GPU queue drain": "in-flight",
   "GPU duration at readback": "work",
   "Pack and upload mesh": "work",
+  "Pack terrain height upload": "work",
   "Read mesh graphics": "in-flight",
   "Scan archive catalog": "in-flight",
+  "Read catalog map batch": "in-flight",
+  "Wait for shared catalog maps": "dependency",
   "Scan index segment": "in-flight",
   "Pack index": "in-flight",
   "Load cloud assets": "in-flight",
@@ -55,9 +66,22 @@ export const streetPipelineActivity = {
   "Apply page order": "work",
   "Forward range bytes": "work",
   "Decode BC pixels": "work",
+  "Expand BCPack page": "work",
+  "Inflate texture page": "work",
+  "Initialize BCPack decoder": "in-flight",
+  "Wait for BCPack slot": "queue",
+  "Post BCPack input": "work",
+  "Wait for BCPack result": "in-flight",
+  "BCPack job": "lifetime",
+  "Reuse expanded texture blocks": "work",
+  "Join texture block expansion": "dependency",
   "Scan sector layer coverage": "work",
   "Shade page pixels": "work",
   "Post shade inputs": "work",
+  "Shade handoff exceeds budget": "queue",
+  "Wait for shade rows": "in-flight",
+  "Merge shade rows": "work",
+  "Share decoded terrain input": "work",
   "Install page inputs": "work",
   "Install material inputs": "work",
   "Submit texture upload": "work",
@@ -123,11 +147,24 @@ export type StreetPipelineDecodeResult = { mipPolicy: "base" | "full" } & (
       baseLevelOnly: boolean;
       authoredMipLevels: number;
       transferBytes: number;
+      sharedBytes?: number;
     }
 );
+export type StreetPipelineArchiveTiming = {
+  brokerReadId: number;
+  acceptedAt: number;
+  startedAt: number;
+  readyAt: number;
+  sentAt: number;
+};
 export type StreetPipelineEvent =
   | { id: string; at: number; lane: StreetPipelineLane; stage: StreetPipelineStage; label: string }
-  | { id: string; at: number; decode?: StreetPipelineDecodeResult }
+  | {
+      id: string;
+      at: number;
+      decode?: StreetPipelineDecodeResult;
+      archive?: StreetPipelineArchiveTiming;
+    }
   | StreetPipelineQueueEvent;
 export type StreetPipelineConnection = { channel: string; enabled: boolean };
 export type StreetPipelineMessage =
@@ -139,7 +176,7 @@ export type StreetPipelineTrace = ((
   stage: StreetPipelineStage,
   label: string,
   at?: number,
-) => (decode?: StreetPipelineDecodeResult) => void) & {
+) => (decode?: StreetPipelineDecodeResult, archive?: StreetPipelineArchiveTiming) => void) & {
   readonly enabled?: boolean;
   snapshot?: (queue: StreetPipelineQueue) => void;
 };
@@ -195,12 +232,13 @@ export function openStreetPipelineTrace(
         label,
         at: at ?? streetPipelineClock(),
       } satisfies StreetPipelineEvent);
-      return (decode) => {
+      return (decode, archive) => {
         if (!enabled || generation !== startedIn) return;
         channel.postMessage({
           id,
           at: streetPipelineClock(),
           ...(decode && { decode }),
+          ...(archive && { archive }),
         } satisfies StreetPipelineEvent);
       };
     };

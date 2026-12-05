@@ -53,6 +53,7 @@ import {
   loadStreetRegion,
   loadVegetationGeometry,
   structureBounds,
+  traceStreetGeometryPublication,
 } from "./street-mesh";
 import {
   broadleafCanopyCandidates,
@@ -299,9 +300,21 @@ export function createStreetWorker(
     if (!files["common.rpf"] || !files[rpf9ExecutableName]) return;
     const reportClosed = () => {
       if (lane === centerTerrainPages)
-        reportStoppedExploreWorker(pipelineTrace, "Center bake", "Center decoder");
+        reportStoppedExploreWorker(
+          pipelineTrace,
+          "Center bake",
+          "Center decoder",
+          "Center shade worker",
+          "Center unpack",
+        );
       else
-        reportStoppedExploreWorker(pipelineTrace, "Terrain bake", "Texture decoder", "Bake helper");
+        reportStoppedExploreWorker(
+          pipelineTrace,
+          "Terrain bake",
+          "Texture decoder",
+          "Terrain unpack",
+          "Bake helper",
+        );
     };
     try {
       const worker = new Worker(new URL("./street-terrain-pages-worker.js", import.meta.url), {
@@ -1055,8 +1068,12 @@ export function createStreetWorker(
       }
     >,
   ) {
-    if (event.kind === "streetRegion" || event.kind === "streetRegionBatch")
-      event.sentAt = performance.timeOrigin + performance.now();
+    const traced =
+      trace?.enabled &&
+      (event.kind === "streetRegion" || event.kind === "streetRegionBatch") &&
+      event.meshes.length > 0;
+    if (traced) traceStreetGeometryPublication(event.meshes);
+    const endTransfer = traced ? trace("Prepare geometry transfer", event.meshes[0].id) : undefined;
     if (event.kind === "streetRegion") {
       const wanted = new Set(event.wanted);
       for (const [id, entry] of dynamicTerrain)
@@ -1064,77 +1081,77 @@ export function createStreetWorker(
       for (const id of residentStructures.keys())
         if (!wanted.has(id)) residentStructures.delete(id);
     }
-    send(
-      event,
-      event.meshes.flatMap((mesh, index) => {
-        if (
-          (event.kind === "streetRegion" || event.kind === "streetRegionBatch") &&
-          mesh.vegetation === undefined &&
-          (mesh.kind === "structure" || mesh.kind === "prop" || mesh.kind === "foliage")
-        ) {
-          const [x, y, z] = mesh.origin,
-            [left, bottom, low, right, top, high] = mesh.bounds;
-          residentStructures.set(mesh.id, {
-            bounds: [left + x, bottom + y, low + z, right + x, top + y, high + z],
-            placement: mesh.kind === "structure" && !mesh.instances ? mesh.origin : undefined,
-          });
+    const transfer = event.meshes.flatMap((mesh, index) => {
+      if (
+        (event.kind === "streetRegion" || event.kind === "streetRegionBatch") &&
+        mesh.vegetation === undefined &&
+        (mesh.kind === "structure" || mesh.kind === "prop" || mesh.kind === "foliage")
+      ) {
+        const [x, y, z] = mesh.origin,
+          [left, bottom, low, right, top, high] = mesh.bounds;
+        residentStructures.set(mesh.id, {
+          bounds: [left + x, bottom + y, low + z, right + x, top + y, high + z],
+          placement: mesh.kind === "structure" && !mesh.instances ? mesh.origin : undefined,
+        });
+      }
+      if (
+        mesh.kind === "terrain" &&
+        !mesh.replaces &&
+        !mesh.visualOnly &&
+        lastRegion &&
+        Math.abs(Math.floor(lastRegion.point[0] / 128) - mesh.origin[0] / 128) <= 1 &&
+        Math.abs(Math.floor(lastRegion.point[1] / 128) - mesh.origin[1] / 128) <= 1
+      )
+        floors.remember(mesh);
+      if (mesh.dynamic) {
+        for (const source of mesh.dynamic)
+          dynamicTerrain.set(source.control.id, { mesh: mesh.id, source });
+        delete mesh.dynamic;
+      }
+      const buffers = [mesh.vertices.buffer, mesh.indices.buffer];
+      if (
+        (event.kind === "streetRegion" || event.kind === "streetRegionBatch") &&
+        lastRegion?.serial === event.serial &&
+        lastRegion.prepareTerrainIndexBounds &&
+        mesh.kind === "terrain" &&
+        !mesh.overview
+      ) {
+        const bounds = prepareTerrainIndexBounds(mesh.indices);
+        if (bounds) {
+          event.meshes[index] = { ...mesh, terrainIndexBounds: bounds };
+          buffers.push(bounds.buffer);
         }
-        if (
-          mesh.kind === "terrain" &&
-          !mesh.replaces &&
-          !mesh.visualOnly &&
-          lastRegion &&
-          Math.abs(Math.floor(lastRegion.point[0] / 128) - mesh.origin[0] / 128) <= 1 &&
-          Math.abs(Math.floor(lastRegion.point[1] / 128) - mesh.origin[1] / 128) <= 1
-        )
-          floors.remember(mesh);
-        if (mesh.dynamic) {
-          for (const source of mesh.dynamic)
-            dynamicTerrain.set(source.control.id, { mesh: mesh.id, source });
-          delete mesh.dynamic;
-        }
-        const buffers = [mesh.vertices.buffer, mesh.indices.buffer];
-        if (
-          (event.kind === "streetRegion" || event.kind === "streetRegionBatch") &&
-          lastRegion?.serial === event.serial &&
-          lastRegion.prepareTerrainIndexBounds &&
-          mesh.kind === "terrain" &&
-          !mesh.overview
-        ) {
-          const bounds = prepareTerrainIndexBounds(mesh.indices);
-          if (bounds) {
-            event.meshes[index] = { ...mesh, terrainIndexBounds: bounds };
-            buffers.push(bounds.buffer);
-          }
-        }
-        if (mesh.appearance) {
-          buffers.push(mesh.appearance.uv.buffer);
-          event.meshes[index] = {
-            ...event.meshes[index],
-            textureDemand: prepareStreetTextureDemand(mesh),
-          };
-        }
-        if (mesh.inlandWater?.uv) buffers.push(mesh.inlandWater.uv.buffer);
-        if (mesh.normals) buffers.push(mesh.normals.buffer);
-        if (mesh.road) buffers.push(mesh.road.uv.buffer, mesh.road.weights.buffer);
-        if (mesh.terrainColors) buffers.push(mesh.terrainColors.buffer);
-        if (mesh.terrainTintUV) buffers.push(mesh.terrainTintUV.buffer);
-        if (mesh.terrainTangents) buffers.push(mesh.terrainTangents.buffer);
-        if (mesh.terrainSecondaryTangents) buffers.push(mesh.terrainSecondaryTangents.buffer);
-        if (mesh.decalOpacity) buffers.push(mesh.decalOpacity.buffer);
-        if (mesh.decalBlend) buffers.push(mesh.decalBlend.buffer);
-        if (mesh.canopyExtents) buffers.push(mesh.canopyExtents.buffer);
-        if (mesh.instances) buffers.push(mesh.instances.poses.buffer);
-        if (mesh.instances?.ordinals) buffers.push(mesh.instances.ordinals.buffer);
-        if (mesh.instances?.tintSelectors) buffers.push(mesh.instances.tintSelectors.buffer);
-        if (mesh.instances?.propLayerControls)
-          buffers.push(mesh.instances.propLayerControls.buffer);
-        if (mesh.instances?.propDirtControls) buffers.push(mesh.instances.propDirtControls.buffer);
-        if (mesh.collision)
-          buffers.push(mesh.collision.vertices.buffer, mesh.collision.indices.buffer);
-        return buffers;
-      }),
-    );
+      }
+      if (mesh.appearance) {
+        buffers.push(mesh.appearance.uv.buffer);
+        event.meshes[index] = {
+          ...event.meshes[index],
+          textureDemand: prepareStreetTextureDemand(mesh),
+        };
+      }
+      if (mesh.inlandWater?.uv) buffers.push(mesh.inlandWater.uv.buffer);
+      if (mesh.normals) buffers.push(mesh.normals.buffer);
+      if (mesh.road) buffers.push(mesh.road.uv.buffer, mesh.road.weights.buffer);
+      if (mesh.terrainColors) buffers.push(mesh.terrainColors.buffer);
+      if (mesh.terrainTintUV) buffers.push(mesh.terrainTintUV.buffer);
+      if (mesh.terrainTangents) buffers.push(mesh.terrainTangents.buffer);
+      if (mesh.terrainSecondaryTangents) buffers.push(mesh.terrainSecondaryTangents.buffer);
+      if (mesh.decalOpacity) buffers.push(mesh.decalOpacity.buffer);
+      if (mesh.decalBlend) buffers.push(mesh.decalBlend.buffer);
+      if (mesh.canopyExtents) buffers.push(mesh.canopyExtents.buffer);
+      if (mesh.instances) buffers.push(mesh.instances.poses.buffer);
+      if (mesh.instances?.ordinals) buffers.push(mesh.instances.ordinals.buffer);
+      if (mesh.instances?.tintSelectors) buffers.push(mesh.instances.tintSelectors.buffer);
+      if (mesh.instances?.propLayerControls) buffers.push(mesh.instances.propLayerControls.buffer);
+      if (mesh.instances?.propDirtControls) buffers.push(mesh.instances.propDirtControls.buffer);
+      if (mesh.collision)
+        buffers.push(mesh.collision.vertices.buffer, mesh.collision.indices.buffer);
+      return buffers;
+    });
+    endTransfer?.();
+    if (event.kind === "streetRegion" || event.kind === "streetRegionBatch")
+      event.sentAt = streetPipelineClock();
+    send(event, transfer);
   }
 
   function attachIndex(file?: File, refresh = false) {
@@ -1589,7 +1606,7 @@ export function createStreetWorker(
         lane.fail = undefined;
         lane.pending.clear();
       }
-      materials = new StreetMaterialLoader(files, assetCache);
+      materials = new StreetMaterialLoader(files, assetCache, undefined, undefined, trace);
       signFont = undefined;
       navigation = undefined;
       ocean = undefined;

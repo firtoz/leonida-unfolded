@@ -2,7 +2,6 @@ import { terrainBakeHelperQuery } from "./street-streaming-constants";
 import { setExploreWorkerConnection } from "./street-worker-tracing";
 import { streetRendererTrace } from "./street-pipeline-trace";
 import { mountStreetPipelineChart } from "./street-pipeline-chart";
-import type { CenterTerrainLookahead } from "./street-streaming-constants";
 import {
   streetMeshMapDefaultZoom,
   streetMeshMapWheelZoomStep,
@@ -63,7 +62,7 @@ import {
   type StreetDestination,
 } from "./street-destination";
 import type { StreetChunk } from "./street-mesh";
-import type { Event, MatchSide, Request, SketchPoint } from "./protocol";
+import type { Event, MatchSide, Request, SendStreetTextureRequest, SketchPoint } from "./protocol";
 import { LoadingOverlay } from "./loading-overlay";
 import { pickWalkSurface, type Point3 } from "./walk-surface";
 import type { NativeScene } from "./native-map";
@@ -71,7 +70,7 @@ import { pauseMapBuildingPalette, pauseMapVertexLayout } from "./pause-map-const
 import { NativeStreetImagery } from "./native-street-imagery";
 import type { StreetStreamView } from "./street-priority";
 import { dynamicTerrainPrefix } from "./street-terrain-material";
-import { streetBudgets } from "./street-capacity";
+import { streetBudgets, supportsSharedTerrainWork } from "./street-capacity";
 import type { StreetEnvironment } from "./street-environment";
 import type { StreetCloudAssets } from "./street-cloud-assets";
 import type { StreetWaterOptics } from "./street-water-optics";
@@ -148,6 +147,7 @@ const savedResidency = exploreSetting(
 streetResidencySelect.value = isStreetWebgpuResidency(savedResidency)
   ? savedResidency
   : streetWebgpuDefaultResidency;
+const automaticTerrainScheduling = supportsSharedTerrainWork(navigator, crossOriginIsolated);
 const terrainStreamingSettings = () => ({
   schedulerEnabled: terrainSchedulerToggle.checked,
   helperEnabled:
@@ -167,7 +167,10 @@ const savedPipeline = exploreSetting("pipelineTrace", streetPipelineStorageKey);
 pipelineToggle.checked =
   Boolean(streetPipeline) && (savedPipeline === "1" || savedPipeline === "true");
 const savedScheduler = exploreSetting("terrainScheduler", streetTerrainSchedulerStorageKey);
-terrainSchedulerToggle.checked = savedScheduler === "1" || savedScheduler === "true";
+terrainSchedulerToggle.checked =
+  savedScheduler === null
+    ? automaticTerrainScheduling
+    : savedScheduler === "1" || savedScheduler === "true";
 terrainBakeWorkers.value =
   exploreSetting(terrainBakeHelperQuery.key, streetTerrainBakeWorkersStorageKey) ===
   terrainBakeHelperQuery.enabledValue
@@ -1298,9 +1301,11 @@ function handle(event: Event) {
       break;
     case "streetRegion":
       if (worldEntry && event.serial === worldSerial) {
+        if (pipelineToggle.checked && event.sentAt !== undefined && event.meshes.length)
+          streetPipeline?.handoff(event.meshes[0].id, event.sentAt);
         const end = streetRendererTrace?.(
           "Install scene meshes",
-          `${event.meshes.length} region meshes`,
+          event.meshes[0]?.id ?? "Region completion",
         );
         loading.clear("region", "region-detail");
         if (reloadingStreet) {
@@ -1318,11 +1323,13 @@ function handle(event: Event) {
       break;
     case "streetRegionBatch":
       if (worldEntry && event.serial === worldSerial) {
+        if (pipelineToggle.checked && event.sentAt !== undefined && event.meshes.length)
+          streetPipeline?.handoff(event.meshes[0].id, event.sentAt);
         if (reloadingStreet) streetBatches.push(...event.meshes);
         else {
           const end = streetRendererTrace?.(
             "Install scene meshes",
-            `${event.meshes.length} streamed meshes`,
+            event.meshes[0]?.id ?? "Empty geometry batch",
           );
           street?.installRegion(null, event.meshes);
           end?.();
@@ -1376,6 +1383,7 @@ function handle(event: Event) {
           event.canopyShadowMips,
           event.waterCoverage,
           event.mipSide,
+          event.packedTerrainHeight,
         );
         endInstall?.();
       }
@@ -2782,32 +2790,9 @@ function mountStreet(initialDestination?: StreetDestination, webgpuPreview?: Str
             ]
           : [],
       ),
-    requestTexture: (
-      id: string,
-      ground: boolean,
-      compression?: number,
-      nativeReload?: number,
-      nativeSkyline?: true,
-      nativeCanopyShadow?: true,
-      mipSide?: number,
-      terrainNormalBlocksOnly?: true,
-      centerTerrainLookahead?: CenterTerrainLookahead,
-      terrainPageRank?: number,
-    ) =>
-      send({
-        kind: "streetTexture",
-        epoch: streetTextureEpoch,
-        id,
-        ground,
-        compression,
-        nativeReload,
-        nativeSkyline,
-        nativeCanopyShadow,
-        mipSide,
-        terrainNormalBlocksOnly,
-        centerTerrainLookahead,
-        terrainPageRank,
-      }),
+    requestTexture: ((id, ground, options) => {
+      send({ kind: "streetTexture", epoch: streetTextureEpoch, id, ground, ...options });
+    }) satisfies SendStreetTextureRequest,
     requestNavigation: (point: readonly [number, number], known: string[]) =>
       send({ kind: "streetNavigation", serial: ++navigationSerial, point, known }),
     requestVegetation: (point: readonly [number, number], known: string[], lookOnly?: true) =>

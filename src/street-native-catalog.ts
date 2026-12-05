@@ -56,6 +56,7 @@ import { composePlacement } from "./street-placement";
 import { readInteriorCollision } from "./street-interior-collision";
 import { decodeStaticCollision } from "./street-collision";
 import { pauseMapEntries, type PauseMapEntry } from "./pause-map-buildings";
+import { streetWorkerActivityTrace } from "./street-pipeline-trace";
 
 const worldCollisionTypes = new Set([6]);
 const worldCollisionMount = ({ path }: { path: string }) =>
@@ -220,6 +221,14 @@ export function placeInteriorAssets({
   });
 }
 
+type PendingCatalogMap = {
+  radius: number;
+  memberCount: number;
+  active: () => boolean;
+  ready: Promise<void>;
+  finish: () => void;
+};
+
 export class StreetNativeCatalog {
   private readonly archive: Archive;
   private readonly directory: StreetRpf9;
@@ -246,6 +255,7 @@ export class StreetNativeCatalog {
   // queries overlap, and a camera can revisit any of those authored members.
   // The worker is replaced when the user opens a different folder.
   private readonly placements = new Map<number, IndexedPlacement[]>();
+  private readonly pendingMaps = new Map<number, PendingCatalogMap>();
   private readonly interiorInstances = new Map<number, StreetInteriorInstance[]>();
   private readonly interiorDefinitions = new Map<number, Promise<StreetInterior[]>>();
   private readonly models = new Map<number, VegetationModel[]>();
@@ -478,6 +488,7 @@ export class StreetNativeCatalog {
         return Math.hypot(x - point[0], y - point[1]) <= radius;
       },
       active,
+      radius,
     );
     if (!includeAffineCanopies) return { ...(await direct), registrationMs };
     const [result, props] = await Promise.all([
@@ -648,7 +659,7 @@ export class StreetNativeCatalog {
       (member) =>
         streetDistance(member.entityBounds ?? member.streamingBounds!, eye) <= radius ** 2,
     );
-    await this.readMaps(scenes, active);
+    await this.readMaps(scenes, active, radius);
     const interiors: NativeInterior[] = [];
     for (const map of scenes) {
       if (!active()) break;
@@ -772,6 +783,7 @@ export class StreetNativeCatalog {
         );
       },
       active,
+      Math.max(reach, detailReach),
       drawables,
       packs,
     );
@@ -811,6 +823,7 @@ export class StreetNativeCatalog {
         return !!lod && lod.level > 0 && lod.children > 0;
       },
       active,
+      radius,
       this.drawables,
       this.packs,
       true,
@@ -1462,18 +1475,87 @@ export class StreetNativeCatalog {
     return { sources: result, models };
   }
 
-  private async readMaps(scenes: StreetArchiveMember[], active: () => boolean) {
-    const missingMaps = scenes.filter((member) => !this.placements.has(member.offset));
-    await this.directory.readMembers(missingMaps, "sample", active, (pages, data) => {
-      if (!active()) return;
-      const offset = pages[0][0],
-        interiors = readStreetInteriorInstances(data);
-      if (interiors.length) this.interiorInstances.set(offset, interiors);
-      this.placements.set(offset, decodeIndexedPlacements(data, pages));
-    });
-    if (active())
-      for (const member of missingMaps)
-        if (!this.placements.has(member.offset)) this.placements.set(member.offset, []);
+  private async readMaps(scenes: StreetArchiveMember[], active: () => boolean, radius: number) {
+    while (active()) {
+      const claimed = new Map<number, PendingCatalogMap>();
+      const missing: StreetArchiveMember[] = [];
+      const shared = new Set<Promise<void>>();
+      for (const member of scenes) {
+        const { offset } = member;
+        if (this.placements.has(offset) || claimed.has(offset)) continue;
+        const pending = this.pendingMaps.get(offset);
+        // A nearby lookup must not wait for an overlapping map far into a
+        // wider scan. Wider callers can still benefit from its completed cache.
+        if (
+          pending &&
+          pending.radius <= radius &&
+          pending.memberCount <= scenes.length &&
+          pending.active()
+        ) {
+          shared.add(pending.ready);
+          continue;
+        }
+        const { promise, resolve } = Promise.withResolvers<void>();
+        const job = { radius, memberCount: scenes.length, active, ready: promise, finish: resolve };
+        this.pendingMaps.set(offset, job);
+        claimed.set(offset, job);
+        missing.push(member);
+      }
+      if (!missing.length && !shared.size) return;
+      const reading = missing.length ? this.readMapBatch(missing, claimed, active) : undefined;
+      if (!shared.size) {
+        await reading;
+        return;
+      }
+      const trace = streetWorkerActivityTrace;
+      const end = trace?.enabled
+        ? trace("Wait for shared catalog maps", `${shared.size} map members`)
+        : undefined;
+      const sharedReads = Promise.all(shared);
+      await Promise.all([reading, end ? sharedReads.finally(end) : sharedReads]);
+      // Released claims may belong to a cancelled or failed owner. Retry
+      // those still missing for this caller, without discarding ready maps.
+    }
+  }
+
+  private async readMapBatch(
+    missing: StreetArchiveMember[],
+    claimed: Map<number, PendingCatalogMap>,
+    active: () => boolean,
+  ) {
+    const finish = (offset: number, job: PendingCatalogMap) => {
+      if (this.pendingMaps.get(offset) === job) this.pendingMaps.delete(offset);
+      claimed.delete(offset);
+      job.finish();
+    };
+    const onMemberComplete = (offset: number) => {
+      const job = claimed.get(offset);
+      if (!job || !active()) return;
+      if (!this.placements.has(offset)) this.placements.set(offset, []);
+      finish(offset, job);
+    };
+    const trace = streetWorkerActivityTrace;
+    const end = trace?.enabled
+      ? trace("Read catalog map batch", `${missing.length} map members`)
+      : undefined;
+    try {
+      await this.directory.readMembers(
+        missing,
+        "sample",
+        active,
+        (pages, data) => {
+          const offset = pages[0][0];
+          if (!active() || this.placements.has(offset)) return;
+          const interiors = readStreetInteriorInstances(data);
+          if (interiors.length) this.interiorInstances.set(offset, interiors);
+          this.placements.set(offset, decodeIndexedPlacements(data, pages));
+        },
+        { onMemberComplete },
+      );
+    } finally {
+      for (const [offset, job] of claimed) finish(offset, job);
+      end?.();
+    }
   }
 
   private async readModels(members: StreetArchiveMember[], active: () => boolean) {
@@ -1490,13 +1572,14 @@ export class StreetNativeCatalog {
     scenes: StreetArchiveMember[],
     include: (row: IndexedPlacement, map: StreetArchiveMember) => boolean,
     active: () => boolean,
+    radius: number,
     drawables = this.drawables,
     packs = this.packs,
     skylineRanges = false,
   ) {
     if (!active()) return { assets: [], bytes: 0 };
     const before = this.archive.bytesRead;
-    await this.readMaps(scenes, active);
+    await this.readMaps(scenes, active, radius);
     if (!active()) return { assets: [], bytes: this.archive.bytesRead - before };
 
     const selected: {

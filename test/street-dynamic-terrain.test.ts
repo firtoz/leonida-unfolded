@@ -3,6 +3,8 @@ import { test } from "bun:test";
 import {
   bakeDynamicTerrain,
   DynamicTerrainSectorCache,
+  finishComposedTerrainPage,
+  shadeComposedTerrainPixels,
   dynamicTerrainControl,
   packLocalDpmTriangles,
   sectorTerrainPage,
@@ -13,6 +15,10 @@ import {
   streetTexturePlanning,
 } from "../src/street-streaming-constants";
 import { terrainTexturePrefix } from "../src/street-terrain-material";
+import { composedShadeSplit, mergeComposedTerrainPixels } from "../src/street-terrain-shade-rows";
+import type { AcquireTerrainShade } from "../src/street-terrain-scheduler";
+import { shareTerrainInput } from "../src/street-terrain-shared-input";
+import { supportsSharedTerrainWork } from "../src/street-capacity";
 
 test("neighboring sectors reuse material reads without discarding authored mips or failed-read retries", async () => {
   const bytes = new Uint8Array(0x1c4);
@@ -195,6 +201,32 @@ test("terrain bake multiplies color by the tint at the third UV", async () => {
   assert(baked);
   assert.deepEqual(Array.from(baked.rgba.slice(0, 4)), [0, 96, 0, 255]);
   assert.deepEqual(Array.from(baked.detailNormal!.slice(0, 2)), [192, 128]);
+  let splitPixels = 0;
+  const splitShade: AcquireTerrainShade = async () => () => {};
+  splitShade.composedPage = async (page) => {
+    splitPixels = composedShadeSplit(page);
+    assert(splitPixels > 0 && splitPixels < page.covered.length);
+    assert.equal(splitPixels % page.side, 0);
+    const head = shadeComposedTerrainPixels(page, 0, splitPixels);
+    const tail = shadeComposedTerrainPixels(
+      structuredClone(page),
+      splitPixels,
+      page.covered.length,
+    );
+    assert(head && tail);
+    return finishComposedTerrainPage(page, mergeComposedTerrainPixels(head, tail));
+  };
+  const split = await bakeDynamicTerrain(
+    source,
+    input,
+    readSector,
+    cache,
+    false,
+    undefined,
+    splitShade,
+  );
+  assert(splitPixels > 0);
+  assert.deepEqual(split, baked);
   reads.length = 0;
   peakReads = 0;
   const center = await bakeDynamicTerrain(source, input, readSector, cache, true);
@@ -359,4 +391,26 @@ test("a composed sector page preserves the local lane at zero auxiliary weight a
   assert.deepEqual(Array.from(close.detailNormal.slice(0, 4)), [50, 200, 50, 200]);
   sectorAvailable = false;
   assert.equal(await bake(), null);
+});
+
+test("shared terrain inputs preserve exact image and mip bytes across worker handoff", () => {
+  const rgba = Uint8ClampedArray.of(9, 8, 7, 6, 192, 128, 50, 19).subarray(4);
+  const mip = { width: 1, height: 1, rgba: Uint8ClampedArray.of(1, 2, 3, 4) };
+  const shared = shareTerrainInput({ width: 1, height: 1, rgba, authoredMips: [mip] });
+  assert(shared.rgba.buffer instanceof SharedArrayBuffer);
+  assert(shared.authoredMips?.[0].rgba.buffer instanceof SharedArrayBuffer);
+  assert.deepEqual([...shared.rgba], [192, 128, 50, 19]);
+  assert.deepEqual([...shared.authoredMips[0].rgba], [1, 2, 3, 4]);
+  const reply = structuredClone(shared);
+  assert.deepEqual([...reply.rgba], [...shared.rgba]);
+  assert.equal(shareTerrainInput(shared).rgba, shared.rgba);
+  assert.equal(rgba[0], 192);
+});
+
+test("automatic shared terrain work needs isolation and machine capacity", () => {
+  const fast = { deviceMemory: 32, hardwareConcurrency: 16 };
+  assert.equal(supportsSharedTerrainWork(fast, true), true);
+  assert.equal(supportsSharedTerrainWork(fast, false), false);
+  assert.equal(supportsSharedTerrainWork({ ...fast, hardwareConcurrency: 4 }, true), false);
+  assert.equal(supportsSharedTerrainWork({ ...fast, deviceMemory: 2 }, true), false);
 });

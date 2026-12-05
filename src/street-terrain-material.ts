@@ -1,5 +1,5 @@
 import type { Image } from "./texture";
-import type { RoadLayers } from "./street-road-material";
+import type { RoadHeightMip, RoadLayers } from "./street-road-material";
 import type { StreetColorBlockLayout } from "./street-color-block-layout";
 
 export type StreetTextureImage = Image & {
@@ -9,6 +9,30 @@ export type StreetTextureImage = Image & {
   authoredMips?: Image[];
   baseLevelOnly?: true;
 };
+// Worker-produced terrain inputs may share decoded storage. Baked/uploadable
+// images retain uniquely owned buffers so they can be transferred normally.
+export type StreetTerrainSampleImage = Omit<Image, "rgba"> & {
+  rgba: Uint8ClampedArray<ArrayBufferLike>;
+};
+export type StreetTerrainInput = StreetTerrainSampleImage & {
+  authoredMips?: StreetTerrainSampleImage[];
+  baseLevelOnly?: true;
+};
+
+export type StreetTerrainHeightUpload = {
+  levels: RoadHeightMip[];
+  generateMips: boolean;
+};
+
+export function terrainChannels({ width, height, rgba }: Image, channel: 0 | 2): RoadHeightMip {
+  const channels = new Uint8Array(width * height * 2);
+  for (let i = 0; i < channels.length; i += 2) {
+    channels[i] = rgba[i * 2 + channel];
+    channels[i + 1] = rgba[i * 2 + channel + 1];
+  }
+  return { width, height, channels };
+}
+
 export type StreetSectorReliefImage = Image & {
   origin: readonly [number, number];
   slices: number[];
@@ -93,6 +117,7 @@ export const materialMaskPrefix = terrainTexturePrefix + "material-mask:";
 export const materialMaskChainPrefix = terrainTexturePrefix + "material-mask-chain:";
 export const authoredDiffusePrefix = terrainTexturePrefix + "diffuse-chain:";
 export const terrainNormalPrefix = terrainTexturePrefix + "normal:";
+export const terrainHeightPrefix = terrainTexturePrefix + "height:";
 export const terrainWeightPrefix = terrainTexturePrefix + "weights:";
 export const terrainParallaxControlPrefix = terrainTexturePrefix + "parallax-control:";
 export const isTerrainBlockChain = (id: string) =>

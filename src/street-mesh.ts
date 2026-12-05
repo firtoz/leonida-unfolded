@@ -1,5 +1,6 @@
 import { streetWebgpuOcclusion } from "./street-webgpu-constants";
 import { streetGeometryStreaming } from "./street-streaming-constants";
+import { streetPipelineClock, streetWorkerActivityTrace } from "./street-pipeline-trace";
 import {
   allowsStreetGeometry,
   isDistantStreetGeometryOccluded,
@@ -625,6 +626,52 @@ export function cachedMeshBytes(mesh: StreetChunk) {
   );
 }
 
+let streetGeometryReadyAt: WeakMap<StreetChunk, number> | undefined;
+
+function recordStreetGeometryReady(mesh: StreetChunk) {
+  if (streetWorkerActivityTrace?.enabled)
+    (streetGeometryReadyAt ??= new WeakMap()).set(mesh, streetPipelineClock());
+}
+
+export function traceStreetGeometryPublication(meshes: readonly StreetChunk[]) {
+  const trace = streetWorkerActivityTrace;
+  if (!trace?.enabled || !streetGeometryReadyAt) return;
+  for (const mesh of meshes) {
+    const at = streetGeometryReadyAt.get(mesh);
+    if (at === undefined) continue;
+    trace("Wait to publish geometry", mesh.id, at)();
+    streetGeometryReadyAt.delete(mesh);
+  }
+}
+
+export async function waitWithStreetGeometryFlush<T>(
+  work: Promise<T>,
+  nextDeadline: () => number | undefined,
+  publish: () => void,
+): Promise<T> {
+  const expired = Symbol();
+  for (let deadline = nextDeadline(); deadline !== undefined; deadline = nextDeadline()) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const expiry = new Promise<typeof expired>((resolve) => {
+        timer = setTimeout(() => resolve(expired), Math.max(0, deadline - performance.now()));
+      });
+      const result = await Promise.race([work, expiry]);
+      if (result !== expired) return result;
+    } finally {
+      clearTimeout(timer);
+    }
+    // Other region producers can send a batch while this dependency waits.
+    // Recheck the live deadline and cancel if the region was superseded.
+    const current = nextDeadline();
+    if (current !== undefined && current <= performance.now()) {
+      publish();
+      break;
+    }
+  }
+  return work;
+}
+
 export async function loadStreetRegion(
   archive: Archive,
   [x, y]: readonly [number, number],
@@ -694,14 +741,31 @@ export async function loadStreetRegion(
     cy = Math.floor(y / streetTerrainTileSize);
   const cells: DetailCell[] = [];
   let lastBatch = performance.now();
+  let publicationFailure: { error: unknown } | undefined;
   function flush(size: number) {
     if (!progress || !meshes.length) return;
     const now = performance.now();
-    if (meshes.length >= size || now - lastBatch >= 90) {
+    if (meshes.length >= size || now - lastBatch >= streetGeometryStreaming.meshBatchMilliseconds) {
       progress(meshes.splice(0));
       lastBatch = now;
     }
   }
+  const batchDeadline = () =>
+    active() && meshes.length
+      ? lastBatch + streetGeometryStreaming.meshBatchMilliseconds
+      : undefined;
+  const flushWhileWaiting = () => {
+    try {
+      flush(1);
+    } catch (error) {
+      publicationFailure = { error };
+      throw error;
+    }
+  };
+  const waitForGeometry = <T>(work: Promise<T>) =>
+    progress && meshes.length
+      ? waitWithStreetGeometryFlush(work, batchDeadline, flushWhileWaiting)
+      : work;
   const cellId = ([col, row]: DetailCell) => `${col},${row}`;
   function startWork(phase: StreetGeometryPhase, total: number) {
     let done = 0,
@@ -1583,6 +1647,7 @@ export async function loadStreetRegion(
     remaining: number;
     debugId: number;
     blocks?: ReturnType<typeof drawableBlocks>;
+    readyAt?: number;
   };
   const structuresByResource = new Map<string, StructureResource>();
   let resourceSequence = 0;
@@ -1618,6 +1683,13 @@ export async function loadStreetRegion(
     const blocks = (entry.blocks = asset.indexed
       ? indexedDrawableBlocks(archive, asset)
       : drawableBlocks(archive, asset.streams, asset.system));
+    if (streetWorkerActivityTrace?.enabled)
+      void blocks.then(
+        () => {
+          if (streetWorkerActivityTrace?.enabled) entry.readyAt = streetPipelineClock();
+        },
+        () => {},
+      );
     if (geometryStreaming?.reportRead) {
       archiveReads.add(entry.debugId);
       reportRead();
@@ -1865,7 +1937,8 @@ export async function loadStreetRegion(
   }
   orderWork();
   const prefetching = new Set<string>();
-  const meshLookups = new Map<string, { key: string; result: Promise<StreetChunk | undefined> }>();
+  type MeshLookup = { key: string; result: Promise<StreetChunk | undefined>; readyAt?: number };
+  const meshLookups = new Map<string, MeshLookup>();
   let cacheSlots = streetBudgets.cachedStructures;
   function lookupMesh(id: string, batch: StreetAsset[], resource: string) {
     let lookup = meshLookups.get(id);
@@ -1916,6 +1989,15 @@ export async function loadStreetRegion(
       const key = `object-v${version}:${Number(withMaterials)}:${id}:${resource}:${asset.geometryDescriptor ?? ""}:${kind}:${members}${asset.drawable === undefined ? "" : `:${asset.drawable}`}${aggregate ? ":aggregate" : ""}${deckSchema}${groupSchema}${tintSchema}${boundsSchema}${rollerSchema}${fontSchema}${affineSchema}${waterSchema}`;
       lookup = { key, result: assetCache.get("mesh", key) };
       meshLookups.set(id, lookup);
+      if (streetWorkerActivityTrace?.enabled) {
+        const pending = lookup;
+        void lookup.result.then(
+          (mesh) => {
+            if (mesh && streetWorkerActivityTrace?.enabled) pending.readyAt = streetPipelineClock();
+          },
+          () => {},
+        );
+      }
     }
     return lookup;
   }
@@ -1994,7 +2076,7 @@ export async function loadStreetRegion(
       void detailWork.catch(() => {});
     }
     if (!terrainTail && getCamera?.() !== priorityCamera) {
-      await loadVisibleBase();
+      await waitForGeometry(loadVisibleBase());
       if (!active()) return { wanted, meshes, skipped };
     }
     if (structureOrderChanged()) updateStructureOrder();
@@ -2016,19 +2098,21 @@ export async function loadStreetRegion(
         // Terrain can keep this region busy after its geometry queue drains.
         let unwatch: (() => void) | undefined;
         try {
-          await Promise.race([
-            terrainTail,
-            new Promise<void>((resolve) => {
-              unwatch = watchAdmission(() => {
-                admissionChanged = true;
-                resolve();
-              });
-            }),
-          ]);
+          await waitForGeometry(
+            Promise.race([
+              terrainTail,
+              new Promise<void>((resolve) => {
+                unwatch = watchAdmission(() => {
+                  admissionChanged = true;
+                  resolve();
+                });
+              }),
+            ]),
+          );
         } finally {
           unwatch?.();
         }
-      } else await terrainTail;
+      } else await waitForGeometry(terrainTail);
       continue;
     }
     applyReadPriorityAt(0);
@@ -2123,7 +2207,9 @@ export async function loadStreetRegion(
       if (shapeKey) shapeUses.set(shapeKey, later);
       const lookup = lookupMesh(id, batch, key);
       if (lookup) {
-        const saved = await lookup.result;
+        if (lookup.readyAt !== undefined)
+          streetWorkerActivityTrace?.("Wait for geometry selection", id, lookup.readyAt)();
+        const saved = await waitForGeometry(lookup.result);
         if (!active()) return { wanted, meshes, skipped };
         if (saved) {
           meshLookups.delete(id);
@@ -2136,6 +2222,7 @@ export async function loadStreetRegion(
             saved.drawDistance = Math.max(...batch.map(propDrawDistance));
           if (bridgeDeckProxy(asset.name) && saved.kind !== "skyline")
             saved.drawDistance = bridgeHorizon;
+          recordStreetGeometryReady(saved);
           meshes.push(saved);
           resolved.add(id);
           boxes.delete(id);
@@ -2146,7 +2233,9 @@ export async function loadStreetRegion(
         }
       }
       if (showPending && asset.indexed && !boxes.has(id) && asset.placement) {
-        const metadata = await indexedMetadata(archive, asset).catch(() => undefined);
+        const metadata = await waitForGeometry(
+          indexedMetadata(archive, asset).catch(() => undefined),
+        );
         if (!active()) return { wanted, meshes, skipped };
         const localBounds = metadata && readIndexedBounds(metadata, asset.name);
         const bounds = localBounds && structureBounds({ ...asset, localBounds });
@@ -2183,6 +2272,8 @@ export async function loadStreetRegion(
       decoding = id;
       reportRead();
       try {
+        if (entry.readyAt !== undefined && (!shapeKey || !placedShapes.has(shapeKey)))
+          streetWorkerActivityTrace?.("Wait for geometry selection", id, entry.readyAt)();
         if (asset.batchStreams) {
           const key = streamKey(asset.batchStreams);
           let placement = placementBatches.get(key);
@@ -2190,42 +2281,50 @@ export async function loadStreetRegion(
             placement = drawableBlocks(archive, asset.batchStreams);
             placementBatches.set(key, placement);
           }
-          decoded = await loadPropBatch(
-            archive,
-            asset,
-            loadResource(asset, entry),
-            placement,
-            withMaterials,
+          decoded = await waitForGeometry(
+            loadPropBatch(archive, asset, loadResource(asset, entry), placement, withMaterials),
           );
         } else if (shapeKey) {
-          let mesh =
-            takeShape(shapeKey) ??
-            loadPlacedShape(
-              asset,
-              await loadResource(asset, entry),
-              withMaterials,
-              sharedShapeTint(batch),
-              signFont,
-              sharedPlacementLayer(batch),
+          let mesh = takeShape(shapeKey);
+          if (!mesh) {
+            const resource = loadResource(asset, entry);
+            const trace = streetWorkerActivityTrace;
+            const endInputs = trace?.enabled ? trace("Wait for drawable inputs", id) : undefined;
+            const blocks = await waitForGeometry(
+              endInputs ? resource.finally(endInputs) : resource,
             );
+            const endDecode = trace?.enabled ? trace("Decode drawable geometry", id) : undefined;
+            try {
+              mesh = loadPlacedShape(
+                asset,
+                blocks,
+                withMaterials,
+                sharedShapeTint(batch),
+                signFont,
+                sharedPlacementLayer(batch),
+              );
+            } finally {
+              endDecode?.();
+            }
+          }
           mesh.geometryKey = `placed:${Number(withMaterials)}:${shapeKey}`;
           if (later && keepShape(shapeKey, mesh)) mesh = structuredClone(mesh);
-          decoded = await loadPlacedBatch(
-            id,
-            batch,
-            (range) => instanceTable(range, asset.indexed),
-            mesh,
+          decoded = await waitForGeometry(
+            loadPlacedBatch(id, batch, (range) => instanceTable(range, asset.indexed), mesh),
           );
         } else {
-          decoded = await loadStreetAsset(
-            archive,
-            asset,
-            withMaterials,
-            asset.placement ? undefined : instanceTable(asset.instance, asset.indexed),
-            loadResource(asset, entry),
+          decoded = await waitForGeometry(
+            loadStreetAsset(
+              archive,
+              asset,
+              withMaterials,
+              asset.placement ? undefined : instanceTable(asset.instance, asset.indexed),
+              loadResource(asset, entry),
+            ),
           );
         }
       } catch {
+        if (publicationFailure) throw publicationFailure.error;
         skipped++;
       } finally {
         decoding = undefined;
@@ -2233,6 +2332,7 @@ export async function loadStreetRegion(
       }
       if (!active()) return { wanted, meshes, skipped };
       if (decoded) {
+        recordStreetGeometryReady(decoded);
         if (bridgeDeckProxy(asset.name) && decoded.kind !== "skyline")
           decoded.drawDistance = bridgeHorizon;
         if (lookup) assetCache?.put("mesh", lookup.key, decoded, cachedMeshBytes(decoded));
@@ -2255,7 +2355,7 @@ export async function loadStreetRegion(
   }
   geometryStreaming?.deferred([...deferred.keys()].map((id) => jobs.get(id)!));
   if (deferred.size) notifyPending();
-  const prepared = await earlyFlight?.plan;
+  const prepared = await (earlyFlight && waitForGeometry(earlyFlight.plan));
   if (!active()) return { wanted, meshes, skipped };
   if (terrainError) {
     flush(1);
@@ -2377,7 +2477,25 @@ async function loadPropBatch(
     ? nativePropPlacements(archive, asset.affineProps)
     : placement && legacyPropPlacements(asset, placement);
   if (!matrices) throw new Error("Missing prop placement streams.");
-  const [model, { data: gpu, count, low, high }] = await Promise.all([resource, matrices]);
+  const label = asset.id ?? asset.name;
+  const trace = streetWorkerActivityTrace;
+  const endInputs = trace?.enabled ? trace("Wait for drawable inputs", label) : undefined;
+  const ready = Promise.all([resource, matrices]);
+  const [model, poses] = await (endInputs ? ready.finally(endInputs) : ready);
+  const endDecode = trace?.enabled ? trace("Decode drawable geometry", label) : undefined;
+  try {
+    return decodePropBatch(asset, model, poses, withMaterials);
+  } finally {
+    endDecode?.();
+  }
+}
+
+function decodePropBatch(
+  asset: StreetAsset,
+  model: Awaited<ReturnType<typeof drawableBlocks>>,
+  { data: gpu, count, low, high }: Awaited<ReturnType<typeof nativePropPlacements>>,
+  withMaterials: boolean,
+): StreetChunk {
   const origin = instanceOrigin(asset);
   const vertices: number[] = [],
     indices: number[] = [],
@@ -2679,13 +2797,31 @@ export async function loadStreetAsset(
       asset.affineProps ? undefined : drawableBlocks(archive, asset.batchStreams),
       withMaterials,
     );
-  const [placement, blocks] = await Promise.all([
+  const label = asset.id ?? asset.name;
+  const trace = streetWorkerActivityTrace;
+  const endInputs = trace?.enabled ? trace("Wait for drawable inputs", label) : undefined;
+  const ready = Promise.all([
     asset.placement ??
       (instances ?? placementTable(archive, asset.instance, asset.indexed)).then((table) =>
         readPlacement(table, asset.at, asset.hash),
       ),
     resource,
   ]);
+  const [placement, blocks] = await (endInputs ? ready.finally(endInputs) : ready);
+  const endDecode = trace?.enabled ? trace("Decode drawable geometry", label) : undefined;
+  try {
+    return decodeStreetAsset(asset, placement, blocks, withMaterials);
+  } finally {
+    endDecode?.();
+  }
+}
+
+function decodeStreetAsset(
+  asset: StreetAsset,
+  placement: Placement,
+  blocks: Awaited<ReturnType<typeof drawableBlocks>>,
+  withMaterials: boolean,
+): StreetChunk {
   const vertices: number[] = [],
     indices: number[] = [];
   const waterHint = asset.kind === "water";

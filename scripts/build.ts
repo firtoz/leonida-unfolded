@@ -34,6 +34,7 @@ try {
       "street-ocean-worker",
       "street-terrain-lip-worker",
       "street-terrain-pages-worker",
+      "street-terrain-bcpack-worker",
       "street-terrain-shade-worker",
       "street-archive-read-worker",
       "street-visible-instances-worker",

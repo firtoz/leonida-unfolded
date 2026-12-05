@@ -2,13 +2,14 @@ import type { AcquireTerrainShade } from "./street-terrain-scheduler";
 import type { StreetPipelineTrace } from "./street-pipeline-trace";
 import { streetTextureCacheVersions } from "./street-cache-versions";
 import { view } from "./archive";
-import type { Image } from "./texture";
 import {
   dynamicTerrainPrefix,
   streetSectorRelief,
   terrainTexturePrefix,
   type StreetSectorReliefImage,
   type StreetTextureImage,
+  type StreetTerrainInput,
+  type StreetTerrainSampleImage as Image,
 } from "./street-terrain-material";
 import { terrainSectorBounds, terrainSectorMeters } from "./street-grid";
 import {
@@ -226,7 +227,7 @@ export function sectorTerrainPage(
 }
 
 export type DynamicTerrainSource = ComposedTerrainSource | TerrainPageSource;
-type Input = (id: string, baseOnly?: boolean) => Promise<StreetTextureImage | null>;
+type Input = (id: string, baseOnly?: boolean) => Promise<StreetTerrainInput | null>;
 export type TerrainSectorReader = (name: string) => Promise<Uint8Array | undefined>;
 const side = 512;
 const toLinear = (c: number) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
@@ -352,12 +353,12 @@ async function loadSectorInputs(name: string, input: Input, read: TerrainSectorR
 }
 
 function cacheTerrainMaterials(input: Input): Input {
-  type Entry = { image: StreetTextureImage | WeakRef<StreetTextureImage> | null; bytes: number };
+  type Entry = { image: StreetTerrainInput | WeakRef<StreetTerrainInput> | null; bytes: number };
   const pending = new Map<string, ReturnType<Input>>();
   const ready = new Map<string, Entry>();
   const { terrainMaterialCacheBytes, terrainMaterialCacheEntries } = streetTexturePlanning;
   let retainedBytes = 0;
-  const retain = (key: string, image: StreetTextureImage | null, bytes: number) => {
+  const retain = (key: string, image: StreetTerrainInput | null, bytes: number) => {
     if (image && bytes > terrainMaterialCacheBytes) {
       ready.set(key, { image: new WeakRef(image), bytes });
     } else {
@@ -853,7 +854,7 @@ type SectorSamplingInputs = Pick<SectorInputs, "sector" | "index" | "weightMap">
 
 type SectorMips = { base: Image; next?: Image; blend: number };
 
-function sectorMips(image: StreetTextureImage, du: number, dv: number): SectorMips {
+function sectorMips(image: StreetTerrainInput, du: number, dv: number): SectorMips {
   const mips = image.authoredMips;
   const base = { width: image.width, height: image.height, rgba: image.rgba };
   if (!mips?.length || (!du && !dv)) return { base, blend: 0 };
@@ -890,7 +891,7 @@ async function readSectorLayers(
     { color: SectorMips; height: SectorMips; normal?: SectorMips }
   >();
   const ids = [...needed];
-  let tintInputs: Promise<[StreetTextureImage | null, StreetTextureImage | null]> | undefined;
+  let tintInputs: Promise<[StreetTerrainInput | null, StreetTerrainInput | null]> | undefined;
   const readLayer = async (id: number) => {
     const row = sector.rows[id];
     if (
@@ -1348,19 +1349,19 @@ export async function bakeDynamicTerrain(
   let inputs = overlapCenterInputs ? undefined : await sectorReady;
   if (!overlapCenterInputs && !inputs) return null;
   const { control } = source;
-  const { primary, secondary, reroute, tintMode } = control.fields;
+  const { reroute } = control.fields;
   const materialInput = inputs?.input ?? cache.materialInput(input);
   const read = (role: string, key: string) =>
     materialInput(terrainTexturePrefix + role + ":" + key, true);
-  const localColors: (StreetTextureImage | null)[] = [];
-  const localHeights: (StreetTextureImage | null)[] = [];
+  const localColors: (StreetTerrainInput | null)[] = [];
+  const localHeights: (StreetTerrainInput | null)[] = [];
   const localSector = source.localTint?.sector;
   const localMask = source.localMask;
-  let localTintImage: StreetTextureImage | null | undefined;
-  let localMaskImage: StreetTextureImage | null | undefined;
+  let localTintImage: StreetTerrainInput | null | undefined;
+  let localMaskImage: StreetTerrainInput | null | undefined;
   const normalStrength = source.localNormals?.strength;
   const normalKeys = source.localNormals?.keys ?? [];
-  const normalMaps: (StreetTextureImage | null)[] = [];
+  const normalMaps: (StreetTerrainInput | null)[] = [];
   const readLocalNormal = (i: number) => {
     const key = normalKeys[i];
     return key && normalStrength && normalStrength[i] > 0
@@ -1511,8 +1512,6 @@ export async function bakeDynamicTerrain(
       b = attributes[at + 6];
     return red * r + green * g + blue * b + residual * (maskResidual?.[p] ?? unit(1 - r - g - b));
   };
-  const sectorWeight = (local: number[]) =>
-    red * local[0] + green * local[1] + blue * local[2] + residual * local[3];
   const ids = [0, 0, 0, 0],
     weights = [0, 0, 0, 0],
     needed = new Set<number>();
@@ -1526,177 +1525,312 @@ export async function bakeDynamicTerrain(
   const layers = await readSectorLayers(inputs, needed).finally(endSectorWait);
   if (source.requireSector && layers.hasTint && (!layers.tintMap || !layers.correctionMap))
     return null;
+  const baseImage = ({ width, height, rgba }: Image): Image => ({ width, height, rgba });
+  const page: PreparedComposedPage = {
+    source: {
+      control: source.control,
+      triangles: source.triangles,
+      bias: source.bias,
+      gain: source.gain,
+      strength: source.strength,
+      localNormals: source.localNormals,
+      localTint: source.localTint && {
+        scale: source.localTint.scale,
+        sector: source.localTint.sector && {
+          scale: source.localTint.sector.scale,
+          amount: source.localTint.sector.amount,
+          vertexAmount: source.localTint.sector.vertexAmount,
+        },
+      },
+      requireSector: source.requireSector,
+    },
+    inputs: { sector, index, weightMap },
+    layers,
+    side,
+    attributes,
+    covered,
+    auxiliaryWeights,
+    colors,
+    colorStride,
+    frameFaces,
+    frameBary,
+    maskResidual,
+    tintUV,
+    sectorU,
+    sectorV,
+    localColors: localColors.map(baseImage),
+    localHeights: localHeights.map(baseImage),
+    normalMaps: normalMaps.map((image) => image && baseImage(image)),
+    localTintImage: localTintImage ? baseImage(localTintImage) : null,
+  };
   const releaseShade = acquireShade ? await acquireShade() : undefined;
-  const endShade = trace?.("Shade page pixels", source.control.id);
   try {
-    const { material } = layers;
-    const rgba = new Uint8ClampedArray(side * side * 4),
-      localPowers = source.strength.map(exponent);
-    const scratch = sectorPageScratch(ids, weights);
-    const { native, rowColor } = scratch;
-    const local = [0, 0, 0, 0],
-      base = [0, 0, 0],
-      vertexTint = [0, 0, 0];
-    const localTintSample = [0, 0, 0],
-      tintScale = source.localTint?.scale;
-    const detailNormal = normalMaps.some(Boolean) ? new Uint8Array(side * side * 2) : undefined;
-    const rowNormal = [0, 0, 0],
-      normalFrame = [0, 0, 0],
-      primaryFrame = [0, 0, 0, 0],
-      secondaryFrame = [0, 0, 0, 0],
-      rotation = [0, 0, 0];
-    for (let p = 0; p < covered.length; p++) {
-      if (!covered[p]) continue;
-      const at = p * 7,
-        up = attributes[at] * primary[0] + primary[2],
-        vp = attributes[at + 1] * primary[1] + primary[3],
-        us = attributes[at + 2] * secondary[0] + secondary[2],
-        vs = attributes[at + 3] * secondary[1] + secondary[3];
-      const r = attributes[at + 4],
-        g = attributes[at + 5],
-        b = attributes[at + 6];
-      local[0] = r;
-      local[1] = g;
-      local[2] = b;
-      local[3] = maskResidual?.[p] ?? unit(1 - r - g - b);
-      for (let i = 0; i < 4; i++) {
-        const primary = (control.fields.primaryMask & (1 << i)) !== 0;
-        const h = samplePacked(localHeights[i], primary ? up : us, primary ? vp : vs);
-        local[i] = unit(local[i] * Math.max(0.01, (h - source.bias[i]) * source.gain[i]));
-      }
-      const auxiliary = auxiliaryWeights?.[p] ?? 0;
-      let auxiliaryWeight = 0,
-        sectorReady = false;
-      if (!auxiliary) sharpen(local, localPowers, 0);
-      if (
-        material.size &&
-        (auxiliary > 0 || (authoredWeight(at, p) > 0.01 && sectorWeight(local) > 0))
-      ) {
-        const u = sectorU[p % side],
-          v = sectorV[Math.floor(p / side)];
-        corners(index, weightMap, u, v, ids, weights);
-        const page = sampleSectorPage(sector, layers, u, v, auxiliary > 0, scratch);
-        if (page) {
-          const { pageAlpha, surfaceGain } = page;
-          sectorReady = true;
-          if (auxiliary) {
-            // In the top projection the page writer's normal/alpha target
-            // supplies the B channel for the deferred auxiliary height.
-            const height = Math.max(0.01, sectorBlendHeight(pageAlpha, surfaceGain));
-            const { localFadeScale, localFadeStart } = terrainAuxiliaryBlend;
-            const localFade = unit(1 - localFadeScale * (auxiliary - localFadeStart));
-            for (let i = 0; i < 4; i++) local[i] *= localFade;
-            auxiliaryWeight = sharpen(local, localPowers, auxiliary * height);
-          }
-        }
-      }
-      if (auxiliary && !sectorReady) {
-        if (source.requireSector) return null;
-        sharpen(local, localPowers, 0);
-      }
-      base.fill(0);
-      let nx = 0,
-        ny = 0,
-        nz = 0;
-      if (colors && tintScale)
-        for (let c = 0; c < 3; c++) vertexTint[c] = toLinear(colors[p * colorStride + c]);
-      let sampledLocalTint = false;
-      let mixedFrameValid: boolean | undefined;
-      for (let i = 0; i < 4; i++) {
-        const localWeight = local[i] * (sectorReady ? 1 - reroute[i] : 1);
-        if (localWeight <= 0) continue;
-        const primary = (control.fields.primaryMask & (1 << i)) !== 0;
-        const u = primary ? up : us,
-          v = primary ? vp : vs;
-        if (detailNormal && normalStrength) {
-          const map = normalMaps[i];
-          if (map) {
-            rowNormal.fill(0);
-            addColor(map, u, v, 1, rowNormal, unorm);
-            const x = (2 * rowNormal[0] - 1) * normalStrength[i],
-              y = (2 * rowNormal[1] - 1) * normalStrength[i];
-            const z = Math.sqrt(Math.max(0.0001, 1 - x * x - y * y));
-            const weight = localWeight / Math.sqrt(x * x + y * y + z * z);
-            if (frames && !primary && frameFaces && frameBary) {
-              mixedFrameValid ??= mixedFrameAt(
-                frames,
-                source.triangles,
-                frameFaces[p],
-                frameBary[p * 2],
-                frameBary[p * 2 + 1],
-                normalFrame,
-                primaryFrame,
-                secondaryFrame,
-                rotation,
-              );
-              if (mixedFrameValid) {
-                const [cos, sin, handedness] = rotation;
-                nx += (cos * x - sin * y * handedness) * weight;
-                ny += (sin * x + cos * y * handedness) * weight;
-                nz += z * weight;
-              } else nz += localWeight;
-            } else {
-              nx += x * weight;
-              ny += y * weight;
-              nz += z * weight;
-            }
-          } else nz += localWeight;
-        }
-        if (colors && tintScale && (i < 3 || localSector)) {
-          rowColor.fill(0);
-          addColor(localColors[i], u, v, 1, rowColor);
-          const alpha = samplePacked(localHeights[i], u, v, 3);
-          const sectorAmount = localSector?.amount[i] ?? 0;
-          const vertexAmount = localSector?.vertexAmount[i] ?? 1;
-          const multiplyTint = tintMode[i] === dpm.multiplyTint;
-          mixTint(
-            rowColor,
-            vertexTint,
-            tintScale[i],
-            vertexAmount * (sectorAmount > 0 && !multiplyTint ? 1 - alpha : alpha),
-          );
-          if (localSector && localTintImage && sectorAmount > 0) {
-            if (!sampledLocalTint) {
-              localTintSample.fill(0);
-              const edge = 0.5 / 512;
-              const u =
-                tintUV?.[p * 2] ??
-                Math.max(edge, Math.min(1 - edge, attributes[at] * (508 / 512) + 2 / 512));
-              const v =
-                tintUV?.[p * 2 + 1] ??
-                Math.max(edge, Math.min(1 - edge, attributes[at + 1] * (508 / 512) + 2 / 512));
-              addColor(localTintImage, u, v, 1, localTintSample);
-              sampledLocalTint = true;
-            }
-            const amount = sectorAmount * alpha * (1 - colors[p * colorStride + 3]);
-            if (multiplyTint) {
-              for (let c = 0; c < 3; c++)
-                rowColor[c] +=
-                  amount *
-                  (unit(rowColor[c] * localTintSample[c] * localSector.scale[i]) - rowColor[c]);
-            } else mixTint(rowColor, localTintSample, localSector.scale[i], amount);
-          }
-          for (let c = 0; c < 3; c++) base[c] += localWeight * rowColor[c];
-        } else addColor(localColors[i], u, v, localWeight, base);
-      }
-      if (sectorReady) {
-        const amount = unit(sectorWeight(local) + auxiliaryWeight);
-        nz += amount;
-        for (let c = 0; c < 3; c++) base[c] += amount * native[c];
-      }
-      for (let c = 0; c < 3; c++) rgba[p * 4 + c] = display(base[c]);
-      rgba[p * 4 + 3] = 255;
-      if (detailNormal) {
-        // Preserve the authored mesh normal for missing maps and sector weight.
-        const scale = 127 / Math.max(Math.sqrt(nx * nx + ny * ny + nz * nz), 0.00001);
-        detailNormal[p * 2] = Math.round(128 + nx * scale);
-        detailNormal[p * 2 + 1] = Math.round(128 + ny * scale);
-      }
+    if (acquireShade?.composedPage) return await acquireShade.composedPage(page);
+    const endShade = trace?.("Shade page pixels", source.control.id);
+    try {
+      return finishComposedTerrainPage(page, shadeComposedTerrainPixels(page, 0, covered.length));
+    } finally {
+      endShade?.();
     }
-    extendEdges(rgba, covered, detailNormal);
-    return { width: side, height: side, rgba, detailNormal };
   } finally {
-    endShade?.();
     releaseShade?.();
   }
+}
+
+export type PreparedComposedPage = Pick<
+  ReturnType<typeof raster>,
+  | "attributes"
+  | "covered"
+  | "auxiliaryWeights"
+  | "colors"
+  | "colorStride"
+  | "frameFaces"
+  | "frameBary"
+  | "tintUV"
+> & {
+  source: Pick<
+    ComposedTerrainSource,
+    "control" | "triangles" | "bias" | "gain" | "strength" | "localNormals" | "requireSector"
+  > & {
+    localTint?: {
+      scale: number[];
+      sector?: Pick<
+        NonNullable<NonNullable<ComposedTerrainSource["localTint"]>["sector"]>,
+        "scale" | "amount" | "vertexAmount"
+      >;
+    };
+  };
+  inputs: SectorSamplingInputs;
+  layers: Awaited<ReturnType<typeof readSectorLayers>>;
+  side: number;
+  maskResidual: ReturnType<typeof mixLocalMask> | undefined;
+  sectorU: Float64Array;
+  sectorV: Float64Array;
+  localColors: Image[];
+  localHeights: Image[];
+  normalMaps: (Image | null)[];
+  localTintImage: Image | null;
+};
+
+export type ComposedTerrainPixels = {
+  rgba: Uint8ClampedArray<ArrayBuffer>;
+  detailNormal?: Uint8Array<ArrayBuffer>;
+};
+
+export function finishComposedTerrainPage(
+  { side, covered }: PreparedComposedPage,
+  pixels: ComposedTerrainPixels | null,
+): StreetTextureImage | null {
+  if (!pixels) return null;
+  const { rgba, detailNormal } = pixels;
+  extendEdges(rgba, covered, detailNormal);
+  return { width: side, height: side, rgba, detailNormal };
+}
+
+export function shadeComposedTerrainPixels(
+  {
+    source,
+    inputs: { sector, index, weightMap },
+    layers,
+    side,
+    attributes,
+    covered,
+    auxiliaryWeights,
+    colors,
+    colorStride,
+    frameFaces,
+    frameBary,
+    maskResidual,
+    tintUV,
+    sectorU,
+    sectorV,
+    localColors,
+    localHeights,
+    normalMaps,
+    localTintImage,
+  }: PreparedComposedPage,
+  start: number,
+  end: number,
+): ComposedTerrainPixels | null {
+  const { control } = source;
+  const { primary, secondary, reroute, tintMode } = control.fields;
+  const normalStrength = source.localNormals?.strength;
+  const frames = source.localNormals?.frames;
+  const localSector = source.localTint?.sector;
+  const [red, green, blue, residual] = reroute;
+  const authoredWeight = (at: number, p: number) => {
+    const r = attributes[at + 4],
+      g = attributes[at + 5],
+      b = attributes[at + 6];
+    return red * r + green * g + blue * b + residual * (maskResidual?.[p] ?? unit(1 - r - g - b));
+  };
+  const sectorWeight = (local: number[]) =>
+    red * local[0] + green * local[1] + blue * local[2] + residual * local[3];
+  const { material } = layers;
+  const rgba = new Uint8ClampedArray((end - start) * 4),
+    localPowers = source.strength.map(exponent);
+  const scratch = sectorPageScratch();
+  const { ids, weights } = scratch;
+  const { native, rowColor } = scratch;
+  const local = [0, 0, 0, 0],
+    base = [0, 0, 0],
+    vertexTint = [0, 0, 0];
+  const localTintSample = [0, 0, 0],
+    tintScale = source.localTint?.scale;
+  const detailNormal = normalMaps.some(Boolean) ? new Uint8Array((end - start) * 2) : undefined;
+  const rowNormal = [0, 0, 0],
+    normalFrame = [0, 0, 0],
+    primaryFrame = [0, 0, 0, 0],
+    secondaryFrame = [0, 0, 0, 0],
+    rotation = [0, 0, 0];
+  for (let p = start; p < end; p++) {
+    if (!covered[p]) continue;
+    const pixel = p - start;
+    const at = p * 7,
+      up = attributes[at] * primary[0] + primary[2],
+      vp = attributes[at + 1] * primary[1] + primary[3],
+      us = attributes[at + 2] * secondary[0] + secondary[2],
+      vs = attributes[at + 3] * secondary[1] + secondary[3];
+    const r = attributes[at + 4],
+      g = attributes[at + 5],
+      b = attributes[at + 6];
+    local[0] = r;
+    local[1] = g;
+    local[2] = b;
+    local[3] = maskResidual?.[p] ?? unit(1 - r - g - b);
+    for (let i = 0; i < 4; i++) {
+      const primary = (control.fields.primaryMask & (1 << i)) !== 0;
+      const h = samplePacked(localHeights[i], primary ? up : us, primary ? vp : vs);
+      local[i] = unit(local[i] * Math.max(0.01, (h - source.bias[i]) * source.gain[i]));
+    }
+    const auxiliary = auxiliaryWeights?.[p] ?? 0;
+    let auxiliaryWeight = 0,
+      sectorReady = false;
+    if (!auxiliary) sharpen(local, localPowers, 0);
+    if (
+      material.size &&
+      (auxiliary > 0 || (authoredWeight(at, p) > 0.01 && sectorWeight(local) > 0))
+    ) {
+      const u = sectorU[p % side],
+        v = sectorV[Math.floor(p / side)];
+      corners(index, weightMap, u, v, ids, weights);
+      const page = sampleSectorPage(sector, layers, u, v, auxiliary > 0, scratch);
+      if (page) {
+        const { pageAlpha, surfaceGain } = page;
+        sectorReady = true;
+        if (auxiliary) {
+          // In the top projection the page writer's normal/alpha target
+          // supplies the B channel for the deferred auxiliary height.
+          const height = Math.max(0.01, sectorBlendHeight(pageAlpha, surfaceGain));
+          const { localFadeScale, localFadeStart } = terrainAuxiliaryBlend;
+          const localFade = unit(1 - localFadeScale * (auxiliary - localFadeStart));
+          for (let i = 0; i < 4; i++) local[i] *= localFade;
+          auxiliaryWeight = sharpen(local, localPowers, auxiliary * height);
+        }
+      }
+    }
+    if (auxiliary && !sectorReady) {
+      if (source.requireSector) return null;
+      sharpen(local, localPowers, 0);
+    }
+    base.fill(0);
+    let nx = 0,
+      ny = 0,
+      nz = 0;
+    if (colors && tintScale)
+      for (let c = 0; c < 3; c++) vertexTint[c] = toLinear(colors[p * colorStride + c]);
+    let sampledLocalTint = false;
+    let mixedFrameValid: boolean | undefined;
+    for (let i = 0; i < 4; i++) {
+      const localWeight = local[i] * (sectorReady ? 1 - reroute[i] : 1);
+      if (localWeight <= 0) continue;
+      const primary = (control.fields.primaryMask & (1 << i)) !== 0;
+      const u = primary ? up : us,
+        v = primary ? vp : vs;
+      if (detailNormal && normalStrength) {
+        const map = normalMaps[i];
+        if (map) {
+          rowNormal.fill(0);
+          addColor(map, u, v, 1, rowNormal, unorm);
+          const x = (2 * rowNormal[0] - 1) * normalStrength[i],
+            y = (2 * rowNormal[1] - 1) * normalStrength[i];
+          const z = Math.sqrt(Math.max(0.0001, 1 - x * x - y * y));
+          const weight = localWeight / Math.sqrt(x * x + y * y + z * z);
+          if (frames && !primary && frameFaces && frameBary) {
+            mixedFrameValid ??= mixedFrameAt(
+              frames,
+              source.triangles,
+              frameFaces[p],
+              frameBary[p * 2],
+              frameBary[p * 2 + 1],
+              normalFrame,
+              primaryFrame,
+              secondaryFrame,
+              rotation,
+            );
+            if (mixedFrameValid) {
+              const [cos, sin, handedness] = rotation;
+              nx += (cos * x - sin * y * handedness) * weight;
+              ny += (sin * x + cos * y * handedness) * weight;
+              nz += z * weight;
+            } else nz += localWeight;
+          } else {
+            nx += x * weight;
+            ny += y * weight;
+            nz += z * weight;
+          }
+        } else nz += localWeight;
+      }
+      if (colors && tintScale && (i < 3 || localSector)) {
+        rowColor.fill(0);
+        addColor(localColors[i], u, v, 1, rowColor);
+        const alpha = samplePacked(localHeights[i], u, v, 3);
+        const sectorAmount = localSector?.amount[i] ?? 0;
+        const vertexAmount = localSector?.vertexAmount[i] ?? 1;
+        const multiplyTint = tintMode[i] === dpm.multiplyTint;
+        mixTint(
+          rowColor,
+          vertexTint,
+          tintScale[i],
+          vertexAmount * (sectorAmount > 0 && !multiplyTint ? 1 - alpha : alpha),
+        );
+        if (localSector && localTintImage && sectorAmount > 0) {
+          if (!sampledLocalTint) {
+            localTintSample.fill(0);
+            const edge = 0.5 / 512;
+            const u =
+              tintUV?.[p * 2] ??
+              Math.max(edge, Math.min(1 - edge, attributes[at] * (508 / 512) + 2 / 512));
+            const v =
+              tintUV?.[p * 2 + 1] ??
+              Math.max(edge, Math.min(1 - edge, attributes[at + 1] * (508 / 512) + 2 / 512));
+            addColor(localTintImage, u, v, 1, localTintSample);
+            sampledLocalTint = true;
+          }
+          const amount = sectorAmount * alpha * (1 - colors[p * colorStride + 3]);
+          if (multiplyTint) {
+            for (let c = 0; c < 3; c++)
+              rowColor[c] +=
+                amount *
+                (unit(rowColor[c] * localTintSample[c] * localSector.scale[i]) - rowColor[c]);
+          } else mixTint(rowColor, localTintSample, localSector.scale[i], amount);
+        }
+        for (let c = 0; c < 3; c++) base[c] += localWeight * rowColor[c];
+      } else addColor(localColors[i], u, v, localWeight, base);
+    }
+    if (sectorReady) {
+      const amount = unit(sectorWeight(local) + auxiliaryWeight);
+      nz += amount;
+      for (let c = 0; c < 3; c++) base[c] += amount * native[c];
+    }
+    for (let c = 0; c < 3; c++) rgba[pixel * 4 + c] = display(base[c]);
+    rgba[pixel * 4 + 3] = 255;
+    if (detailNormal) {
+      // Preserve the authored mesh normal for missing maps and sector weight.
+      const scale = 127 / Math.max(Math.sqrt(nx * nx + ny * ny + nz * nz), 0.00001);
+      detailNormal[pixel * 2] = Math.round(128 + nx * scale);
+      detailNormal[pixel * 2 + 1] = Math.round(128 + ny * scale);
+    }
+  }
+  return { rgba, detailNormal };
 }

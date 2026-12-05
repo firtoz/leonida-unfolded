@@ -38,8 +38,8 @@ function reloadFixture(
     null,
     [0, 0, 0],
     () => {},
-    (id, _ground, _compression, serial, _skyline, _shadow, mipSide) => {
-      requested.push({ id, serial: serial!, mipSide });
+    (id, _ground, options) => {
+      requested.push({ id, serial: options!.nativeReload!, mipSide: options?.mipSide });
     },
     undefined,
     false,

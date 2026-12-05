@@ -2,6 +2,7 @@ import {
   streetDeviceDefaults,
   streetDeviceTierThresholds,
   streetQualityTiers,
+  streetParallelTerrainShade,
   streetScheduleTiers,
 } from "./street-capacity-constants";
 import { streetShadowMap } from "./street-shadow-constants";
@@ -59,3 +60,14 @@ export const streetBudgets = streetCapacity(typeof navigator === "undefined" ? {
 export const closeMaterialPrefix = "close-material:";
 export const compressedMaterialFormats = { bc1: 1, bc7: 2, tiled: 16 } as const;
 export const compressedRoadColorFormats = { bc1: 4, bc7: 8 } as const;
+
+export function supportsSharedTerrainWork(device: BrowserCapacity, isolated: boolean): boolean {
+  return (
+    isolated &&
+    typeof SharedArrayBuffer === "function" &&
+    (device.deviceMemory ?? streetDeviceDefaults.memoryGiB) >=
+      streetDeviceTierThresholds.fullSceneMemoryGiB &&
+    (device.hardwareConcurrency ?? streetDeviceDefaults.threads) >=
+      streetParallelTerrainShade.minimumThreads
+  );
+}

@@ -1,21 +1,12 @@
-import { openStreetPipelineTrace } from "./street-pipeline-trace";
-import type {
-  ArchiveReadRequest,
-  ArchiveReadResult,
-  ArchiveReadWorkerRequest,
+import { openStreetPipelineTrace, streetPipelineClock } from "./street-pipeline-trace";
+import {
+  disconnectArchiveBrokerReads,
+  type ArchiveBrokerRead,
+  type ArchiveReadRequest,
+  type ArchiveReadResult,
+  type ArchiveReadWorkerRequest,
 } from "./street-archive-reader";
 import { streetTerrainArchiveReads } from "./street-streaming-constants";
-
-type Waiter = { id: number; port: MessagePort; connection: number };
-type Read = {
-  key: string;
-  path: string;
-  offset: number;
-  length: number;
-  foreground: boolean;
-  waiters: Waiter[];
-  endQueue?: () => void;
-};
 
 const worker = self as unknown as DedicatedWorkerGlobalScope;
 const reportFailure = (event: Event) => {
@@ -31,8 +22,8 @@ worker.addEventListener("unhandledrejection", reportFailure);
 let files: Record<string, File> = {};
 const connections = new Map<number, MessagePort[]>();
 const foregroundConnections = new Set<number>();
-const waiting = new Map<string, Read>();
-const queued: Read[] = [];
+const waiting = new Map<string, ArchiveBrokerRead>();
+const queued: ArchiveBrokerRead[] = [];
 let trace: ReturnType<typeof openStreetPipelineTrace>;
 let active = 0;
 let background = 0;
@@ -90,19 +81,33 @@ function pump() {
     // End the idle state before tracing the first read, even when it finishes quickly.
     if (wasIdle) reportQueue();
     const endRead = trace?.("Read range", read.key);
+    if (read.timing && trace?.enabled) read.timing.startedAt = streetPipelineClock();
     const finish = (bytes: ArrayBuffer | null) => {
       endRead?.();
+      const startedAt = read.timing?.startedAt;
+      const readyAt = startedAt !== undefined && trace?.enabled ? streetPipelineClock() : undefined;
       waiting.delete(read.key);
       readBytes += bytes?.byteLength ?? 0;
       const recipients = read.waiters.filter(({ connection }) => connections.has(connection));
       const endForward = trace?.("Forward range bytes", read.key);
       for (let i = 0; i < recipients.length; i++) {
-        const { id, port } = recipients[i];
+        const { id, port, acceptedAt } = recipients[i];
         const payload = bytes && (i === recipients.length - 1 ? bytes : bytes.slice(0));
-        port.postMessage(
-          { id, bytes: payload } satisfies ArchiveReadResult,
-          payload ? [payload] : [],
-        );
+        const result: ArchiveReadResult = { id, bytes: payload };
+        if (
+          read.timing &&
+          startedAt !== undefined &&
+          readyAt !== undefined &&
+          acceptedAt !== undefined
+        )
+          result.timing = {
+            brokerReadId: read.timing.brokerReadId,
+            acceptedAt,
+            startedAt,
+            readyAt,
+            sentAt: streetPipelineClock(),
+          };
+        port.postMessage(result, payload ? [payload] : []);
       }
       endForward?.();
       active--;
@@ -122,7 +127,7 @@ function pump() {
 worker.onmessage = ({ data }: MessageEvent<ArchiveReadWorkerRequest>) => {
   if (data.kind === "open") {
     files = data.files;
-    trace = openStreetPipelineTrace(data.pipelineTrace, "Archive reader");
+    trace = openStreetPipelineTrace(data.pipelineTrace, "Archive reader", reportQueue);
     reportQueue();
     return;
   }
@@ -130,6 +135,7 @@ worker.onmessage = ({ data }: MessageEvent<ArchiveReadWorkerRequest>) => {
     for (const port of connections.get(data.connection) ?? []) port.close();
     connections.delete(data.connection);
     foregroundConnections.delete(data.connection);
+    disconnectArchiveBrokerReads(waiting, queued, data.connection, foregroundConnections);
     pump();
     return;
   }
@@ -138,8 +144,9 @@ worker.onmessage = ({ data }: MessageEvent<ArchiveReadWorkerRequest>) => {
   if (foreground) foregroundConnections.add(connection);
   reportQueue();
   for (const port of ports) {
-    port.onmessage = ({ data: { id, path, offset, length } }: MessageEvent<ArchiveReadRequest>) => {
+    port.onmessage = ({ data }: MessageEvent<ArchiveReadRequest>) => {
       try {
+        const { id, path, offset, length, profile } = data;
         if (!connections.has(connection)) return;
         const file = Object.hasOwn(files, path) && files[path];
         if (
@@ -155,12 +162,14 @@ worker.onmessage = ({ data }: MessageEvent<ArchiveReadWorkerRequest>) => {
         }
         const key = JSON.stringify([path, offset, length]);
         const existing = waiting.get(key);
-        const waiter = { id, port, connection };
+        const waiter: ArchiveBrokerRead["waiters"][number] = { id, port, connection };
         rangeRequests++;
+        if (profile && trace?.enabled) waiter.acceptedAt = streetPipelineClock();
         if (existing) {
           joinedRequests++;
           existing.foreground ||= foreground;
           existing.waiters.push(waiter);
+          if (waiter.acceptedAt !== undefined) existing.timing ??= { brokerReadId: rangeRequests };
         } else {
           const read = {
             key,
@@ -170,6 +179,7 @@ worker.onmessage = ({ data }: MessageEvent<ArchiveReadWorkerRequest>) => {
             foreground,
             waiters: [waiter],
             endQueue: trace?.("Read queued", key),
+            timing: waiter.acceptedAt === undefined ? undefined : { brokerReadId: rangeRequests },
           };
           waiting.set(key, read);
           queued.push(read);

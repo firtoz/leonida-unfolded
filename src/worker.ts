@@ -572,12 +572,13 @@ worker.onmessage = (event: MessageEvent<Request>) => {
     return;
   }
   if (request.kind === "streetMaterialsImport") {
-    materialTrace = openStreetPipelineTrace(
+    const trace = openStreetPipelineTrace(
       request.pipelineTrace,
       "Materials worker",
       reportExploreWorkerState,
     );
-    bindExploreWorkerTrace(materialTrace, "Materials worker");
+    materialTrace = trace;
+    bindExploreWorkerTrace(trace, "Materials worker");
     materials = Promise.all([
       import("./street-material-loader"),
       import("./street-asset-cache"),
@@ -586,6 +587,9 @@ worker.onmessage = (event: MessageEvent<Request>) => {
         new StreetMaterialLoader(
           request.files,
           request.reloading ? undefined : new StreetAssetCache(request.files),
+          undefined,
+          undefined,
+          trace,
         ),
     );
     void materials.then((loader) => loader.prepare()).catch(() => {});

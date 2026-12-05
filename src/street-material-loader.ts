@@ -20,11 +20,14 @@ import {
   roomGlassTexturePrefix,
   signGlyphPrefix,
   streetBlueNoiseId,
+  terrainChannels,
+  terrainHeightPrefix,
   terrainTexturePrefix,
   terrainNormalPrefix,
   terrainWeightPrefix,
   type StreetBlockTexture,
   type StreetTextureImage,
+  type StreetTerrainInput,
 } from "./street-terrain-material";
 import {
   roadHeightPrefix,
@@ -62,7 +65,7 @@ export class StreetMaterialLoader {
     private readonly terrainInput?: (
       id: string,
       baseOnly?: boolean,
-    ) => Promise<StreetTextureImage | null>,
+    ) => Promise<StreetTerrainInput | null>,
     private readonly readArchive?: ArchiveReader,
     private readonly trace?: StreetPipelineTrace,
   ) {}
@@ -127,6 +130,7 @@ export class StreetMaterialLoader {
       mipSide,
       terrainNormalBlocksOnly,
       centerTerrainLookahead,
+      terrainHeightUpload,
     }: Extract<Request, { kind: "streetTexture" }>,
     source?: DynamicTerrainSource,
     readSector?: TerrainSectorReader,
@@ -563,6 +567,24 @@ export class StreetMaterialLoader {
     }
     // The WebGPU normal upload uses the validated block chain directly.
     if (blocksOnlyNormal && compressed) image = null;
+    if (terrainHeightUpload && id.startsWith(terrainHeightPrefix) && image && !compressed) {
+      const end = this.trace?.("Pack terrain height upload", id);
+      const authored = image.authoredMips ?? [];
+      const levels = [terrainChannels(image, 2)];
+      if (!image.baseLevelOnly) for (const mip of authored) levels.push(terrainChannels(mip, 2));
+      end?.();
+      const event: Event = {
+        kind: "streetTexture",
+        epoch,
+        id,
+        ground,
+        nativeReload,
+        image: null,
+        packedTerrainHeight: { levels, generateMips: !image.baseLevelOnly && !authored.length },
+        cached: cached ? true : undefined,
+      };
+      return { event, transfer: levels.map((level) => level.channels.buffer) };
+    }
     const event: Event = {
       kind: "streetTexture",
       epoch,

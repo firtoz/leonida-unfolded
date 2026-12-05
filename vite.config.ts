@@ -1,3 +1,4 @@
+import { viewerIsolationHeaders } from "./scripts/viewer-headers";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { defineConfig, type Plugin } from "vite";
@@ -60,5 +61,5 @@ function viewerDevelopment(): Plugin {
 
 export default defineConfig({
   plugins: [viewerDevelopment()],
-  server: { host: "127.0.0.1" },
+  server: { host: "127.0.0.1", headers: viewerIsolationHeaders },
 });

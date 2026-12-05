@@ -8,7 +8,11 @@ import type { Place } from "./places";
 import type { NamedRoad } from "./road-names";
 import type { NativeScene } from "./native-map";
 import type { StreetChunk, StreetGeometryPhase } from "./street-mesh";
-import type { StreetBlockTexture, StreetTextureImage } from "./street-terrain-material";
+import type {
+  StreetBlockTexture,
+  StreetTerrainHeightUpload,
+  StreetTextureImage,
+} from "./street-terrain-material";
 import type { RoadHeightMip } from "./street-road-material";
 import type { PlacementProbeStats } from "./street-placement-probe";
 import type { LayerName } from "./board";
@@ -24,6 +28,16 @@ import type { StreetWaterHeightCoverage } from "./street-inland-water";
 export type SketchPoint = { x: number; y: number; color?: [number, number, number] };
 export type MatchSide = { id: string; direction: 0 | 1 | 2 | 3 };
 export type TileInfo = { width: number; stream: number; offset: number };
+export type StreetTextureRequestOptions = Omit<
+  Extract<Request, { kind: "streetTexture" }>,
+  "kind" | "epoch" | "id" | "ground"
+>;
+export type SendStreetTextureRequest = (
+  id: string,
+  ground: boolean,
+  options?: StreetTextureRequestOptions,
+) => void;
+
 export type Request =
   | { kind: "import"; files: Record<string, File> }
   | { kind: "pauseMapImport"; files: Record<string, File>; world: Rect }
@@ -76,6 +90,7 @@ export type Request =
       terrainNormalBlocksOnly?: true;
       centerTerrainLookahead?: CenterTerrainLookahead;
       terrainPageRank?: number;
+      terrainHeightUpload?: true;
     }
   | {
       kind: "streetNavigation";
@@ -217,6 +232,7 @@ export type Event =
       compressed?: StreetBlockTexture;
       cube?: StreetCubeTexture;
       roadHeight?: RoadHeightMip[];
+      packedTerrainHeight?: StreetTerrainHeightUpload;
       cached?: true;
       mipSide?: number;
       nativeReload?: number;

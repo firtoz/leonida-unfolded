@@ -1,4 +1,5 @@
 export const streetGeometryStreaming = {
+  meshBatchMilliseconds: 90,
   catalogModelHeaderWindowsInFlight: 3,
   deferredVegetationBytes: 4 * 1024 * 1024,
   detailPixels: 48,
@@ -24,6 +25,7 @@ export const terrainBakeHelperQuery = { key: "terrainBakeWorkers", enabledValue:
 
 export const streetTexturePlanning = {
   terrainPagesInFlight: 4,
+  backgroundTerrainPagesDuringGeometryLoad: 2,
   terrainPagesInFlightAfterFirstBake: 6,
   terrainScheduledPagesAfterFirstBake: 8,
   centerTerrainLocalReadsInFlight: 4,
@@ -75,7 +77,8 @@ export type CenterTerrainLookahead = true | typeof isolatedCenterTerrainPage;
 export const streetTerrainArchiveReads = { inFlight: 4, backgroundInFlight: 3 } as const;
 
 export const streetPipelineCapture = {
-  maxEvents: 80000,
+  // A cold full-engine capture has more than 100,000 events in its first 32 s.
+  maxEvents: 240_000,
   trimEvents: 8000,
   gpuSampleIntervalMilliseconds: 250,
 } as const;

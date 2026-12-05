@@ -578,6 +578,7 @@ export async function scanStreetSegment(
   members?: readonly StreetMemberRange[],
   visitMap?: VisitIndexedMap,
   readAhead = false,
+  onMemberComplete?: (offset: number) => void,
 ): Promise<ScanSegment> {
   const before = archive.bytesRead;
   const start = segment * indexSegmentSize,
@@ -804,7 +805,10 @@ export async function scanStreetSegment(
       windowView = view(window);
       for (let cursor = first; cursor <= last && active(); cursor++) {
         member = members[cursor];
-        if (!prefix(member.offset)) continue;
+        if (!prefix(member.offset)) {
+          onMemberComplete?.(member.offset);
+          continue;
+        }
         directPages = undefined;
         if (member.chunks) {
           directPages = new Map();
@@ -831,6 +835,7 @@ export async function scanStreetSegment(
           }
           model.graphicsRange = range;
         }
+        onMemberComplete?.(member.offset);
       }
     }
     result.bytes = archive.bytesRead - before;

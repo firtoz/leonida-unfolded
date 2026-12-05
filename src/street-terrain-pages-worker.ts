@@ -1,7 +1,19 @@
+import { supportsSharedTerrainWork } from "./street-capacity";
+import {
+  streetDeviceDefaults,
+  streetParallelTerrainShade,
+  streetTerrainBcpack,
+} from "./street-capacity-constants";
+import { openTerrainShadeRows } from "./street-terrain-shade-rows";
+import { setTerrainBcpackExecutor } from "./bcpack";
+import { terrainBcpackExecutor } from "./street-terrain-bcpack";
+import { setTextureExpandedBlockCache } from "./texture";
+import { TextureExpandedBlockCache } from "./texture-expanded-block-cache";
 import {
   beginExploreWorkerJob,
   bindExploreWorkerTrace,
   reportExploreWorkerState,
+  reportStoppedExploreWorker,
 } from "./street-worker-tracing";
 import {
   StreetTerrainScheduler,
@@ -24,7 +36,8 @@ import { StreetMaterialLoader } from "./street-material-loader";
 import { StreetNativeCatalog } from "./street-native-catalog";
 import type { ShadeJob, ShadeResult } from "./street-terrain-shade-worker";
 import { setStreetTextureDecodeTrace } from "./street-textures";
-import type { StreetTextureImage } from "./street-terrain-material";
+import type { StreetTerrainInput, StreetTextureImage } from "./street-terrain-material";
+import { shareTerrainInput } from "./street-terrain-shared-input";
 
 type TextureRequest = Extract<Request, { kind: "streetTexture" }>;
 type TerrainDecodeRequest =
@@ -34,10 +47,12 @@ type TerrainDecodeRequest =
       readPort?: MessagePort;
       pipelineTrace?: StreetPipelineConnection;
       center?: boolean;
+      share?: boolean;
     }
+  | { kind: "shareShadeInputs"; enabled: boolean }
   | { kind: "decode"; ticket: number; id: string; baseOnly?: boolean };
 type TerrainDecodeResult =
-  | { ticket: number; image: StreetTextureImage | null }
+  | { ticket: number; image: StreetTerrainInput | null }
   | { ticket: number; failed: true };
 
 function openTextureDecoder(
@@ -46,13 +61,14 @@ function openTextureDecoder(
   pipelineTrace?: StreetPipelineConnection,
   pageTrace?: StreetPipelineTrace,
   center?: boolean,
+  share?: boolean,
 ) {
   const decoder = new Worker(new URL("./street-terrain-pages-worker.js", import.meta.url), {
     type: "module",
   });
   const pending = new Map<
     number,
-    ReturnType<typeof Promise.withResolvers<StreetTextureImage | null>>
+    ReturnType<typeof Promise.withResolvers<StreetTerrainInput | null>>
   >();
   let active = true;
   let serial = 0;
@@ -60,6 +76,11 @@ function openTextureDecoder(
     if (!active) return;
     active = false;
     decoder.terminate();
+    reportStoppedExploreWorker(
+      pipelineTrace,
+      center ? "Center decoder" : "Texture decoder",
+      center ? "Center unpack" : "Terrain unpack",
+    );
     for (const request of pending.values()) request.reject(new Error("Terrain decoder stopped"));
     pending.clear();
   };
@@ -83,6 +104,7 @@ function openTextureDecoder(
         readPort,
         pipelineTrace,
         center,
+        share,
       } satisfies TerrainDecodeRequest,
       readPort ? [readPort] : [],
     );
@@ -90,10 +112,10 @@ function openTextureDecoder(
     stop();
     throw error;
   }
-  return (id: string, baseOnly?: boolean) => {
+  const decode = (id: string, baseOnly?: boolean) => {
     if (!active) return Promise.reject(new Error("Terrain decoder unavailable"));
     const ticket = ++serial;
-    const request = Promise.withResolvers<StreetTextureImage | null>();
+    const request = Promise.withResolvers<StreetTerrainInput | null>();
     pending.set(ticket, request);
     const endWait = pageTrace?.("Wait for decode", id);
     try {
@@ -103,6 +125,13 @@ function openTextureDecoder(
       request.reject(error);
     }
     return endWait ? request.promise.finally(endWait) : request.promise;
+  };
+  return {
+    decode,
+    setShare(enabled: boolean) {
+      if (active)
+        decoder.postMessage({ kind: "shareShadeInputs", enabled } satisfies TerrainDecodeRequest);
+    },
   };
 }
 function openShadeHelper(pipelineTrace?: StreetPipelineConnection) {
@@ -172,6 +201,9 @@ let scheduler: StreetTerrainScheduler | undefined;
 let catalog: StreetNativeCatalog | undefined;
 let helper: ReturnType<typeof openShadeHelper> | undefined;
 let pageTraceConnection: StreetPipelineConnection | undefined;
+let centerShade: AcquireTerrainShade | undefined;
+let shareDecodedInputs = false;
+let decodeLane: ReturnType<typeof openTextureDecoder> | undefined;
 
 function setShadeHelper(enabled: boolean) {
   if (!scheduler || enabled === Boolean(helper)) return;
@@ -186,6 +218,7 @@ function setShadeHelper(enabled: boolean) {
     helper = undefined;
   }
   scheduler.setOffload(helper?.shade);
+  decodeLane?.setShare(Boolean(helper));
 }
 const readSector = (name: string) => catalog?.terrainMaterial(name) ?? Promise.resolve(undefined);
 
@@ -195,12 +228,36 @@ worker.onmessage = ({ data }: MessageEvent<TerrainPageWorkerRequest | TerrainDec
     trace = openStreetPipelineTrace(data.pipelineTrace, lane, reportExploreWorkerState);
     setStreetTextureDecodeTrace(trace);
     bindExploreWorkerTrace(trace, lane);
+    const threads = navigator.hardwareConcurrency ?? streetDeviceDefaults.threads;
+    shareDecodedInputs =
+      (data.center === true || data.share === true) &&
+      supportsSharedTerrainWork(navigator, crossOriginIsolated);
+    if (threads >= streetTerrainBcpack.minimumThreads)
+      setTerrainBcpackExecutor(
+        terrainBcpackExecutor(
+          () =>
+            new Worker(new URL("./street-terrain-bcpack-worker.js", import.meta.url), {
+              type: "module",
+            }),
+          data.center ? "Center unpack" : "Terrain unpack",
+          data.pipelineTrace,
+          trace,
+        ),
+      );
+    if (!data.center && threads >= streetTerrainBcpack.minimumThreads)
+      setTextureExpandedBlockCache(
+        new TextureExpandedBlockCache(streetTerrainBcpack.expandedBlockCacheBytes, trace),
+      );
     materials = new StreetMaterialLoader(
       data.files,
       undefined,
       undefined,
       archiveReaderFromPort(data.readPort, trace),
     );
+    return;
+  }
+  if (data.kind === "shareShadeInputs") {
+    shareDecodedInputs = data.enabled && supportsSharedTerrainWork(navigator, crossOriginIsolated);
     return;
   }
   if (data.kind === "decode") {
@@ -216,7 +273,14 @@ worker.onmessage = ({ data }: MessageEvent<TerrainPageWorkerRequest | TerrainDec
     let decodeResult: StreetPipelineDecodeResult | undefined;
     void materials
       .readTerrainInput(id, baseOnly)
-      .then((image) => {
+      .then((decodedImage) => {
+        const endShare =
+          decodedImage && shareDecodedInputs && trace?.enabled
+            ? trace("Share decoded terrain input", id)
+            : undefined;
+        const image =
+          decodedImage && shareDecodedInputs ? shareTerrainInput(decodedImage) : decodedImage;
+        endShare?.();
         const buffers = image
           ? [
               ...new Set([
@@ -225,6 +289,9 @@ worker.onmessage = ({ data }: MessageEvent<TerrainPageWorkerRequest | TerrainDec
               ]),
             ]
           : [];
+        const transfer = buffers.filter(
+          (buffer): buffer is ArrayBuffer => buffer instanceof ArrayBuffer,
+        );
         // Read buffer lengths before ownership moves to the requesting worker.
         const decoded =
           endDecode &&
@@ -236,9 +303,14 @@ worker.onmessage = ({ data }: MessageEvent<TerrainPageWorkerRequest | TerrainDec
             height: image.height,
             baseLevelOnly: Boolean(image.baseLevelOnly),
             authoredMipLevels: image.authoredMips?.length ?? 0,
-            transferBytes: buffers.reduce((sum, buffer) => sum + buffer.byteLength, 0),
+            transferBytes: transfer.reduce((sum, buffer) => sum + buffer.byteLength, 0),
+            sharedBytes:
+              buffers.reduce(
+                (sum, buffer) => sum + (buffer instanceof ArrayBuffer ? 0 : buffer.byteLength),
+                0,
+              ) || undefined,
           } satisfies StreetPipelineDecodeResult);
-        worker.postMessage({ ticket, image } satisfies TerrainDecodeResult, buffers);
+        worker.postMessage({ ticket, image } satisfies TerrainDecodeResult, transfer);
         if (endDecode) decodeResult = decoded || { mipPolicy, result: "missing" };
       })
       .catch(fail)
@@ -255,6 +327,18 @@ worker.onmessage = ({ data }: MessageEvent<TerrainPageWorkerRequest | TerrainDec
     bindExploreWorkerTrace(trace, lane);
     pageTraceConnection = pipelineTrace;
     scheduler = data.center ? undefined : new StreetTerrainScheduler(trace);
+    if (
+      data.center &&
+      (navigator.hardwareConcurrency || streetDeviceDefaults.threads) >=
+        streetParallelTerrainShade.minimumThreads
+    ) {
+      try {
+        centerShade = async () => () => {};
+        centerShade.composedPage = openTerrainShadeRows(pipelineTrace, trace);
+      } catch {
+        centerShade = undefined;
+      }
+    }
     if (data.shadeHelper) setShadeHelper(true);
     const readArchive = archiveReaderFromPort(readPorts?.[0], trace);
     const archive = files["levels.rpf"],
@@ -264,12 +348,21 @@ worker.onmessage = ({ data }: MessageEvent<TerrainPageWorkerRequest | TerrainDec
       catalog = new StreetNativeCatalog(archive, executable, common, false, readArchive);
       const assetCache = cache ? new StreetAssetCache(files) : undefined;
       try {
-        const decode = openTextureDecoder(files, readPorts?.[1], pipelineTrace, trace, data.center);
+        const decoder = openTextureDecoder(
+          files,
+          readPorts?.[1],
+          pipelineTrace,
+          trace,
+          data.center,
+          Boolean(helper),
+        );
+        decodeLane = decoder;
         const local = new StreetMaterialLoader(files, undefined, undefined, readArchive);
         materials = new StreetMaterialLoader(
           files,
           assetCache,
-          (id, baseOnly) => decode(id, baseOnly).catch(() => local.readTerrainInput(id, baseOnly)),
+          (id, baseOnly) =>
+            decoder.decode(id, baseOnly).catch(() => local.readTerrainInput(id, baseOnly)),
           readArchive,
           trace,
         );
@@ -316,7 +409,7 @@ worker.onmessage = ({ data }: MessageEvent<TerrainPageWorkerRequest | TerrainDec
   const job =
     scheduler && request.terrainPageRank !== undefined
       ? scheduler.run(request.id, request.terrainPageRank, prepare)
-      : prepare();
+      : prepare(centerShade);
   void job
     .then(({ event, transfer }) => {
       if (trace?.enabled && event.kind === "streetTexture")

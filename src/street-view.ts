@@ -1,5 +1,5 @@
 import { streetRendererTrace } from "./street-pipeline-trace";
-import type { CenterTerrainLookahead } from "./street-streaming-constants";
+import type { SendStreetTextureRequest } from "./protocol";
 import { streetMeshMapDefaultZoom } from "./street-culling-debug-constants";
 import { streetControlPosition, streetControlValue, streetWheelSteps } from "./street-controls";
 import {
@@ -62,6 +62,7 @@ import {
   terrainProjectedDetailGain,
   terrainProjectedDetailMipBias,
   type StreetBlockTexture,
+  type StreetTerrainHeightUpload,
   type StreetTextureImage,
 } from "./street-terrain-material";
 import {
@@ -2127,18 +2128,7 @@ export class StreetView {
       | {
           origin: [number, number, number];
           request: (point: readonly [number, number], known: string[]) => void;
-          requestTexture: (
-            id: string,
-            ground: boolean,
-            compression?: number,
-            nativeReload?: number,
-            nativeSkyline?: true,
-            nativeCanopyShadow?: true,
-            mipSide?: number,
-            terrainNormalBlocksOnly?: true,
-            centerTerrainLookahead?: CenterTerrainLookahead,
-            terrainPageRank?: number,
-          ) => void;
+          requestTexture: SendStreetTextureRequest;
           requestNavigation?: (point: readonly [number, number], known: string[]) => void;
           requestVegetation?: (
             point: readonly [number, number],
@@ -2997,6 +2987,7 @@ export class StreetView {
     canopyShadowMips?: StreetCanopyShadowMip[],
     waterCoverage?: StreetWaterHeightCoverage,
     mipSide?: number,
+    packedTerrainHeight?: StreetTerrainHeightUpload,
   ) {
     if (!this.world) return;
     if (this.backgrounded || this.deferredTextures.length) {
@@ -3013,6 +3004,7 @@ export class StreetView {
         canopyShadowMips,
         waterCoverage,
         mipSide,
+        packedTerrainHeight,
       ]);
     } else {
       this.world.installTexture(
@@ -3026,6 +3018,7 @@ export class StreetView {
         canopyShadowMips,
         waterCoverage,
         mipSide,
+        packedTerrainHeight,
       );
       this.world.refillTextureSlots();
     }

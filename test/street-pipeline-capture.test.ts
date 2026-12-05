@@ -72,6 +72,40 @@ test("trace export retains decoder mip policy and bytes on the completed input s
   });
 });
 
+test("archive request timings use the same relative clock as the span", () => {
+  const capture = new StreetPipelineCapture(1000);
+  capture.record({
+    id: "archive1",
+    at: 1001,
+    lane: "Center decoder",
+    stage: "Wait for archive",
+    label: "chunk",
+  });
+  capture.record({
+    id: "archive1",
+    at: 1009,
+    archive: {
+      brokerReadId: 17,
+      acceptedAt: 1002.125,
+      startedAt: 1003,
+      readyAt: 1007,
+      sentAt: 1007.5,
+    },
+  });
+  expect(capture.export(1010, context).events[1]).toEqual({
+    id: "archive1",
+    atMs: 9,
+    type: "span-end",
+    archive: {
+      brokerReadId: 17,
+      acceptedAtMs: 2.13,
+      startedAtMs: 3,
+      readyAtMs: 7,
+      sentAtMs: 7.5,
+    },
+  });
+});
+
 test("worker idle and stopped snapshots export as state changes", () => {
   const capture = new StreetPipelineCapture(1000);
   capture.record({

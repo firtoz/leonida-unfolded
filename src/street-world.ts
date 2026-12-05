@@ -1,3 +1,4 @@
+import type { SendStreetTextureRequest } from "./protocol";
 import { traceExploreWorker } from "./street-worker-tracing";
 import { streetRendererTrace } from "./street-pipeline-trace";
 import { prepareStreetTextureDemand, type StreetTextureDemand } from "./street-texture-demand";
@@ -138,10 +139,13 @@ import {
   terrainDetailUnits,
   terrainNormalPrefix,
   terrainParallaxControlPrefix,
+  terrainChannels,
+  terrainHeightPrefix,
   terrainTexturePrefix,
   terrainWeightPrefix,
   type StreetBlockTexture,
   type StreetSectorReliefImage,
+  type StreetTerrainHeightUpload,
   type StreetTextureImage,
   type TerrainLayers,
 } from "./street-terrain-material";
@@ -179,7 +183,6 @@ import {
   isolatedCenterTerrainPage,
   streetStreamingFocus,
   streetTexturePlanning,
-  type CenterTerrainLookahead,
 } from "./street-streaming-constants";
 import {
   streetDistance,
@@ -294,18 +297,6 @@ type NativeTextureReload = {
   canopyDetail?: true;
   visibleColor?: true;
 };
-
-function terrainChannels(
-  { width, height, rgba }: StreetTextureImage,
-  channel: 0 | 2,
-): RoadHeightMip {
-  const channels = new Uint8Array(width * height * 2);
-  for (let i = 0; i < channels.length; i += 2) {
-    channels[i] = rgba[i * 2 + channel];
-    channels[i + 1] = rgba[i * 2 + channel + 1];
-  }
-  return { width, height, channels };
-}
 
 type Chunk = {
   mesh: StreetChunk;
@@ -927,18 +918,7 @@ export class StreetWorld {
     private readonly gl: WebGL2RenderingContext | null,
     readonly origin: readonly [number, number, number],
     private request: (point: readonly [number, number], known: string[]) => void,
-    private requestTexture: (
-      id: string,
-      ground: boolean,
-      compression?: number,
-      nativeReload?: number,
-      nativeSkyline?: true,
-      nativeCanopyShadow?: true,
-      mipSide?: number,
-      terrainNormalBlocksOnly?: true,
-      centerTerrainLookahead?: CenterTerrainLookahead,
-      terrainPageRank?: number,
-    ) => void,
+    private requestTexture: SendStreetTextureRequest,
     private requestNavigation?: (point: readonly [number, number], known: string[]) => void,
     private readonly karstWalk = false,
     private requestVegetation?: (
@@ -2698,15 +2678,15 @@ export class StreetWorld {
       this.nativeReloadAfter.set(handle, now + streetWebgpuTextureReloadRetryMs);
       this.nativeReloads.set(serial, reload);
       this.nativeReloadNextBatch = now + streetWebgpuTextureReloadIntervalMs;
-      this.requestTexture(
-        id,
-        ground,
+      this.requestTexture(id, ground, {
         compression,
-        serial,
-        reload.skyline,
-        reload.canopyShadow,
+        nativeReload: serial,
+        nativeSkyline: reload.skyline,
+        nativeCanopyShadow: reload.canopyShadow,
         mipSide,
-      );
+        terrainHeightUpload:
+          recipe.kind === "terrainRG" && id.startsWith(terrainHeightPrefix) ? true : undefined,
+      });
     }
     return this.nativeReloads.size < streetWebgpuTextureReloadSlots && Number.isFinite(next)
       ? Math.max(1, next - now)
@@ -2721,6 +2701,7 @@ export class StreetWorld {
     cube?: StreetCubeTexture,
     canopyShadowMips?: StreetCanopyShadowMip[],
     waterCoverage?: StreetWaterHeightCoverage,
+    packedTerrainHeight?: StreetTerrainHeightUpload,
   ) {
     const pending = this.nativeReloads.get(serial);
     this.nativeReloads.delete(serial);
@@ -2798,7 +2779,10 @@ export class StreetWorld {
           );
         break;
       case "terrainRG":
-        if (image) {
+        if (packedTerrainHeight) {
+          const { levels, generateMips } = packedTerrainHeight;
+          preview.installRoadHeight(handle, levels, generateMips, id);
+        } else if (image) {
           const mips = image.baseLevelOnly ? [] : (image.authoredMips ?? []);
           preview.installRoadHeight(
             handle,
@@ -2852,6 +2836,7 @@ export class StreetWorld {
     canopyShadowMips?: StreetCanopyShadowMip[],
     waterCoverage?: StreetWaterHeightCoverage,
     mipSide?: number,
+    packedTerrainHeight?: StreetTerrainHeightUpload,
   ) {
     if (nativeReload !== undefined) {
       this.restoreNativeTexture(
@@ -2862,6 +2847,7 @@ export class StreetWorld {
         cube,
         canopyShadowMips,
         waterCoverage,
+        packedTerrainHeight,
       );
       return;
     }
@@ -2941,6 +2927,20 @@ export class StreetWorld {
     }
     if (id.startsWith(terrainTexturePrefix)) {
       if (!this.terrainPending.delete(id)) return;
+      const preview = this.webgpuPreview;
+      if (packedTerrainHeight && preview && this.usesNativeRenderer) {
+        const { levels, generateMips } = packedTerrainHeight;
+        const inputBytes = levels.reduce((sum, level) => sum + level.channels.byteLength, 0);
+        const bytes = generateMips ? Math.ceil((inputBytes * 4) / 3) : inputBytes;
+        const texture: StreetTextureHandle = { webgl: null };
+        this.nativeTextureRecipes.set(texture, { id, ground, kind: "terrainRG", channel: 2 });
+        preview.installRoadHeight(texture, levels, generateMips, id);
+        this.terrainTextures.set(id, texture);
+        this.terrainTextureSizes.set(id, bytes);
+        this.terrainTextureBytes += bytes;
+        this.trimTerrainTextures();
+        return;
+      }
       const roomGlass = id.startsWith(roomGlassTexturePrefix);
       const weights = id.startsWith(terrainWeightPrefix);
       const blocksOnlyNormal =
@@ -3043,7 +3043,7 @@ export class StreetWorld {
         gl.bindTexture(gl.TEXTURE_2D, texture.webgl);
       }
       const normal = id.startsWith(terrainNormalPrefix);
-      const twoChannels = normal || id.startsWith(terrainTexturePrefix + "height:");
+      const twoChannels = normal || id.startsWith(terrainHeightPrefix);
       const tint = id.startsWith(terrainTintPrefix);
       const diffuse =
         id.startsWith(terrainTexturePrefix + "diffuse:") ||
@@ -5369,16 +5369,12 @@ export class StreetWorld {
       rendererReview.terrainNormalBlocksOnly &&
       this.usesNativeRenderer &&
       id.startsWith(terrainNormalPrefix);
-    this.requestTexture(
-      id,
-      false,
-      this.textureRequestCompression(id, false),
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-      blocksOnly ? true : undefined,
-    );
+    this.requestTexture(id, false, {
+      compression: this.textureRequestCompression(id, false),
+      terrainNormalBlocksOnly: blocksOnly ? true : undefined,
+      terrainHeightUpload:
+        this.usesNativeRenderer && id.startsWith(terrainHeightPrefix) ? true : undefined,
+    });
   }
   private requestCanopyTextures() {
     if (this.loading || this.canopyPending.size >= 4) return;
@@ -5581,11 +5577,17 @@ export class StreetWorld {
       this.terrainPageSchedulingActive ||= scheduleFollowups;
       if (this.terrainPageSchedulingActive) this.updateTerrainPageOrder(plan);
       this.trackTerrainPageSubmission(plan);
-      const parallelPages = hasBakedPage
+      const pageBudget = hasBakedPage
         ? scheduleFollowups
           ? streetTexturePlanning.terrainScheduledPagesAfterFirstBake
           : streetTexturePlanning.terrainPagesInFlightAfterFirstBake
         : streetTexturePlanning.terrainPagesInFlight;
+      // A view without a terrain hit still refines its surroundings, while
+      // its foreground geometry can use the CPU and read budget.
+      const parallelPages =
+        this.scheduleTerrainPages && this.loading && !plan.centerTerrainPage
+          ? Math.min(pageBudget, streetTexturePlanning.backgroundTerrainPagesDuringGeometryLoad)
+          : pageBudget;
       for (const [rank, page] of plan.dynamic.entries()) {
         if (pending.has(page) || textures.has(page)) continue;
         const centerTerrainLookahead = dynamicPending >= parallelPages;
@@ -5607,22 +5609,19 @@ export class StreetWorld {
         dynamicPending++;
         this.terrainPageSubmissionWaits?.get(page)?.();
         this.terrainPageSubmissionWaits?.delete(page);
-        this.requestTexture(
-          page,
-          false,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          undefined,
-          isolateCenter ? isolatedCenterTerrainPage : centerTerrainLookahead ? true : undefined,
-          this.terrainPageSchedulingActive && !isolateCenter
-            ? page === plan.centerTerrainPage
-              ? -1
-              : rank
-            : undefined,
-        );
+        this.requestTexture(page, false, {
+          centerTerrainLookahead: isolateCenter
+            ? isolatedCenterTerrainPage
+            : centerTerrainLookahead
+              ? true
+              : undefined,
+          terrainPageRank:
+            this.terrainPageSchedulingActive && !isolateCenter
+              ? page === plan.centerTerrainPage
+                ? -1
+                : rank
+              : undefined,
+        });
       }
       streetRendererTrace?.snapshot?.({
         queue: "visible-pages",
@@ -5640,7 +5639,7 @@ export class StreetWorld {
         if (pending.has(id) || textures.has(id)) continue;
         pending.add(id);
         this.foregroundRoadPending.add(id);
-        this.requestTexture(id, false, this.textureRequestCompression(id, false));
+        this.requestTexture(id, false, { compression: this.textureRequestCompression(id, false) });
       }
     }
     const scheduled = () =>
@@ -5651,15 +5650,10 @@ export class StreetWorld {
       if (pending.has(id) || textures.has(id)) continue;
       pending.add(id);
       const mipSide = ground ? undefined : this.materialMipTargets.get(id);
-      this.requestTexture(
-        id,
-        ground,
-        this.textureRequestCompression(id, ground),
-        undefined,
-        undefined,
-        undefined,
+      this.requestTexture(id, ground, {
+        compression: this.textureRequestCompression(id, ground),
         mipSide,
-      );
+      });
     }
     if (ground) return;
     for (const [id, target] of this.materialMipTargets) {
@@ -5676,15 +5670,10 @@ export class StreetWorld {
         continue;
       pending.add(id);
       this.materialMipUpgrades.set(id, target);
-      this.requestTexture(
-        id,
-        false,
-        this.textureRequestCompression(id, false),
-        undefined,
-        undefined,
-        undefined,
-        target,
-      );
+      this.requestTexture(id, false, {
+        compression: this.textureRequestCompression(id, false),
+        mipSide: target,
+      });
     }
   }
 
@@ -8098,7 +8087,9 @@ export class StreetWorld {
       // Projected roads sample the coarsest mip as their color reference.
       // Generate the complete chain from the larger authored color image.
       const key = closeMaterialPrefix + id;
-      this.requestTexture(key, ground, this.textureRequestCompression(key, ground));
+      this.requestTexture(key, ground, {
+        compression: this.textureRequestCompression(key, ground),
+      });
     }
     const lowMeshDetail =
       preview && (preview.distanceQuality || preview.meshLodScale === streetModelDistanceScale.low);

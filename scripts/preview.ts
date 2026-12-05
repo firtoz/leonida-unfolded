@@ -1,3 +1,4 @@
+import { viewerIsolationHeaders } from "./viewer-headers";
 import { resolve } from "node:path";
 const root = resolve(import.meta.dir, "../dist");
 const port = Number(Bun.env.PORT ?? 4394);
@@ -13,6 +14,7 @@ const server = Bun.serve({
     if (!(await file.exists())) return new Response("Not found", { status: 404 });
     return new Response(file, {
       headers: {
+        ...viewerIsolationHeaders,
         "Content-Type": path.endsWith(".wasm") ? "application/wasm" : file.type,
         "Cache-Control": "no-cache",
         "X-Content-Type-Options": "nosniff",

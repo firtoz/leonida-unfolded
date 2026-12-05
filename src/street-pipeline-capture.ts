@@ -36,6 +36,16 @@ export class StreetPipelineCapture {
       ...event,
       type: "kind" in event ? "queue" : "lane" in event ? "span-start" : "span-end",
       ...("stage" in event ? { activity: streetPipelineActivity[event.stage] } : {}),
+      ...("archive" in event &&
+        event.archive && {
+          archive: {
+            brokerReadId: event.archive.brokerReadId,
+            acceptedAtMs: offset(event.archive.acceptedAt),
+            startedAtMs: offset(event.archive.startedAt),
+            readyAtMs: offset(event.archive.readyAt),
+            sentAtMs: offset(event.archive.sentAt),
+          },
+        }),
       atMs: offset(at),
     }));
     return {

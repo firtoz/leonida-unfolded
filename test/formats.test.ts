@@ -283,6 +283,76 @@ test("a superseded region does not publish a structure returned by an in-flight 
   expect(result.meshes).toEqual([]);
 });
 
+test("a ready scene batch publishes while the next cache lookup is still blocked", async () => {
+  const assets = Array.from({ length: 7 }, (_, index) => {
+    const id = `ready-structure-${index}`;
+    return {
+      id,
+      name: id,
+      center: [index + 10, 0] as [number, number],
+      instance: [index],
+      streams: [[index, 1]],
+      system: 1,
+      at: 0,
+      hash: index,
+      indexed: true,
+    };
+  });
+  const chunks = assets.map(({ id }, index): StreetChunk => ({
+    id,
+    kind: "structure",
+    origin: [0, 0, 0],
+    bounds: [index + 10, 0, 0, index + 11, 1, 1],
+    vertices: new Float32Array(),
+    indices: new Uint16Array(),
+  }));
+  const blocked = Promise.withResolvers<StreetChunk>();
+  const published = Promise.withResolvers<void>();
+  const delivered: string[] = [];
+  const cache = {
+    async get(_kind: string, key: string) {
+      const index = assets.findIndex(({ id }) => key.includes(`:${id}:`));
+      return index === 6 ? blocked.promise : chunks[index];
+    },
+  } as Pick<StreetAssetCache, "get"> as StreetAssetCache;
+  const result = loadStreetRegion(
+    new Archive("levels.rpf", new Blob()),
+    [0, 0],
+    [],
+    false,
+    (batch) => {
+      delivered.push(...batch.map(({ id }) => id));
+      if (delivered.includes(chunks[5].id)) published.resolve();
+    },
+    () => true,
+    async () => assets,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    cache,
+    undefined,
+    undefined,
+    async () => [],
+  );
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      published.promise,
+      new Promise<never>((_, reject) => {
+        watchdog = setTimeout(() => reject(new Error("Ready geometry did not publish")), 1000);
+      }),
+    ]);
+    expect(delivered).toEqual(chunks.slice(0, 6).map(({ id }) => id));
+  } finally {
+    clearTimeout(watchdog);
+    blocked.resolve(chunks[6]);
+    await result;
+  }
+  const settled = await result;
+  expect([...delivered, ...settled.meshes.map(({ id }) => id)]).toEqual(chunks.map(({ id }) => id));
+});
+
 test("folder import retains the optional native impostor texture pack", () => {
   const atlas = new File(["RDS5"], "Octa_Imposters.ttpf");
   const files: Record<string, File> = {};
@@ -2843,6 +2913,26 @@ test("visible terrain pages start while ordinary material reads are full", () =>
   expect(requests).toEqual(dynamic.slice(0, followupCapacity + 2));
 });
 
+test("background terrain keeps a smaller lookahead while foreground geometry is loading", () => {
+  const requests: string[] = [];
+  const world = new StreetWorld(
+    { getExtension: () => null } as unknown as WebGL2RenderingContext,
+    [0, 0, 0],
+    () => {},
+    (id) => requests.push(id),
+  );
+  world.setTerrainScheduler(true);
+  const dynamic = Array.from({ length: 8 }, (_, i) => "dynamic-terrain:" + i);
+  const plan = { dynamic, wanted: new Set(dynamic), queue: [], foregroundRoad: [] };
+  world["requestTextureSet"](false, plan);
+  expect(requests).toEqual(
+    dynamic.slice(0, streetTexturePlanning.backgroundTerrainPagesDuringGeometryLoad),
+  );
+
+  world["requestTextureSet"](false, { ...plan, centerTerrainPage: dynamic[2] });
+  expect(requests).toEqual(dynamic.slice(0, streetTexturePlanning.terrainPagesInFlight));
+});
+
 test("one newly confirmed center page can start while previous terrain bakes are pending", () => {
   const requests: string[] = [];
   const centerReadAhead: string[] = [];
@@ -2850,9 +2940,9 @@ test("one newly confirmed center page can start while previous terrain bakes are
     null,
     [0, 0, 0],
     () => {},
-    (id, _ground, _compression, _reload, _skyline, _shadow, _mip, _normalBlocks, lookahead) => {
+    (id, _ground, options) => {
       requests.push(id);
-      if (lookahead) centerReadAhead.push(id);
+      if (options?.centerTerrainLookahead) centerReadAhead.push(id);
     },
   );
   const capacity = streetTexturePlanning.terrainPagesInFlight;

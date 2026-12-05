@@ -6,6 +6,7 @@ import {
   streetPipelineClock,
   streetPipelineActivity,
   streetPipelineLanes,
+  type StreetPipelineArchiveTiming,
   type StreetPipelineEvent,
   type StreetPipelineLane,
   type StreetPipelineMessage,
@@ -13,7 +14,10 @@ import {
   type StreetPipelineTrace,
 } from "./street-pipeline-trace";
 
-type Span = Extract<StreetPipelineEvent, { stage: string }> & { end?: number };
+type Span = Extract<StreetPipelineEvent, { stage: string }> & {
+  end?: number;
+  archive?: StreetPipelineArchiveTiming;
+};
 const historyMilliseconds = 12000;
 const maxSpans = Math.ceil(streetPipelineCapture.maxEvents / 2);
 const gapReasons = {
@@ -57,10 +61,13 @@ export function streetPipelineWorkerGroup(lane: StreetPipelineLane): (typeof wor
     case "Materials worker":
     case "Texture decoder":
     case "Center decoder":
+    case "Terrain unpack":
+    case "Center unpack":
       return "Textures";
     case "Terrain bake":
     case "Center bake":
     case "Bake helper":
+    case "Center shade worker":
       return "Terrain baking";
     case "Cloud assets worker":
     case "Ocean worker":
@@ -223,7 +230,10 @@ export function mountStreetPipelineChart(
       if (spans.size > maxSpans) spans.delete(spans.keys().next().value!);
     } else {
       const span = spans.get(event.id);
-      if (span) span.end = event.at;
+      if (span) {
+        span.end = event.at;
+        span.archive = event.archive;
+      }
     }
   };
   const broadcastSettings = () =>
@@ -332,6 +342,7 @@ export function mountStreetPipelineChart(
           }))
           .filter((group) => group.lanes.length);
     const lanes = groups.flatMap((group) => group.lanes);
+    const laneIndexes = new Map(lanes.map((lane, i) => [lane, i]));
     const width = canvas.clientWidth;
     const headingsHeight = groups.length * groupHeight;
     const naturalHeight = axisHeight + headingsHeight + Math.max(1, lanes.length) * rowHeight;
@@ -476,9 +487,10 @@ export function mountStreetPipelineChart(
     for (const span of spans.values()) {
       const end = span.end ?? now;
       // Keep enclosing lifetimes in JSON. The chart only fills in measured work stages.
-      const laneIndex = lanes.indexOf(span.lane);
+      const laneIndex = laneIndexes.get(span.lane);
       const activity = streetPipelineActivity[span.stage];
-      if (activity === "lifetime" || span.at > now || end < visibleFrom || laneIndex < 0) continue;
+      if (activity === "lifetime" || span.at > now || end < visibleFrom || laneIndex === undefined)
+        continue;
       if (filesOnly && !isStreetPipelineFileRead(span.stage)) continue;
       const x = map(Math.max(span.at, visibleFrom));
       const width = Math.max(1, map(Math.min(end, now)) - x);
@@ -499,9 +511,11 @@ export function mountStreetPipelineChart(
     }
     context.strokeStyle = gapColors.dependency;
     for (const [lane, windows] of dependencyWindows) {
+      const laneIndex = laneIndexes.get(lane);
+      if (laneIndex === undefined) continue;
       windows.sort((a, b) => a.start - b.start);
       let interval = windows[0];
-      const y = bandY(lanes.indexOf(lane), waitBand);
+      const y = bandY(laneIndex, waitBand);
       for (const next of windows.slice(1)) {
         if (next.start <= interval.end) {
           if (next.end > interval.end) {
@@ -608,11 +622,21 @@ export function mountStreetPipelineChart(
     const until = scrolledAt ?? pausedAt ?? streetPipelineClock();
     const gap = drawnGaps.find(hit);
     const span = work ?? inFlight ?? (!gap ? matches.at(-1)?.span : undefined);
-    const detail = span
+    let detail = span
       ? `${span.stage} · ${Math.round(Math.min(span.end ?? until, until) - span.at)} ms · ${span.label}`
       : gap
         ? `${gapReasons[gap.reason].label} · ${Math.round(gap.duration)} ms`
         : "";
+    if (span?.archive && span.end !== undefined && span.end <= until) {
+      const { acceptedAt, startedAt, readyAt, sentAt } = span.archive;
+      // A joined request may arrive after the underlying read has already started.
+      const readFrom = Math.max(acceptedAt, startedAt);
+      const ms = (start: number, end: number) => Math.max(0, end - start).toFixed(1);
+      detail +=
+        ` · Dispatch ${ms(span.at, acceptedAt)} ms · Queue ${ms(acceptedAt, readFrom)} ms` +
+        ` · Read ${ms(readFrom, readyAt)} ms · Forward ${ms(readyAt, sentAt)} ms` +
+        ` · Delivery ${ms(sentAt, span.end)} ms`;
+    }
     const overlapping = [...new Set(matches.map(({ span }) => span.stage))].filter(
       (stage) => stage !== span?.stage,
     );
@@ -669,7 +693,9 @@ export function mountStreetPipelineChart(
       capture = new StreetPipelineCapture(startedAt);
       setStreetRendererTrace(start);
       setStreetGpuTrace(rendererLane("GPU samples"));
-      timer = setInterval(draw, 125);
+      timer = setInterval(() => {
+        if (pausedAt === undefined) draw();
+      }, 125);
       draw();
     } else {
       setExpanded(false);
