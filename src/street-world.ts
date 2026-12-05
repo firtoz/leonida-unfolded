@@ -10269,10 +10269,37 @@ export class StreetWorld {
           : Number(Boolean(chunk.mesh.visualOnly));
       fills.sort((a, b) => fillOrder(a.chunk) - fillOrder(b.chunk));
       const coveredCellsUniform = uniform("overviewCoveredCells");
-      let coveredCells = 0;
+      let coveredCells = 0,
+        seabedRunEnd = 0;
+      const canBatchSeabed = ({ gpu, chunk, first, count, texture }: (typeof fills)[number]) =>
+        !texture &&
+        !gpu.instanceMode &&
+        !first &&
+        count === chunk.mesh.indices.length &&
+        chunk.mesh.overview &&
+        chunk.mesh.id.startsWith("seabed:") &&
+        !visibility.interiorClips.has(chunk) &&
+        !coveredOverviewCells.get(chunk.mesh.id);
       for (let i = 0; i < fills.length; i++) {
         const { gpu, chunk, first, count, texture } = fills[i];
         useInteriorClip(visibility.interiorClips.get(chunk));
+        if (
+          rendererReview.terrainFillBatch &&
+          preview &&
+          i >= seabedRunEnd &&
+          canBatchSeabed(fills[i])
+        ) {
+          let end = i + 1;
+          while (end < fills.length && canBatchSeabed(fills[end])) end++;
+          seabedRunEnd = end;
+          if (
+            end > i + 1 &&
+            preview.drawSeabedBatch(fills.slice(i, end).map(({ chunk }) => chunk.mesh))
+          ) {
+            i = end - 1;
+            continue;
+          }
+        }
         if (
           rendererReview.terrainFillBatch &&
           preview &&

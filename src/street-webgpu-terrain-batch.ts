@@ -231,6 +231,44 @@ export function packTerrainBatchIndices(
       for (let i = first; i < first + count; i++) packed[next++] = base + input.mesh.indices[i];
 }
 
+export function planSeabedGeometryBatch(
+  inputs: readonly { mesh: StreetChunk; vertices: GPUBuffer }[],
+  byteLimit: number,
+) {
+  if (inputs.length < 2 || inputs.length > orderedMesh.spansPerDraw) return;
+  const stride = streetWebgpuVertexLayout.strideBytes;
+  const blocks = [];
+  let vertexBytes = 0;
+  let indexCount = 0;
+  for (const { mesh, vertices } of inputs) {
+    const count = mesh.vertices.length / 4;
+    if (
+      !count ||
+      !Number.isInteger(count) ||
+      vertices.size !== count * stride ||
+      !(vertices.usage & GPUBufferUsage.COPY_SRC) ||
+      !mesh.indices.length ||
+      mesh.indices.length % 3
+    )
+      return;
+    blocks.push({ mesh, vertices, byteOffset: vertexBytes, vertexCount: count });
+    vertexBytes += vertices.size;
+    indexCount += mesh.indices.length;
+  }
+  const geometryBytes = vertexBytes + indexCount * Uint32Array.BYTES_PER_ELEMENT;
+  if (geometryBytes > byteLimit) return;
+  const indices = new Uint32Array(indexCount);
+  let at = 0;
+  for (const { mesh, byteOffset, vertexCount } of blocks) {
+    const base = byteOffset / stride;
+    for (const index of mesh.indices) {
+      if (index >= vertexCount) return;
+      indices[at++] = base + index;
+    }
+  }
+  return { blocks, indices, vertexBytes, geometryBytes };
+}
+
 export function uploadTerrainCellBatch(
   device: GPUDevice,
   encoder: GPUCommandEncoder,

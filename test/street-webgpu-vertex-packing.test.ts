@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
 import type { StreetChunk } from "../src/street-mesh";
-import { streetWebgpuVertexPacking } from "../src/street-webgpu-constants";
+import {
+  streetWebgpuVertexLayout,
+  streetWebgpuVertexPacking,
+} from "../src/street-webgpu-constants";
+import { planSeabedGeometryBatch } from "../src/street-webgpu-terrain-batch";
 import { StreetWebgpuVertexPacker } from "../src/street-webgpu-vertex-packing";
 
 test("base vertex flushes keep their inputs until the shared submission", async () => {
@@ -96,6 +100,41 @@ test("base vertex flushes keep their inputs until the shared submission", async 
     submit();
     assert.equal(firstPosition(nextFrame), 61);
     packer.dispose();
+  } finally {
+    if (original) Object.defineProperty(globalThis, "GPUBufferUsage", original);
+    else Reflect.deleteProperty(globalThis, "GPUBufferUsage");
+  }
+});
+
+test("seabed batch preserves distinct tile index order and refuses invalid geometry", () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "GPUBufferUsage");
+  const copySource = 1;
+  Object.defineProperty(globalThis, "GPUBufferUsage", {
+    configurable: true,
+    value: { COPY_SRC: copySource },
+  });
+  try {
+    const stride = streetWebgpuVertexLayout.strideBytes;
+    const tile = (vertexCount: number, indices: Uint16Array | Uint32Array) => ({
+      mesh: { vertices: new Float32Array(vertexCount * 4), indices } as StreetChunk,
+      vertices: { size: vertexCount * stride, usage: copySource } as GPUBuffer,
+    });
+    const a = tile(3, new Uint16Array([2, 0, 1]));
+    const b = tile(4, new Uint32Array([1, 2, 3, 0, 2, 1]));
+    const budget = 7 * stride + 9 * Uint32Array.BYTES_PER_ELEMENT;
+    const plan = planSeabedGeometryBatch([a, b], budget);
+    assert.ok(plan);
+    assert.deepEqual([...plan.indices], [2, 0, 1, 4, 5, 6, 3, 5, 4]);
+    assert.deepEqual(
+      plan.blocks.map((block) => block.byteOffset),
+      [0, 3 * stride],
+    );
+    assert.equal(plan.geometryBytes, budget);
+    assert.equal(planSeabedGeometryBatch([a, b], budget - 1), undefined);
+    assert.equal(
+      planSeabedGeometryBatch([tile(3, new Uint32Array([0, 1, 3])), b], budget),
+      undefined,
+    );
   } finally {
     if (original) Object.defineProperty(globalThis, "GPUBufferUsage", original);
     else Reflect.deleteProperty(globalThis, "GPUBufferUsage");

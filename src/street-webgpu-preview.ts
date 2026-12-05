@@ -19,6 +19,7 @@ import {
   packTerrainBatchIndices,
   terrainArrayLayerBytes,
   planTerrainCellBatch,
+  planSeabedGeometryBatch,
   residentTerrainBlock,
   terrainBatchMatches,
   uploadTerrainCellBatch,
@@ -1266,6 +1267,14 @@ export class StreetWebgpuPreview {
   private pendingTerrain?: { draws: PendingTerrainEntry[]; allowBuild: boolean };
   private terrainBatchesMayBuild = false;
   private terrainCellBatch?: ResidentTerrainBatch;
+  private seabedBatch?: {
+    meshes: readonly StreetChunk[];
+    vertices: GPUBuffer;
+    indices: GPUBuffer;
+    indexCount: number;
+    geometryBytes: number;
+    frame: number;
+  };
   private terrainTableBatch?: ResidentTerrainTable;
   private terrainTableSubmitted = false;
   private terrainTableSurface?: GPUBindGroup;
@@ -3311,6 +3320,8 @@ ${bindings
     this.orderedMeshBuilds = 0;
     if (this.orderedMeshCache.size && this.frame % orderedMesh.idleFrames === 0)
       this.releaseOrderedMeshBatches(this.frame - orderedMesh.idleFrames);
+    if (this.seabedBatch && this.frame - this.seabedBatch.frame >= orderedMesh.idleFrames)
+      this.releaseSeabedBatch();
     this.initialSceneReady ||= sceneReady;
     if (this.usesAsyncInstancePreparation) {
       this.instancePreparation ??= new StreetVisibleInstances(() =>
@@ -7131,6 +7142,112 @@ ${bindings
     return typeof variant === "function" ? (variants[index] = variant()) : variant;
   }
 
+  drawSeabedBatch(meshes: readonly StreetChunk[]) {
+    const pass = this.pass;
+    if (!pass || this.portalIndex || this.meshDebugDraws) return false;
+    const pipeline = this.surfacePipeline(this.pipelines.get("fill"), false);
+    if (!pipeline) return false;
+    let batch = this.seabedBatch;
+    if (
+      !batch ||
+      batch.meshes.length !== meshes.length ||
+      !meshes.every((mesh, index) => mesh === batch!.meshes[index])
+    ) {
+      // An encoded draw may still reference this batch until the frame is submitted.
+      if (
+        batch?.frame === this.frame ||
+        !this.terrainBatchesMayBuild ||
+        meshes.length > orderedMesh.spansPerDraw
+      )
+        return false;
+      const inputs = [];
+      for (const mesh of meshes) {
+        const vertices = this.geometry.get(mesh)?.vertices;
+        if (
+          !vertices ||
+          !mesh.overview ||
+          !mesh.id.startsWith("seabed:") ||
+          mesh.instances ||
+          mesh.roller
+        )
+          return false;
+        inputs.push({ mesh, vertices });
+      }
+      const plan = planSeabedGeometryBatch(
+        inputs,
+        Math.min(
+          orderedMesh.geometryBytesPerBatch,
+          streetWebgpuGeometryUploadBytesPerFrame - this.geometryUploadBytes,
+          this.residency.geometryBytes - this.geometryBytes + (batch?.geometryBytes ?? 0),
+        ),
+      );
+      if (!plan) return false;
+      const uploads = () =>
+        (this.mipEncoder ??= this.device.createCommandEncoder({ label: "Explore uploads" }));
+      this.vertexPacker.flushBaseBatch(uploads);
+      const encoder = uploads();
+      const vertices = this.device.createBuffer({
+        label: "Explore seabed batch vertices",
+        size: plan.vertexBytes,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+      const indices = this.device.createBuffer({
+        label: "Explore seabed batch indices",
+        size: plan.indices.byteLength,
+        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+      });
+      for (const block of plan.blocks)
+        encoder.copyBufferToBuffer(
+          block.vertices,
+          0,
+          vertices,
+          block.byteOffset,
+          block.vertices.size,
+        );
+      this.device.queue.writeBuffer(indices, 0, plan.indices);
+      this.releaseSeabedBatch();
+      this.seabedBatch = batch = {
+        meshes,
+        vertices,
+        indices,
+        indexCount: plan.indices.length,
+        geometryBytes: plan.geometryBytes,
+        frame: this.frame,
+      };
+      this.geometryBytes += plan.geometryBytes;
+      this.geometryUploadBytes += plan.geometryBytes;
+    }
+    this.bindInteriorClip(pass, 0);
+    if (pipeline !== this.pipeline) pass.setPipeline((this.pipeline = pipeline));
+    pass.setVertexBuffer(0, batch.vertices);
+    pass.setIndexBuffer(batch.indices, "uint32");
+    this.boundGeometry = undefined;
+    this.bindDrawSurface(pass, this.fallback.group, surfacesByKind.fill.reference);
+    if (this.inspection?.active) {
+      this.inspection.describe(
+        { id: `seabed batch · ${meshes[0].id} (${meshes.length} tiles)`, kind: "terrain" },
+        "seabed fill",
+        [],
+      );
+    }
+    pass.drawIndexed(batch.indexCount);
+    this.inspection?.endDraw();
+    batch.frame = this.frame;
+    if (this.sceneDraws) this.sceneDraws.terrain++;
+    for (const mesh of meshes) this.terrainDebugDraws?.encoding.add(mesh);
+    this.ready = true;
+    return true;
+  }
+
+  private releaseSeabedBatch() {
+    const batch = this.seabedBatch;
+    if (!batch) return;
+    batch.vertices.destroy();
+    batch.indices.destroy();
+    this.geometryBytes -= batch.geometryBytes;
+    this.seabedBatch = undefined;
+  }
+
   drawOverview(mesh: StreetChunk, coveredCells: number) {
     const pass = this.pass;
     if (!pass) return false;
@@ -9668,6 +9785,7 @@ ${bindings
       (this.terrainCellBatch?.geometryBytes ?? 0) + (this.terrainTableBatch?.geometryBytes ?? 0);
     const before = this.geometryBytes;
     this.releaseOrderedMeshBatches(this.frame - 1);
+    this.releaseSeabedBatch();
     reclaimed += before - this.geometryBytes;
     this.releaseTerrainTable();
     this.releaseTerrainCellBatch();
@@ -9816,6 +9934,7 @@ ${bindings
     this.pendingTerrain = undefined;
     this.pendingOrderedMeshes = undefined;
     this.releaseOrderedMeshBatches();
+    this.releaseSeabedBatch();
     this.device.destroy();
     this.retiredTerrainTextures = undefined;
     this.geometry.clear();
