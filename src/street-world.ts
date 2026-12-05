@@ -1544,7 +1544,12 @@ export class StreetWorld {
     return this.chunks.has(tile);
   }
 
-  paintMinimap(ctx: CanvasRenderingContext2D, x: number, y: number, span: number) {
+  paintMinimap(
+    ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
+    x: number,
+    y: number,
+    span: number,
+  ) {
     const { width, height } = ctx.canvas;
     const left = x - span / 2,
       top = y + span / 2;

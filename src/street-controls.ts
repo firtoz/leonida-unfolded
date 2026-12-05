@@ -1,4 +1,4 @@
-export function streetWheelSteps({ deltaY, deltaMode }: WheelEvent) {
+export function streetWheelSteps({ deltaY, deltaMode }: Pick<WheelEvent, "deltaY" | "deltaMode">) {
   const units = deltaMode === 0 ? 100 : deltaMode === 1 ? 3 : 1;
   return Math.max(-4, Math.min(4, -deltaY / units));
 }

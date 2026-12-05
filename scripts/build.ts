@@ -30,6 +30,7 @@ try {
       "demo",
       "worker",
       "street-scan-worker",
+      "street-render-worker",
       "street-cloud-worker",
       "street-ocean-worker",
       "street-terrain-lip-worker",

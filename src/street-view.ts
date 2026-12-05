@@ -2017,6 +2017,7 @@ const jumpSpeed = 5.4,
   gravity = 15,
   headHeight = 1.7;
 const flightToggleWindow = 320;
+const streetTimers = globalThis as WindowOrWorkerGlobalScope;
 const movingPixelBudget = 1920 * 1080;
 const motionSettleTime = 160;
 const movementSpeedFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
@@ -2039,6 +2040,55 @@ export type StreetPose = {
   fov?: number;
 };
 
+export type StreetViewSource = {
+  origin: [number, number, number];
+  request: (point: readonly [number, number], known: string[]) => void;
+  requestTexture: SendStreetTextureRequest;
+  requestNavigation?: (point: readonly [number, number], known: string[]) => void;
+  requestVegetation?: (point: readonly [number, number], known: string[], lookOnly?: true) => void;
+  streamView?: (view: StreetStreamView) => void;
+  terrainPageOrder?: (pages: readonly string[]) => void;
+  streamDepth?: (
+    depth?: { camera: StreetStreamView; tiles: StreetDepthTiles },
+    stockOnly?: true,
+  ) => void;
+  karstYaw?: number;
+  pickedSpawn?: StreetSpawn;
+  ocean?: StreetOceanSource;
+  initialDestination?: StreetDestination;
+  webgpuPreview?: StreetWebgpuPreview;
+};
+export type StreetViewHud = {
+  bearing: HTMLElement;
+  minimap: HTMLCanvasElement;
+  marker: HTMLElement;
+  fps: StreetFpsChart;
+  flight?: HTMLButtonElement;
+  speed?: { slider: HTMLInputElement; output: HTMLOutputElement };
+  roadName?: (x: number, y: number, z: number) => void;
+};
+export type StreetViewWorkerHud = {
+  status: string;
+  pose: StreetPose;
+  destination: Required<StreetDestination>;
+  bearing: string;
+  speedLabel: string;
+  speedPosition: number;
+  roller?: { id: string; x: number; y: number; open: boolean };
+};
+export type StreetViewWorkerHost = {
+  onHud: (hud: StreetViewWorkerHud) => void;
+  minimap?: OffscreenCanvas;
+};
+export const streetViewMovementKey = (code: string) =>
+  /^(Key[WASD]|Arrow(Up|Down|Left|Right)|Shift(Left|Right)|Space)$/.test(code);
+export type StreetViewInput =
+  | { kind: "look"; movementX: number; movementY: number }
+  | { kind: "key"; code: string; down: boolean; repeat?: boolean; timeStamp?: number }
+  | { kind: "wheel"; deltaY: number; deltaMode: number }
+  | { kind: "clear" }
+  | { kind: "roller"; id: string };
+
 export class StreetView {
   private readonly gl: WebGL2RenderingContext | null;
   private readonly edgeAA?: StreetEdgeAA;
@@ -2056,7 +2106,8 @@ export class StreetView {
   private readonly keys = new Set<string>();
   private readonly floors = new Map<string, Floor[]>();
   private readonly events = new AbortController();
-  private readonly rollerAction = document.createElement("button");
+  private readonly rollerAction?: HTMLButtonElement;
+  private workerRoller?: StreetViewWorkerHud["roller"];
   private rollerTarget?: string;
   private frame = 0;
   private paused = false;
@@ -2072,7 +2123,9 @@ export class StreetView {
   private waterTimer = 0;
   private lighting: ReturnType<typeof streetLighting> | undefined;
   private environment: StreetEnvironment | undefined;
-  private readonly reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+  private readonly reducedMotion: MediaQueryList | { matches: boolean };
+  private documentHidden = false;
+  private pixelRatio = 1;
   private nextHud = 0;
   private canvasSize: readonly [number, number] = [0, 0];
   private count = 0;
@@ -2089,11 +2142,11 @@ export class StreetView {
   private flightSpeed: number = streetFlightSpeeds.standard;
   private walkSpeed: number = streetWalkingSpeeds.standard;
   private lastSpace = -Infinity;
-  private drag = false;
+  private dragPosition?: [number, number];
   private inspectionCameraLock?: () => void;
   private initialRegion = true;
   private hasStreetInput = false;
-  private resize: ResizeObserver;
+  private resize?: ResizeObserver;
   private readonly world: StreetWorld | null;
   private readonly shadows: StreetShadows;
   private distantShadows?: StreetShadows;
@@ -2105,7 +2158,7 @@ export class StreetView {
   private shadowTimer = 0;
   private readonly karstYaw: number | undefined;
   private readonly aerial: WebGLTexture | null;
-  private readonly aerialCanvas = document.createElement("canvas");
+  private readonly aerialCanvas?: HTMLCanvasElement;
   private texturePlanTimer = 0;
   private aerialRect: Rect = [0, 0, 0, 0];
   private aerialUsesOverview = false;
@@ -2122,54 +2175,31 @@ export class StreetView {
   private imageryTimer = 0;
 
   constructor(
-    private canvas: HTMLCanvasElement,
-    private mesh:
-      | StreetMesh
-      | {
-          origin: [number, number, number];
-          request: (point: readonly [number, number], known: string[]) => void;
-          requestTexture: SendStreetTextureRequest;
-          requestNavigation?: (point: readonly [number, number], known: string[]) => void;
-          requestVegetation?: (
-            point: readonly [number, number],
-            known: string[],
-            lookOnly?: true,
-          ) => void;
-          streamView?: (view: StreetStreamView) => void;
-          terrainPageOrder?: (pages: readonly string[]) => void;
-          streamDepth?: (
-            depth?: { camera: StreetStreamView; tiles: StreetDepthTiles },
-            stockOnly?: true,
-          ) => void;
-          karstYaw?: number;
-          pickedSpawn?: StreetSpawn;
-          ocean?: StreetOceanSource;
-          initialDestination?: StreetDestination;
-          webgpuPreview?: StreetWebgpuPreview;
-        },
-    private status: HTMLElement,
-    private hud: {
-      bearing: HTMLElement;
-      minimap: HTMLCanvasElement;
-      marker: HTMLElement;
-      fps: StreetFpsChart;
-      flight?: HTMLButtonElement;
-      speed?: { slider: HTMLInputElement; output: HTMLOutputElement };
-      roadName?: (x: number, y: number, z: number) => void;
-    },
+    private canvas: HTMLCanvasElement | undefined,
+    private mesh: StreetMesh | StreetViewSource,
+    private status: HTMLElement | undefined,
+    private hud: StreetViewHud | undefined,
     private imagery?: (canvas: HTMLCanvasElement, rect: Rect, useOverview: boolean) => boolean,
+    private workerHost?: StreetViewWorkerHost,
   ) {
+    this.reducedMotion = canvas
+      ? matchMedia("(prefers-reduced-motion: reduce)")
+      : { matches: false };
+    if (canvas) {
+      this.rollerAction = document.createElement("button");
+      this.aerialCanvas = document.createElement("canvas");
+    }
     const preview = "request" in mesh ? mesh.webgpuPreview : undefined;
     const gl = preview
       ? null
-      : canvas.getContext("webgl2", {
+      : (canvas?.getContext("webgl2", {
           alpha: false,
           antialias: false,
           stencil: true,
           powerPreference: "high-performance",
-        });
+        }) ?? null);
     if (!preview && !gl) throw new Error("WebGL 2 is required for Street view.");
-    this.gl = gl;
+    this.gl = gl ?? null;
     if (preview) {
       preview.setTextureAdmissionWake(() => this.draw());
       preview.setInstancePreparationWake(() => this.draw());
@@ -2271,6 +2301,7 @@ export class StreetView {
       gl.enable(gl.DEPTH_TEST);
     }
     this.reset("request" in mesh ? mesh.initialDestination : undefined);
+    if (!canvas || !this.rollerAction) return;
     const { signal } = this.events;
     const door = this.rollerAction;
     door.type = "button";
@@ -2311,22 +2342,32 @@ export class StreetView {
       },
       { signal },
     );
-    this.reducedMotion.addEventListener("change", () => this.draw(), { signal });
+    if ("addEventListener" in this.reducedMotion)
+      this.reducedMotion.addEventListener("change", () => this.draw(), { signal });
     canvas.addEventListener(
       "pointerdown",
       (event) => {
         if (event.button !== 0 || this.inspectionCameraLock) return;
         canvas.focus();
-        this.drag = true;
+        this.dragPosition = [event.clientX, event.clientY];
         canvas.setPointerCapture(event.pointerId);
       },
       { signal },
     );
-    canvas.addEventListener("pointermove", (event) => this.look(event), { signal });
+    canvas.addEventListener(
+      "pointermove",
+      (event) => {
+        if (!this.dragPosition) return;
+        const [x, y] = this.dragPosition;
+        this.dragPosition = [event.clientX, event.clientY];
+        this.look({ movementX: event.clientX - x, movementY: event.clientY - y });
+      },
+      { signal },
+    );
     canvas.addEventListener(
       "lostpointercapture",
       () => {
-        this.drag = false;
+        this.dragPosition = undefined;
       },
       { signal },
     );
@@ -2359,7 +2400,7 @@ export class StreetView {
       }
       this.draw();
     });
-    resize.observe(this.canvas);
+    if (this.canvas) resize.observe(this.canvas);
     return resize;
   }
 
@@ -2392,8 +2433,8 @@ export class StreetView {
     gl.uniform1i(locations("oceanWaves1"), streetOceanWaveUnits[1]);
   }
 
-  private look(event: PointerEvent) {
-    if (!this.drag) return;
+  private look(event: Pick<PointerEvent, "movementX" | "movementY">) {
+    if (!event.movementX && !event.movementY) return;
     this.hasStreetInput = true;
     const { yaw, pitch } = this;
     this.yaw -= event.movementX * 0.003;
@@ -2406,8 +2447,8 @@ export class StreetView {
     this.draw(false);
   }
 
-  private keyDown(event: KeyboardEvent) {
-    if (!/^(Key[WASD]|Arrow(Up|Down|Left|Right)|Shift(Left|Right)|Space)$/.test(event.code)) return;
+  private keyDown(event: Pick<KeyboardEvent, "code" | "repeat" | "timeStamp" | "preventDefault">) {
+    if (!streetViewMovementKey(event.code)) return;
     event.preventDefault();
     if (this.inspectionCameraLock) return;
     if (this.keys.has(event.code)) return;
@@ -2438,7 +2479,7 @@ export class StreetView {
     this.setMovementSpeed(streetControlValue(position, this.movementSpeedRange));
   }
 
-  private wheel(event: WheelEvent) {
+  private wheel(event: Pick<WheelEvent, "deltaY" | "deltaMode" | "preventDefault">) {
     if (!event.deltaY) return;
     event.preventDefault();
     this.setMovementSpeed(
@@ -2476,7 +2517,7 @@ export class StreetView {
     this.inspectionCameraLock = onNavigate;
     if (!onNavigate) return;
     this.keys.clear();
-    this.drag = false;
+    this.dragPosition = undefined;
     this.lastSpace = -Infinity;
     this.lastMotion = -Infinity;
   }
@@ -2760,8 +2801,8 @@ export class StreetView {
     this.bindSamplers();
     if (this.world) Object.setPrototypeOf(this.world, StreetWorld.prototype);
     if (!this.canvasSize) {
-      this.canvasSize = [this.canvas.clientWidth, this.canvas.clientHeight];
-      this.resize.disconnect();
+      this.canvasSize = [this.canvas?.clientWidth ?? 0, this.canvas?.clientHeight ?? 0];
+      this.resize?.disconnect();
       this.resize = this.observeCanvas();
     }
     this.draw();
@@ -2884,7 +2925,7 @@ export class StreetView {
       this.pitch = pitch;
       this.hasFloor = true;
       this.draw();
-      this.canvas.focus();
+      this.canvas?.focus();
       return;
     }
     if (this.world) {
@@ -2924,7 +2965,7 @@ export class StreetView {
     }
     this.pitch = defaultPitch;
     this.draw();
-    this.canvas.focus();
+    this.canvas?.focus();
   }
   private hasFloor = false;
   private teleportEntry: StreetPose["destination"];
@@ -3043,14 +3084,14 @@ export class StreetView {
   }
   refreshImagery() {
     if (!this.imagery || this.imageryTimer) return;
-    this.imageryTimer = window.setTimeout(() => {
+    this.imageryTimer = streetTimers.setTimeout(() => {
       this.imageryTimer = 0;
       this.imageryDirty = true;
       this.draw();
     }, 140);
   }
   private uploadImagery() {
-    if (!this.imagery) return;
+    if (!this.imagery || !this.aerialCanvas) return;
     const [x, y] = this.position,
       [ox, oy] = this.mesh.origin;
     const cells = this.world ? 8 : 5,
@@ -3091,10 +3132,21 @@ export class StreetView {
 
   refreshRoadName() {
     const [x, y, z] = this.mesh.origin;
-    this.hud.roadName?.(x + this.x, y + this.y, z + this.z);
+    this.hud?.roadName?.(x + this.x, y + this.y, z + this.z);
   }
 
   private drawHud() {
+    if (!this.hud) {
+      const canvas = this.workerHost?.minimap;
+      const x = Math.round(this.x),
+        y = Math.round(this.y);
+      if (canvas && (this.minimapPosition?.[0] !== x || this.minimapPosition[1] !== y)) {
+        const ctx = canvas.getContext("2d");
+        if (ctx && this.world) this.world.paintMinimap(ctx, x, y, CELL * 3);
+        this.minimapPosition = [x, y];
+      }
+      return;
+    }
     this.refreshRoadName();
     const flight = this.hud.flight,
       pressed = String(this.flying);
@@ -3134,6 +3186,7 @@ export class StreetView {
       this.minimapPosition = [x, y];
       return;
     }
+    if (!this.aerialCanvas) return;
     const span = CELL * 3,
       density = this.aerialCanvas.width / width;
     const x = Math.round((this.x - bx - span / 2) * density),
@@ -3155,13 +3208,66 @@ export class StreetView {
     );
     this.minimapPosition = [x, y];
   }
+  private get hidden() {
+    return this.workerHost ? this.documentHidden : document.hidden;
+  }
+
+  updateWorkerViewport(width: number, height: number, ratio: number) {
+    this.canvasSize = [width, height];
+    this.pixelRatio = ratio;
+    this.world?.invalidateViewDepth();
+    this.draw();
+  }
+
+  updateWorkerActivity(hidden: boolean, blurred: boolean, reducedMotion: boolean) {
+    this.documentHidden = hidden;
+    this.windowBlurred = blurred;
+    if (!("addEventListener" in this.reducedMotion)) this.reducedMotion.matches = reducedMotion;
+    this.updateActivity();
+  }
+
+  workerInput(input: StreetViewInput) {
+    switch (input.kind) {
+      case "look":
+        this.look(input);
+        break;
+      case "key":
+        if (input.down)
+          this.keyDown({
+            code: input.code,
+            repeat: input.repeat ?? false,
+            timeStamp: input.timeStamp ?? performance.now(),
+            preventDefault() {},
+          });
+        else if (this.keys.delete(input.code)) this.draw();
+        break;
+      case "wheel":
+        this.wheel({ ...input, preventDefault() {} });
+        break;
+      case "clear":
+        this.keys.clear();
+        this.lastSpace = -Infinity;
+        break;
+      case "roller":
+        if (
+          this.world?.toggleRoller(
+            input.id,
+            performance.now(),
+            this.reducedMotion.matches ? 0 : 1400,
+          )
+        )
+          this.draw();
+        break;
+    }
+  }
+
   private get backgrounded() {
-    return document.hidden || this.windowBlurred;
+    return this.hidden || this.windowBlurred;
   }
 
   private stopFrame() {
     this.keys.clear();
-    this.drag = false;
+    this.dragPosition = undefined;
     this.lastSpace = -Infinity;
     this.nextWaterFrame = Infinity;
     this.cancelWaterTimer();
@@ -3173,7 +3279,7 @@ export class StreetView {
     this.shadowTimer = 0;
     clearTimeout(this.texturePlanTimer);
     this.texturePlanTimer = 0;
-    this.hud.fps.reset();
+    this.hud?.fps.reset();
   }
 
   private updateActivity() {
@@ -3189,7 +3295,7 @@ export class StreetView {
     if (paused) this.stopFrame();
     else {
       this.updateActivity();
-      this.canvas.focus();
+      this.canvas?.focus();
     }
   }
   redraw() {
@@ -3267,14 +3373,14 @@ export class StreetView {
       streetWaterAnimation.minimumTimerDelayMilliseconds,
       Math.ceil(this.nextWaterFrame - performance.now()),
     );
-    this.waterTimer = window.setTimeout(() => {
+    this.waterTimer = streetTimers.setTimeout(() => {
       this.waterTimer = 0;
       this.draw(false);
     }, delay);
   }
 
   private animateWater(visible: boolean, now: number, tick: boolean) {
-    if (!visible || this.reducedMotion.matches || document.hidden) {
+    if (!visible || this.reducedMotion.matches || this.hidden) {
       this.nextWaterFrame = Infinity;
       this.cancelWaterTimer();
       return;
@@ -3424,7 +3530,7 @@ export class StreetView {
       moving = !this.inspectionCameraLock && remaining > 0;
     const sceneChanged = this.sceneDirty || cameraMoved || moving !== this.moving;
     const waterAnimating =
-      Number.isFinite(this.nextWaterFrame) && !this.reducedMotion.matches && !document.hidden;
+      Number.isFinite(this.nextWaterFrame) && !this.reducedMotion.matches && !this.hidden;
     const waterTick = waterAnimating && now + 0.25 >= this.nextWaterFrame;
     const redraw = sceneChanged || waterTick;
     this.sceneDirty = false;
@@ -3432,7 +3538,7 @@ export class StreetView {
     const repeat = Boolean(f || side || up || turn || tilt || movingVertically);
     if (repeat) this.draw(false);
     else if (moving && !this.motionTimer)
-      this.motionTimer = window.setTimeout(() => {
+      this.motionTimer = streetTimers.setTimeout(() => {
         this.motionTimer = 0;
         this.draw(false);
       }, remaining + 1);
@@ -3445,7 +3551,7 @@ export class StreetView {
       return;
     }
     const [cssWidth, cssHeight] = this.canvasSize;
-    let ratio = Math.min(2, devicePixelRatio || 1);
+    let ratio = Math.min(2, (this.workerHost ? this.pixelRatio : devicePixelRatio) || 1);
     const legacy = gl;
     const movingScale = legacy
       ? (this.frameBudget?.update(now, Boolean(this.world && moving)) ?? 1)
@@ -3455,6 +3561,7 @@ export class StreetView {
     const w = Math.round(cssWidth * ratio),
       h = Math.round(cssHeight * ratio);
     if (
+      canvas &&
       legacy &&
       this.program &&
       w &&
@@ -3474,7 +3581,7 @@ export class StreetView {
       const replayed = this.world.replayWater(w, h, this.program);
       if (replayed !== null) {
         this.edgeAA?.paint(this.program);
-        this.hud.fps.frame(now);
+        this.hud?.fps.frame(now);
         this.animateWater(replayed, now, true);
         return;
       }
@@ -3507,8 +3614,9 @@ export class StreetView {
       };
       const door = this.world?.rollerButton(camera);
       this.rollerTarget = door?.id;
-      this.rollerAction.hidden = !door;
-      if (door) {
+      this.workerRoller = door;
+      if (this.rollerAction) this.rollerAction.hidden = !door;
+      if (door && this.rollerAction) {
         this.rollerAction.style.left = door.x + "%";
         this.rollerAction.style.top = door.y + "%";
         const label = door.open ? "Close roller door" : "Open roller door";
@@ -3516,7 +3624,7 @@ export class StreetView {
       }
       this.world?.update(this.x, this.y, false, camera, moving);
       if (!this.world || this.hasFloor || this.flying || this.airborne) this.uploadImagery();
-      if (legacy && (canvas.width !== w || canvas.height !== h)) {
+      if (canvas && legacy && (canvas.width !== w || canvas.height !== h)) {
         canvas.width = w;
         canvas.height = h;
       }
@@ -3812,7 +3920,7 @@ export class StreetView {
           this.locations("instanced"),
           this.locations,
           this.program,
-          !this.reducedMotion.matches && !document.hidden,
+          !this.reducedMotion.matches && !this.hidden,
           drawSky,
           rendererReview.occlusion || this.world.usesNativeRenderer ? () => this.draw() : undefined,
         );
@@ -3844,7 +3952,7 @@ export class StreetView {
           (Number.isFinite(delay) || revision !== this.world.shadowRevision) &&
           !this.shadowTimer
         )
-          this.shadowTimer = window.setTimeout(
+          this.shadowTimer = streetTimers.setTimeout(
             () => {
               this.shadowTimer = 0;
               this.draw();
@@ -3856,7 +3964,7 @@ export class StreetView {
           if (this.texturePlanTimer) clearTimeout(this.texturePlanTimer);
           this.texturePlanTimer = 0;
         } else if (!this.texturePlanTimer)
-          this.texturePlanTimer = window.setTimeout(() => {
+          this.texturePlanTimer = streetTimers.setTimeout(() => {
             this.texturePlanTimer = 0;
             this.draw();
           }, result.textureDelay);
@@ -3874,7 +3982,7 @@ export class StreetView {
       }
       if (legacy && this.program) this.edgeAA?.paint(this.program);
       if (timed) this.frameBudget?.end();
-      this.hud.fps.frame(now);
+      this.hud?.fps.frame(now);
     }
     if (settling) this.draw();
     if (moving && now < this.nextHud) return;
@@ -3901,24 +4009,38 @@ export class StreetView {
           (this.world?.hasOverviewGround(this.x, this.y) ? " · Overview terrain nearby" : "") +
           (navigationDraws ? ` · ${navigationDraws} navigation cells` : "") +
           (this.world?.error ? " · Nearby geometry load interrupted" : "");
-    if (this.status.textContent !== status) this.status.textContent = status;
+    if (this.status && this.status.textContent !== status) this.status.textContent = status;
+    if (this.workerHost) {
+      const degrees = Math.round(headingDegrees(this.yaw)) % 360;
+      this.workerHost.onHud({
+        status,
+        pose: this.savePose(),
+        destination: this.destination(),
+        bearing: `Heading ${String(degrees).padStart(3, "0")}° ${compassPoints[Math.round(degrees / 45) % 8]}`,
+        speedLabel: `${movementSpeedFormat.format(this.movementSpeed)} m/s`,
+        speedPosition: streetControlPosition(this.movementSpeed, this.movementSpeedRange),
+        roller: this.workerRoller,
+      });
+    }
   }
   dispose() {
     this.cancelWaterTimer();
     cancelAnimationFrame(this.terrainDebugFrame);
     this.deferredTextures.length = 0;
-    this.hud.fps.reset();
+    this.hud?.fps.reset();
     this.events.abort();
-    this.rollerAction.remove();
-    this.resize.disconnect();
+    this.rollerAction?.remove();
+    this.resize?.disconnect();
     clearTimeout(this.imageryTimer);
     clearTimeout(this.texturePlanTimer);
     clearTimeout(this.motionTimer);
     clearTimeout(this.shadowTimer);
-    this.hud.bearing.textContent = "";
-    this.hud.marker.style.removeProperty("transform");
-    const minimap = this.hud.minimap;
-    minimap.getContext("2d")?.clearRect(0, 0, minimap.width, minimap.height);
+    if (this.hud) {
+      this.hud.bearing.textContent = "";
+      this.hud.marker.style.removeProperty("transform");
+      const minimap = this.hud.minimap;
+      minimap.getContext("2d")?.clearRect(0, 0, minimap.width, minimap.height);
+    }
     this.world?.dispose();
     this.shadows.dispose();
     this.edgeAA?.dispose();

@@ -1,0 +1,110 @@
+import type { StreetSceneDraws } from "./street-draw-chart";
+import type { rendererReview } from "./street-renderer-review";
+import type {
+  StreetView,
+  StreetViewInput,
+  StreetViewSource,
+  StreetViewWorkerHud,
+} from "./street-view";
+import type { StreetWebgpuResidency } from "./street-webgpu-constants";
+import type { StreetWebgpuQualityOptions } from "./street-webgpu-quality";
+
+export const streetRenderCommands = [
+  "reset",
+  "restorePose",
+  "relocate",
+  "redraw",
+  "toggleFlight",
+  "setMovementSpeedPosition",
+  "installRegion",
+  "installTexture",
+  "installInteriors",
+  "installVegetation",
+  "installNavigation",
+  "installBridgeLods",
+  "installPending",
+  "installGeometryRead",
+  "installTerrainPlan",
+  "setTerrainScheduler",
+  "setNavigation",
+  "setLighting",
+  "setCloudNoise",
+  "setNativeClouds",
+  "setWaterOptics",
+  "setWaterTileRegion",
+  "setWaterMaterials",
+  "setLiveGraphicsQuality",
+  "setPaused",
+  "refreshAssets",
+  "refreshTextures",
+  "stopPipelineTiming",
+] as const;
+export type StreetRenderCommand = (typeof streetRenderCommands)[number];
+type RenderCommandMessage = {
+  [K in StreetRenderCommand]: { kind: "call"; method: K; args: Parameters<StreetView[K]> };
+}[StreetRenderCommand];
+
+export const streetRenderRequests = [
+  "request",
+  "requestTexture",
+  "requestNavigation",
+  "requestVegetation",
+  "streamView",
+  "streamDepth",
+  "terrainPageOrder",
+] as const;
+export type StreetRenderRequest = (typeof streetRenderRequests)[number];
+type RenderRequestMessage = {
+  [K in StreetRenderRequest]: {
+    kind: "request";
+    method: K;
+    args: Parameters<NonNullable<StreetViewSource[K]>>;
+  };
+}[StreetRenderRequest];
+
+export type StreetRenderInit = {
+  kind: "init";
+  canvas: OffscreenCanvas;
+  minimap: OffscreenCanvas;
+  source: Pick<
+    StreetViewSource,
+    "origin" | "initialDestination" | "pickedSpawn" | "karstYaw" | "ocean"
+  >;
+  residency: StreetWebgpuResidency;
+  quality: StreetWebgpuQualityOptions;
+  bindless: boolean;
+  viewport: [number, number, number];
+  activity: [boolean, boolean, boolean];
+  review: typeof rendererReview;
+};
+export type StreetRenderWorkerRequest =
+  | StreetRenderInit
+  | RenderCommandMessage
+  | { kind: "viewport"; size: [number, number, number] }
+  | { kind: "activity"; state: [boolean, boolean, boolean] }
+  | { kind: "input"; input: StreetViewInput; eventTime?: number }
+  | { kind: "measureInput"; enabled: boolean }
+  | { kind: "drawCounts"; enabled: boolean };
+
+export type StreetRenderFrame = {
+  submittedAt: number;
+  inputAt?: number;
+  receivedAt?: number;
+};
+export type StreetRenderWorkerReply =
+  | RenderRequestMessage
+  | {
+      kind: "ready";
+      supportsBindless: boolean;
+      usesBindless: boolean;
+      supportsDirectFoliageRays: boolean;
+      supportsOverheadOcclusion: boolean;
+      supportsLocalShadowDetail: boolean;
+      pose: ReturnType<StreetView["savePose"]>;
+      destination: ReturnType<StreetView["destination"]>;
+    }
+  | { kind: "error"; message: string }
+  | { kind: "hud"; hud: StreetViewWorkerHud }
+  | { kind: "frame"; frame: StreetRenderFrame; presenting: boolean }
+  | { kind: "lookConsumed" }
+  | { kind: "drawCounts"; counts: Readonly<StreetSceneDraws> };

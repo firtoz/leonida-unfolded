@@ -1526,11 +1526,16 @@ export class StreetWebgpuPreview {
   }
 
   frameInspectionBounds() {
-    return this.canvas.getBoundingClientRect();
+    return "getBoundingClientRect" in this.canvas
+      ? this.canvas.getBoundingClientRect()
+      : new DOMRect(0, 0, this.canvas.width, this.canvas.height);
   }
 
   captureFrameInspectionImage() {
-    return new Promise<Blob | null>((resolve) => this.canvas.toBlob(resolve, "image/png"));
+    const canvas = this.canvas;
+    return "toBlob" in canvas
+      ? new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"))
+      : canvas.convertToBlob({ type: "image/png" });
   }
 
   captureNextFrameInspectionImage(redraw: () => void) {
@@ -1567,13 +1572,14 @@ export class StreetWebgpuPreview {
   }
 
   private antialiasingPass?: StreetWebgpuAntialiasingPass;
+  private workerFrameListener?: (time: number) => void;
   private antialiasingFrame?: {
     destination: GPUTexture;
     mode: Exclude<StreetWebgpuAntialiasing, "off">;
   };
 
   private constructor(
-    private readonly canvas: HTMLCanvasElement,
+    private readonly canvas: HTMLCanvasElement | OffscreenCanvas,
     private readonly context: GPUCanvasContext,
     private readonly device: GPUDevice,
     private readonly camera: GPUBuffer,
@@ -1665,7 +1671,7 @@ export class StreetWebgpuPreview {
   }
 
   static async create(
-    canvas: HTMLCanvasElement,
+    canvas: HTMLCanvasElement | OffscreenCanvas,
     onError: (message: string) => void,
     residency: StreetWebgpuResidency,
     adapter: GPUAdapter,
@@ -8197,6 +8203,7 @@ ${bindings
     const work = this.mipEncoder ? [this.mipEncoder.finish(), scene] : [scene];
     if (gpuSample) work.unshift(gpuSample.start);
     this.device.queue.submit(work);
+    this.workerFrameListener?.(performance.timeOrigin + performance.now());
     endSubmit?.();
     gpuSample?.collect();
     for (const texture of this.retiredTerrainTextures ?? []) texture.destroy();
@@ -8240,7 +8247,7 @@ ${bindings
     this.mipEncoder = undefined;
     this.pass = undefined;
     this.waterFrame = undefined;
-    this.canvas.hidden = !this.ready;
+    if ("hidden" in this.canvas) this.canvas.hidden = !this.ready;
     const geometryReclaimed = this.reclaimGeometrySpace();
     const textureReclaimed = this.reclaimTextureSpace();
     this.scheduleShadowRetry(geometryReclaimed, textureReclaimed);
@@ -8256,8 +8263,12 @@ ${bindings
   get acceptsStreamingSources() {
     return !this.disposed;
   }
+
+  setWorkerFrameListener(listener?: (time: number) => void) {
+    this.workerFrameListener = listener;
+  }
   get isPresenting() {
-    return !this.disposed && !this.canvas.hidden;
+    return !this.disposed && ("hidden" in this.canvas ? !this.canvas.hidden : this.ready);
   }
 
   setSceneDrawListener(listener?: (counts: Readonly<StreetSceneDraws>) => void) {
@@ -9745,7 +9756,7 @@ ${bindings
     for (const resolve of this.inspectionImageReaders ?? []) resolve(null);
     this.inspectionImageReaders = undefined;
     this.inspectionReader?.dispose();
-    this.canvas.remove();
+    if ("remove" in this.canvas) this.canvas.remove();
     this.wakeFrame = undefined;
     this.textureAdmissionWake = undefined;
     this.instancePreparationWake = undefined;

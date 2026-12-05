@@ -1,3 +1,4 @@
+import { mountStreetRenderWorker, type StreetRenderClientView } from "./street-render-client";
 import { streetGeometryOrderParameter, terrainBakeHelperQuery } from "./street-streaming-constants";
 import { setExploreWorkerConnection } from "./street-worker-tracing";
 import { streetRendererTrace } from "./street-pipeline-trace";
@@ -18,6 +19,8 @@ import {
   streetWebgpuBindless,
   streetWebgpuDefaultResidency,
   streetWebgpuRendererParameter,
+  streetWebgpuWorkerParameter,
+  streetWebgpuWorkerRendererValue,
   streetWebgpuRendererValue,
   streetWebgpuResidencyParameter,
   type StreetRendererPreference,
@@ -285,7 +288,7 @@ const streetDestination = get<HTMLFormElement>("street-destination"),
   streetXYZ = input("street-xyz");
 const mapDestination = get<HTMLDialogElement>("map-destination"),
   mapXYZ = input("map-xyz");
-let street: StreetView | null = null;
+let street: StreetView | StreetRenderClientView | null = null;
 let streetEnvironment: StreetEnvironment | undefined,
   requestedStreetEnvironment = false;
 let streetCloudNoise: Uint8Array<ArrayBuffer> | undefined;
@@ -2745,16 +2748,16 @@ input("edits").onchange = async () => {
   }
 };
 
-function mountStreet(initialDestination?: StreetDestination, webgpuPreview?: StreetWebgpuPreview) {
-  if (street || !worldEntry) {
-    webgpuPreview?.dispose();
-    return;
-  }
-  nextStreetTextureEpoch();
+function streetViewSource(
+  initialDestination?: StreetDestination,
+  native = false,
+  webgpuPreview?: StreetWebgpuPreview,
+) {
+  if (!worldEntry) throw Error("Explore has no entry point.");
   const exe = files[rpf9ExecutableName],
     common = files["common.rpf"],
     textures = files["textures.rpf"];
-  const source = {
+  return {
     origin: worldEntry,
     karstYaw,
     pickedSpawn,
@@ -2773,19 +2776,18 @@ function mountStreet(initialDestination?: StreetDestination, webgpuPreview?: Str
         point,
         known,
         karst: karstYaw !== undefined ? true : undefined,
-        screenStreaming: webgpuPreview ? true : undefined,
+        screenStreaming: native ? true : undefined,
         preferReadyGeometry: readyGeometryToggle.checked ? true : undefined,
-        garageStreaming: webgpuPreview && rendererReview.garageStreaming ? true : undefined,
-        garageStreamingHandoff:
-          webgpuPreview && rendererReview.garageStreamingHandoff ? true : undefined,
+        garageStreaming: native && rendererReview.garageStreaming ? true : undefined,
+        garageStreamingHandoff: native && rendererReview.garageStreamingHandoff ? true : undefined,
         prioritizeOccludedGeometry:
-          webgpuPreview && rendererReview.occlusionStreamPriority && !rendererReview.garageStreaming
+          native && rendererReview.occlusionStreamPriority && !rendererReview.garageStreaming
             ? true
             : undefined,
         prioritizeOccludedVegetation:
-          webgpuPreview && rendererReview.occlusionStreamPriority ? true : undefined,
+          native && rendererReview.occlusionStreamPriority ? true : undefined,
         prepareTerrainIndexBounds:
-          webgpuPreview && rendererReview.terrainWorkerBounds && rendererReview.layeredTerrainTable
+          native && rendererReview.terrainWorkerBounds && rendererReview.layeredTerrainTable
             ? true
             : undefined,
       });
@@ -2817,47 +2819,66 @@ function mountStreet(initialDestination?: StreetDestination, webgpuPreview?: Str
         point,
         known,
         lookOnly,
-        authoredTreeNormals: webgpuPreview ? true : undefined,
+        authoredTreeNormals: native ? true : undefined,
       }),
   };
+}
+
+function streetViewHud() {
+  return {
+    bearing: get("street-bearing"),
+    minimap: get<HTMLCanvasElement>("street-minimap"),
+    marker: get("street-minimap-marker"),
+    fps: fpsChart,
+    flight: button("street-flight"),
+    speed: {
+      slider: get<HTMLInputElement>("street-movement-speed"),
+      output: get<HTMLOutputElement>("street-movement-speed-value"),
+    },
+    roadName: updateStreetRoadName,
+  };
+}
+
+function mountStreet(
+  initialDestination?: StreetDestination,
+  webgpuPreview?: StreetWebgpuPreview,
+  renderWorker?: StreetRenderClientView,
+) {
+  if (street || !worldEntry) {
+    webgpuPreview?.dispose();
+    renderWorker?.dispose();
+    return;
+  }
+  nextStreetTextureEpoch();
   try {
     const current = board;
-    street = new StreetViewType(
-      get("street-canvas"),
-      source,
-      streetStatus,
-      {
-        bearing: get("street-bearing"),
-        minimap: get("street-minimap"),
-        marker: get("street-minimap-marker"),
-        fps: fpsChart,
-        flight: button("street-flight"),
-        speed: {
-          slider: get<HTMLInputElement>("street-movement-speed"),
-          output: get<HTMLOutputElement>("street-movement-speed-value"),
-        },
-        roadName: updateStreetRoadName,
-      },
-      current
-        ? (canvas, rect, useOverview) => {
-            let overview: NativeStreetImagery | undefined;
-            if (useOverview && nativeScene) {
-              overview = nativeImageryCache.get(nativeScene);
-              if (!overview)
-                nativeImageryCache.set(
-                  nativeScene,
-                  (overview = new NativeStreetImagery(nativeScene)),
-                );
+    street =
+      renderWorker ??
+      new StreetViewType(
+        get<HTMLCanvasElement>("street-canvas"),
+        streetViewSource(initialDestination, Boolean(webgpuPreview), webgpuPreview),
+        streetStatus,
+        streetViewHud(),
+        current
+          ? (canvas, rect, useOverview) => {
+              let overview: NativeStreetImagery | undefined;
+              if (useOverview && nativeScene) {
+                overview = nativeImageryCache.get(nativeScene);
+                if (!overview)
+                  nativeImageryCache.set(
+                    nativeScene,
+                    (overview = new NativeStreetImagery(nativeScene)),
+                  );
+              }
+              if (!current.atlas.cells.length && !overview) return false;
+              current.streetImagery(canvas, rect, overview);
+              return true;
             }
-            if (!current.atlas.cells.length && !overview) return false;
-            current.streetImagery(canvas, rect, overview);
-            return true;
-          }
-        : undefined,
-    );
+          : undefined,
+      );
     street.setTerrainScheduler(terrainSchedulerToggle.checked);
     if (webgpuPreview) mountStreetFrameInspector(webgpuPreview);
-    get("street-draw-chart-option").hidden = !webgpuPreview;
+    get("street-draw-chart-option").hidden = !(webgpuPreview || renderWorker);
     updateStreetDrawChart();
     updateStreetLighting();
     updateStreetTerrainDebug();
@@ -3103,7 +3124,13 @@ function saveStreetQualityPreference(quality: StreetWebgpuQualityPreference) {
     localStorage.setItem(streetWebgpuQualityStorageKey, JSON.stringify(quality));
   } catch {}
 }
-function showStreetQuality(preview: StreetWebgpuPreview, quality: StreetWebgpuQualityPreference) {
+function showStreetQuality(
+  preview: Pick<
+    StreetWebgpuPreview,
+    "supportsDirectFoliageRays" | "supportsOverheadOcclusion" | "supportsLocalShadowDetail"
+  >,
+  quality: StreetWebgpuQualityPreference,
+) {
   showStreetDistanceQuality(quality);
   streetQualityModel.value = quality.modelQuality;
   streetQualityTextures.value = quality.textureQuality;
@@ -3163,12 +3190,16 @@ function saveStreetBindlessPreference(enabled: boolean) {
 
 const streetRendererLabels = {
   [streetAutoRendererValue]: "Auto",
-  [streetWebgpuRendererValue]: "WebGPU",
+  [streetWebgpuRendererValue]: "WebGPU (main thread)",
+  [streetWebgpuWorkerRendererValue]: "WebGPU worker",
   [streetWebglRendererValue]: "WebGL",
 };
 function streetRendererPreference() {
   if (selectedStreetRenderer) return selectedStreetRenderer;
-  const parameter = new URLSearchParams(location.search).get(streetWebgpuRendererParameter);
+  const query = new URLSearchParams(location.search);
+  const parameter = query.get(streetWebgpuRendererParameter);
+  if (parameter === streetWebgpuRendererValue && query.get(streetWebgpuWorkerParameter) === "1")
+    return streetWebgpuWorkerRendererValue;
   if (isStreetRendererPreference(parameter)) return parameter;
   try {
     const saved = localStorage.getItem(streetRendererStorageKey);
@@ -3224,6 +3255,7 @@ function openStreetWorld(
     rendererReview.foliageOcclusion;
   const useWebgpu =
     preference === streetWebgpuRendererValue ||
+    preference === streetWebgpuWorkerRendererValue ||
     (preference === streetAutoRendererValue && !webglOnly && Boolean(navigator.gpu));
   streetDialog.classList.toggle("street-native-selected", useWebgpu);
   worldEntry = Array.isArray(entry) ? entry : entry.position;
@@ -3255,8 +3287,12 @@ function startStreetWebgl(destination?: StreetDestination) {
   startStreetView(destination);
 }
 
-function startStreetView(destination?: StreetDestination, preview?: StreetWebgpuPreview) {
-  mountStreet(destination, preview);
+function startStreetView(
+  destination?: StreetDestination,
+  preview?: StreetWebgpuPreview,
+  renderWorker?: StreetRenderClientView,
+) {
+  mountStreet(destination, preview, renderWorker);
   if (street && !skipExploreControls && !streetControlsSeen && !streetControls.open)
     showStreetControls();
 }
@@ -3332,6 +3368,59 @@ async function openStreetWebgpuPreview(
     return;
   }
   let canvas: HTMLCanvasElement;
+  if (
+    (automatic || streetRendererPreference() === streetWebgpuWorkerRendererValue) &&
+    typeof HTMLCanvasElement.prototype.transferControlToOffscreen === "function" &&
+    worldEntry &&
+    karstYaw === undefined
+  ) {
+    const canvas = document.createElement("canvas");
+    canvas.className = "street-webgpu-preview";
+    canvas.hidden = true;
+    canvas.setAttribute("aria-hidden", "true");
+    const inputCanvas = get<HTMLCanvasElement>("street-canvas");
+    inputCanvas.after(canvas);
+    let workerView: StreetRenderClientView | undefined;
+    try {
+      const requested = streetResidencySelect.value;
+      const residency = isStreetWebgpuResidency(requested)
+        ? requested
+        : streetWebgpuDefaultResidency;
+      const { view, capabilities } = await mountStreetRenderWorker(
+        inputCanvas,
+        canvas,
+        streetViewSource(destination, true),
+        streetStatus,
+        streetViewHud(),
+        {
+          residency,
+          quality: streetWebgpuQualityOptions(quality),
+          bindless: streetBindlessPreference(),
+        },
+        stopped,
+      );
+      workerView = view;
+      if (!current() || street) {
+        view.dispose();
+        return;
+      }
+      activeBindless = capabilities.usesBindless;
+      showStreetQuality(capabilities, quality);
+      streetBindlessOption.hidden = !capabilities.supportsBindless;
+      streetBindlessCheckbox.checked = activeBindless;
+      const label = activeBindless ? "WebGPU · Render worker · Bindless" : "WebGPU · Render worker";
+      source.textContent = label;
+      showStreetRenderer(label);
+      startStreetView(destination, undefined, view);
+      inputCanvas.focus();
+      return;
+    } catch (error) {
+      workerView?.dispose();
+      canvas.remove();
+      if (!current()) return;
+      console.warn("Explore render worker setup failed. Starting main-thread WebGPU.", error);
+    }
+  }
   let preview: StreetWebgpuPreview;
   let supportedBindless = false;
   let fellBack = false;
@@ -3460,6 +3549,7 @@ function switchStreetRenderer(preference: StreetRendererPreference) {
   const url = new URL(location.href);
   if (url.searchParams.has(streetWebgpuRendererParameter)) {
     url.searchParams.set(streetWebgpuRendererParameter, preference);
+    url.searchParams.delete(streetWebgpuWorkerParameter);
     window.history.replaceState(null, "", url);
   }
   restartStreetRenderer();
@@ -4159,7 +4249,7 @@ if (import.meta.hot) {
   import.meta.hot.accept("./street-view", (updated) => {
     if (!updated) return;
     StreetViewType = updated.StreetView;
-    if (!street) return;
+    if (!street || "setFrameListener" in street) return;
     const previous = Object.getPrototypeOf(street);
     Object.setPrototypeOf(street, StreetViewType.prototype);
     try {
