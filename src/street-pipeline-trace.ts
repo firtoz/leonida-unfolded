@@ -1,3 +1,4 @@
+import type { GeometryOrderBlock, GeometryQueueHead } from "./street-geometry-queue";
 export const streetPipelineLanes = [
   "Renderer",
   "Scene worker",
@@ -37,6 +38,11 @@ export const streetPipelineActivity = {
   "Read archive directly": "in-flight",
   "Load scene geometry": "in-flight",
   "Wait for geometry selection": "queue",
+  "Wait for geometry cache": "dependency",
+  "Wait for geometry foreground": "queue",
+  "Wait for geometry depth": "dependency",
+  "Compare ready geometry": "dependency",
+  "Dispatch ready geometry": "work",
   "Wait for drawable inputs": "dependency",
   "Decode drawable geometry": "work",
   "Wait to publish geometry": "queue",
@@ -54,6 +60,8 @@ export const streetPipelineActivity = {
   "Read mesh graphics": "in-flight",
   "Scan archive catalog": "in-flight",
   "Read catalog map batch": "in-flight",
+  "Read catalog model headers": "in-flight",
+  "Resolve affine canopies": "in-flight",
   "Wait for shared catalog maps": "dependency",
   "Scan index segment": "in-flight",
   "Pack index": "in-flight",
@@ -106,6 +114,16 @@ export type StreetPipelineStage = keyof typeof streetPipelineActivity;
 
 export type StreetPipelineQueue =
   | { queue: "worker"; lane: StreetPipelineLane; state: "idle" | "active" | "stopped" }
+  | {
+      queue: "geometry";
+      state: GeometryQueueHead;
+      queued: number;
+      ready: number;
+      eligible: number;
+      bypassed: number;
+      head?: string;
+      orderBlock?: GeometryOrderBlock;
+    }
   | {
       queue: "archive";
       state: "no-requests" | "reading" | "reader-limit" | "foreground-reserved";

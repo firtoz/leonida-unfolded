@@ -1,6 +1,23 @@
 export const streetGeometryStreaming = {
   meshBatchMilliseconds: 90,
+  foregroundImmediateMeshes: 5,
+  geometryLookaheadJobs: 8,
+  geometryBypassesPerHead: 2,
+  geometryBypassMaximumWaitMilliseconds: 12,
   catalogModelHeaderWindowsInFlight: 3,
+  nearbyCatalogRadius: 110,
+  foregroundCatalogRadiusMeters: 40,
+  foregroundCatalogCheckMilliseconds: 100,
+  foregroundCatalogMapLimit: 16,
+  foregroundCatalogMapsPerPass: 8,
+  foregroundCatalogHeadersPerPass: 8,
+  foregroundCatalogHeaderSlots: 32,
+  foregroundCatalogFinalPasses: 2,
+  foregroundCatalogAnchorPaddingMeters: 4,
+  foregroundCatalogMinPixels: 96,
+  foregroundCatalogPrioritySlots: 16,
+  foregroundCatalogMeshLimit: 40,
+  foregroundCatalogMeshReads: 3,
   deferredVegetationBytes: 4 * 1024 * 1024,
   detailPixels: 48,
   residentDetailPixels: 36,
@@ -13,6 +30,8 @@ export const streetGeometryStreaming = {
   garageExitWoodyRangeMeters: 72,
   garageExitReplayWindowMilliseconds: 640,
 } as const;
+
+export const streetGeometryOrderParameter = "geometryReadyFirst";
 
 export const streetTerrainIndexBlockSize = 256;
 

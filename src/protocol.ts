@@ -113,6 +113,7 @@ export type Request =
       known: string[];
       karst?: true;
       screenStreaming?: true;
+      preferReadyGeometry?: true;
       garageStreaming?: true;
       garageStreamingHandoff?: true;
       prioritizeOccludedGeometry?: true;

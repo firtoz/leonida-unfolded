@@ -1084,7 +1084,10 @@ export class StreetWorld {
         refresh
           ? []
           : [...this.chunks]
-              .filter(([, chunk]) => !chunk.mesh.interior && chunk.mesh.vegetation === undefined)
+              .filter(
+                ([, { mesh }]) =>
+                  !mesh.foregroundPreview && !mesh.interior && mesh.vegetation === undefined,
+              )
               .map(([id]) => id),
       );
     }
@@ -1799,8 +1802,9 @@ export class StreetWorld {
       inView = camera && streetFrustum(camera, 1.18);
     let redraw = wanted !== null;
     for (const mesh of meshes) {
-      this.pendingBoxes.delete(mesh.id);
       const previous = this.chunks.get(mesh.id);
+      if (mesh.foregroundPreview && previous) continue;
+      this.pendingBoxes.delete(mesh.id);
       // Packed selections can be refreshed by a turn or nearby cell change
       // even when this group's authored instances are identical.
       if (previous && samePackedFoliage(previous.mesh, mesh, this.origin)) continue;
@@ -1858,9 +1862,15 @@ export class StreetWorld {
         : chunk.mesh.vegetation !== undefined
           ? "vegetation"
           : "region";
-      if (keep.has(key) || owner !== lane) continue;
+      if (owner !== lane || (keep.has(key) && !chunk.mesh.foregroundPreview)) continue;
       const alternate = key.endsWith(":lod") ? key.slice(0, -4) : `${key}:lod`;
-      if (lane === "region" && keep.has(alternate) && !this.chunks.has(alternate)) continue;
+      if (
+        lane === "region" &&
+        !chunk.mesh.foregroundPreview &&
+        keep.has(alternate) &&
+        !this.chunks.has(alternate)
+      )
+        continue;
       this.invalidateOcclusionSupport(key);
       const gpu = this.cache.get(chunk);
       if (gpu) {

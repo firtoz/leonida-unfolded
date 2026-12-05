@@ -78,6 +78,39 @@ test("a nearby query claims its member independently of a wider scan with fewer 
   }
 });
 
+test("interiors join a pending nearby placement map and can finish before its tail", async () => {
+  const catalog = new StreetNativeCatalog(new Blob(), new Blob());
+  const releaseFirst = Promise.withResolvers<void>();
+  const releaseTail = Promise.withResolvers<void>();
+  const calls: number[][] = [];
+  spyOn(catalog["directory"], "readMembers").mockImplementation(
+    async (members, _scope, _active, _visit, options) => {
+      calls.push(members.map(({ offset }) => offset));
+      if (members.length > 1) {
+        expect(options?.readAhead).toBeTrue();
+        await releaseFirst.promise;
+        options?.onMemberComplete?.(a.offset);
+        await releaseTail.promise;
+      }
+      for (const { offset } of members) options?.onMemberComplete?.(offset);
+      return emptyScan;
+    },
+  );
+  const near = catalog["readMaps"]([a, b, c], active, 110, "nearbyPlacements");
+  const interiors = catalog["readMaps"]([a], active, 32, "interiors");
+  try {
+    releaseFirst.resolve();
+    await interiors;
+    expect(calls).toEqual([[a.offset, b.offset, c.offset]]);
+    expect(catalog["placements"].has(a.offset)).toBeTrue();
+    expect(catalog["placements"].has(b.offset)).toBeFalse();
+  } finally {
+    releaseFirst.resolve();
+    releaseTail.resolve();
+    await Promise.all([near, interiors]);
+  }
+});
+
 test.each(["cancellation", "read failure"])(
   "a live catalog query retries shared members after owner %s",
   async (failure) => {

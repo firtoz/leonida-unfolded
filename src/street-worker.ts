@@ -50,9 +50,11 @@ import {
 import {
   cachedMeshBytes,
   loadStreetAsset,
+  loadStreetForeground,
   loadStreetRegion,
   loadVegetationGeometry,
   structureBounds,
+  streetForegroundBatches,
   traceStreetGeometryPublication,
 } from "./street-mesh";
 import {
@@ -109,6 +111,8 @@ import {
   type NativeCatalogCancel,
   type NativeCatalogCancelNear,
   type NativeCatalogReply,
+  type NativeForegroundQuery,
+  type NativeForegroundReply,
   type NativeWorldCollisionQuery,
   type NativeWorldCollisionReply,
   type NativeVegetation,
@@ -476,6 +480,7 @@ export function createStreetWorker(
   let collisionHandoffWorker: Worker | undefined;
   let terrainCatalog: StreetNativeCatalog | undefined;
   let catalogId = 0;
+  let foregroundReply: { id: number; accept: (assets: StreetAsset[]) => void } | undefined;
   let interiorRequest: { id: number; eye: StreetStreamView["eye"] } | undefined;
   const residentInteriors = new Set<string>();
   const catalogRequests = new Map<
@@ -488,7 +493,7 @@ export function createStreetWorker(
       finish: (assets: StreetAsset[]) => void;
     }
   >();
-  const nativeNearRadius = 110;
+  const nativeNearRadius = streetGeometryStreaming.nearbyCatalogRadius;
   let plantQuery = 0,
     finishPlants: ((result?: NativeVegetation) => void) | undefined;
   let packedModelQuery = 0,
@@ -1084,6 +1089,7 @@ export function createStreetWorker(
     const transfer = event.meshes.flatMap((mesh, index) => {
       if (
         (event.kind === "streetRegion" || event.kind === "streetRegionBatch") &&
+        !mesh.foregroundPreview &&
         mesh.vegetation === undefined &&
         (mesh.kind === "structure" || mesh.kind === "prop" || mesh.kind === "foliage")
       ) {
@@ -1195,12 +1201,17 @@ export function createStreetWorker(
         data,
       }: MessageEvent<
         | NativeCatalogReply
+        | NativeForegroundReply
         | NativeVegetationReply
         | NativePackedModelsReply
         | NativeInteriorsReply
         | NativeWorldCollisionReply
       >) => {
         if (catalogWorker !== worker) return;
+        if ("foreground" in data) {
+          if (foregroundReply?.id === data.id) foregroundReply.accept(data.assets);
+          return;
+        }
         if ("worldCollision" in data) {
           const archive = state?.archives.get("levels.rpf");
           if (archive?.file === file)
@@ -1374,7 +1385,17 @@ export function createStreetWorker(
     return query;
   }
 
+  function cancelForeground() {
+    if (!foregroundReply) return;
+    foregroundReply = undefined;
+    catalogWorker?.postMessage({
+      catalog: "foreground",
+      id: ++catalogId,
+    } satisfies NativeForegroundQuery);
+  }
+
   function cancelCatalogRequests() {
+    cancelForeground();
     clearTimeout(wideSettleTimer);
     pendingNativeRefresh = undefined;
     wideJob = wideCache = undefined;
@@ -3268,9 +3289,9 @@ export function createStreetWorker(
           garageDeparture.reset();
         }
         streetRegionSerial = serial;
+        cancelForeground();
         lastRegion = request;
         releaseHeldVegetation();
-        requestInteriors();
         refreshOuterSkyline = undefined;
         clearTimeout(skylineSettleTimer);
         regionBusy = true;
@@ -3278,6 +3299,7 @@ export function createStreetWorker(
         // The first generated pages can reuse the sector's index and weight maps.
         if (!request.karst) prepareTerrainPageSector(archive, request.point);
         const index = !request.karst && files[indexFileName] ? localIndex : undefined;
+        if (index) requestInteriors();
         const active = () =>
           streetRegionSerial === serial && state?.archives.get("levels.rpf") === archive;
         let debugDecode: string | undefined;
@@ -3338,6 +3360,69 @@ export function createStreetWorker(
           existingCatalog.file === archive.file
             ? existingCatalog
             : undefined;
+        const foregroundCamera =
+          !index &&
+          !request.known.length &&
+          !request.karst &&
+          request.screenStreaming &&
+          !garageCamera &&
+          !matchingCatalog
+            ? streamView
+            : undefined;
+        const foregroundWorker = foregroundCamera && ensureNativeCatalog(archive.file);
+        const foregroundId = foregroundWorker ? ++catalogId : undefined;
+        const stopForeground = () => {
+          if (foregroundId !== undefined && foregroundReply?.id === foregroundId)
+            cancelForeground();
+        };
+        if (foregroundWorker && foregroundCamera && foregroundId !== undefined) {
+          const pending: [string, StreetAsset[]][] = [];
+          const seen = new Set<string>();
+          let reading = 0;
+          const current = () => active() && foregroundReply?.id === foregroundId;
+          const pump = () => {
+            while (
+              current() &&
+              pending.length &&
+              reading < streetGeometryStreaming.foregroundCatalogMeshReads
+            ) {
+              const [id, group] = pending.shift()!;
+              reading++;
+              void loadStreetForeground(archive, id, group, streetStructureMaterials)
+                .then((mesh) => {
+                  if (current() && !loaded.has(mesh.id))
+                    sendStreetRegion({ kind: "streetRegionBatch", serial, meshes: [mesh] });
+                })
+                .catch(() => {})
+                .finally(() => {
+                  reading--;
+                  pump();
+                });
+            }
+          };
+          foregroundReply = {
+            id: foregroundId,
+            accept: (assets) => {
+              if (!current()) return;
+              for (const [id, group] of streetForegroundBatches(
+                assets,
+                request.point,
+                streetStructureMaterials,
+                foregroundCamera,
+              )) {
+                if (seen.has(id) || loaded.has(id)) continue;
+                seen.add(id);
+                pending.push([id, group]);
+              }
+              pump();
+            },
+          };
+          foregroundWorker.postMessage({
+            catalog: "foreground",
+            id: foregroundId,
+            view: foregroundCamera,
+          } satisfies NativeForegroundQuery);
+        }
         const earlyNear =
           garageCamera &&
           nearGarageProofOrigin(garageCamera) &&
@@ -3873,7 +3958,7 @@ export function createStreetWorker(
             },
             active,
             async (point, radius) => {
-              await index?.ready();
+              if (index) await index.ready();
               if (!active()) return [];
               if (request.karst)
                 return (
@@ -3889,6 +3974,9 @@ export function createStreetWorker(
                 restrictInitial,
                 earlyNear,
               );
+              // Let the nearby query claim the shared map members first so
+              // the interior query can reuse its packed archive windows.
+              if (!index) requestInteriors();
               const wide = authored?.wide;
               const nearRadius = Math.min(radius, nativeNearRadius);
               if (!index && !wide && radius > nearRadius) pendingWideRadius = radius;
@@ -3897,6 +3985,7 @@ export function createStreetWorker(
                 index?.buildings(point, regionalRadius, active, undefined, true) ?? [],
                 authored?.assets ?? [],
               ]);
+              stopForeground();
               if (!active()) return [];
               if (native.length) nativeRadius = wide ? radius : nearRadius;
               // Keep the first plan small even when IndexedDB has restored a much wider region.
@@ -4030,7 +4119,11 @@ export function createStreetWorker(
                   },
                 }
               : undefined,
-          ).finally(endSceneLoad);
+            request.preferReadyGeometry,
+          ).finally(() => {
+            stopForeground();
+            endSceneLoad?.();
+          });
           function nativePlan(planned: ReadonlySet<string>, conditional: ReadonlySet<string>) {
             if (!nativeHorizon || index || !streetStructureMaterials) return;
             earlyHorizon = loadHorizon((id) =>

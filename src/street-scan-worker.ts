@@ -27,6 +27,8 @@ import {
   type NativeCatalogCancel,
   type NativeCatalogCancelNear,
   type NativeCatalogReply,
+  type NativeForegroundQuery,
+  type NativeForegroundReply,
   type NativeWorldCollisionQuery,
   type NativeWorldCollisionReply,
   type NativeVegetationQuery,
@@ -66,6 +68,7 @@ let wideCatalogQuery = 0;
 let plantQuery = 0;
 let packedModelsQuery = 0;
 let interiorQuery = 0;
+let foregroundQuery = 0;
 
 async function pack({ file, key, total }: PackRequest) {
   const db = await openStreetIndexCache();
@@ -94,6 +97,7 @@ worker.onmessage = ({
   | GraphicsRequest
   | NativeCatalogOpen
   | NativeCatalogQuery
+  | NativeForegroundQuery
   | NativeCatalogCancel
   | NativeCatalogCancelNear
   | NativeVegetationQuery
@@ -127,6 +131,24 @@ worker.onmessage = ({
       plantQuery = 0;
       packedModelsQuery = 0;
       interiorQuery = 0;
+      foregroundQuery = 0;
+    } else if (data.catalog === "foreground") {
+      foregroundQuery = data.id;
+      if (!catalog || !data.view) return;
+      const source = catalog;
+      const active = () => catalog === source && foregroundQuery === data.id;
+      const end = beginExploreWorkerJob("Scan archive catalog", "Foreground placements");
+      void source
+        .streamForeground(data.view, active, (assets) => {
+          if (active())
+            worker.postMessage({
+              foreground: true,
+              id: data.id,
+              assets,
+            } satisfies NativeForegroundReply);
+        })
+        .catch(() => {})
+        .finally(end);
     } else if (data.catalog === "cancelNear") {
       if (catalogQuery === data.id) catalogQuery = 0;
     } else if (data.catalog === "interiors" && catalog) {

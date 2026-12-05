@@ -165,6 +165,18 @@ export function mountStreetPipelineChart(
   let startedAt = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
   const liveQueues = new Map<StreetPipelineQueueEvent["queue"], StreetPipelineQueueEvent>();
+  const geometryHistory: Extract<StreetPipelineQueueEvent, { queue: "geometry" }>[] = [];
+  const geometryAt = (at: number) => {
+    let low = 0;
+    let high = geometryHistory.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (geometryHistory[middle].at <= at) low = middle + 1;
+      else high = middle;
+    }
+    return low ? geometryHistory[low - 1] : undefined;
+  };
+  let hitGeometry: ((x: number, y: number) => ReturnType<typeof geometryAt>) | undefined;
   const gaps = new Map<StreetPipelineLane, Gap[]>();
   const requestGaps = new Map<StreetPipelineLane, Gap[]>();
   const additionalLanes = new Set<StreetPipelineLane>();
@@ -206,6 +218,13 @@ export function mountStreetPipelineChart(
         return;
       }
       liveQueues.set(event.queue, event);
+      if (event.queue === "geometry") {
+        geometryHistory.push(event);
+        const oldest = capture.oldestAt();
+        let trim = 0;
+        while (trim + 1 < geometryHistory.length && geometryHistory[trim + 1].at < oldest) trim++;
+        if (trim) geometryHistory.splice(0, trim);
+      }
       if (event.queue === "archive") {
         recordGap("Archive reader", event.at, event.state === "reading" ? undefined : event.state);
       } else if (event.queue === "bake") {
@@ -218,7 +237,7 @@ export function mountStreetPipelineChart(
             event.at,
             event.helper === "idle" ? "no-helper-work" : undefined,
           );
-      } else {
+      } else if (event.queue === "visible-pages") {
         const limited = event.waitingToSubmit > 0 && event.pending >= event.pageLimit;
         recordGap("Renderer", event.at, limited ? "submission-limit" : undefined);
       }
@@ -275,11 +294,32 @@ export function mountStreetPipelineChart(
     ready: "Ready to shade",
     shading: "Shading",
   };
-  const updateQueueStatus = (readerCount: number, readCount: number) => {
+  const geometryReasons = {
+    catalog: "Discovering geometry",
+    unrequested: "Input not submitted",
+    cache: "Waiting for mesh cache",
+    archive: "Waiting for archive data",
+    ready: "Head inputs ready",
+    unavailable: "Input missing or failed",
+    foreground: "Waiting for foreground proof",
+    depth: "Waiting for depth proof",
+    admission: "Held by visibility or admission",
+    idle: "No queued geometry",
+  };
+  const geometryOrderReasons = {
+    foreground: "Foreground order reserved",
+    protected: "Head has ordering dependencies",
+    "bypass-limit": "Bypass limit reached",
+    "strict-order": "Strict queue order",
+  };
+  const geometryHeadDescription = (geometry: NonNullable<ReturnType<typeof geometryAt>>) =>
+    `${geometryReasons[geometry.state]}${geometry.orderBlock ? ` · ${geometryOrderReasons[geometry.orderBlock]}` : ""}${geometry.head ? ` · ${geometry.head}` : ""}`;
+  const updateQueueStatus = (readerCount: number, readCount: number, at: number) => {
     const queues = pausedQueues ?? liveQueues;
     const archive = queues.get("archive");
     const visible = queues.get("visible-pages");
     const bake = queues.get("bake");
+    const geometry = geometryAt(at);
     const lines = [
       `File reads in view · ${readerCount} ${readerCount === 1 ? "lane" : "lanes"} · ${readCount} ${readCount === 1 ? "read" : "reads"}`,
     ];
@@ -296,6 +336,11 @@ export function mountStreetPipelineChart(
         `Bake ${bake.preparing}/${bake.inputLimit} preparing · ${bake.ready} ready · ${bakeReasons[bake.state]}`,
       );
     else if (!settings().schedulerEnabled) lines.push("Bake scheduler off");
+    if (geometry?.queue === "geometry")
+      lines.push(
+        `Geometry · ${geometry.queued} queued · ${geometry.ready} ready in lookahead · ${geometry.eligible} same-tier eligible · ${geometry.bypassed} bypassed`,
+        `Last geometry decision · ${geometryHeadDescription(geometry)}`,
+      );
     const text = lines.join("\n");
     if (queueStatus.textContent !== text) queueStatus.textContent = text;
   };
@@ -331,7 +376,7 @@ export function mountStreetPipelineChart(
         fileReads++;
       }
     }
-    updateQueueStatus(fileReadLanes.size, fileReads);
+    updateQueueStatus(fileReadLanes.size, fileReads, now);
     const filesOnly = view.value === "file-reads";
     const groups = filesOnly
       ? [{ label: "File readers", lanes: availableLanes.filter((lane) => fileReadLanes.has(lane)) }]
@@ -457,6 +502,16 @@ export function mountStreetPipelineChart(
       dependency: style.getPropertyValue("--pipeline-gap-dependency").trim(),
       capacity: style.getPropertyValue("--pipeline-gap-capacity").trim(),
     };
+    const sceneLane = laneIndexes.get("Scene worker");
+    hitGeometry =
+      sceneLane === undefined
+        ? undefined
+        : (x, y) => {
+            const top = rowY(sceneLane);
+            if (y < top || y >= top + laneHeight || x < map(visibleFrom)) return;
+            const time = from + ((x - map(from)) / (map(now) - map(from))) * (now - from);
+            return geometryAt(time);
+          };
     drawn = [];
     type Interval = { start: number; end: number; finished: boolean };
     const paintOutline = (
@@ -637,6 +692,11 @@ export function mountStreetPipelineChart(
         ` · Read ${ms(readFrom, readyAt)} ms · Forward ${ms(readyAt, sentAt)} ms` +
         ` · Delivery ${ms(sentAt, span.end)} ms`;
     }
+    const geometry = hitGeometry?.(offsetX, offsetY);
+    if (geometry) {
+      const context = `Geometry decision · ${geometryHeadDescription(geometry)} · ${geometry.ready} ready · ${geometry.eligible} same-tier eligible · ${geometry.bypassed} bypassed`;
+      detail = detail ? `${detail} · ${context}` : context;
+    }
     const overlapping = [...new Set(matches.map(({ span }) => span.stage))].filter(
       (stage) => stage !== span?.stage,
     );
@@ -713,6 +773,8 @@ export function mountStreetPipelineChart(
       additionalLanes.clear();
       scrolledAt = undefined;
       liveQueues.clear();
+      geometryHistory.length = 0;
+      hitGeometry = undefined;
       pausedAt = undefined;
       pausedQueues = undefined;
       previousVisiblePages = undefined;

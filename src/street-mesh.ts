@@ -1,3 +1,9 @@
+import {
+  planReadyGeometry,
+  type GeometryInputState,
+  type GeometryOrderBlock,
+  type GeometryQueueHead,
+} from "./street-geometry-queue";
 import { streetWebgpuOcclusion } from "./street-webgpu-constants";
 import { streetGeometryStreaming } from "./street-streaming-constants";
 import { streetPipelineClock, streetWorkerActivityTrace } from "./street-pipeline-trace";
@@ -378,6 +384,7 @@ export type StreetChunk = StreetMesh & {
   modelName?: string;
   placementLod?: import("./street-placement-probe").PlacementLodLink;
   visualOnly?: true;
+  foregroundPreview?: true;
   overview?: true;
   aggregate?: true;
   indexedTerrain?: "supplement" | "replacement";
@@ -569,6 +576,44 @@ function structureBatches(
   });
 }
 
+export function streetForegroundBatches(
+  assets: StreetAsset[],
+  [x, y]: readonly [number, number],
+  withMaterials: boolean,
+  view: StreetStreamView,
+) {
+  return structureBatches(nearbyStructures(x, y, assets, withMaterials), x, y, new Set(), view);
+}
+
+export async function loadStreetForeground(
+  archive: Archive,
+  id: string,
+  assets: StreetAsset[],
+  withMaterials: boolean,
+) {
+  const [asset] = assets;
+  const mesh =
+    asset.kind === "prop"
+      ? await loadPlacedBatch(
+          id,
+          assets,
+          (range) => placementTable(archive, range, asset.indexed),
+          loadPlacedShape(
+            asset,
+            await indexedDrawableBlocks(archive, asset),
+            withMaterials,
+            sharedShapeTint(assets),
+            undefined,
+            sharedPlacementLayer(assets),
+          ),
+        )
+      : await loadStreetAsset(archive, asset, withMaterials);
+  mesh.foregroundPreview = true;
+  mesh.visualOnly = true;
+  recordStreetGeometryReady(mesh);
+  return mesh;
+}
+
 export type StreetGeometryPhase = "base" | "detail" | "planning" | "remaining";
 
 export function structureBounds(asset: StreetAsset): Bounds | undefined {
@@ -722,6 +767,7 @@ export async function loadStreetRegion(
     };
     deferred: (jobs: StreetDeferredGeometry[]) => void;
   },
+  preferReadyGeometry = false,
 ) {
   const cached = new Set(known),
     wanted: string[] = [],
@@ -998,6 +1044,29 @@ export async function loadStreetRegion(
     }
     if (source.assets.length) return result;
   }
+  const reportGeometryQueue = (
+    state: GeometryQueueHead,
+    queued = 0,
+    ready = 0,
+    eligible = 0,
+    bypassed = 0,
+    head?: string,
+    orderBlock?: GeometryOrderBlock,
+  ) => {
+    const trace = streetWorkerActivityTrace;
+    if (progress && active() && trace?.enabled)
+      trace.snapshot?.({
+        queue: "geometry",
+        state,
+        queued,
+        ready,
+        eligible,
+        bypassed,
+        head,
+        orderBlock,
+      });
+  };
+  if (readStructures) reportGeometryQueue("catalog");
   // Placement discovery and the first terrain reads use independent catalogs.
   const additional = readStructures?.([x, y], structureRadius, (offset, table) => {
     if (!tables.has(offset)) tables.set(offset, Promise.resolve(table));
@@ -1648,9 +1717,15 @@ export async function loadStreetRegion(
     debugId: number;
     blocks?: ReturnType<typeof drawableBlocks>;
     readyAt?: number;
+    input?: "archive" | "ready" | "unavailable";
   };
   const structuresByResource = new Map<string, StructureResource>();
   let resourceSequence = 0;
+  let geometryInputChanged: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+  function notifyGeometryInput() {
+    geometryInputChanged?.resolve();
+    geometryInputChanged = undefined;
+  }
   const archiveReads = new Set<number>();
   let decoding: string | undefined;
   const reportRead = () => geometryStreaming?.reportRead?.(decoding, archiveReads);
@@ -1683,13 +1758,18 @@ export async function loadStreetRegion(
     const blocks = (entry.blocks = asset.indexed
       ? indexedDrawableBlocks(archive, asset)
       : drawableBlocks(archive, asset.streams, asset.system));
-    if (streetWorkerActivityTrace?.enabled)
-      void blocks.then(
-        () => {
-          if (streetWorkerActivityTrace?.enabled) entry.readyAt = streetPipelineClock();
-        },
-        () => {},
-      );
+    entry.input = "archive";
+    void blocks.then(
+      () => {
+        entry.input = "ready";
+        if (streetWorkerActivityTrace?.enabled) entry.readyAt = streetPipelineClock();
+        notifyGeometryInput();
+      },
+      () => {
+        entry.input = "unavailable";
+        notifyGeometryInput();
+      },
+    );
     if (geometryStreaming?.reportRead) {
       archiveReads.add(entry.debugId);
       reportRead();
@@ -1830,6 +1910,16 @@ export async function loadStreetRegion(
     readPriorityRanks.clear();
     readAdmissionScope = geometryStreaming?.admissionScope?.();
   }
+  function geometryPriorityTier(id: string) {
+    return [
+      foreground && !foreground.supportIds.includes(id),
+      offscreenStructures.has(id),
+      foreground && garageExterior.has(id),
+      geometryStreaming && !occluderSeeds.has(id),
+      geometryStreaming && fine.has(id),
+      geometryStreaming && !coarse.has(id),
+    ].reduce((key, flag) => key * 2 + Number(Boolean(flag)), 0);
+  }
   function orderWork() {
     // Keep stock tie order if the previous camera had an active ranking.
     restoreReadPriorityOrder();
@@ -1919,14 +2009,7 @@ export async function loadStreetRegion(
       const [id] = job;
       // Preserve the ordinary fallback and foreground tiers. A hidden
       // proof only lowers priority within its tier.
-      const group = [
-        foreground && !foreground.supportIds.includes(id),
-        offscreenStructures.has(id),
-        foreground && garageExterior.has(id),
-        geometryStreaming && !occluderSeeds.has(id),
-        geometryStreaming && fine.has(id),
-        geometryStreaming && !coarse.has(id),
-      ].reduce((key, flag) => key * 2 + Number(Boolean(flag)), 0);
+      const group = geometryPriorityTier(id);
       return { job, group, distance: rank(job) };
     });
     ordered.sort((a, b) => a.group - b.group || a.distance - b.distance);
@@ -1937,7 +2020,12 @@ export async function loadStreetRegion(
   }
   orderWork();
   const prefetching = new Set<string>();
-  type MeshLookup = { key: string; result: Promise<StreetChunk | undefined>; readyAt?: number };
+  type MeshLookup = {
+    key: string;
+    result: Promise<StreetChunk | undefined>;
+    input: "cache" | "ready" | "unavailable";
+    readyAt?: number;
+  };
   const meshLookups = new Map<string, MeshLookup>();
   let cacheSlots = streetBudgets.cachedStructures;
   function lookupMesh(id: string, batch: StreetAsset[], resource: string) {
@@ -1987,17 +2075,20 @@ export async function loadStreetRegion(
       const waterSchema =
         kind === "water" ? `:inland-water-v${streetMeshCacheVersions.inlandWater}` : "";
       const key = `object-v${version}:${Number(withMaterials)}:${id}:${resource}:${asset.geometryDescriptor ?? ""}:${kind}:${members}${asset.drawable === undefined ? "" : `:${asset.drawable}`}${aggregate ? ":aggregate" : ""}${deckSchema}${groupSchema}${tintSchema}${boundsSchema}${rollerSchema}${fontSchema}${affineSchema}${waterSchema}`;
-      lookup = { key, result: assetCache.get("mesh", key) };
-      meshLookups.set(id, lookup);
-      if (streetWorkerActivityTrace?.enabled) {
-        const pending = lookup;
-        void lookup.result.then(
-          (mesh) => {
-            if (mesh && streetWorkerActivityTrace?.enabled) pending.readyAt = streetPipelineClock();
-          },
-          () => {},
-        );
-      }
+      const pending: MeshLookup = { key, result: assetCache.get("mesh", key), input: "cache" };
+      lookup = pending;
+      meshLookups.set(id, pending);
+      void pending.result.then(
+        (mesh) => {
+          pending.input = mesh ? "ready" : "unavailable";
+          if (mesh && streetWorkerActivityTrace?.enabled) pending.readyAt = streetPipelineClock();
+          notifyGeometryInput();
+        },
+        () => {
+          pending.input = "unavailable";
+          notifyGeometryInput();
+        },
+      );
     }
     return lookup;
   }
@@ -2066,12 +2157,48 @@ export async function loadStreetRegion(
     else if (rankedChanged) notifyPending();
     readAdmissionScope = geometryStreaming?.admissionScope?.();
   }
+  const protectedLodChildren = new Set<string>();
+  for (const replacements of preferred.values())
+    for (const [id] of replacements) protectedLodChildren.add(id);
+  for (const replacement of authoredPreferred.values())
+    if (replacement) protectedLodChildren.add(replacement.job[0]);
+  type StructureJob = (typeof structures)[number];
+  function independentlyDecodable([id, batch]: StructureJob) {
+    const asset = batch[0];
+    return (
+      batch.length === 1 &&
+      asset.placement &&
+      (!asset.kind || asset.kind === "structure") &&
+      !asset.interior &&
+      !asset.aggregate &&
+      !asset.batchStreams &&
+      !asset.affineProps &&
+      !coarse.has(id) &&
+      !protectedLodChildren.has(id) &&
+      !rollerDrawable.test(asset.name) &&
+      !roadBridgeDrawable(asset.name) &&
+      (!showPending || boxes.has(id))
+    );
+  }
+  function geometryInput([id, [asset]]: StructureJob): GeometryInputState {
+    const lookup = meshLookups.get(id)?.input;
+    if (lookup === "cache" || lookup === "ready") return lookup;
+    return structuresByResource.get(resourceKey(asset))?.input ?? "unrequested";
+  }
+  let bypassedHead: string | undefined;
+  let headBypasses = 0;
+  let bypasses = 0;
+  let waitedForHead: string | undefined;
   let terrainTail: Promise<void> | undefined;
   let terrainTailDone = false;
   let admissionChanged = false;
   while (true) {
     if (!active()) return { wanted, meshes, skipped };
-    if (!detailWork && (foregroundObjects >= 5 || performance.now() > detailDeadline)) {
+    if (
+      !detailWork &&
+      (foregroundObjects >= streetGeometryStreaming.foregroundImmediateMeshes ||
+        performance.now() > detailDeadline)
+    ) {
       detailWork = loadDetail();
       void detailWork.catch(() => {});
     }
@@ -2122,7 +2249,9 @@ export async function loadStreetRegion(
       primeGarage = false;
       primeDepth = false;
       flush(1);
-      await foreground.waitForProof();
+      reportGeometryQueue("foreground", structures.length, 0, 0, bypasses, headId);
+      const end = streetWorkerActivityTrace?.("Wait for geometry foreground", headId);
+      await foreground.waitForProof().finally(end);
       continue;
     }
     if (
@@ -2135,11 +2264,14 @@ export async function loadStreetRegion(
       if (foregroundObjects && !readPriority && !geometryStreaming!.occluder()) {
         // Publish the foreground before spending archive slots on distant objects.
         flush(1);
-        await geometryStreaming!.waitForDepth();
+        reportGeometryQueue("depth", structures.length, 0, 0, bypasses, headId);
+        const end = streetWorkerActivityTrace?.("Wait for geometry depth", headId);
+        await geometryStreaming!.waitForDepth().finally(end);
         continue;
       }
     }
     if (!mayRead(headId)) {
+      reportGeometryQueue("admission", structures.length, 0, 0, bypasses, headId);
       hold(structures.shift()!, resourceKey(head));
       continue;
     }
@@ -2187,7 +2319,96 @@ export async function loadStreetRegion(
         : loadResource(asset, entry);
       void work.catch(() => {}).finally(() => prefetching.delete(key));
     }
-    const job = structures.shift()!;
+    let selected = 0;
+    const headInput = cached.has(headId) ? "ready" : geometryInput(headJob);
+    const headWaiting = headInput === "cache" || headInput === "archive";
+    if (progress && ((preferReadyGeometry && headWaiting) || streetWorkerActivityTrace?.enabled)) {
+      if (bypassedHead !== headId) {
+        bypassedHead = headId;
+        headBypasses = 0;
+      }
+      const headTier = geometryPriorityTier(headId);
+      const afterForeground =
+        foregroundObjects >= streetGeometryStreaming.foregroundImmediateMeshes &&
+        !primeDepth &&
+        !primeGarage;
+      const mayBypass = afterForeground && independentlyDecodable(headJob);
+      let sameTier = true;
+      let pendingAlternative = false;
+      const lookahead = structures
+        .slice(1, streetGeometryStreaming.geometryLookaheadJobs + 1)
+        .map((job, index) => {
+          const [id] = job;
+          sameTier &&=
+            geometryPriorityTier(id) === headTier && isRankedRead(job) === isRankedRead(headJob);
+          const input = geometryInput(job);
+          const independent = Boolean(
+            mayBypass && sameTier && independentlyDecodable(job) && !cached.has(id) && mayRead(id),
+          );
+          pendingAlternative ||= independent && (input === "cache" || input === "archive");
+          return { job: index + 1, input, sameTier, independent };
+        });
+      const remaining =
+        preferReadyGeometry && mayBypass
+          ? streetGeometryStreaming.geometryBypassesPerHead - headBypasses
+          : 0;
+      const plan = planReadyGeometry(headInput, lookahead, remaining);
+      const orderBlock = headWaiting
+        ? !afterForeground
+          ? "foreground"
+          : !mayBypass
+            ? "protected"
+            : !preferReadyGeometry
+              ? "strict-order"
+              : !remaining
+                ? "bypass-limit"
+                : undefined
+        : undefined;
+      reportGeometryQueue(
+        headInput,
+        structures.length,
+        plan.ready,
+        plan.eligible,
+        bypasses,
+        headId,
+        orderBlock,
+      );
+      if (plan.next !== undefined) {
+        selected = plan.next;
+        headBypasses++;
+        bypasses++;
+        if (streetWorkerActivityTrace?.enabled)
+          streetWorkerActivityTrace("Dispatch ready geometry", structures[selected][0])();
+      } else if (
+        remaining > 0 &&
+        waitedForHead !== headId &&
+        pendingAlternative &&
+        (headInput === "cache" || headInput === "archive")
+      ) {
+        waitedForHead = headId;
+        const changed = (geometryInputChanged ??= Promise.withResolvers<void>());
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        const end = streetWorkerActivityTrace?.("Compare ready geometry", headId);
+        try {
+          await waitForGeometry(
+            Promise.race([
+              changed.promise,
+              new Promise<void>((resolve) => {
+                timeout = setTimeout(
+                  resolve,
+                  streetGeometryStreaming.geometryBypassMaximumWaitMilliseconds,
+                );
+              }),
+            ]),
+          );
+        } finally {
+          clearTimeout(timeout);
+          end?.();
+        }
+        continue;
+      }
+    }
+    const [job] = structures.splice(selected, 1);
     const [id, batch] = job;
     const asset = batch[0];
     const key = resourceKey(asset);
@@ -2198,6 +2419,7 @@ export async function loadStreetRegion(
       remainingDone();
       continue;
     }
+    const wantedIndex = wanted.length;
     wanted.push(id);
     if (!cached.has(id)) {
       const entry = structuresByResource.get(key)!;
@@ -2206,11 +2428,30 @@ export async function loadStreetRegion(
       const later = shapeKey ? (shapeUses.get(shapeKey) ?? 1) - 1 : 0;
       if (shapeKey) shapeUses.set(shapeKey, later);
       const lookup = lookupMesh(id, batch, key);
+      function reconsiderBypassed() {
+        if (!selected) return false;
+        if (structureOrderChanged()) {
+          wanted.splice(wantedIndex, 1);
+          structures.splice(selected, 0, job);
+          return true;
+        }
+        if (mayRead(id)) return false;
+        wanted.splice(wantedIndex, 1);
+        hold(job, key);
+        return true;
+      }
       if (lookup) {
         if (lookup.readyAt !== undefined)
           streetWorkerActivityTrace?.("Wait for geometry selection", id, lookup.readyAt)();
-        const saved = await waitForGeometry(lookup.result);
+        const endCache =
+          lookup.input === "cache"
+            ? streetWorkerActivityTrace?.("Wait for geometry cache", id)
+            : undefined;
+        const saved = await waitForGeometry(
+          endCache ? lookup.result.finally(endCache) : lookup.result,
+        );
         if (!active()) return { wanted, meshes, skipped };
+        if (saved && reconsiderBypassed()) continue;
         if (saved) {
           meshLookups.delete(id);
           if (shapeKey && !later) takeShape(shapeKey);
@@ -2228,7 +2469,7 @@ export async function loadStreetRegion(
           boxes.delete(id);
           if (!--entry.remaining) structuresByResource.delete(key);
           remainingDone();
-          flush(foregroundObjects++ < 5 ? 1 : 6);
+          flush(foregroundObjects++ < streetGeometryStreaming.foregroundImmediateMeshes ? 1 : 6);
           continue;
         }
       }
@@ -2253,7 +2494,7 @@ export async function loadStreetRegion(
           updateStructureOrder();
           applyReadPriorityAt(0);
           if (structures[0] !== job) {
-            wanted.pop();
+            wanted.splice(wantedIndex, 1);
             if (shapeKey) shapeUses.set(shapeKey, later + 1);
             continue;
           }
@@ -2261,7 +2502,7 @@ export async function loadStreetRegion(
         }
         if (!mayRead(id)) {
           meshLookups.delete(id);
-          wanted.pop();
+          wanted.splice(wantedIndex, 1);
           hold(job, key);
           if (shapeKey) shapeUses.set(shapeKey, later + 1);
           continue;
@@ -2331,6 +2572,13 @@ export async function loadStreetRegion(
         reportRead();
       }
       if (!active()) return { wanted, meshes, skipped };
+      if (selected && !mayRead(id)) {
+        wanted.splice(wantedIndex, 1);
+        if (decoded && lookup)
+          assetCache?.put("mesh", lookup.key, decoded, cachedMeshBytes(decoded));
+        hold(job, key);
+        continue;
+      }
       if (decoded) {
         recordStreetGeometryReady(decoded);
         if (bridgeDeckProxy(asset.name) && decoded.kind !== "skyline")
@@ -2342,9 +2590,12 @@ export async function loadStreetRegion(
       if (boxes.delete(id) && !decoded) notifyPending();
       if (!--entry.remaining) structuresByResource.delete(key);
       remainingDone();
-      flush(decoded && foregroundObjects++ < 5 ? 1 : 6);
+      flush(
+        decoded && foregroundObjects++ < streetGeometryStreaming.foregroundImmediateMeshes ? 1 : 6,
+      );
     }
   }
+  reportGeometryQueue("idle", 0, 0, 0, bypasses);
   for (const id of deferred.keys()) {
     remainingDone();
     const shape = batchShapes.get(id);

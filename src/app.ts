@@ -1,4 +1,4 @@
-import { terrainBakeHelperQuery } from "./street-streaming-constants";
+import { streetGeometryOrderParameter, terrainBakeHelperQuery } from "./street-streaming-constants";
 import { setExploreWorkerConnection } from "./street-worker-tracing";
 import { streetRendererTrace } from "./street-pipeline-trace";
 import { mountStreetPipelineChart } from "./street-pipeline-chart";
@@ -37,6 +37,7 @@ import {
   streetBindlessTexturesStorageKey,
   streetWebgpuQualityStorageKey,
   streetPipelineStorageKey,
+  streetGeometryOrderStorageKey,
   streetTerrainSchedulerStorageKey,
   streetTerrainBakeWorkersStorageKey,
   streetWebgpuResidencyStorageKey,
@@ -137,6 +138,19 @@ function saveExploreSetting(parameter: string, storageKey: string, value: string
   } catch {}
 }
 const pipelineToggle = input("street-show-pipeline");
+const readyGeometryToggle = input("street-ready-geometry");
+const savedGeometryOrder = exploreSetting(
+  streetGeometryOrderParameter,
+  streetGeometryOrderStorageKey,
+);
+readyGeometryToggle.checked = savedGeometryOrder === "1" || savedGeometryOrder === "true";
+readyGeometryToggle.onchange = () => {
+  saveExploreSetting(
+    streetGeometryOrderParameter,
+    streetGeometryOrderStorageKey,
+    readyGeometryToggle.checked,
+  );
+};
 const terrainSchedulerToggle = input("street-terrain-scheduler");
 const terrainBakeWorkers = get<HTMLSelectElement>("street-terrain-bake-workers");
 const streetResidencySelect = get<HTMLSelectElement>("street-webgpu-residency");
@@ -2760,6 +2774,7 @@ function mountStreet(initialDestination?: StreetDestination, webgpuPreview?: Str
         known,
         karst: karstYaw !== undefined ? true : undefined,
         screenStreaming: webgpuPreview ? true : undefined,
+        preferReadyGeometry: readyGeometryToggle.checked ? true : undefined,
         garageStreaming: webgpuPreview && rendererReview.garageStreaming ? true : undefined,
         garageStreamingHandoff:
           webgpuPreview && rendererReview.garageStreamingHandoff ? true : undefined,
