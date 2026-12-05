@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 bcpack-rs = { git = "https://github.com/Ahmet-Dedeler/bcpack-rs", rev = "02a8c4e802800d55b55797a32dbfe8b16d7fc23f" }
+bcpack-bc7 = { package = "bcpack-rs", git = "https://github.com/Ahmet-Dedeler/bcpack-rs", rev = "c23cf5cef7e4aa94f505734a76ebb25c42dc5621", default-features = false }
 
 [profile.release]
 opt-level = "s"

@@ -20,6 +20,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bcpack-rs"
+version = "0.2.0"
+source = "git+https://github.com/Ahmet-Dedeler/bcpack-rs?rev=c23cf5cef7e4aa94f505734a76ebb25c42dc5621#c23cf5cef7e4aa94f505734a76ebb25c42dc5621"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "bitflags"
 version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -237,7 +245,8 @@ dependencies = [
 name = "terrain-bcpack-wasm"
 version = "0.1.0"
 dependencies = [
- "bcpack-rs",
+ "bcpack-rs 0.2.0 (git+https://github.com/Ahmet-Dedeler/bcpack-rs?rev=02a8c4e802800d55b55797a32dbfe8b16d7fc23f)",
+ "bcpack-rs 0.2.0 (git+https://github.com/Ahmet-Dedeler/bcpack-rs?rev=c23cf5cef7e4aa94f505734a76ebb25c42dc5621)",
 ]
 
 [[package]]
