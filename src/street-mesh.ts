@@ -2306,18 +2306,23 @@ export async function loadStreetRegion(
       if (entry.blocks || prefetching.has(key)) continue;
       prefetching.add(key);
       const lookup = lookupMesh(id, batch, key);
-      const work = lookup
-        ? lookup.result.then((saved) =>
-            saved ||
-            !active() ||
-            getCamera?.() !== prefetchCamera ||
-            geometryStreaming?.priority?.() !== prefetchPriority ||
-            !mayRead(id)
-              ? undefined
-              : loadResource(asset, entry),
+      void (async () => {
+        try {
+          if (
+            lookup &&
+            ((await lookup.result) ||
+              !active() ||
+              getCamera?.() !== prefetchCamera ||
+              geometryStreaming?.priority?.() !== prefetchPriority ||
+              !mayRead(id))
           )
-        : loadResource(asset, entry);
-      void work.catch(() => {}).finally(() => prefetching.delete(key));
+            return;
+          await loadResource(asset, entry);
+        } finally {
+          // Release cache hits before the waiting queue checks its read budget again.
+          prefetching.delete(key);
+        }
+      })().catch(() => {});
     }
     let selected = 0;
     const headInput = cached.has(headId) ? "ready" : geometryInput(headJob);
