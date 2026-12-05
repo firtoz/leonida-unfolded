@@ -147,6 +147,7 @@ import {
 import { streetCloudShadow } from "./street-sky-constants";
 import { StreetWebgpuSky, type StreetWebgpuSkyMotion } from "./street-webgpu-sky";
 import { StreetWebgpuWater, type StreetWebgpuWaterPacket } from "./street-webgpu-water";
+import { StreetOceanDrawBatch } from "./street-ocean-draw-batch";
 import { streetWebgpuWaterShader } from "./street-webgpu-water-shader";
 import type { StreetWaterMaterials } from "./street-water-materials";
 import type { StreetWaterOptics } from "./street-water-optics";
@@ -1319,6 +1320,7 @@ export class StreetWebgpuPreview {
   private overheadOcclusion?: StreetShadowSample;
   private distantShadow?: StreetShadowSample;
   private readonly geometry = new Map<StreetChunk, GpuGeometry>();
+  private readonly oceanDrawBatch = new StreetOceanDrawBatch();
   private readonly textures = new Map<NativeTextureInput, GpuDiffuse>();
   private readonly textureAdmission?: StreetWebgpuTextureAdmission<NativeTextureInput, GpuDiffuse>;
   private readonly textureRecoveryLeases = new StreetWebgpuTextureRecoveryLeases<
@@ -3743,8 +3745,16 @@ ${bindings
   ) {
     const frame = this.waterFrame;
     if (!frame || !this.pass || !this.encoder) return;
-    const draws = packets.flatMap((packet) => {
-      if (packet.ranges?.length === 0) return [];
+    const ocean = this.oceanDrawBatch.prepare(packets, this.worldOrigin, performance.now());
+    if (ocean?.retired) this.deleteGeometry(ocean.retired);
+    let mergedUntil = 0;
+    const draws = packets.flatMap((packet, index) => {
+      if (index < mergedUntil || packet.ranges?.length === 0) return [];
+      const packed = ocean?.first === index ? this.mesh(ocean.packet.mesh, true) : undefined;
+      if (packed && ocean) {
+        mergedUntil = ocean.end;
+        return [{ packet: ocean.packet, geometry: packed }];
+      }
       const geometry = this.mesh(packet.mesh, true),
         poses = packet.mesh.instances?.poses;
       if (!geometry || (poses && !this.ensurePropGeometry(geometry, poses, undefined))) return [];

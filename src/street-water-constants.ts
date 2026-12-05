@@ -1,4 +1,9 @@
 export const streetWaterMaterial = { local: 67, ocean: 71 } as const;
+
+export const streetOceanRenderBatch = {
+  maximumBytes: 4 * 1024 * 1024,
+  rebuildIntervalMilliseconds: 150,
+} as const;
 export const streetWaterAnimation = {
   framesPerSecond: 30,
   settledNativeFramesPerSecond: 20,
