@@ -274,9 +274,12 @@ test("the center ray can miss the triangles inside a covering bounds and find th
   ]);
   const indices = new Uint16Array([0, 1, 2, 3, 4, 5]);
   expect(ray.intersects([4, -2, -1, 4, 2, 2], Infinity)).toBe(true);
+  expect(ray.boundsEntry([4, -2, -1, 4, 2, 2], Infinity)).toBe(4);
   expect(ray.depth(vertices, indices, 0, 3, Infinity)).toBe(Infinity);
+  expect(ray.boundsEntry([8, -2, -2, 8, 2, 2], 8)).toBe(8);
   expect(ray.depth(vertices, indices, 3, 3, Infinity)).toBe(8);
   expect(ray.intersects([8, -2, -2, 8, 2, 2], 4)).toBe(false);
+  expect(ray.boundsEntry([8, -2, -2, 8, 2, 2], 4)).toBeUndefined();
 });
 
 test("a depth interval skips foreground cutout triangles", () => {

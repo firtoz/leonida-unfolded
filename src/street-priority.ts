@@ -393,7 +393,7 @@ export function streetCenterSurface(
 
 function streetSurfaceRay(eye: StreetStreamView["eye"], direction: StreetStreamView["eye"]) {
   const [dx, dy, dz] = direction;
-  const intersects = (bounds: Bounds, limit: number, minimum = streetNearPlane) => {
+  const boundsEntry = (bounds: Bounds, limit: number, minimum = streetNearPlane) => {
     let near = minimum;
     let far = limit;
     for (let axis = 0; axis < 3; axis++) {
@@ -401,14 +401,14 @@ function streetSurfaceRay(eye: StreetStreamView["eye"], direction: StreetStreamV
       const end = bounds[axis + 3] - eye[axis];
       const step = direction[axis];
       if (step === 0) {
-        if (start > 0 || end < 0) return false;
+        if (start > 0 || end < 0) return;
         continue;
       }
       near = Math.max(near, Math.min(start / step, end / step));
       far = Math.min(far, Math.max(start / step, end / step));
-      if (near > far) return false;
+      if (near > far) return;
     }
-    return true;
+    return near;
   };
   const depth = (
     vertices: ArrayLike<number>,
@@ -449,5 +449,12 @@ function streetSurfaceRay(eye: StreetStreamView["eye"], direction: StreetStreamV
     }
     return closest;
   };
-  return { eye, direction, intersects, depth };
+  return {
+    eye,
+    direction,
+    boundsEntry,
+    intersects: (bounds: Bounds, limit: number, minimum?: number) =>
+      boundsEntry(bounds, limit, minimum) !== undefined,
+    depth,
+  };
 }

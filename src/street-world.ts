@@ -3541,7 +3541,7 @@ export class StreetWorld {
   ) {
     const caches = this.textureProjections!.surfaces;
     const cached = (caches[sample] ??= new WeakMap());
-    let nearest: CenterSurfaceHit | null = null;
+    const candidates: { chunk: Chunk; entry: number }[] = [];
     for (const chunk of visible) {
       const { mesh } = chunk;
       if (
@@ -3551,7 +3551,16 @@ export class StreetWorld {
         this.superseded(mesh)
       )
         continue;
-      if (!ray.intersects(chunk.bounds, nearest?.depth ?? Infinity)) continue;
+      const entry = ray.boundsEntry(chunk.bounds, Infinity);
+      if (entry !== undefined) candidates.push({ chunk, entry });
+    }
+    // Trace near bounds first so an actual surface can rule out every model
+    // behind it. Bounds alone cannot prove a hit through a doorway or hole.
+    candidates.sort((a, b) => a.entry - b.entry);
+    let nearest: CenterSurfaceHit | null = null;
+    for (const { chunk, entry } of candidates) {
+      if (nearest && entry > nearest.depth) break;
+      const { mesh } = chunk;
       let hit = cached.get(chunk);
       if (hit === undefined) {
         hit = null;
