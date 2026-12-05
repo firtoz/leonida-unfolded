@@ -132,6 +132,7 @@ test("confirmed texture writes use the remaining allowance after oversized scene
   const cleanup = { releaseSubmitted() {} };
   const frame = {
     pass: { end() {} },
+    auxiliaryVertexBuffers: [{}],
     encoder: { finish() {} },
     atlasIndices: new Map(),
     canvas: {},
@@ -168,6 +169,7 @@ test("confirmed texture writes use the remaining allowance after oversized scene
     true,
   );
   expect(accepted).toEqual([false]);
+  expect(frame.auxiliaryVertexBuffers).toEqual([]);
   expect(frame.textureUploadBytes).toBe(limit + 16);
   expect(submissionOrder).toEqual(["base geometry", "submit"]);
 });

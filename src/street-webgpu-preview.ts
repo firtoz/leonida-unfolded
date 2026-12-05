@@ -1443,6 +1443,8 @@ export class StreetWebgpuPreview {
   private pass?: GPURenderPassEncoder;
   private pipeline?: GPURenderPipeline;
   private boundGeometry?: GpuGeometry;
+  private auxiliaryVertexPass?: GPURenderPassEncoder;
+  private readonly auxiliaryVertexBuffers: GPUBuffer[] = [];
   private roadGroup?: GPUBindGroup;
   private readonly layeredMaterials = new WeakMap<
     object,
@@ -4891,8 +4893,8 @@ ${bindings
     pass.setBindGroup(0, batch.camera.batch);
     pass.setPipeline(setup.variants[Number(first.singleSided)]);
     pass.setVertexBuffer(0, batch.vertices);
-    pass.setVertexBuffer(1, batch.road);
-    pass.setVertexBuffer(2, batch.metadata);
+    this.bindAuxiliaryVertexBuffer(pass, 1, batch.road);
+    this.bindAuxiliaryVertexBuffer(pass, 2, batch.metadata);
     pass.setIndexBuffer(batch.indices, "uint32");
     this.terrainTableSurface ??= this.device.createBindGroup({
       layout: this.textureLayout,
@@ -4983,7 +4985,7 @@ ${bindings
     const { mesh, geometry, first, count, atlasIndex, pipeline, road, material, diffuse } = input;
     this.bindInteriorClip(pass, 0);
     this.bindDrawGeometry(pass, pipeline, geometry);
-    pass.setVertexBuffer(1, geometry.road!);
+    this.bindAuxiliaryVertexBuffer(pass, 1, geometry.road!);
     if (road !== this.roadGroup) {
       pass.setBindGroup(2, road);
       this.roadGroup = road;
@@ -5009,7 +5011,7 @@ ${bindings
     const pipeline = batch.roadTable ? this.unifiedTerrainPipeline : this.terrainCellBatchPipeline;
     pass.setPipeline(pipeline!.variants[Number(batch.inputs[0].singleSided)]);
     pass.setVertexBuffer(0, batch.vertices);
-    pass.setVertexBuffer(1, batch.materials);
+    this.bindAuxiliaryVertexBuffer(pass, 1, batch.materials);
     pass.setIndexBuffer(batch.indices, "uint32");
     pass.setBindGroup(1, batch.surface);
     if (batch.roadBindingsDirty) {
@@ -5472,6 +5474,18 @@ ${bindings
     }
   }
 
+  private bindAuxiliaryVertexBuffer(pass: GPURenderPassEncoder, slot: number, buffer: GPUBuffer) {
+    // Material spans often share instance or tangent data. The binding can
+    // carry across those draws, but each new pass starts with empty slots.
+    if (this.auxiliaryVertexPass !== pass) {
+      this.auxiliaryVertexPass = pass;
+      this.auxiliaryVertexBuffers.length = 0;
+    }
+    if (this.auxiliaryVertexBuffers[slot] === buffer) return;
+    pass.setVertexBuffer(slot, buffer);
+    this.auxiliaryVertexBuffers[slot] = buffer;
+  }
+
   private recordSolidOccluder(
     frame: NonNullable<StreetWebgpuPreview["solidFrame"]>,
     mesh: StreetChunk,
@@ -5569,7 +5583,7 @@ ${bindings
     }
     pass.setPipeline(setup!.variants[Number(first.singleSided) + 2 * Number(first.cutout)]);
     pass.setVertexBuffer(0, batch.vertices);
-    pass.setVertexBuffer(1, batch.materials);
+    this.bindAuxiliaryVertexBuffer(pass, 1, batch.materials);
     pass.setIndexBuffer(batch.indices, "uint32");
     this.bindDrawSurface(pass, first.material.group, reference);
     pass.setBindGroup(2, batch.group);
@@ -6180,7 +6194,7 @@ ${bindings
     this.bindInteriorClip(pass, this.portalIndex);
     this.bindDrawGeometry(pass, pipeline, geometry);
     if (road) {
-      pass.setVertexBuffer(1, compactDecal ? geometry.decal! : geometry.road!);
+      this.bindAuxiliaryVertexBuffer(pass, 1, compactDecal ? geometry.decal! : geometry.road!);
       if (road !== this.roadGroup) {
         pass.setBindGroup(2, road);
         this.roadGroup = road;
@@ -6200,9 +6214,11 @@ ${bindings
             prop?.ranges,
           )
         : undefined;
-    if (poses) pass.setVertexBuffer(road ? 2 : 1, packedPoses?.buffer ?? geometry.poses!);
-    if (tangents) pass.setVertexBuffer(poses ? 2 : 1, geometry.tangents!);
-    if (packedTint) pass.setVertexBuffer(tangents ? 3 : 2, geometry.packedVegetationTint!);
+    if (poses)
+      this.bindAuxiliaryVertexBuffer(pass, road ? 2 : 1, packedPoses?.buffer ?? geometry.poses!);
+    if (tangents) this.bindAuxiliaryVertexBuffer(pass, poses ? 2 : 1, geometry.tangents!);
+    if (packedTint)
+      this.bindAuxiliaryVertexBuffer(pass, tangents ? 3 : 2, geometry.packedVegetationTint!);
     const reference = (skyline?.reference ?? surfacesByKind[surface].reference) | coverageWrite;
     this.bindDrawSurface(pass, group, reference);
     if (this.inspection?.active) {
@@ -6544,8 +6560,12 @@ ${bindings
       !remap && (rendererReview.instanceRangeBatch || this.usesAsyncInstancePreparation)
         ? this.packVisiblePoses(geometry, poses, streetAffineInstanceLayout.strideFloats, ranges)
         : undefined;
-    pass.setVertexBuffer(1, remap?.buffer ?? packedPoses?.buffer ?? geometry.poses!);
-    pass.setVertexBuffer(2, bands?.shape ?? geometry.tangents!);
+    this.bindAuxiliaryVertexBuffer(
+      pass,
+      1,
+      remap?.buffer ?? packedPoses?.buffer ?? geometry.poses!,
+    );
+    this.bindAuxiliaryVertexBuffer(pass, 2, bands?.shape ?? geometry.tangents!);
     const color = this.colorMipMaterial(material, this.textureFirstMip(mesh), true);
     if (this.diffuse !== color.group) {
       pass.setBindGroup(1, color.group);
@@ -8246,6 +8266,8 @@ ${bindings
     this.encoder = undefined;
     this.mipEncoder = undefined;
     this.pass = undefined;
+    this.auxiliaryVertexPass = undefined;
+    this.auxiliaryVertexBuffers.length = 0;
     this.waterFrame = undefined;
     if ("hidden" in this.canvas) this.canvas.hidden = !this.ready;
     const geometryReclaimed = this.reclaimGeometrySpace();
@@ -9809,5 +9831,7 @@ ${bindings
     this.encoder = undefined;
     this.mipEncoder = undefined;
     this.pass = undefined;
+    this.auxiliaryVertexPass = undefined;
+    this.auxiliaryVertexBuffers.length = 0;
   }
 }
