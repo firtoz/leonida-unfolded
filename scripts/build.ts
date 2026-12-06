@@ -59,11 +59,21 @@ try {
     throw new Error(
       "Set TERRAIN_ATLAS_SOURCE_URL to the GitHub tree URL of the exact release commit.",
     );
-  if (sourceUrl)
-    for (const name of ["index.html", "demo.html"]) {
+  if (sourceUrl) {
+    const revision = sourceUrl.slice(sourceUrl.lastIndexOf("/") + 1);
+    for (const [name, script] of [
+      ["index.html", "app.js"],
+      ["demo.html", "demo.js"],
+    ]) {
       const html = await readFile(join(out, name), "utf8");
-      await writeFile(join(out, name), html.replace('href="./SOURCE.txt"', `href="${sourceUrl}"`));
+      await writeFile(
+        join(out, name),
+        html
+          .replace('href="./SOURCE.txt"', `href="${sourceUrl}"`)
+          .replace(`src="./${script}"`, `src="./${script}?v=${revision}"`),
+      );
     }
+  }
   await writeFile(
     join(out, "SOURCE.txt"),
     sourceUrl
