@@ -72,6 +72,7 @@ import {
   streetDecalDepthBias,
   surfacePaletteMode,
   streetDrawColorRoute,
+  vehiclePropPaintEffect,
   vehiclePropPaintEffects,
 } from "./street-material-constants";
 import { StreetOcclusionReview } from "./street-occlusion-review";
@@ -1448,6 +1449,7 @@ export class StreetWorld {
         check(terrainTexturePrefix + "diffuse:" + span.room.projected);
         if (span.room.glass) for (const id of roomGlassTextures(span.room.glass)) check(id);
       } else if (span.texture) check(span.texture, span.ground ?? mesh.kind === "terrain");
+      else if (span.bump && this.lightingMaterials) check(span.bump);
       else if (span.fallback || mesh.kind === "prop") track("Fallback");
     }
     if (rendererReview.waterHeightCoverage && mesh.inlandWater?.uv)
@@ -3797,7 +3799,7 @@ export class StreetWorld {
         promote(visibleMaterials, span.texture, rank);
       }
       if (
-        hit === cutoutHits?.[index] &&
+        (hit === cutoutHits?.[index] || span.unsupportedEffect === vehiclePropPaintEffect) &&
         span.bump &&
         chunk.mesh.terrainTangents &&
         this.lightingMaterials &&
@@ -4391,6 +4393,13 @@ export class StreetWorld {
         const extent = spanBounds?.[index];
         const inFrame = extent ? onScreen(extent, horizon) : objectInFrame;
         const surfaceFocus = sampledSpans.get(span);
+        if (!texture && bump && inFrame && this.lightingMaterials) {
+          const range = streetDistance(extent ?? bounds, camera.eye);
+          if (!this.loading || range < streetWebgpuNearPropPrefetchMeters ** 2) {
+            if (range < (objectNormals.get(bump) ?? Infinity)) objectNormals.set(bump, range);
+            nativeSurfaceSources?.add(bump);
+          }
+        }
         const demandLayers = (ids: string[]) =>
           layeredMaterials.push({ ids, score: objectScore, focus: surfaceFocus });
         const closeFacade = Boolean(
@@ -8936,6 +8945,7 @@ export class StreetWorld {
         fullPalette = false,
         diffuseCutout?: StreetDiffuseCutout,
         grassCoverageGain?: number,
+        vehiclePaintNormal = false,
       ) => {
         const alphaMasked = masked || (foliage && !vertexPalette);
         if (!count) return;
@@ -8963,7 +8973,8 @@ export class StreetWorld {
           previewEligible &&
           !projected &&
           (gpu.instanceMode ||
-            (texture && (detailNormal || fullPalette || foliage || diffuseCutout)));
+            detailNormal ||
+            (texture && (fullPalette || foliage || diffuseCutout)));
         const nativeKey =
           drawNativeSkyline && texture ? this.nativeTextureRecipes.get(texture)?.id : undefined;
         const coarseSkyline = nativeKey?.startsWith(closeMaterialPrefix)
@@ -9023,6 +9034,7 @@ export class StreetWorld {
                       foliageLighting,
                       diffuseCutout,
                       grassCoverageGain,
+                      vehiclePaintNormal,
                     },
                   )
                 : previewEligible &&
@@ -9119,6 +9131,7 @@ export class StreetWorld {
         let currentBumpStrength: number | undefined;
         let currentDiffuseCutout: StreetDiffuseCutout | undefined;
         let currentGrassCoverageGain: number | undefined;
+        let currentVehiclePaintNormal = false;
         const compactGround =
           ground && !fallback && !drawLegacyOpaque && chunk.mesh.kind === "terrain"
             ? previewChunk
@@ -9139,6 +9152,7 @@ export class StreetWorld {
             false,
             currentDiffuseCutout,
             currentGrassCoverageGain,
+            currentVehiclePaintNormal,
           );
         };
         const flush = () => {
@@ -10048,10 +10062,11 @@ export class StreetWorld {
           const diffuseCutout = previewProp && alphaMasked ? span.diffuseCutout : undefined;
           const grassCoverageGain =
             previewProp?.stableGrassCoverage && alphaMasked ? span.grassCoverageGain : undefined;
+          const vehiclePaintNormal = span.unsupportedEffect === vehiclePropPaintEffect;
           const bump =
             this.lightingMaterials &&
             (!foliage || previewProp?.authoredTreeNormals) &&
-            primary &&
+            (primary || vehiclePaintNormal) &&
             chunk.mesh.terrainTangents &&
             span.bump
               ? this.terrainTextures.get(span.bump)
@@ -10191,6 +10206,7 @@ export class StreetWorld {
             currentBumpStrength !== strength ||
             currentDiffuseCutout !== diffuseCutout ||
             currentGrassCoverageGain !== grassCoverageGain ||
+            currentVehiclePaintNormal !== vehiclePaintNormal ||
             projected !== Boolean(replacement) ||
             masked !== alphaMasked ||
             singleSided !== Boolean(span.singleSided)
@@ -10202,6 +10218,7 @@ export class StreetWorld {
             currentBumpStrength = strength;
             currentDiffuseCutout = diffuseCutout;
             currentGrassCoverageGain = grassCoverageGain;
+            currentVehiclePaintNormal = vehiclePaintNormal;
             projected = Boolean(replacement);
             masked = alphaMasked;
             singleSided = Boolean(span.singleSided);

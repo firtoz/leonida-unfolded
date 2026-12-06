@@ -189,6 +189,11 @@ import {
 } from "./street-stencil-constants";
 import { streetWebgpuProjection } from "./street-camera-projection";
 import { overviewTerrainTileSize, terrainSectorMeters } from "./street-grid";
+import {
+  unresolvedVehiclePaintMaterial,
+  unresolvedVehiclePaintSrgb,
+  vehiclePropPaintNormal,
+} from "./street-material-constants";
 import type { StreetLighting } from "./street-lighting";
 import {
   streetDecalDepthBias,
@@ -484,6 +489,7 @@ fn fallbackColor(v: Vertex, n: vec3<f32>, distance: f32) -> vec3<f32> {
     case 65: { return vec3(.47, .56, .35); }
     case 66, ${standardPaletteMaterial}: { return vec3(.72, .60, .47); }
     case 68: { return vec3(.34, .35, .36); }
+    case ${unresolvedVehiclePaintMaterial}: { return vec3(${unresolvedVehiclePaintSrgb}); }
     case ${streetSkylineMaterial.distant}, ${streetSkylineMaterial.aggregate}: { return vec3(.49, .53, .55); }
     case 73: { return vec3(.46, .45, .42); }
     case ${streetOverviewLandMaterial}: { return mix(vec3(.53, .49, .39), vec3(.43, .49, .34), abs(n.z)); }
@@ -873,8 +879,10 @@ fn propNormal(v: Vertex, front: bool) -> vec3<f32> {
   if (surfaceMaterial.flags.w != ${streetWebgpuPropNormalMode.none}u) {
     let rg = textureSample(detailNormal,detailNormalSampler,v.uv).rg;
     let tree = surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.authoredTree}u;
-    let authored = tree || surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.authored}u;
-    let xy = select((rg*255.0-128.0)/127.0,2.0*rg-1.0,authored);
+    let vehiclePaint = surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.vehiclePaint}u;
+    let authored = tree || vehiclePaint || surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.authored}u;
+    let channels = select(rg,clamp(rg-${vehiclePropPaintNormal.unormCenterOffset},vec2(0.0),vec2(1.0)),vehiclePaint);
+    let xy = select((rg*255.0-128.0)/127.0,2.0*channels-1.0,authored);
     let n = surfaceNormalOf(v);
     let axis = v.roadTangent.xyz-n*dot(v.roadTangent.xyz,n);
     if (dot(axis,axis)>.000001 && v.roadTangent.w!=0.0) {
@@ -882,8 +890,9 @@ fn propNormal(v: Vertex, front: bool) -> vec3<f32> {
       // Tree wind materials interpret the packed tangent sign opposite to ordinary prop maps.
       let handedness = sign(v.roadTangent.w)*select(1.0,-1.0,tree);
       let bitangent = cross(tangent,n)*handedness;
-      let z = sqrt(max(.0001,1.0-dot(xy,xy)));
       let scaled = xy*select(1.0,surfaceMaterial.normal.x,authored);
+      let slope = select(xy,scaled,vehiclePaint);
+      let z = sqrt(max(.0001,1.0-dot(slope,slope)));
       let facing = select(1.0,-1.0,tree && !front);
       normal = safeNormalize(tangent*scaled.x+bitangent*scaled.y+n*(z*facing));
     }
@@ -1182,6 +1191,7 @@ export type StreetWebgpuPropInputs = {
   fullPalette?: boolean;
   normal?: StreetTextureHandle;
   strength?: number;
+  vehiclePaintNormal?: boolean;
   instancePalette?: {
     source: SurfaceInstancePalette;
     mask?: StreetTextureHandle;
@@ -6691,15 +6701,14 @@ ${bindings
     inputs: StreetWebgpuPropInputs,
   ) {
     if (mesh.packedSlodCenter || inputs.ranges?.length === 0 || (cutout && !texture)) return false;
-    // Keep the authored diffuse and cutout while the optional normal streams.
+    // Keep the opaque fallback or authored diffuse while the optional normal streams.
     if (
-      texture &&
       (mesh.kind === "prop" ||
         mesh.kind === "foliage" ||
         (mesh.kind === "structure" && !mesh.instances)) &&
       mesh.terrainTangents &&
       inputs.normal &&
-      this.hasTextureInput(texture) &&
+      (!texture || this.hasTextureInput(texture)) &&
       !this.useTextureInput(inputs.normal)
     )
       inputs = { ...inputs, normal: undefined };
@@ -7072,11 +7081,13 @@ ${bindings
       groups.set(view, variants);
     }
     const mode = normal
-      ? inputs.strength === undefined
-        ? streetWebgpuPropNormalMode.generated
-        : authoredTree
-          ? streetWebgpuPropNormalMode.authoredTree
-          : streetWebgpuPropNormalMode.authored
+      ? inputs.vehiclePaintNormal
+        ? streetWebgpuPropNormalMode.vehiclePaint
+        : inputs.strength === undefined
+          ? streetWebgpuPropNormalMode.generated
+          : authoredTree
+            ? streetWebgpuPropNormalMode.authoredTree
+            : streetWebgpuPropNormalMode.authored
       : streetWebgpuPropNormalMode.none;
     const key = `${Number(Boolean(inputs.fullPalette))}:${mode}:${inputs.strength ?? 1}:${inputs.vegetationFade ?? ""}:${Number(Boolean(inputs.foliageLighting))}:${Number(filterVegetation)}:${inputs.diffuseCutout ?? ""}:${inputs.grassCoverageGain ?? ""}`;
     const resident = variants.get(key);

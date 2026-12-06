@@ -236,6 +236,7 @@ export const streetWebgpuPropNormalMode = {
   generated: 1,
   authored: 2,
   authoredTree: 3,
+  vehiclePaint: 4,
 } as const;
 export const streetWebgpuPropTangentStrideBytes = 4 * Int16Array.BYTES_PER_ELEMENT;
 export const streetWebgpuPackedTintAttributes = {

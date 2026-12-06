@@ -61,6 +61,14 @@ test("worker demand keeps visible layer-only spans and filters ordinary object c
   expect(demand?.nativeMeshSpans).toEqual([2]);
 });
 
+test("an opaque color fallback can still request its authored normal", () => {
+  const demand = prepareStreetTextureDemand(
+    mesh("prop", [{ texture: null, bump: "authored-normal" }, { texture: null }]),
+  );
+  expect(demand?.objectSpans).toEqual([0]);
+  expect(demand?.material).toBeUndefined();
+});
+
 test("canopy and foliage requests preserve the first occurrence across repeated spans", () => {
   const atlas = canopyAtlasPrefix + "sample";
   const spans = [{ texture: atlas }, { texture: "leaf" }, { texture: atlas }, { texture: "leaf" }];

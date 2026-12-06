@@ -57,6 +57,10 @@ import {
   type StreetDestination,
 } from "./street-destination";
 import {
+  unresolvedVehiclePaintMaterial,
+  unresolvedVehiclePaintSrgb,
+} from "./street-material-constants";
+import {
   standardPaletteMaterial,
   terrainDetailUnits,
   terrainProjectedDetailFloor,
@@ -1714,6 +1718,7 @@ void main(){
   if(material==65.0)base=vec3(0.47,0.56,0.35);
   else if(material==66.0||material==${standardPaletteMaterial}.0)base=vec3(0.72,0.60,0.47);
   else if(material==68.0)base=vec3(0.34,0.35,0.36);
+  else if(material==${unresolvedVehiclePaintMaterial}.0)base=vec3(${unresolvedVehiclePaintSrgb});
   else if(material==${streetSkylineMaterial.distant}.0||material==${streetSkylineMaterial.aggregate}.0)base=vec3(0.49,0.53,0.55);
   else if(material==73.0)base=vec3(0.46,0.45,0.42);
   else if(material==${streetOverviewLandMaterial}.0){

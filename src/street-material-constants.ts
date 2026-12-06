@@ -75,6 +75,15 @@ export const standardDecalEffect = 0xe0b4c573;
 export const layeredGroundEffect = 0xcd8ceb5e;
 export const staticTwoLayerEffect = 0x77d8ab27;
 export const vehiclePropPaintEffect = 0xf25d4644; // standard_vehicle_2lyr_prop
+export const vehiclePropPaintNormal = {
+  bindingHash: 0x84c69350,
+  strengthOffset: 0x0c,
+  primaryUvOffset: 0x14,
+  enabledOffset: 0xd4,
+  unormCenterOffset: 0.5 / 255,
+} as const;
+export const unresolvedVehiclePaintMaterial = 79;
+export const unresolvedVehiclePaintSrgb = 0.46;
 export const vehicleReflectorPropPaintEffect = 0x4f1964cc; // standard_vehicle_2lyr_reflector_prop
 export const vehiclePropPaintEffects: ReadonlySet<number> = new Set([
   vehiclePropPaintEffect,

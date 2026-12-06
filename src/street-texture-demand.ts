@@ -44,6 +44,7 @@ export function prepareStreetTextureDemand(mesh: StreetChunk): StreetTextureDema
     if (object && !noDecalColor) {
       if (
         texture ||
+        span.bump ||
         span.propLayers ||
         span.staticLayers ||
         span.room ||

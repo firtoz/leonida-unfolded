@@ -31,7 +31,10 @@ import {
   standardDecalEffect,
   layeredGroundEffect,
   staticTwoLayerEffect,
+  vehiclePropPaintEffect,
   vehiclePropPaintEffects,
+  vehiclePropPaintNormal,
+  unresolvedVehiclePaintMaterial,
   emissiveLightmapEffect,
   emissivePaletteEffect,
   windDecalEffect,
@@ -3288,6 +3291,8 @@ function chunk(
     appearance: appearance?.spans.some(
       (span) =>
         span.texture ||
+        span.bump ||
+        span.unsupportedEffect !== undefined ||
         span.vertexPalette ||
         span.water ||
         span.cutout ||
@@ -6024,6 +6029,12 @@ function appendDrawable(
           if (terrain.parallax) terrain = undefined;
         }
       }
+      const unresolvedVehiclePaint =
+        material === 66 &&
+        ground === undefined &&
+        !overlay &&
+        !cutout &&
+        effect === vehiclePropPaintEffect;
       const treeWindBump =
         appearance.authoredTreeNormals && cutout && effect === treeWindCutout.effect;
       let bump: string | undefined;
@@ -6033,7 +6044,7 @@ function appendDrawable(
         ground === undefined &&
         (!appearance.foliage || treeWindBump) &&
         normals &&
-        texture &&
+        (texture || unresolvedVehiclePaint) &&
         !overlay &&
         !terrain &&
         !road &&
@@ -6041,16 +6052,29 @@ function appendDrawable(
         !propLayers?.parallax &&
         uv?.offset === primaryUV?.offset
       ) {
+        const vehicleNormalStrength = unresolvedVehiclePaint
+          ? readVehiclePropPaintNormalStrength(data, binding)
+          : undefined;
         const normal = reflectedColorBinding(
           data,
           binding,
-          treeWindBump ? treeWindCutout.bumpBindingHash : normalBindingHash,
+          unresolvedVehiclePaint
+            ? vehiclePropPaintNormal.bindingHash
+            : treeWindBump
+              ? treeWindCutout.bumpBindingHash
+              : normalBindingHash,
         );
-        if (normal && normal !== neutralSurfaceNormalTexture && normal !== texture) {
+        if (
+          normal &&
+          normal !== neutralSurfaceNormalTexture &&
+          normal !== texture &&
+          (!unresolvedVehiclePaint || vehicleNormalStrength !== undefined)
+        ) {
           const tangent = terrainTangentStream(gpu, v, vertexCount, placement);
           if (tangent) {
             (appearance.terrainTangents ??= []).push({ first: base, values: tangent });
             bump = terrainTexturePrefix + "normal:" + normal;
+            if (unresolvedVehiclePaint) bumpStrength = vehicleNormalStrength;
             if (treeWindBump) bumpStrength = readTreeWindBumpStrength(data, binding);
             if (effect === standardPaletteEffect) {
               // Standard's first material buffer stores reflected Bumpiness at +0x6c.
@@ -6065,6 +6089,13 @@ function appendDrawable(
           }
         }
       }
+      if (unresolvedVehiclePaint) {
+        // The paint shader treats the reflected images as data inputs to
+        // a runtime color expression. None can stand in for its paint output.
+        texture = null;
+        for (let j = 0; j < vertexCount; j++)
+          vertices[(base + j) * 4 + 3] = unresolvedVehiclePaintMaterial;
+      }
       if (decalLayers && texture && blend)
         (appearance.decalBlend ??= []).push({ first: base, values: blend });
       if (retroChannels && decalLayers && texture)
@@ -6073,7 +6104,12 @@ function appendDrawable(
         (appearance.road ??= []).push({ first: base, ...terrainChannels });
       else if (road && channels) (appearance.road ??= []).push({ first: base, ...channels });
       let textureBounds: Bounds | undefined;
-      if (ground === false || terrain || road || (ground === undefined && texture && !overlay)) {
+      if (
+        ground === false ||
+        terrain ||
+        road ||
+        (ground === undefined && (texture || bump) && !overlay)
+      ) {
         let left = Infinity,
           bottom = Infinity,
           low = Infinity,
@@ -8097,6 +8133,23 @@ for (let i = 0; i < tangentCosines.length; i++) {
   const angle = i * ((2 * Math.PI) / 1023) - Math.PI;
   tangentCosines[i] = Math.cos(angle);
   tangentSines[i] = Math.sin(angle);
+}
+
+function readVehiclePropPaintNormalStrength(data: DataView, binding: number) {
+  const { strengthOffset, primaryUvOffset, enabledOffset } = vehiclePropPaintNormal;
+  const buffers = systemReference(data, binding + 8, 8);
+  const constants =
+    buffers < 0
+      ? -1
+      : systemReference(data, buffers, enabledOffset + Float32Array.BYTES_PER_ELEMENT);
+  if (
+    constants < 0 ||
+    data.getFloat32(constants + primaryUvOffset, true) !== 1 ||
+    !data.getFloat32(constants + enabledOffset, true)
+  )
+    return;
+  const strength = data.getFloat32(constants + strengthOffset, true);
+  return Number.isFinite(strength) ? strength : undefined;
 }
 
 function terrainTangentStream(gpu: DataView, vertex: number, count: number, placement: Placement) {
