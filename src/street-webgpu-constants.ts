@@ -34,6 +34,8 @@ export function isStreetWebgpuResidency(value: string | null): value is StreetWe
 export const streetWebgpuGeometryUploadBytesPerFrame = 16 * 1024 * 1024;
 export const streetWebgpuPlacedDecalGeometryHeadroomBytes = 8 * 1024 * 1024;
 export const streetWebgpuMaxFramesInFlight = 2;
+// Allow two 60 Hz refresh intervals before waking a stalled worker callback.
+export const streetWebgpuWorkerFrameWakeMilliseconds = 1000 / 30;
 export const streetWebgpuInstancePreparation = {
   maximumInputBytesPerBatch: 256 * 1024,
   movingInputBytesPerBatch: 64 * 1024,

@@ -1,4 +1,5 @@
 import { streetRendererTrace } from "./street-pipeline-trace";
+import { streetWebgpuWorkerFrameWakeMilliseconds } from "./street-webgpu-constants";
 import type { SendStreetTextureRequest } from "./protocol";
 import { streetMeshMapDefaultZoom } from "./street-culling-debug-constants";
 import { streetControlPosition, streetControlValue, streetWheelSteps } from "./street-controls";
@@ -2110,6 +2111,7 @@ export class StreetView {
   private workerRoller?: StreetViewWorkerHud["roller"];
   private rollerTarget?: string;
   private frame = 0;
+  private workerFrameWake = 0;
   private paused = false;
   private windowBlurred = false;
   private deferredTextures: Parameters<StreetWorld["installTexture"]>[] = [];
@@ -3271,8 +3273,7 @@ export class StreetView {
     this.lastSpace = -Infinity;
     this.nextWaterFrame = Infinity;
     this.cancelWaterTimer();
-    cancelAnimationFrame(this.frame);
-    this.frame = 0;
+    this.cancelRenderFrame();
     clearTimeout(this.motionTimer);
     this.motionTimer = 0;
     clearTimeout(this.shadowTimer);
@@ -3339,8 +3340,27 @@ export class StreetView {
 
   private draw(sceneChanged = true) {
     if (sceneChanged) this.sceneDirty = true;
-    if (!this.paused && !this.backgrounded && !this.frame)
+    if (this.paused || this.backgrounded || this.frame) return;
+    if (!this.workerHost) {
       this.frame = requestAnimationFrame((now) => this.render(now));
+      return;
+    }
+    this.frame = requestAnimationFrame((now) => {
+      clearTimeout(this.workerFrameWake);
+      this.workerFrameWake = 0;
+      this.render(Math.max(now, this.time));
+    });
+    this.workerFrameWake = streetTimers.setTimeout(() => {
+      this.cancelRenderFrame();
+      this.render(performance.now());
+    }, streetWebgpuWorkerFrameWakeMilliseconds);
+  }
+
+  private cancelRenderFrame() {
+    cancelAnimationFrame(this.frame);
+    this.frame = 0;
+    clearTimeout(this.workerFrameWake);
+    this.workerFrameWake = 0;
   }
 
   private uploadDeferredTextures() {
@@ -4053,7 +4073,7 @@ export class StreetView {
     this.nativeClouds?.dispose();
     this.frameBudget?.dispose();
     this.gl?.deleteTexture(this.aerial);
-    cancelAnimationFrame(this.frame);
+    this.cancelRenderFrame();
     this.gl?.deleteBuffer(this.geometry);
     this.gl?.deleteBuffer(this.elements);
     if (this.gl) disposeOpaque(this.gl);
