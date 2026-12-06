@@ -42,13 +42,30 @@ fn instancePaletteTint(tint:vec4<f32>, instance:u32) -> vec4<f32>{
   return result;
 }
 
-fn sampleInstancePalette(v:Vertex,front:bool) -> vec4<f32>{
+fn sampleMaskedPalette(v:Vertex,front:bool,maskScale:f32,backBlend:f32) -> vec4<f32>{
   let sampled=textureSample(diffuse,baseSampler,v.uv);
   let alpha=textureSample(instancePaletteMask,baseSampler,v.uv).a;
-  let mask=1.0-bitcast<f32>(instancePalette[${layout.maskScaleWord}])*(1.0-alpha);
-  let back=select(bitcast<f32>(instancePalette[${layout.backBlendWord}]),0.0,front);
+  let mask=1.0-maskScale*(1.0-alpha);
+  let back=select(backBlend,0.0,front);
   let source=mix(linearColor(sampled.rgb),vec3(1.0),back);
   return vec4(srgbColor(source*mix(vec3(1.0),v.tint.rgb,mask)),sampled.a);
+}
+
+fn sampleInstancePalette(v:Vertex,front:bool) -> vec4<f32>{
+  return sampleMaskedPalette(v,front,bitcast<f32>(instancePalette[${layout.maskScaleWord}]),bitcast<f32>(instancePalette[${layout.backBlendWord}]));
+}
+
+@fragment fn fragmentMaskedPalette(v:Vertex,@builtin(front_facing) front:bool) -> @location(0) vec4<f32>{
+  let sampled=sampleMaskedPalette(v,front,surfaceMaterial.alternate.x,surfaceMaterial.alternate.y);
+  if(rejectsDiffuse(sampled.a,v)){discard;}
+  return shadeSurface(v,sampled,true,false,vec3(0.0),false);
+}
+
+@fragment fn fragmentMaskedPaletteNormal(v:Vertex,@builtin(front_facing) front:bool) -> @location(0) vec4<f32>{
+  let sampled=sampleMaskedPalette(v,front,surfaceMaterial.alternate.x,surfaceMaterial.alternate.y);
+  let normal=propNormal(v,front);
+  if(rejectsDiffuse(sampled.a,v)){discard;}
+  return shadeSurface(v,sampled,true,false,normal,true);
 }
 
 @fragment fn fragmentInstancePalette(v:Vertex,@builtin(front_facing) front:bool) -> @location(0) vec4<f32>{

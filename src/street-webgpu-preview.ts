@@ -261,6 +261,7 @@ import {
   streetWebgpuTextureReturnHeadroomBytes,
   streetWebgpuTextureReturnReclaimBytes,
   streetWebgpuInstancePaletteLayout,
+  streetWebgpuMaskedPaletteUniform,
   streetWebgpuLayeredMaterialFloats,
   streetWebgpuTerrainSectorPageUniform,
   streetWebgpuTerrainSectorPageMode,
@@ -1166,6 +1167,8 @@ type PropVertexMode =
   | "rigidNormal"
   | "rigidPalette"
   | "rigidPaletteNormal"
+  | "maskedPalette"
+  | "maskedPaletteNormal"
   | "affine"
   | "affineNormal"
   | "packedTint"
@@ -1189,6 +1192,11 @@ export type StreetMeshDebugDraw = {
 export type StreetWebgpuPropInputs = {
   ranges?: readonly Pick<InstanceTile, "first" | "count">[];
   fullPalette?: boolean;
+  maskedPalette?: {
+    mask: StreetTextureHandle;
+    maskScale: number;
+    backBlend: number;
+  };
   normal?: StreetTextureHandle;
   strength?: number;
   vehiclePaintNormal?: boolean;
@@ -1497,6 +1505,7 @@ export class StreetWebgpuPreview {
   private inspection?: StreetFrameInspector;
   private inspectionImageReaders?: ((value: Blob | null) => void)[];
   private inspectionReader?: StreetFrameInspectorTextureReader;
+  private readonly maskedPaletteGroups = new WeakMap<GPUTextureView, GPUBindGroup>();
   private inspectionDescriptors?: WeakMap<GPURenderPipeline, GPURenderPipelineDescriptor>;
   private readonly inspectionLayers = new WeakMap<GPUBindGroup, readonly GPUTexture[]>();
 
@@ -1612,6 +1621,7 @@ export class StreetWebgpuPreview {
     private readonly textureLayout: GPUBindGroupLayout,
     private readonly propTextureLayout: GPUBindGroupLayout,
     private readonly propPaletteLayout: GPUBindGroupLayout,
+    private readonly maskedPaletteLayout: GPUBindGroupLayout,
     private readonly sampler: GPUSampler,
     private readonly clampSampler: GPUSampler,
     private readonly roadSurfaceSampler: GPUSampler,
@@ -1924,6 +1934,23 @@ export class StreetWebgpuPreview {
             : [cameraLayout, materialLayout, propPaletteLayout],
         }),
       );
+      const maskedPaletteLayout = device.createBindGroupLayout({
+        entries: [
+          {
+            binding: maskBinding,
+            visibility: GPUShaderStage.FRAGMENT,
+            texture: { sampleType: "float" },
+          },
+        ],
+      });
+      const maskedPalettePipelineLayouts = [textureLayout, propTextureLayout].map(
+        (materialLayout) =>
+          device.createPipelineLayout({
+            bindGroupLayouts: shadows
+              ? [cameraLayout, materialLayout, maskedPaletteLayout, shadows.samplingLayout]
+              : [cameraLayout, materialLayout, maskedPaletteLayout],
+          }),
+      );
       const roadLayout = device.createBindGroupLayout({
         entries: [
           {
@@ -1988,6 +2015,8 @@ export class StreetWebgpuPreview {
         rigidNormal: "vertexRigidNormal",
         rigidPalette: "vertexRigidPalette",
         rigidPaletteNormal: "vertexRigidPaletteNormal",
+        maskedPalette: "vertexMain",
+        maskedPaletteNormal: "vertexPropNormal",
         affine: "vertexAffine",
         affineNormal: "vertexAffineNormal",
         packedTint: "vertexPackedTint",
@@ -2026,10 +2055,12 @@ export class StreetWebgpuPreview {
           prop === "normal" ||
           prop === "rigidNormal" ||
           prop === "rigidPaletteNormal" ||
+          prop === "maskedPaletteNormal" ||
           prop === "affineNormal" ||
           prop === "packedTintNormal";
         const hasPackedTint = prop === "packedTint" || prop === "packedTintNormal";
         const hasPalette = prop === "rigidPalette" || prop === "rigidPaletteNormal";
+        const hasMaskedPalette = prop === "maskedPalette" || prop === "maskedPaletteNormal";
         const instances = hasPackedTint
           ? packedTintInstanceBuffer
           : prop === "affine" || prop === "affineNormal"
@@ -2092,9 +2123,11 @@ export class StreetWebgpuPreview {
                 ? roadPipelineLayout
                 : hasPalette
                   ? palettePipelineLayouts[Number(hasPropNormal)]
-                  : hasPropNormal
-                    ? propNormalLayout
-                    : layout,
+                  : hasMaskedPalette
+                    ? maskedPalettePipelineLayouts[Number(hasPropNormal)]
+                    : hasPropNormal
+                      ? propNormalLayout
+                      : layout,
           vertex: {
             module,
             entryPoint: vertexEntry,
@@ -2200,9 +2233,13 @@ export class StreetWebgpuPreview {
                     ? hasPropNormal
                       ? "fragmentInstancePaletteNormal"
                       : "fragmentInstancePalette"
-                    : hasPropNormal
-                      ? "fragmentPropNormal"
-                      : "fragmentMain",
+                    : hasMaskedPalette
+                      ? hasPropNormal
+                        ? "fragmentMaskedPaletteNormal"
+                        : "fragmentMaskedPalette"
+                      : hasPropNormal
+                        ? "fragmentPropNormal"
+                        : "fragmentMain",
             targets: [{ format, blend: state.blend ? decalBlend : undefined }],
             constants: {
               alphaCutout: Number(cutout),
@@ -2758,6 +2795,8 @@ ${bindings
           "rigidNormal",
           "rigidPalette",
           "rigidPaletteNormal",
+          "maskedPalette",
+          "maskedPaletteNormal",
           "affine",
           "affineNormal",
           "packedTint",
@@ -3047,6 +3086,7 @@ ${bindings
         textureLayout,
         propTextureLayout,
         propPaletteLayout,
+        maskedPaletteLayout,
         sampler,
         clampSampler,
         roadSurfaceSampler,
@@ -5867,7 +5907,9 @@ ${bindings
     )
       return false;
     const palette = prop?.instancePalette;
+    const maskedPalette = prop?.maskedPalette;
     if (palette && (!instances || instances.affine)) return false;
+    if (maskedPalette && (instances || !texture)) return false;
     const propMode = packedTint
       ? tangents
         ? "packedTintNormal"
@@ -5876,17 +5918,21 @@ ${bindings
         ? tangents
           ? "rigidPaletteNormal"
           : "rigidPalette"
-        : instances?.affine
+        : maskedPalette
           ? tangents
-            ? "affineNormal"
-            : "affine"
-          : poses
+            ? "maskedPaletteNormal"
+            : "maskedPalette"
+          : instances?.affine
             ? tangents
-              ? "rigidNormal"
-              : "rigid"
-            : tangents
-              ? "normal"
-              : "ordinary";
+              ? "affineNormal"
+              : "affine"
+            : poses
+              ? tangents
+                ? "rigidNormal"
+                : "rigid"
+              : tangents
+                ? "normal"
+                : "ordinary";
     const compactDecal = surfaceLayer === "compactDecal";
     const pipelines = compactDecal
       ? this.compactDecalPipelines
@@ -5975,7 +6021,14 @@ ${bindings
     if (!sourceMaterial) return false;
     const normal = prop?.normal ? this.textureForDraw(prop.normal) : undefined;
     if (prop?.normal && !normal) return false;
-    const paletteGroup = palette && this.instancePaletteGroup(geometry, mesh, palette);
+    const mask =
+      maskedPalette && this.useTextureInput(maskedPalette.mask)
+        ? this.textureForDraw(maskedPalette.mask)
+        : undefined;
+    if (maskedPalette && !mask) return false;
+    const paletteGroup = mask
+      ? this.maskedPaletteGroup(mask.view)
+      : palette && this.instancePaletteGroup(geometry, mesh, palette);
     if (palette && !paletteGroup) return false;
     if (surface === "object") {
       sourceMaterial.objectFrame = this.frame;
@@ -6101,6 +6154,7 @@ ${bindings
       prop &&
       (filterVegetation ||
         prop.fullPalette ||
+        maskedPalette ||
         normal ||
         prop.vegetationFade ||
         prop.diffuseCutout ||
@@ -6259,7 +6313,7 @@ ${bindings
         [surfaceLayer ?? surface, prop && propMode, cutout && "cutout"].filter(Boolean).join(" / "),
         layers
           ? [...layers, texture ? sourceMaterial.texture : undefined, normal?.texture]
-          : [texture ? sourceMaterial.texture : undefined, normal?.texture],
+          : [texture ? sourceMaterial.texture : undefined, normal?.texture, mask?.texture],
         packedPoses?.revision,
         packedPoses?.ranges,
       );
@@ -6990,6 +7044,18 @@ ${bindings
     return true;
   }
 
+  private maskedPaletteGroup(view: GPUTextureView) {
+    let group = this.maskedPaletteGroups.get(view);
+    if (!group) {
+      group = this.device.createBindGroup({
+        layout: this.maskedPaletteLayout,
+        entries: [{ binding: streetWebgpuInstancePaletteLayout.maskBinding, resource: view }],
+      });
+      this.maskedPaletteGroups.set(view, group);
+    }
+    return group;
+  }
+
   private instancePaletteGroup(
     geometry: GpuGeometry,
     mesh: StreetChunk,
@@ -7089,7 +7155,7 @@ ${bindings
             ? streetWebgpuPropNormalMode.authoredTree
             : streetWebgpuPropNormalMode.authored
       : streetWebgpuPropNormalMode.none;
-    const key = `${Number(Boolean(inputs.fullPalette))}:${mode}:${inputs.strength ?? 1}:${inputs.vegetationFade ?? ""}:${Number(Boolean(inputs.foliageLighting))}:${Number(filterVegetation)}:${inputs.diffuseCutout ?? ""}:${inputs.grassCoverageGain ?? ""}`;
+    const key = `${Number(Boolean(inputs.fullPalette))}:${mode}:${inputs.strength ?? 1}:${inputs.vegetationFade ?? ""}:${Number(Boolean(inputs.foliageLighting))}:${Number(filterVegetation)}:${inputs.diffuseCutout ?? ""}:${inputs.grassCoverageGain ?? ""}:${inputs.maskedPalette?.maskScale ?? ""}:${inputs.maskedPalette?.backBlend ?? ""}`;
     const resident = variants.get(key);
     if (resident) return resident;
     const data = new ArrayBuffer(streetWebgpuSurfaceMaterialBytes);
@@ -7101,7 +7167,10 @@ ${bindings
     ]);
     const values = new Float32Array(data);
     values[8] = inputs.strength ?? 1;
-    if (inputs.grassCoverageGain !== undefined) {
+    if (inputs.maskedPalette) {
+      values[streetWebgpuMaskedPaletteUniform.maskScaleWord] = inputs.maskedPalette.maskScale;
+      values[streetWebgpuMaskedPaletteUniform.backBlendWord] = inputs.maskedPalette.backBlend;
+    } else if (inputs.grassCoverageGain !== undefined) {
       values[streetWebgpuSurfaceCutout.parametersWord] = inputs.grassCoverageGain;
       values[streetWebgpuSurfaceCutout.modeWord] = streetWebgpuSurfaceCutout.grassCoverage;
     } else if (inputs.diffuseCutout?.[3] !== undefined) {

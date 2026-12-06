@@ -217,6 +217,8 @@ export const streetWebgpuInstancePaletteLayout = {
   variantShiftBase: 8,
   variantShiftMask: 7,
 } as const;
+// Masked vertex tint uses alternate.xy on the dedicated prop pipelines.
+export const streetWebgpuMaskedPaletteUniform = { maskScaleWord: 4, backBlendWord: 5 } as const;
 // Slots in the shared layered material uniform used by the sector-only pass.
 export const streetWebgpuTerrainSectorPageUniform = {
   projection: 0, // primary.xy = origin, primary.zw = inverse span size

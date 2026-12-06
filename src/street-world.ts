@@ -10196,11 +10196,49 @@ export class StreetWorld {
               continue;
             }
           }
+          const nativeMaskedPalette =
+            previewChunk &&
+            paletteMask &&
+            primary &&
+            chunk.mesh.terrainColors &&
+            !instancePalette &&
+            !span.pairedSignBacking &&
+            !span.surfacePaletteAlternate;
+          if (nativeMaskedPalette) {
+            flush();
+            if (
+              previewChunk.drawProp(
+                chunk.mesh,
+                span.first,
+                span.count,
+                primary,
+                Boolean(span.singleSided),
+                alphaMasked,
+                {
+                  normal:
+                    bump ??
+                    (chunk.mesh.terrainTangents ? this.detailNormals.get(primary) : undefined),
+                  strength,
+                  maskedPalette: {
+                    mask: paletteMask,
+                    maskScale: span.surfacePaletteMaskScale ?? 1,
+                    backBlend: span.surfacePaletteBackBlend ?? 0,
+                  },
+                },
+              )
+            ) {
+              drawnOpaque = true;
+              textured++;
+              continue;
+            }
+          }
           const palette =
             instancePalette &&
             gpu.propDirtControls &&
             gpu.propPalettes?.get(instancePalette.paletteKey);
+          // A pending GPU mask can use ordinary diffuse coverage for this frame.
           if (
+            !nativeMaskedPalette &&
             primary &&
             chunk.mesh.terrainColors &&
             (span.surfacePalette === true || paletteMask) &&
