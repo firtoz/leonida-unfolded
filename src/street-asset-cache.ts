@@ -93,7 +93,11 @@ export class StreetAssetCache {
       );
   }
 
-  async get<K extends keyof Assets>(kind: K, id: string): Promise<Assets[K] | undefined> {
+  async get<K extends keyof Assets>(
+    kind: K,
+    id: string,
+    lookup: "inventory" | "direct" = "inventory",
+  ): Promise<Assets[K] | undefined> {
     const trace = streetWorkerActivityTrace?.enabled ? streetWorkerActivityTrace : undefined;
     const end = trace?.("Asset cache lookup", id);
     try {
@@ -102,10 +106,13 @@ export class StreetAssetCache {
       this.db ??= await openCache();
       const db = this.db;
       if (!db) return;
-      // Avoid a storage transaction for every absent asset in a cold scene.
       const terrainTrace = id.includes(dynamicTerrainPrefix) ? trace : undefined;
-      const endInventory = terrainTrace?.("Cache key inventory", id);
-      const keys = await this.cachedKeys(db, kind, prefix).finally(endInventory);
+      let keys: Set<IDBValidKey> | undefined;
+      if (lookup === "inventory") {
+        // Avoid a storage transaction for every absent asset in a cold scene.
+        const endInventory = terrainTrace?.("Cache key inventory", id);
+        keys = await this.cachedKeys(db, kind, prefix).finally(endInventory);
+      }
       if (keys && !keys.has(key)) return;
       const endResult = terrainTrace?.("IndexedDB result", id);
       return await new Promise<Assets[K] | undefined>((resolve) => {

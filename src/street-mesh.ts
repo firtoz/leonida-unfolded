@@ -1076,6 +1076,14 @@ export async function loadStreetRegion(
   });
   void additional?.catch(() => {});
   const cameraCell = cellId([cx, cy]);
+  // Discover detail while the first coarse cell is being loaded and published.
+  const native = readTerrain?.([x, y], reach, 1)
+    .then((assets) => {
+      if (!active()) return;
+      const source = nativeTerrainCells(assets);
+      return source.cells.size ? source : undefined;
+    })
+    .catch(() => undefined);
   if (progress && readTerrain && !surfaceOnly && !cached.has(cameraCell)) {
     const assets = await readTerrain([x, y], 0, -1).catch(() => []);
     if (!active()) return { wanted, meshes, skipped };
@@ -1093,13 +1101,6 @@ export async function loadStreetRegion(
       }
     }
   }
-  const native = readTerrain?.([x, y], reach, 1)
-    .then((assets) => {
-      if (!active()) return;
-      const source = nativeTerrainCells(assets);
-      return source.cells.size ? source : undefined;
-    })
-    .catch(() => undefined);
   const readBaseCells = async (requested: DetailCell[]): Promise<Map<string, RegionCell>> => {
     const terrain = await native;
     if (!active() || !terrain) return emptyTerrain;
@@ -1148,14 +1149,16 @@ export async function loadStreetRegion(
     const bounds = tileBounds.get(cellId(cell));
     return bounds && rankTerrainBounds ? rankTerrainBounds(bounds) : distanceToCell(cell);
   }
+  function refreshTerrainView() {
+    const view = getCamera?.();
+    if (view === baseView) return;
+    baseView = view;
+    baseFrustum = view && streetTerrainFrustum(view);
+    rankTerrainBounds = view && streetFocusPriority(view);
+  }
   async function loadQueuedBase(visibleOnly: boolean, firstBatchOnly = false) {
     while (queuedBase.size && active()) {
-      const view = getCamera?.();
-      if (view !== baseView) {
-        baseView = view;
-        baseFrustum = view && streetTerrainFrustum(view);
-        rankTerrainBounds = view && streetFocusPriority(view);
-      }
+      refreshTerrainView();
       const batch = [...queuedBase]
         .filter(baseVisible)
         .map((cell) => ({ cell, priority: terrainCellPriority(cell) }))
@@ -1187,7 +1190,12 @@ export async function loadStreetRegion(
   }
   const earlyDetail = Boolean(progress && readTerrain && !surfaceOnly && getCamera?.());
   const publishedDetail = new Set<string>();
-  if (earlyDetail) await loadQueuedBase(true, true);
+  // If the foreground already has a coarse cell, give the first visible
+  // detail cell the next admission. Its geometry identifies the material at
+  // the center and lets its bake overlap the rest of the base cells.
+  const foregroundDetailFirst = earlyDetail && cached.has(cameraCell);
+  if (foregroundDetailFirst) await loadNearbyDetail(true);
+  else if (earlyDetail) await loadQueuedBase(true, true);
   else await loadVisibleBase();
   if (!active()) return { wanted, meshes, skipped };
   const floorCell = near.find((cell) => cellId(cell) === cameraCell);
@@ -1197,10 +1205,8 @@ export async function loadStreetRegion(
     flush(1);
   }
   nearReady?.();
-  // Start the first visible detail cell after the foreground base batch, before
-  // the rest of the visible base cells have consumed the terrain queue.
   if (earlyDetail) {
-    await loadNearbyDetail(true);
+    if (!foregroundDetailFirst) await loadNearbyDetail(true);
     if (!active()) return { wanted, meshes, skipped };
     await loadVisibleBase();
     if (!active()) return { wanted, meshes, skipped };
@@ -1214,6 +1220,7 @@ export async function loadStreetRegion(
     detailProfile = await detailSources;
     const available = detailProfile;
     if (!available) return;
+    refreshTerrainView();
     const detailedCells = near
       .filter((cell) => {
         const source = nearSources.get(cellId(cell));

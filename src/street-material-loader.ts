@@ -3,6 +3,7 @@ import type { StreetPipelineTrace } from "./street-pipeline-trace";
 import type { ArchiveReader } from "./archive";
 import { streetBudgets } from "./street-capacity";
 import { streetTextureCacheVersions } from "./street-cache-versions";
+import { isolatedCenterTerrainPage } from "./street-streaming-constants";
 import { streetTextureAlphaCutout } from "./street-material-constants";
 import { Archive, identify } from "./archive";
 import type { Event, Request } from "./protocol";
@@ -418,11 +419,16 @@ export class StreetMaterialLoader {
       }
       if (!compressed) {
         // A block reload must recover the original GPU payload even if a
-        // decoded image for this material is also cached.
+        // decoded image for this material is also cached. The isolated page
+        // worker has one cache key to check, so it can go straight to that key.
         image =
           nativeBaseColor && nativeReload !== undefined
             ? null
-            : ((await cache?.get("texture", imageKey)) ?? null);
+            : ((await cache?.get(
+                "texture",
+                imageKey,
+                centerTerrainLookahead === isolatedCenterTerrainPage ? "direct" : "inventory",
+              )) ?? null);
         cached = !!image;
         if (!image) {
           const textures = this.openTextures();
