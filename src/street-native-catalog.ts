@@ -1,4 +1,5 @@
 import type { ArchiveReader } from "./archive";
+import { streetBudgets } from "./street-capacity";
 import { Archive, view } from "./archive";
 import { joaat } from "./places";
 import { readDrawableAliases } from "./street-archetypes";
@@ -276,6 +277,7 @@ export class StreetNativeCatalog {
   private readonly interiorDefinitions = new Map<number, Promise<StreetInterior[]>>();
   private readonly models = new Map<number, VegetationModel[]>();
   private readonly plantModels = new Map<number, VegetationModel[]>();
+  private readonly pendingPlantModels = new Map<number, Promise<VegetationModel[]>>();
   private readonly plantMaps = new Map<number, Promise<CatalogPlantMap | null>>();
   private readonly definitions = new Map<number, Awaited<ReturnType<typeof readDrawableAliases>>>();
   private readonly pendingDefinitions = new Map<
@@ -1005,7 +1007,9 @@ export class StreetNativeCatalog {
     grassOnly = false,
     includeLod = false,
   ) {
-    await this.prepare();
+    const trace = streetWorkerActivityTrace?.enabled ? streetWorkerActivityTrace : undefined;
+    const endRegistration = trace?.("Wait for vegetation catalog", "Nearby vegetation");
+    await this.prepare().finally(endRegistration);
     const candidates = this.maps.filter(
       ({ mapFlags, entityBounds }) =>
         !!((mapFlags ?? 0) & 0x400) &&
@@ -1019,6 +1023,7 @@ export class StreetNativeCatalog {
         ) <=
           (grassOnly ? grassQueryRadius : canopyQueryRadius) + 1,
     );
+    const endMaps = trace?.("Read vegetation map metadata", String(candidates.length) + " maps");
     return this.readVegetation(
       candidates,
       active,
@@ -1027,7 +1032,7 @@ export class StreetNativeCatalog {
         vegetationDistance(...point, left, bottom, right, top) <=
           (grass ? grassQueryRadius : canopyQueryRadius),
       includeLod,
-    );
+    ).finally(endMaps);
   }
 
   private async readVegetation(
@@ -1500,6 +1505,8 @@ export class StreetNativeCatalog {
     active: () => boolean,
   ): Promise<NativeVegetation> {
     const { sources } = await this.queryVegetation(point, active, false, true);
+    const trace = streetWorkerActivityTrace?.enabled ? streetWorkerActivityTrace : undefined;
+    const endBindings = trace?.("Resolve vegetation bindings", String(sources.length) + " maps");
     return this.bindPlants(
       sources,
       (batch) => {
@@ -1510,7 +1517,7 @@ export class StreetNativeCatalog {
         );
       },
       active,
-    );
+    ).finally(endBindings);
   }
 
   async queryPackedModels(keys: readonly bigint[], active: () => boolean) {
@@ -1537,9 +1544,17 @@ export class StreetNativeCatalog {
       if (type === undefined ? drawable.type === 4 : drawable.type !== type) continue;
       let candidates = this.plantModels.get(drawable.offset);
       if (!candidates) {
-        candidates = (await this.directory.readMembers([drawable], "full", active)).models.filter(
-          plantDrawable,
-        );
+        let pending = this.pendingPlantModels.get(drawable.offset);
+        if (!pending) {
+          // A submitted header read can serve another request even if the
+          // view that started it is superseded before it finishes.
+          pending = this.directory
+            .readMembers([drawable], "full", () => true)
+            .then(({ models }) => models.filter(plantDrawable))
+            .finally(() => this.pendingPlantModels.delete(drawable.offset));
+          this.pendingPlantModels.set(drawable.offset, pending);
+        }
+        candidates = await pending;
         if (!active()) return;
       }
       this.plantModels.delete(drawable.offset);
@@ -1551,6 +1566,21 @@ export class StreetNativeCatalog {
     }
   }
 
+  private async resolvePlantModel(
+    key: bigint,
+    hash: number,
+    packs: readonly StreetArchiveMember[],
+    active: () => boolean,
+  ) {
+    let model = await this.plantModel(key, hash, active);
+    for (const pack of packs) {
+      if (model || !active()) break;
+      const binding = (await this.loadPack(pack))?.bindings.get(key);
+      if (binding) model = await this.plantModel(binding.key, binding.hash, active, binding.type);
+    }
+    return model;
+  }
+
   private async bindPlants(
     sources: Awaited<ReturnType<StreetNativeCatalog["readVegetation"]>>["sources"],
     include: (batch: VegetationBatch, key: bigint) => boolean,
@@ -1558,7 +1588,7 @@ export class StreetNativeCatalog {
   ): Promise<NativeVegetation> {
     const models: VegetationModel[] = [],
       result: NativeVegetationSource[] = [];
-    const selections = new Map<string, Map<bigint, number | undefined>>();
+    const selections = new Map<string, Map<bigint, Promise<VegetationModel | undefined>>>();
     const modelIds = new Map<VegetationModel, number>();
     const direct = new Map<number, StreetArchiveMember>();
     for (const source of sources)
@@ -1590,31 +1620,34 @@ export class StreetNativeCatalog {
       let selected = selections.get(scope);
       if (!selected) selections.set(scope, (selected = new Map()));
       const batches: VegetationSource["batches"] = [];
-      for (const { batch, key } of source.batches) {
+      const included = source.batches.filter(({ batch, key }) => key && include(batch, key));
+      // Resolve independent keys in a bounded window. Assign model IDs in
+      // source order so aliases and placement batches keep their original binding.
+      const width = streetBudgets.geometryReads;
+      for (let start = 0; start < included.length; start += width) {
         if (!active()) return { sources: [], models: [] };
-        if (!key || !include(batch, key)) continue;
-        let id = selected.get(key);
-        if (!selected.has(key)) {
-          let model = await this.plantModel(key, batch[0], active);
-          for (const pack of packs) {
-            if (model || !active()) break;
-            const binding = (await this.loadPack(pack))?.bindings.get(key);
-            if (binding)
-              model = await this.plantModel(binding.key, binding.hash, active, binding.type);
-          }
-          if (!active()) return { sources: [], models: [] };
-          if (model) {
-            id = modelIds.get(model);
-            if (id === undefined) {
-              id = models.length;
-              models.push(model);
-              modelIds.set(model, id);
+        const window = included.slice(start, start + width);
+        const resolved = await Promise.all(
+          window.map(({ batch, key }) => {
+            let model = selected.get(key);
+            if (!model) {
+              model = this.resolvePlantModel(key, batch[0], packs, active);
+              selected.set(key, model);
             }
+            return model;
+          }),
+        );
+        if (!active()) return { sources: [], models: [] };
+        for (const [index, model] of resolved.entries()) {
+          if (!model) continue;
+          let id = modelIds.get(model);
+          if (id === undefined) {
+            id = models.length;
+            models.push(model);
+            modelIds.set(model, id);
           }
-          selected.set(key, id);
-        }
-        if (id !== undefined) {
-          const row: VegetationSource["batches"][number] = [...batch];
+          const { batch, key } = window[index];
+          const row: VegetationBatch = [...batch];
           row[0] = id;
           row[12] = key;
           batches.push(row);
