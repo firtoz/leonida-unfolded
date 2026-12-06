@@ -88,6 +88,11 @@ export const streetStreamingFocus = {
   centerSurfaceSamples: centerSurfaceSamples.length,
   // Scene projection and readback round differently on the CPU and GPU.
   surfaceDepthTolerance: 0.000002,
+  triangleLeafSize: 48,
+  minimumIndexedTriangles: 144,
+  triangleBoundsRoundoff: 32 * Number.EPSILON,
+  movingEdgeSamplesPerPlan: 4,
+  movingEdgeBudgetMilliseconds: 2,
 } as const;
 
 export const isolatedCenterTerrainPage = "isolated" as const;

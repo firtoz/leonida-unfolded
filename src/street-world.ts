@@ -75,6 +75,7 @@ import {
   vehiclePropPaintEffect,
   vehiclePropPaintEffects,
 } from "./street-material-constants";
+import { StreetFocusTriangleRange } from "./street-focus-index";
 import { StreetOcclusionReview } from "./street-occlusion-review";
 import { prepareGarageMotionOcclusion } from "./street-garage-motion";
 import {
@@ -331,6 +332,10 @@ type StreamingDebugItem = {
   bounds: Bounds;
   range: number;
   anchor?: readonly [number, number];
+};
+type CenterSurfaceCandidates = {
+  grouped: Map<VisibilityCell, Chunk[]>;
+  ungrouped: Chunk[];
 };
 type CenterSurfaceHit = {
   chunk: Chunk;
@@ -729,6 +734,7 @@ export class StreetWorld {
   private retireUnreferencedTextures = false;
   private textureView?: {
     centerCutout?: StreetDrawSpan;
+    deferredEdgeSamples?: true;
     x: number;
     y: number;
     z: number;
@@ -801,6 +807,12 @@ export class StreetWorld {
     surfaces: WeakMap<Chunk, CenterSurfaceHit | null>[];
   };
 
+  private readonly focusTriangleRanges = new WeakMap<
+    Chunk,
+    (StreetFocusTriangleRange | undefined)[]
+  >();
+  private readonly edgeFocusHits: (CenterSurfaceHit | undefined)[] = [];
+  private edgeFocusCursor = 0;
   private focusView?: StreetStreamView;
   private focusCutoutProof?: {
     plan: VisibilityPlan;
@@ -3536,27 +3548,48 @@ export class StreetWorld {
     return cachedProject;
   }
 
-  private closestCenterSurface(
+  private centerSurfaceCandidates(
     visible: readonly Chunk[],
-    ray: ReturnType<typeof streetCenterSurface>,
-    sample: number,
     occluded?: ReadonlySet<Chunk>,
-  ) {
-    const caches = this.textureProjections!.surfaces;
-    const cached = (caches[sample] ??= new WeakMap());
-    const candidates: { chunk: Chunk; entry: number }[] = [];
+  ): CenterSurfaceCandidates {
+    const grouped = new Map<VisibilityCell, Chunk[]>();
+    const ungrouped: Chunk[] = [];
     for (const chunk of visible) {
-      const { mesh } = chunk;
+      const { mesh, visibilityCell } = chunk;
       if (
+        !mesh.appearance?.spans.length ||
         mesh.kind === "foliage" ||
         mesh.kind === "skyline" ||
         occluded?.has(chunk) ||
         this.superseded(mesh)
       )
         continue;
-      const entry = ray.boundsEntry(chunk.bounds, Infinity);
-      if (entry !== undefined) candidates.push({ chunk, entry });
+      if (!visibilityCell) ungrouped.push(chunk);
+      else {
+        const group = grouped.get(visibilityCell);
+        if (group) group.push(chunk);
+        else grouped.set(visibilityCell, [chunk]);
+      }
     }
+    return { grouped, ungrouped };
+  }
+
+  private closestCenterSurface(
+    { grouped, ungrouped }: CenterSurfaceCandidates,
+    ray: ReturnType<typeof streetCenterSurface>,
+    sample: number,
+  ) {
+    const caches = this.textureProjections!.surfaces;
+    const cached = (caches[sample] ??= new WeakMap());
+    const candidates: { chunk: Chunk; entry: number }[] = [];
+    const append = (chunks: readonly Chunk[]) => {
+      for (const chunk of chunks) {
+        const entry = ray.boundsEntry(chunk.bounds, Infinity);
+        if (entry !== undefined) candidates.push({ chunk, entry });
+      }
+    };
+    append(ungrouped);
+    for (const [cell, chunks] of grouped) if (ray.intersects(cell.bounds, Infinity)) append(chunks);
     // Trace near bounds first so an actual surface can rule out every model
     // behind it. Bounds alone cannot prove a hit through a doorway or hole.
     candidates.sort((a, b) => a.entry - b.entry);
@@ -3571,17 +3604,28 @@ export class StreetWorld {
         const spans = (mesh.appearance?.spans ?? []).flatMap((span, index) =>
           span.overlay || span.water || span.cutout ? [] : [{ span, index }],
         );
-        const trace = (local: Pick<typeof ray, "intersects" | "depth">) => {
+        let ranges = this.focusTriangleRanges.get(chunk);
+        // A roller can deform its vertex stream in place between renders.
+        if (!ranges && !mesh.roller) {
+          ranges = [];
+          this.focusTriangleRanges.set(chunk, ranges);
+        }
+        const trace = (local: Pick<typeof ray, "intersects" | "boundsEntry" | "depth">) => {
           for (const { index, span } of spans) {
             const bounds = mesh.instances ? span.textureBounds : chunk.spanBounds?.[index];
             if (bounds && !local.intersects(bounds, closestDepth)) continue;
-            const depth = local.depth(
-              mesh.vertices,
-              mesh.indices,
-              span.first,
-              span.count,
-              closestDepth,
-            );
+            const range =
+              ranges && span.count >= streetStreamingFocus.minimumIndexedTriangles * 3
+                ? (ranges[index] ??= new StreetFocusTriangleRange(
+                    mesh.vertices,
+                    mesh.indices,
+                    span.first,
+                    span.count,
+                  ))
+                : undefined;
+            const depth = range
+              ? range.depth(local, closestDepth)
+              : local.depth(mesh.vertices, mesh.indices, span.first, span.count, closestDepth);
             if (depth < closestDepth) {
               closestDepth = depth;
               hit = { chunk, span, depth };
@@ -3630,6 +3674,7 @@ export class StreetWorld {
     const pixel = (size: number, coord: number) =>
       Math.floor(Math.fround(size * Math.fround(0.5 + Math.fround(coord) * 0.5)));
     this.textureProjector(camera);
+    const candidates = this.centerSurfaceCandidates(visible, occluded);
     return surfaceSamples.map(([x, y], sample) => {
       const depth = focus[sample];
       if (!(depth >= 0 && depth < 1)) return;
@@ -3637,12 +3682,7 @@ export class StreetWorld {
       const ndcY = 1 - (2 * (pixel(height, -y) + 0.5)) / height;
       const ray = streetCenterSurface(camera, ndcX, ndcY);
       // Keep pixel-aligned cache entries separate from the nominal streaming rays.
-      const opaque = this.closestCenterSurface(
-        visible,
-        ray,
-        sample + surfaceSamples.length,
-        occluded,
-      );
+      const opaque = this.closestCenterSurface(candidates, ray, sample + surfaceSamples.length);
       if (
         opaque &&
         Math.abs(scale - streetNearPlane / opaque.depth - depth) <= surfaceDepthTolerance
@@ -3728,6 +3768,7 @@ export class StreetWorld {
     camera: StreetStreamView,
     inView: (bounds: Bounds, horizon: number) => boolean,
     fallbackAtlases: readonly string[],
+    deferEdgeSamples: boolean,
     garageHidden?: (chunk: Chunk) => boolean,
     occluded?: ReadonlySet<Chunk>,
   ) {
@@ -3736,7 +3777,7 @@ export class StreetWorld {
     const nativeRenderer = this.usesNativeRenderer;
     const projectedBounds = this.textureProjector(camera);
     const focus = streetFocusPriority(camera, projectedBounds);
-    const samples = streetStreamingFocus.surfaceSamples;
+    const { surfaceSamples: samples, centerSurfaceSamples } = streetStreamingFocus;
     const proof = this.focusCutoutProof;
     const cutoutHits =
       proof && proof.plan === this.visibilityPlan && sameStreetOcclusionView(camera, proof.camera)
@@ -3759,20 +3800,53 @@ export class StreetWorld {
     const promote = <Key>(ranks: Map<Key, number>, key: Key, rank: number) => {
       if (rank < (ranks.get(key) ?? Infinity)) ranks.set(key, rank);
     };
-    for (const [index, [screenX, screenY]] of samples.entries()) {
-      let hit = cutoutHits?.[index];
-      if (!hit || !visible.includes(hit.chunk) || occluded?.has(hit.chunk))
-        hit =
-          this.closestCenterSurface(
-            visible,
+    const candidates = this.centerSurfaceCandidates(visible, occluded);
+    const traceSample = (index: number) => {
+      const [screenX, screenY] = samples[index];
+      const hit = cutoutHits?.[index];
+      return hit && visible.includes(hit.chunk) && !occluded?.has(hit.chunk)
+        ? hit
+        : (this.closestCenterSurface(
+            candidates,
             streetCenterSurface(camera, screenX, screenY),
             index,
-            occluded,
-          ) ?? undefined;
+          ) ?? undefined);
+    };
+    const centerHits = Array.from({ length: centerSurfaceSamples }, (_, index) =>
+      traceSample(index),
+    );
+    const edgeCount = samples.length - centerSurfaceSamples;
+    if (!deferEdgeSamples) {
+      this.edgeFocusCursor = 0;
+      for (let index = 0; index < edgeCount; index++)
+        this.edgeFocusHits[index] = traceSample(centerSurfaceSamples + index);
+    } else {
+      const deadline = performance.now() + streetStreamingFocus.movingEdgeBudgetMilliseconds;
+      for (let i = 0; i < streetStreamingFocus.movingEdgeSamplesPerPlan; i++) {
+        const index = this.edgeFocusCursor;
+        this.edgeFocusHits[index] = traceSample(centerSurfaceSamples + index);
+        this.edgeFocusCursor = (index + 1) % edgeCount;
+        if (performance.now() >= deadline) break;
+      }
+    }
+    for (const [index, [screenX, screenY]] of samples.entries()) {
+      const hit =
+        index < centerSurfaceSamples
+          ? centerHits[index]
+          : this.edgeFocusHits[index - centerSurfaceSamples];
+      if (
+        hit &&
+        index >= centerSurfaceSamples &&
+        deferEdgeSamples &&
+        (!visible.includes(hit.chunk) ||
+          occluded?.has(hit.chunk) ||
+          this.superseded(hit.chunk.mesh))
+      )
+        continue;
       if (!hit) continue;
       const { chunk, span, depth } = hit;
       const rank = index === 0 ? -1 : -1 / (1 + depth);
-      const outer = index >= streetStreamingFocus.centerSurfaceSamples;
+      const outer = index >= centerSurfaceSamples;
       for (const page of [
         span.texture,
         span.terrain?.sectorBlendPage,
@@ -8048,6 +8122,7 @@ export class StreetWorld {
     if (
       !previous ||
       (centerCutout && centerCutout !== previous.centerCutout) ||
+      (!moving && previous.deferredEdgeSamples) ||
       aspect !== previous.aspect ||
       camera.pixelHeight !== previous.pixelHeight ||
       Math.abs(fov - previous.fov) > streetTexturePlanning.immediateZoomDegrees ||
@@ -8067,6 +8142,7 @@ export class StreetWorld {
               preload(bounds),
           );
       const endTexturePlan = streetRendererTrace?.("Plan visible textures", "Visible scene");
+      const deferEdgeSamples = nativeRenderer && moving && previous !== undefined;
       this.prepareTextures(
         [
           ...visible.filter(
@@ -8081,12 +8157,14 @@ export class StreetWorld {
         camera,
         preload,
         [...fallbackAtlases],
+        deferEdgeSamples,
         garageTextureHidden,
         cameraOcclusion,
       );
       endTexturePlan?.();
       this.textureView = {
         centerCutout,
+        deferredEdgeSamples: deferEdgeSamples || undefined,
         x,
         y,
         z,

@@ -1,0 +1,84 @@
+import { expect, test } from "bun:test";
+import { StreetFocusTriangleRange } from "../src/street-focus-index";
+import { streetCenterSurface } from "../src/street-priority";
+import { streetStreamingFocus } from "../src/street-streaming-constants";
+
+type Triangle = readonly [number, number, number, number, number, number, number, number, number];
+
+function geometry(triangles: readonly Triangle[]) {
+  const vertices = Float32Array.from(
+    triangles.flatMap((t) => [t[0], t[1], t[2], 0, t[3], t[4], t[5], 0, t[6], t[7], t[8], 0]),
+  );
+  const indices = Uint16Array.from({ length: triangles.length * 3 }, (_, i) => i);
+  return { vertices, indices };
+}
+
+const view = { eye: [0, 0, 0] as const, yaw: 0, pitch: 0, aspect: 1, fov: 70 };
+const panel = (x: number, left: number, right: number): Triangle => [
+  x,
+  left,
+  -1,
+  x,
+  right,
+  -1,
+  x,
+  (left + right) / 2,
+  1,
+];
+
+test("focus triangle ranges match the full ray through a doorway and at an overhang", () => {
+  const count = streetStreamingFocus.minimumIndexedTriangles;
+  const scene = [
+    panel(1, -4, 4), // Excluded by the span's index offset.
+    ...Array.from({ length: count }, (_, index) =>
+      panel(2, index % 2 ? 1 : -5, index % 2 ? 5 : -1),
+    ),
+    panel(7, -3, 3),
+    [4, -2, 2, 8, 2, 2, 8, -2, 2] as const,
+  ];
+  const { vertices, indices } = geometry(scene);
+  const first = 3;
+  const length = indices.length - first;
+  const index = new StreetFocusTriangleRange(vertices, indices, first, length);
+  for (const [x, y] of [
+    [0, 0],
+    [0.72, 0],
+    [0, 0.68],
+    [-0.5, 0.9],
+    [0.65, -0.46],
+  ]) {
+    const ray = streetCenterSurface(view, x, y);
+    for (const [minimum, limit] of [
+      [0.1, Infinity],
+      [4, 30],
+      [0.1, 5],
+      [7, 7.001],
+    ]) {
+      expect(index.depth(ray, limit, minimum)).toBe(
+        ray.depth(vertices, indices, first, length, limit, minimum),
+      );
+    }
+  }
+  expect(index.depth(streetCenterSurface(view), Infinity)).toBe(7);
+});
+
+test("focus triangle ranges preserve depth under scaled, sheared and mirrored poses", () => {
+  const count = streetStreamingFocus.minimumIndexedTriangles;
+  const { vertices, indices } = geometry([
+    ...Array.from({ length: count }, (_, i) => panel(3, 4 + (i % 5), 10 + (i % 5))),
+    panel(2, -2, 2),
+  ]);
+  const index = new StreetFocusTriangleRange(vertices, indices, 0, indices.length);
+  const rigid = new Float32Array([5, 0, 0, 0, 0, 0, 1, 2, 3]);
+  const affine = new Float32Array([8, 0, 0, -2, 0.5, 0, 0, 1.5, 0.25, 0, 0, 2, 0, 0, 0, 0]);
+  for (const offset of [0, -0.12, 0.12, -0.38, 0.38]) {
+    const cameraRay = streetCenterSurface(view, offset);
+    for (const local of [cameraRay.rigidPose(rigid, 0)!, cameraRay.affinePose(affine, 0)!])
+      expect(index.depth(local, Infinity)).toBe(
+        local.depth(vertices, indices, 0, indices.length, Infinity),
+      );
+  }
+  const cameraRay = streetCenterSurface(view);
+  expect(index.depth(cameraRay.rigidPose(rigid, 0)!, Infinity)).toBe(9);
+  expect(index.depth(cameraRay.affinePose(affine, 0)!, Infinity)).toBe(4);
+});
