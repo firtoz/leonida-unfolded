@@ -45,6 +45,7 @@ const left = 147;
 
 const workerGroups = [
   "Main thread",
+  "Rendering",
   "Scene and geometry",
   "Textures",
   "Terrain baking",
@@ -56,6 +57,8 @@ export function streetPipelineWorkerGroup(lane: StreetPipelineLane): (typeof wor
   switch (lane) {
     case "Renderer":
       return "Main thread";
+    case "Render worker":
+      return "Rendering";
     case "GPU samples":
       return "GPU";
     case "Materials worker":

@@ -24,6 +24,7 @@ test("idle outlines end before even a narrow painted work marker", () => {
 
 test("worker roles separate the main thread and GPU from telemetry workers", () => {
   expect(streetPipelineWorkerGroup("Renderer")).toBe("Main thread");
+  expect(streetPipelineWorkerGroup("Render worker")).toBe("Rendering");
   expect(streetPipelineWorkerGroup("Graphics worker 4")).toBe("Scene and geometry");
   expect(streetPipelineWorkerGroup("Center decoder")).toBe("Textures");
   expect(streetPipelineWorkerGroup("Center bake")).toBe("Terrain baking");

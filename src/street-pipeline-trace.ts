@@ -13,6 +13,7 @@ export const streetPipelineLanes = [
 ] as const;
 export type StreetPipelineLane =
   | (typeof streetPipelineLanes)[number]
+  | "Render worker"
   | "Native catalog worker"
   | "Center shade worker"
   | "Terrain unpack"
@@ -223,6 +224,7 @@ export function openStreetPipelineTrace(
   connection: StreetPipelineConnection | undefined,
   lane: StreetPipelineLane,
   onEnable?: () => void,
+  onDisable?: () => void,
 ): StreetPipelineTrace | undefined {
   if (!connection) return;
   try {
@@ -239,6 +241,7 @@ export function openStreetPipelineTrace(
       generation++;
       previousQueue = undefined;
       if (enabled) onEnable?.();
+      else onDisable?.();
     };
     channel.postMessage({ kind: "trace-config-request" } satisfies StreetPipelineMessage);
     const inactive = () => {};

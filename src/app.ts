@@ -3396,6 +3396,7 @@ async function openStreetWebgpuPreview(
           residency,
           quality: streetWebgpuQualityOptions(quality),
           bindless: streetBindlessPreference(),
+          pipelineTrace: streetPipeline?.connection(),
         },
         stopped,
       );

@@ -19,7 +19,10 @@ import { headingDegrees } from "./street-destination";
 import { rendererReview } from "./street-renderer-review";
 
 type Ready = Extract<StreetRenderWorkerReply, { kind: "ready" }>;
-type AsyncRendererSettings = Pick<StreetRenderInit, "residency" | "quality" | "bindless">;
+type AsyncRendererSettings = Pick<
+  StreetRenderInit,
+  "residency" | "quality" | "bindless" | "pipelineTrace"
+>;
 export type StreetRenderClientView = Pick<
   StreetView,
   | StreetRenderCommand

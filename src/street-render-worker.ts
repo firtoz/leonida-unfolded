@@ -1,6 +1,11 @@
 import { StreetView, type StreetViewSource } from "./street-view";
 import { StreetWebgpuPreview } from "./street-webgpu-preview";
 import { streetWebgpuBindless } from "./street-webgpu-constants";
+import {
+  openStreetPipelineTrace,
+  setStreetGpuTrace,
+  setStreetRendererTrace,
+} from "./street-pipeline-trace";
 import { rendererReview } from "./street-renderer-review";
 import {
   type StreetRenderRequest,
@@ -33,6 +38,20 @@ function streamDepth(...args: Parameters<NonNullable<StreetViewSource["streamDep
 host.onmessage = ({ data }: MessageEvent<StreetRenderWorkerRequest>) => {
   if (data.kind === "init") {
     Object.assign(rendererReview, data.review);
+    const renderTrace = openStreetPipelineTrace(
+      data.pipelineTrace && { ...data.pipelineTrace },
+      "Render worker",
+      () => setStreetRendererTrace(renderTrace),
+      () => setStreetRendererTrace(undefined),
+    );
+    const gpuTrace = openStreetPipelineTrace(
+      data.pipelineTrace && { ...data.pipelineTrace },
+      "GPU samples",
+      () => setStreetGpuTrace(gpuTrace),
+      () => setStreetGpuTrace(undefined),
+    );
+    if (renderTrace?.enabled) setStreetRendererTrace(renderTrace);
+    if (gpuTrace?.enabled) setStreetGpuTrace(gpuTrace);
     void (async () => {
       const adapter = await StreetWebgpuPreview.requestCompatibleAdapter();
       const supportsBindless = adapter.features.has(streetWebgpuBindless.feature as GPUFeatureName);

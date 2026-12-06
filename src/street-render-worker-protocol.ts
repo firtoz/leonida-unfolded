@@ -1,4 +1,5 @@
 import type { StreetSceneDraws } from "./street-draw-chart";
+import type { StreetPipelineConnection } from "./street-pipeline-trace";
 import type { rendererReview } from "./street-renderer-review";
 import type {
   StreetView,
@@ -73,6 +74,7 @@ export type StreetRenderInit = {
   residency: StreetWebgpuResidency;
   quality: StreetWebgpuQualityOptions;
   bindless: boolean;
+  pipelineTrace?: StreetPipelineConnection;
   viewport: [number, number, number];
   activity: [boolean, boolean, boolean];
   review: typeof rendererReview;
