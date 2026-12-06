@@ -397,6 +397,7 @@ type Resident = {
   count: number;
   frame: number;
   viewFrame?: number;
+  opaqueCoverageFrame?: number;
   bytes: number;
   shadowMaterials?: string[];
   shadowOnly?: true;
@@ -8618,7 +8619,9 @@ export class StreetWorld {
           ready(children[0])
         )
           continue;
-      } else if (children?.some((detail) => this.cache.get(detail)?.viewFrame === this.frame))
+      } else if (
+        children?.some((detail) => this.cache.get(detail)?.opaqueCoverageFrame === this.frame)
+      )
         continue;
       const ground = chunk.mesh.kind === "terrain";
       const foliage = chunk.mesh.kind === "foliage";
@@ -8913,6 +8916,7 @@ export class StreetWorld {
       const detailedCell = chunk.mesh.replaces && chunk.mesh.id === `${chunk.mesh.replaces}:detail`;
       const trackNativeDetail = Boolean(preview && detailedCell);
       let nativeDetailIndices = 0;
+      let deferredOpaque = false;
       let drawnOpaque = false,
         drawnPlacedCanopy = false,
         missingCoverage = false,
@@ -9081,7 +9085,8 @@ export class StreetWorld {
           if (placedCanopy && texture) drawnPlacedCanopy = true;
           if (coverSamples) legacyGl?.disable(legacyGl.SAMPLE_ALPHA_TO_COVERAGE);
         }
-        drawnOpaque = true;
+        if (native || drawLegacyOpaque) drawnOpaque = true;
+        else deferredOpaque = true;
         if (chunk.mesh.vegetation !== undefined) vegetationDraws += colorRanges?.length ?? 1;
         if (texture) {
           if (ground) groundDraws++;
@@ -10209,6 +10214,9 @@ export class StreetWorld {
         }
         flush();
       }
+      // A selected mesh can have resident geometry while its color draws
+      // still wait for WebGPU resources. Keep its coarse LOD for that frame.
+      if (drawnOpaque && !deferredOpaque && !missingCoverage) gpu.opaqueCoverageFrame = this.frame;
       if (skylineMesh && drawnOpaque && !missingCoverage) drawableSkyline.add(chunk);
       if (nativeSkylineDrawn && !nativeSkylineIncomplete && !missingCoverage)
         nativeDrawableSkyline.add(chunk);
