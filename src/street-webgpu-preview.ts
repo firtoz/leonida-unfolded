@@ -1163,6 +1163,25 @@ type GpuDiffuse = {
   subtleWearGroups?: WeakMap<AlternateTint, GPUBindGroup>;
   propGroups?: WeakMap<GPUTextureView, Map<string, GPUBindGroup>>;
 };
+export type ResolvedOpaqueDraw = {
+  mesh: StreetChunk;
+  first: number;
+  count: number;
+  geometry: GpuGeometry;
+  pipeline: GPURenderPipeline;
+  group: GPUBindGroup;
+  texture: StreetTextureHandle | null;
+  diffuse: GpuDiffuse;
+  material: GpuDiffuse;
+  normalHandle?: StreetTextureHandle;
+  normal?: GpuDiffuse;
+  prop?: StreetWebgpuPropInputs;
+  tangents?: GPUBuffer;
+  mip: number;
+  singleSided: boolean;
+  cutout: boolean;
+  qualityRevision: number;
+};
 type ColorMip = { firstMip: number; slots: readonly number[] };
 const fourLayerColorSlots = [1, 2, 3, 4] as const;
 const sectorColorSlots = [1] as const;
@@ -1376,6 +1395,8 @@ export class StreetWebgpuPreview {
   private overheadOcclusion?: StreetShadowSample;
   private distantShadow?: StreetShadowSample;
   private readonly geometry = new Map<StreetChunk, GpuGeometry>();
+  private staticSpanQualityRevision = 0;
+  private staticSpanCapture?: { mesh: StreetChunk; draw?: ResolvedOpaqueDraw };
   private readonly oceanDrawBatch = new StreetOceanDrawBatch();
   private readonly textures = new Map<NativeTextureInput, GpuDiffuse>();
   private readonly textureAdmission?: StreetWebgpuTextureAdmission<NativeTextureInput, GpuDiffuse>;
@@ -3273,6 +3294,7 @@ ${bindings
   }
 
   setLiveQuality(quality: StreetWebgpuQualityOptions) {
+    this.staticSpanQualityRevision++;
     this.quality = quality;
     this.directionalAmbient?.setGroundOcclusion(quality.directionalGroundOcclusion === true);
     this.sky.setAtmosphereQuality(
@@ -6162,6 +6184,83 @@ ${bindings
     }
   }
 
+  private staticSpanPass() {
+    return (
+      rendererReview.staticSpanCache &&
+      !rendererReview.orderedMeshBatch &&
+      !this.activeBindless &&
+      !this.portalIndex &&
+      !this.solidFrame &&
+      !this.inspection?.active &&
+      !this.meshDebugDraws &&
+      !this.drewWater &&
+      this.pass
+    );
+  }
+
+  beginResolvedOpaqueDrawCapture(mesh: StreetChunk) {
+    if (!this.staticSpanPass()) return false;
+    this.staticSpanCapture = { mesh };
+    return true;
+  }
+
+  finishResolvedOpaqueDrawCapture() {
+    const draw = this.staticSpanCapture?.draw;
+    this.staticSpanCapture = undefined;
+    return draw;
+  }
+
+  private currentStaticSpanTexture(handle: StreetTextureHandle, expected: GpuDiffuse) {
+    return (
+      this.textures.get(handle) === expected &&
+      !this.needsCoarsePromotion(expected) &&
+      !this.needsScreenMipPromotion(expected, this.textureSources.get(handle))
+    );
+  }
+
+  canReplayResolvedOpaqueDraw(draw: ResolvedOpaqueDraw) {
+    return Boolean(
+      this.staticSpanPass() &&
+      draw.qualityRevision === this.staticSpanQualityRevision &&
+      this.geometry.get(draw.mesh) === draw.geometry &&
+      (!draw.tangents || draw.geometry.tangents === draw.tangents) &&
+      (!draw.texture || this.currentStaticSpanTexture(draw.texture, draw.diffuse)) &&
+      (!draw.normalHandle ||
+        (draw.normal && this.currentStaticSpanTexture(draw.normalHandle, draw.normal))),
+    );
+  }
+
+  private touchResolvedOpaqueDraw(draw: ResolvedOpaqueDraw) {
+    this.mesh(draw.mesh, false);
+    if (draw.texture) {
+      this.textureForDraw(draw.texture)!.objectFrame = this.frame;
+      this.ordinaryTextureDraws.add(draw.texture);
+    } else draw.diffuse.objectFrame = this.frame;
+    if (draw.normalHandle) this.textureForDraw(draw.normalHandle)!.objectFrame = this.frame;
+    if (draw.cutout && draw.texture)
+      this.recordFocusCutout?.(draw.mesh, {
+        first: draw.first,
+        count: draw.count,
+        ranges: undefined,
+      });
+    this.ready = true;
+  }
+
+  submitResolvedOpaqueDraw(draw: ResolvedOpaqueDraw) {
+    this.touchResolvedOpaqueDraw(draw);
+    this.drawResolvedOpaqueDirect(draw);
+  }
+
+  private drawResolvedOpaqueDirect(draw: ResolvedOpaqueDraw) {
+    const pass = this.pass!;
+    this.bindInteriorClip(pass, 0);
+    this.bindDrawGeometry(pass, draw.pipeline, draw.geometry);
+    if (draw.tangents) this.bindAuxiliaryVertexBuffer(pass, 1, draw.tangents);
+    this.bindDrawSurface(pass, draw.group, surfacesByKind.object.reference);
+    pass.drawIndexed(draw.count, 1, draw.first);
+    if (this.sceneDraws) this.sceneDraws.meshes++;
+  }
+
   draw(
     mesh: StreetChunk,
     first: number,
@@ -6730,6 +6829,55 @@ ${bindings
     )
       this.recordFocusCutout(mesh, { first, count, ranges: poses ? prop?.ranges : undefined });
     if (ordinaryColor && primary) this.ordinaryTextureDraws.add(ordinaryColor);
+    if (
+      this.staticSpanCapture?.mesh === mesh &&
+      surface === "object" &&
+      !mesh.instances &&
+      !skyline &&
+      !road &&
+      !terrain &&
+      !surfaceLayer &&
+      !alternate &&
+      !projected &&
+      !usesTable &&
+      !packedIndices &&
+      !coverageWrite &&
+      !instances &&
+      !packedTint &&
+      !palette &&
+      !maskedPalette &&
+      !prop?.ranges?.length &&
+      !prop?.fullPalette &&
+      !prop?.foliageLighting &&
+      !prop?.vegetationFade &&
+      prop?.grassCoverageGain === undefined &&
+      !prop?.vehiclePaintNormal &&
+      foliagePass === streetWebgpuFoliageEdgePass.cutout &&
+      (!normal || (prop?.normal && geometry.tangents)) &&
+      group &&
+      pipeline === base &&
+      (texture ? sourceMaterial === primary : sourceMaterial === this.fallback)
+    ) {
+      this.staticSpanCapture.draw = {
+        mesh,
+        first,
+        count,
+        geometry,
+        pipeline,
+        group,
+        texture,
+        diffuse: sourceMaterial,
+        material,
+        normalHandle: prop?.normal,
+        normal,
+        prop,
+        tangents: tangents ? geometry.tangents : undefined,
+        mip: Math.min(firstMip, material.texture.mipLevelCount - 1),
+        singleSided,
+        cutout,
+        qualityRevision: this.staticSpanQualityRevision,
+      };
+    }
     this.ready = true;
     return true;
   }

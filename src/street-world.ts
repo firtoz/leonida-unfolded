@@ -46,6 +46,7 @@ import {
 } from "./street-stencil-constants";
 import { streetCanopyCardDepth, streetCanopyFocusPlacement } from "./street-canopy-focus";
 import type {
+  ResolvedOpaqueDraw,
   StreetFocusCutoutDraw,
   StreetWebgpuPreview,
   StreetWebgpuSurface,
@@ -577,6 +578,20 @@ const matrixExtraAttributes = [
   [15, 4, streetAffineInstanceLayout.extrasOffsetBytes],
 ];
 type StreetMaterialSpan = NonNullable<StreetChunk["appearance"]>["spans"][number];
+type StaticSpanTexture = {
+  key?: string;
+  base?: StreetTextureHandle | null;
+  refined?: StreetTextureHandle | null;
+  bumpKey?: string;
+  authoredBump?: StreetTextureHandle;
+};
+type ResolvedStaticSpans = {
+  draw: ResolvedOpaqueDraw;
+  lastSpan: number;
+  sources: StaticSpanTexture[];
+  generatedNormal?: StreetTextureHandle;
+  lightingMaterials: boolean;
+};
 const staticObjectSpanBounds = (chunk: Chunk) =>
   (chunk.mesh.kind === "structure" || chunk.mesh.kind === "prop") &&
   !chunk.mesh.interior &&
@@ -670,6 +685,8 @@ export class StreetWorld {
   private flightTerrain = false;
   private distantCanopy = false;
   private readonly chunks = new Map<string, Chunk>();
+  private staticSpanView?: VisibilityPlan;
+  private staticSpanRuns = new WeakMap<Chunk, Map<number, ResolvedStaticSpans>>();
   private readonly navigation = new Map<string, Chunk>();
   private readonly cache = new Map<Chunk, Resident>();
   private readonly sharedGeometry = new Map<string, SharedGeometry>();
@@ -7695,6 +7712,10 @@ export class StreetWorld {
         ? streetGarageDepthOwners.flatMap((id) => this.chunks.get(id) ?? [])
         : undefined;
     const visibility = this.visibleChunks(camera, inView, hasStencil);
+    if (rendererReview.staticSpanCache && this.staticSpanView !== visibility) {
+      this.staticSpanView = visibility;
+      this.staticSpanRuns = new WeakMap();
+    }
     const focusViewUnchanged = sameStreetOcclusionView(camera, this.focusView);
     this.focusView = camera;
     const focusProof = this.focusCutoutProof;
@@ -9314,6 +9335,33 @@ export class StreetWorld {
           ground && !fallback && !drawLegacyOpaque && chunk.mesh.kind === "terrain"
             ? previewChunk
             : undefined;
+        const spanPreview =
+          rendererReview.staticSpanCache &&
+          !moving &&
+          !this.loading &&
+          !drawLegacyOpaque &&
+          !reflectionOnlyColor &&
+          !occludedSpans?.has(chunk) &&
+          !insideProxy &&
+          !interiorClip &&
+          !fallback &&
+          !drawNativeSkyline &&
+          !meshFoliage &&
+          !foliage &&
+          !chunk.mesh.instances &&
+          !chunk.mesh.interior &&
+          !chunk.mesh.roller &&
+          !chunk.mesh.vegetationLod &&
+          !chunk.mesh.packedSlodCenter &&
+          chunk.mesh.vegetation === undefined &&
+          !placedCanopy &&
+          (chunk.mesh.kind === "structure" || chunk.mesh.kind === "prop")
+            ? previewChunk
+            : undefined;
+        let spanRuns = spanPreview && this.staticSpanRuns.get(chunk);
+        let firstCachedSpan = -1;
+        let lastCachedSpan = -1;
+        let cachedSources: StaticSpanTexture[] | undefined;
         let indexRanges: { first: number; count: number }[] | undefined;
         const drawRange = (first: number, count: number) => {
           draw(
@@ -9334,8 +9382,30 @@ export class StreetWorld {
           );
         };
         const flush = () => {
-          if (!indexRanges) drawRange(first, count);
-          else if (
+          if (!indexRanges) {
+            const capture =
+              count &&
+              firstCachedSpan >= 0 &&
+              cachedSources &&
+              spanPreview?.beginResolvedOpaqueDrawCapture(chunk.mesh);
+            drawRange(first, count);
+            if (capture) {
+              const draw = spanPreview!.finishResolvedOpaqueDrawCapture();
+              if (draw && draw.first === first && draw.count === count) {
+                if (!spanRuns) this.staticSpanRuns.set(chunk, (spanRuns = new Map()));
+                spanRuns.set(firstCachedSpan, {
+                  draw,
+                  lastSpan: lastCachedSpan,
+                  sources: cachedSources!,
+                  generatedNormal:
+                    draw.texture && chunk.mesh.terrainTangents
+                      ? this.detailNormals.get(draw.texture)
+                      : undefined,
+                  lightingMaterials: this.lightingMaterials,
+                });
+              } else spanRuns?.delete(firstCachedSpan);
+            }
+          } else if (
             current &&
             compactGround?.drawTerrainRanges(
               chunk.mesh,
@@ -9353,6 +9423,9 @@ export class StreetWorld {
           }
           count = 0;
           indexRanges = undefined;
+          firstCachedSpan = -1;
+          lastCachedSpan = -1;
+          cachedSources = undefined;
         };
         // A contained cell encloses its member chunks, so its plane test
         // also proves containment for the individual chunk.
@@ -9382,6 +9455,33 @@ export class StreetWorld {
           ) {
             flush();
             continue;
+          }
+          const cached = spanRuns?.get(spanIndex);
+          if (
+            cached &&
+            cached.lightingMaterials === this.lightingMaterials &&
+            cached.sources.every(
+              ({ key, base, refined, bumpKey, authoredBump }) =>
+                (!key ||
+                  (this.textures.get(key) === base && this.closeTextures.get(key) === refined)) &&
+                (!bumpKey || this.terrainTextures.get(bumpKey) === authoredBump),
+            ) &&
+            (!cached.draw.texture ||
+              !chunk.mesh.terrainTangents ||
+              this.detailNormals.get(cached.draw.texture) === cached.generatedNormal) &&
+            spanPreview!.canReplayResolvedOpaqueDraw(cached.draw)
+          ) {
+            // Preserve the material run preceding this cached draw.
+            const pending = count !== 0;
+            if (pending) flush();
+            if (!pending || spanPreview!.canReplayResolvedOpaqueDraw(cached.draw)) {
+              spanPreview!.submitResolvedOpaqueDraw(cached.draw);
+              spanIndex = cached.lastSpan;
+              if (trackNativeDetail) nativeDetailIndices += cached.draw.count;
+              drawnOpaque = true;
+              if (cached.draw.texture) textured++;
+              continue;
+            }
           }
           if (span.vertexPalette) {
             flush();
@@ -10442,6 +10542,46 @@ export class StreetWorld {
             (indexRanges ??= [{ first, count }]).push({ first: span.first, count: span.count });
           } else if (tail) {
             tail.count += span.count;
+          }
+          if (spanPreview) {
+            const plain =
+              span.count > 0 &&
+              (!span.texture || primary) &&
+              !span.fallback &&
+              !span.staticLayers &&
+              !span.propLayers &&
+              !span.surfacePalette &&
+              !span.surfacePaletteBackBlend &&
+              !span.surfacePaletteAlternate &&
+              !span.instancePalette &&
+              !span.pairedSignBacking &&
+              !vehiclePaintNormal &&
+              grassCoverageGain === undefined &&
+              (colorRoute === streetDrawColorRoute.base ||
+                colorRoute === streetDrawColorRoute.refined ||
+                colorRoute === streetDrawColorRoute.preferredRefinement) &&
+              (!baseColor ||
+                !refinedColor ||
+                colorRoute !== streetDrawColorRoute.preferredRefinement ||
+                primary === refinedColor);
+            if (!plain || (count && (firstCachedSpan < 0 || lastCachedSpan !== spanIndex - 1)))
+              firstCachedSpan = -1;
+            else {
+              if (!count) firstCachedSpan = spanIndex;
+              lastCachedSpan = spanIndex;
+              const key = span.texture ?? undefined;
+              const bumpKey = span.bump;
+              const sources = (cachedSources ??= []);
+              if (!sources.some((source) => source.key === key && source.bumpKey === bumpKey)) {
+                sources.push({
+                  key,
+                  base: key ? this.textures.get(key) : undefined,
+                  refined: key ? this.closeTextures.get(key) : undefined,
+                  bumpKey,
+                  authoredBump: bumpKey ? this.terrainTextures.get(bumpKey) : undefined,
+                });
+              }
+            }
           }
           count += span.count;
         }
