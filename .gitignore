@@ -1,5 +1,6 @@
 node_modules/
 dist/
+/.codex-goals/
 .DS_Store
 *.rpf
 *.ttpf
