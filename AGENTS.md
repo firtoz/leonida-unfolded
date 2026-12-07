@@ -4,4 +4,6 @@ Use the [review-public-contributions skill](.agents/skills/review-public-contrib
 
 Use the [leonida-constants skill](.agents/skills/leonida-constants/SKILL.md) when adding or changing fixed values such as native IDs, cache versions, shader modes, or renderer thresholds.
 
+Use the [leonida-renderer-structure skill](.agents/skills/leonida-renderer-structure/SKILL.md) when organizing renderer modules or changing Explore frame, streaming, cache, or worker paths.
+
 Follow the [contribution guidelines](CONTRIBUTING.md). Keep game files and private evidence local. Use TypeScript for viewer changes and keep game inputs read-only.
