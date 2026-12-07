@@ -1,6 +1,6 @@
 import type { SendStreetTextureRequest } from "./protocol";
 import { traceExploreWorker } from "./street-worker-tracing";
-import { streetRendererTrace } from "./street-pipeline-trace";
+import { streetPipelineClock, streetRendererTrace } from "./street-pipeline-trace";
 import { prepareStreetTextureDemand, type StreetTextureDemand } from "./street-texture-demand";
 import { streetImposterBandGeometry } from "./street-imposter-constants";
 import type { StreetWebgpuQualityOptions } from "./street-webgpu-quality";
@@ -271,9 +271,11 @@ type VisibilityCell = {
   key: string;
   bounds: Bounds;
   count: number;
+  drawCandidateCount: number;
   horizon: number;
   visible: boolean;
   contained: boolean;
+  candidate: boolean;
 };
 type NativeTextureRecipe = { id: string; ground: boolean } & (
   | {
@@ -895,6 +897,14 @@ export class StreetWorld {
   private occlusionRevision = 0;
   private occlusionLighting?: StreetLighting;
   private visibilityCells?: Map<string, VisibilityCell>;
+  private readonly visibilityFallback = new Set<Chunk>();
+  private visibilityOrder?: {
+    chunks: Chunk[];
+    masks: Map<VisibilityCell, number[]>;
+    fallback: Uint32Array;
+    candidates: Uint32Array;
+    selected: Chunk[];
+  };
   private pendingBoxes = new Map<string, Pick<StreetPendingBox, "kind" | "bounds" | "archive">>();
   private readingGeometry?: string;
   private readingGeometryArchives = new Set<number>();
@@ -1611,13 +1621,27 @@ export class StreetWorld {
   private addVisibilityCell(chunk: Chunk) {
     const { mesh, bounds } = chunk,
       [left, bottom, , right, top] = bounds;
-    if (mesh.kind === "collision" || right - left > 192 || top - bottom > 192) return;
+    this.visibilityOrder = undefined;
+    if (mesh.kind === "collision") return;
+    if (right - left > 192 || top - bottom > 192) {
+      this.visibilityFallback.add(chunk);
+      return;
+    }
     const key = `${Math.floor((left + right) / 192)},${Math.floor((bottom + top) / 192)}`;
     const cells = (this.visibilityCells ??= new Map());
     let cell = cells.get(key);
     const { horizon } = chunk;
     if (!cell) {
-      cell = { key, bounds: [...bounds], count: 0, horizon, visible: false, contained: false };
+      cell = {
+        key,
+        bounds: [...bounds],
+        count: 0,
+        drawCandidateCount: 0,
+        horizon,
+        visible: false,
+        contained: false,
+        candidate: false,
+      };
       cells.set(key, cell);
     } else {
       for (let i = 0; i < 3; i++) {
@@ -1628,11 +1652,69 @@ export class StreetWorld {
     }
     cell.count++;
     chunk.visibilityCell = cell;
+    // Terrain has a separate frustum. Interior tracking runs even when the
+    // owning chunk is outside the view.
+    if (mesh.kind === "terrain" || mesh.interior) this.visibilityFallback.add(chunk);
+    else cell.drawCandidateCount++;
   }
 
   private removeVisibilityCell(chunk: Chunk) {
+    this.visibilityOrder = undefined;
+    const fallback = this.visibilityFallback.delete(chunk);
     const cell = chunk.visibilityCell;
-    if (cell && !--cell.count) this.visibilityCells?.delete(cell.key);
+    if (cell) {
+      if (!fallback) cell.drawCandidateCount--;
+      if (!--cell.count) this.visibilityCells?.delete(cell.key);
+    }
+  }
+
+  private visibilityCandidates() {
+    if (!this.visibilityOrder) {
+      const chunks = [...this.chunks.values()];
+      const fallback = new Uint32Array(Math.ceil(chunks.length / 32));
+      const masks = new Map<VisibilityCell, number[]>();
+      for (let ordinal = 0; ordinal < chunks.length; ordinal++) {
+        const chunk = chunks[ordinal];
+        const word = ordinal >>> 5;
+        const bit = 1 << (ordinal & 31);
+        if (this.visibilityFallback.has(chunk)) {
+          fallback[word] |= bit;
+          continue;
+        }
+        const cell = chunk.visibilityCell;
+        if (!cell) continue;
+        let mask = masks.get(cell);
+        if (!mask) masks.set(cell, (mask = []));
+        const last = mask.length - 1;
+        if (mask[last - 1] === word) mask[last] |= bit;
+        else mask.push(word, bit);
+      }
+      this.visibilityOrder = {
+        chunks,
+        masks,
+        fallback,
+        candidates: new Uint32Array(fallback.length),
+        selected: [],
+      };
+    }
+    const { chunks, masks, fallback, candidates, selected } = this.visibilityOrder;
+    candidates.set(fallback);
+    for (const [cell, mask] of masks) {
+      if (!cell.candidate) continue;
+      for (let i = 0; i < mask.length; i += 2) candidates[mask[i]] |= mask[i + 1];
+    }
+    // Read set bits in map order so representation selection and equal
+    // sort keys are stable even when replacements move to another cell.
+    selected.length = 0;
+    for (let word = 0; word < candidates.length; word++) {
+      let bits = candidates[word];
+      while (bits !== 0) {
+        const bit = 31 - Math.clz32(bits & -bits);
+        selected.push(chunks[(word << 5) + bit]);
+        bits &= bits - 1;
+      }
+    }
+    return selected;
   }
 
   private locate(mesh: StreetChunk): Chunk {
@@ -6951,12 +7033,25 @@ export class StreetWorld {
       ...camera,
       eye: [x + this.origin[0], y + this.origin[1], z + this.origin[2]] as const,
     };
+    const trace = streetRendererTrace;
+    const visibilityStarted = trace && streetPipelineClock();
+    const maxHorizonScale = Math.max(1, fixedMeshScale, fixedFoliageScale);
+    let skipped = 0;
+    let cellMembers = 0;
     for (const cell of this.visibilityCells?.values() ?? []) {
       cell.visible = inView(cell.bounds, cell.horizon);
       cell.contained = cell.visible && inView.contains(cell.bounds);
+      // A changed LOD horizon bypasses the existing cell test. Use a
+      // conservative upper bound for candidate selection only.
+      cell.candidate =
+        cell.visible ||
+        (maxHorizonScale > 1 && inView(cell.bounds, cell.horizon * maxHorizonScale));
+      if (!cell.candidate) skipped += cell.drawCandidateCount;
+      cellMembers += cell.drawCandidateCount;
     }
-    for (const collection of [this.chunks, this.navigation])
-      for (const chunk of collection.values()) {
+    const chunks = skipped ? this.visibilityCandidates() : this.chunks.values();
+    for (const collection of [chunks, this.navigation.values()])
+      for (const chunk of collection) {
         const { mesh } = chunk;
         const { kind } = mesh;
         if (kind === "collision") continue;
@@ -7153,6 +7248,11 @@ export class StreetWorld {
           else placedFoliage.set(mesh.modelName, [chunk]);
         }
       }
+    trace?.(
+      "Select visible chunks",
+      `${cellMembers + this.visibilityFallback.size + this.navigation.size - skipped} candidates · ${skipped} skipped by ${this.visibilityCells?.size ?? 0} cells`,
+      visibilityStarted,
+    )();
     if (indexedDetailCells.size)
       for (const chunk of terrainFallbackCandidates)
         if (indexedDetailCells.has(chunk.mesh.replaces ?? chunk.mesh.id))

@@ -55,6 +55,7 @@ export const streetPipelineActivity = {
   "Load material texture": "in-flight",
   "Install scene meshes": "work",
   "Prepare frame": "work",
+  "Select visible chunks": "work",
   "Plan visible textures": "work",
   "Submit frame": "work",
   "GPU queue drain": "in-flight",
