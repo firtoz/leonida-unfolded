@@ -3,10 +3,10 @@ import {
   decodeInlandWaterHeightCoverage,
   readStreetInlandWaterMaps,
   waterHeightCoverageKey,
-} from "../src/street-inland-water";
-import { joaat } from "../src/places";
-import { streetInlandWater } from "../src/street-water-constants";
-import { blockOffset, type Texture } from "../src/texture";
+} from "../src/explore/water/street-inland-water";
+import { joaat } from "../src/map/places";
+import { streetInlandWater } from "../src/explore/water/street-water-constants";
+import { blockOffset, type Texture } from "../src/textures/texture";
 
 test("inland water bindings respect reflected roles and independent flags", () => {
   const data = new DataView(new ArrayBuffer(256));

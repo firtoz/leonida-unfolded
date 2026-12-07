@@ -3,7 +3,7 @@ import {
   normalizeStreetWebgpuQuality,
   streetDetailAtDistance,
   streetWebgpuQualityOptions,
-} from "../src/street-webgpu-quality";
+} from "../src/explore/webgpu/street-webgpu-quality";
 
 test("distance quality partitions the scene and validates edited distances", () => {
   expect(

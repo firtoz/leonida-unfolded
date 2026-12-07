@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { StreetWebgpuShadows } from "../src/street-webgpu-shadows";
+import { StreetWebgpuShadows } from "../src/explore/webgpu/street-webgpu-shadows";
 
 function setup() {
   const frames = [0, 1].map((layer) => ({

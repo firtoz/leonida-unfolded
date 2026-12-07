@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { StreetTerrainScheduler } from "../src/street-terrain-scheduler";
-import { streetTexturePlanning } from "../src/street-streaming-constants";
+import { StreetTerrainScheduler } from "../src/explore/terrain/street-terrain-scheduler";
+import { streetTexturePlanning } from "../src/explore/streaming/street-streaming-constants";
 
 test("ready pages shade by priority while other inputs are still waiting", async () => {
   const scheduler = new StreetTerrainScheduler();

@@ -4,9 +4,9 @@ import {
   keepNeighborhoodGarageTexture,
   streetGarageOccluder,
   streetGarageOcclusionView,
-} from "../src/street-garage-visibility";
-import type { StreetStreamView } from "../src/street-priority";
-import { streetWebgpuOcclusion } from "../src/street-webgpu-constants";
+} from "../src/explore/world/street-garage-visibility";
+import type { StreetStreamView } from "../src/explore/streaming/street-priority";
+import { streetWebgpuOcclusion } from "../src/explore/webgpu/street-webgpu-constants";
 
 const camera: StreetStreamView = {
   eye: [0, 0, 2.926],

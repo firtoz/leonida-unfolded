@@ -1,8 +1,8 @@
-import { TerrainView } from "./terrain-view";
-import { StreetView } from "./street-view";
-import { StreetFpsChart } from "./street-fps-chart";
-import type { StreetChunk } from "./street-mesh";
-import type { Rect } from "./recover";
+import { TerrainView } from "./map/terrain-view";
+import { StreetView } from "./explore/view/street-view";
+import { StreetFpsChart } from "./explore/inspection/street-fps-chart";
+import type { StreetChunk } from "./explore/assets/street-mesh";
+import type { Rect } from "./map/recover";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#demo-map")!;
 const walkCanvas = document.querySelector<HTMLCanvasElement>("#demo-walk")!;

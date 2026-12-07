@@ -1,21 +1,23 @@
 import { expect, test } from "bun:test";
-import { Archive } from "../src/archive";
+import { Archive } from "../src/archives/archive.disk";
 import {
   archiveReaderFromPort,
   disconnectArchiveBrokerReads,
   type ArchiveBrokerRead,
   type ArchiveReadWorkerRequest,
-} from "../src/street-archive-reader";
+} from "../src/explore/streaming/street-archive-reader";
 import {
   streetPipelineClock,
   type StreetPipelineArchiveTiming,
   type StreetPipelineMessage,
   type StreetPipelineQueueEvent,
   type StreetPipelineTrace,
-} from "../src/street-pipeline-trace";
+} from "../src/explore/inspection/street-pipeline-trace";
 
 test("workers receive independent transferable buffers for the same archive range", async () => {
-  const worker = new Worker(new URL("../src/street-archive-read-worker.ts", import.meta.url));
+  const worker = new Worker(
+    new URL("../src/explore/streaming/street-archive-read.disk.worker.ts", import.meta.url),
+  );
   const file = new File([new Uint8Array([1, 2, 3, 4, 5, 6])], "levels.rpf");
   worker.postMessage({
     kind: "open",
@@ -49,7 +51,9 @@ test("workers receive independent transferable buffers for the same archive rang
 }, 3000);
 
 test("profiled waits include broker and receipt boundaries", async () => {
-  const worker = new Worker(new URL("../src/street-archive-read-worker.ts", import.meta.url));
+  const worker = new Worker(
+    new URL("../src/explore/streaming/street-archive-read.disk.worker.ts", import.meta.url),
+  );
   const file = new File([new Uint8Array([1, 2, 3])], "levels.rpf");
   worker.postMessage({
     kind: "open",
@@ -139,7 +143,9 @@ test("disconnect drops orphaned queue entries and leaves active ranges joinable"
 });
 
 test("enabling profiling reports an idle broker before it receives any work", async () => {
-  const worker = new Worker(new URL("../src/street-archive-read-worker.ts", import.meta.url));
+  const worker = new Worker(
+    new URL("../src/explore/streaming/street-archive-read.disk.worker.ts", import.meta.url),
+  );
   const channel = crypto.randomUUID();
   const monitor = new BroadcastChannel(channel);
   const sample = Promise.withResolvers<StreetPipelineQueueEvent>();

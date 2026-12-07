@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { StreetFocusTriangleRange } from "../src/street-focus-index";
-import { streetCenterSurface } from "../src/street-priority";
-import { streetStreamingFocus } from "../src/street-streaming-constants";
+import { StreetFocusTriangleRange } from "../src/explore/streaming/street-focus-index";
+import { streetCenterSurface } from "../src/explore/streaming/street-priority";
+import { streetStreamingFocus } from "../src/explore/streaming/street-streaming-constants";
 
 type Triangle = readonly [number, number, number, number, number, number, number, number, number];
 

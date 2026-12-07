@@ -1,16 +1,20 @@
 import { expect, test } from "bun:test";
 import { zlibSync } from "fflate";
-import { Archive } from "../src/archive";
-import { PreparedRpf9Directory, readRpf9DirectoryLayout } from "../src/rpf9-directory";
-import { readRpf9MapClass, readRpf9StreamingBounds, StreetRpf9 } from "../src/street-rpf9";
-import { verifyRpf9Executable } from "../src/rpf9-prepare";
-import { readRpf9ManifestPaths } from "../src/rpf9-level-manifest";
-import { readDrawableAliases } from "../src/street-archetypes";
+import { Archive } from "../src/archives/archive.disk";
+import { PreparedRpf9Directory, readRpf9DirectoryLayout } from "../src/archives/rpf9-directory";
+import {
+  readRpf9MapClass,
+  readRpf9StreamingBounds,
+  StreetRpf9,
+} from "../src/explore/assets/street-rpf9";
+import { verifyRpf9Executable } from "../src/archives/rpf9-prepare";
+import { readRpf9ManifestPaths } from "../src/archives/rpf9-level-manifest";
+import { readDrawableAliases } from "../src/explore/assets/street-archetypes";
 import {
   terrainMaterialHashes,
   terrainMounts,
   terrainViewFootprint,
-} from "../src/street-native-terrain";
+} from "../src/explore/terrain/street-native-terrain";
 
 const nameKey = 0x73bcb72dce74f11fn;
 

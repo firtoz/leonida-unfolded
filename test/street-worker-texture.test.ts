@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
-import type { Request } from "../src/protocol";
-import { StreetMaterialLoader } from "../src/street-material-loader";
-import { createStreetWorker } from "../src/street-worker";
+import type { Request } from "../src/viewer/protocol";
+import { StreetMaterialLoader } from "../src/explore/materials/street-material-loader";
+import { createStreetWorker } from "../src/explore/streaming/street-scene.worker";
 
 const request = {
   kind: "streetTexture",

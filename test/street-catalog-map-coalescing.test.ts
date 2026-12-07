@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
-import { StreetNativeCatalog } from "../src/street-native-catalog";
-import type { StreetArchiveMember } from "../src/street-rpf9";
+import { StreetNativeCatalog } from "../src/explore/assets/street-native-catalog";
+import type { StreetArchiveMember } from "../src/explore/assets/street-rpf9";
 
 const member = (offset: number): StreetArchiveMember => ({
   offset,

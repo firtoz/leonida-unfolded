@@ -1,8 +1,12 @@
 import { mkdir, rename } from "node:fs/promises";
 import { resolve } from "node:path";
 import { availableParallelism } from "node:os";
-import { indexScanVersion, indexSegmentSize, type ScanSegment } from "../src/street-index-scan";
-import type { ScanReply, ScanRequest } from "../src/street-scan-worker";
+import {
+  indexScanVersion,
+  indexSegmentSize,
+  type ScanSegment,
+} from "../src/explore/index/street-index-scan";
+import type { ScanReply, ScanRequest } from "../src/explore/index/street-scan.disk.worker";
 
 const [source, output, requested] = process.argv.slice(2);
 if (!source || !output)
@@ -33,7 +37,9 @@ let cursor = 0,
   started = performance.now();
 await Promise.all(
   Array.from({ length: lanes }, async () => {
-    const worker = new Worker(new URL("../src/street-scan-worker.ts", import.meta.url));
+    const worker = new Worker(
+      new URL("../src/explore/index/street-scan.disk.worker.ts", import.meta.url),
+    );
     try {
       while (cursor < total) {
         const segment = cursor++,

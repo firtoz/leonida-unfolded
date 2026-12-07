@@ -1,12 +1,12 @@
 import { expect, test } from "bun:test";
-import type { Bounds } from "../src/native-spatial";
+import type { Bounds } from "../src/map/native-spatial";
 import {
   allowsStreetGeometry,
   streetFrustum,
   streetGeometryDepthAdmission,
   type StreetStreamView,
-} from "../src/street-priority";
-import { streetWaterWave } from "../src/street-water-constants";
+} from "../src/explore/streaming/street-priority";
+import { streetWaterWave } from "../src/explore/water/street-water-constants";
 import {
   streetWaterReflectionCandidate,
   streetWaterReflectionDrawable,
@@ -14,11 +14,14 @@ import {
   streetWaterReflectionSpan,
   streetWaterReflectionStreamCandidate,
   StreetWaterReflectionView,
-} from "../src/street-water-reflection-view";
-import { streetWaterReflection } from "../src/street-water-constants";
-import { streetWebgpuOcclusion } from "../src/street-webgpu-constants";
-import { streetConfirmedSolidDepth, streetOpaqueOccluder } from "../src/street-webgpu-occlusion";
-import { StreetWorld } from "../src/street-world";
+} from "../src/explore/water/street-water-reflection-view";
+import { streetWaterReflection } from "../src/explore/water/street-water-constants";
+import { streetWebgpuOcclusion } from "../src/explore/webgpu/street-webgpu-constants";
+import {
+  streetConfirmedSolidDepth,
+  streetOpaqueOccluder,
+} from "../src/explore/webgpu/street-webgpu-occlusion";
+import { StreetWorld } from "../src/explore/world/street-world";
 
 test("reflection projection changes refresh immediately during movement", () => {
   const view = new StreetWaterReflectionView();

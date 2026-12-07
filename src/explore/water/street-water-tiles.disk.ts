@@ -1,0 +1,181 @@
+import type { Archive } from "../../archives/archive.disk";
+import { findTextureDescriptor } from "../../map/layers";
+import { readCarvedZlib } from "../index/street-index-scan";
+import { linearBc16 } from "../../textures/texture";
+import type { StreetWaterOptics } from "./street-water-optics";
+import { waterTileGraphicsBytes } from "./street-water-resource";
+import {
+  type WaterTileSource,
+  type Resource,
+  mapBytes,
+  tileSide,
+  type StreetWaterTileIndex,
+  placeTile,
+  fingerprints,
+  type Match,
+  channelsDistance,
+  inferWaterTileOrder,
+} from "./street-water-tiles";
+
+export async function readStreetWaterTileMembers(list: WaterTileSource, current: () => boolean) {
+  const tiles: Resource[] = [];
+  const valid = (value: ReturnType<typeof findTextureDescriptor>) =>
+    value.elements * 16 === mapBytes &&
+    value.width === tileSide &&
+    value.height === tileSide &&
+    value.depth === 1 &&
+    value.dimension === 1 &&
+    value.format === 95 &&
+    value.layout === 5;
+  for await (const { metadata, offset, graphicsOffset } of list(current)) {
+    try {
+      const extinction = findTextureDescriptor(metadata, "waterfog2");
+      const scattering = findTextureDescriptor(metadata, "waterfog");
+      if (
+        valid(extinction) &&
+        valid(scattering) &&
+        extinction.start + scattering.start === mapBytes &&
+        (extinction.start === 0 || extinction.start === mapBytes)
+      )
+        tiles.push({
+          metadata: offset,
+          offset: graphicsOffset * (extinction.start === 0 ? 1 : -1),
+        });
+    } catch {
+      // A dictionary matching the page dimensions may bind different textures.
+    }
+  }
+  return tiles;
+}
+
+async function readTile(archive: Archive, signedOffset: number) {
+  const offset = Math.abs(signedOffset);
+  const bytes = await archive.read(offset, Math.min(48 * 1024, archive.file.size - offset));
+  const page = readCarvedZlib(bytes, waterTileGraphicsBytes);
+  if (!page || page.bytes.length !== waterTileGraphicsBytes) return;
+  const first = linearBc16(page.bytes.subarray(0, mapBytes), tileSide, tileSide);
+  const second = linearBc16(page.bytes.subarray(mapBytes), tileSide, tileSide);
+  return signedOffset > 0
+    ? { extinction: first, scattering: second }
+    : { extinction: second, scattering: first };
+}
+
+export async function buildStreetWaterTileIndex(
+  archive: Archive,
+  optics: StreetWaterOptics,
+  current: () => boolean,
+  list: WaterTileSource,
+): Promise<StreetWaterTileIndex | undefined> {
+  const { bounds, tileSize } = optics;
+  if (!tileSize || typeof OffscreenCanvas === "undefined") return;
+  const columns = bounds[2] / tileSize,
+    rows = bounds[3] / tileSize,
+    cells = columns * rows;
+  if (!Number.isInteger(columns) || !Number.isInteger(rows) || cells < 1 || cells > 8192) return;
+  const resources = await readStreetWaterTileMembers(list, current);
+  if (!current() || resources.length < 48 || resources.length > cells) return;
+  const groups = 48,
+    probeColumns = 8,
+    probeRows = Math.ceil(groups / probeColumns);
+  const picks: number[] = [];
+  const width = probeColumns * tileSide,
+    height = probeRows * tileSide;
+  const probeExtinction = new Uint8Array(width * height),
+    probeScattering = new Uint8Array(width * height);
+  for (let group = 0; group < groups && current(); group++) {
+    const from = Math.floor((group * resources.length) / groups),
+      to = Math.floor(((group + 1) * resources.length) / groups);
+    let selected = from,
+      size = 0;
+    for (let i = from; i < to; i++) {
+      const span =
+        (resources[i + 1]?.metadata ?? resources[i].metadata + 4096) - resources[i].metadata;
+      if (span > size) {
+        size = span;
+        selected = i;
+      }
+    }
+    const tile = await readTile(archive, resources[selected].offset);
+    if (!tile) continue;
+    const col = picks.length % probeColumns,
+      row = Math.floor(picks.length / probeColumns);
+    picks.push(selected);
+    placeTile(tile.extinction, probeExtinction, probeColumns, col, row);
+    placeTile(tile.scattering, probeScattering, probeColumns, col, row);
+  }
+  if (!current() || picks.length < 6) return;
+  const measured = fingerprints([
+    { source: optics.extinction, columns, rows },
+    { source: optics.scattering, columns, rows },
+    { source: { width, height, bytes: probeExtinction }, columns: probeColumns, rows: probeRows },
+    { source: { width, height, bytes: probeScattering }, columns: probeColumns, rows: probeRows },
+  ]);
+  if (!measured) return;
+  const [extinction, scattering, probeExt, probeScatter] = measured;
+  const matches: Match[] = [];
+  for (const [i, ordinal] of picks.entries()) {
+    let best = Infinity,
+      second = Infinity,
+      cell = 0;
+    for (let candidate = 0; candidate < cells; candidate++) {
+      const distance = channelsDistance(probeExt, i * 48, extinction, candidate * 48);
+      if (distance < best) {
+        second = best;
+        best = distance;
+        cell = candidate;
+      } else if (distance < second) second = distance;
+    }
+    if (
+      best < 0.16 &&
+      second > best * 2.4 &&
+      channelsDistance(probeScatter, i * 48, scattering, cell * 48) < 0.16
+    )
+      matches.push({ ordinal, cell });
+  }
+  const offsets = inferWaterTileOrder(resources, cells, matches);
+  if (offsets) return { bounds, tileSize, offsets };
+}
+
+export async function loadStreetWaterTileRegion(
+  archive: Archive,
+  index: StreetWaterTileIndex,
+  [centerX, centerY]: readonly [number, number],
+  active: () => boolean,
+): Promise<StreetWaterOptics | undefined> {
+  const { bounds, tileSize, offsets } = index,
+    columns = bounds[2] / tileSize,
+    rows = bounds[3] / tileSize;
+  const radius = 2,
+    side = radius * 2 + 1;
+  const width = side * tileSide,
+    height = width;
+  const scatter = new Uint8Array(width * height),
+    extinct = new Uint8Array(width * height);
+  const left = centerX - radius,
+    top = centerY - radius;
+  let count = 0;
+  for (let row = 0; row < side && active(); row++)
+    for (let col = 0; col < side && active(); col++) {
+      const x = left + col,
+        y = top + row;
+      const offset = x >= 0 && y >= 0 && x < columns && y < rows ? offsets[y * columns + x] : 0;
+      if (!offset) continue;
+      const tile = await readTile(archive, offset);
+      if (!tile) continue;
+      placeTile(tile.extinction, extinct, side, col, row);
+      placeTile(tile.scattering, scatter, side, col, row);
+      count++;
+    }
+  if (!active() || !count) return;
+  return {
+    bounds: [
+      bounds[0] + left * tileSize,
+      bounds[1] - top * tileSize,
+      side * tileSize,
+      side * tileSize,
+    ],
+    tileSize,
+    scattering: { width, height, bytes: scatter },
+    extinction: { width, height, bytes: extinct },
+  };
+}

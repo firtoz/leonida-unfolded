@@ -3,13 +3,13 @@ import { test } from "bun:test";
 import {
   streetWebgpuLayeredMaterialFloats,
   streetWebgpuTerrainTable as layout,
-} from "../src/street-webgpu-constants";
+} from "../src/explore/webgpu/street-webgpu-constants";
 import {
   planTerrainTable,
   reuseTerrainTableBanks,
   type TerrainTableInput,
   updateTerrainTableIndices,
-} from "../src/street-webgpu-terrain-table";
+} from "../src/explore/webgpu/street-webgpu-terrain-table.hot";
 
 const tableLimits = { banks: 16, layersPerBank: 256 };
 

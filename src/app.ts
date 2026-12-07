@@ -1,16 +1,22 @@
-import { mountStreetRenderWorker, type StreetRenderClientView } from "./street-render-client";
-import { streetGeometryOrderParameter, terrainBakeHelperQuery } from "./street-streaming-constants";
-import { setExploreWorkerConnection } from "./street-worker-tracing";
-import { streetRendererTrace } from "./street-pipeline-trace";
-import { mountStreetPipelineChart } from "./street-pipeline-chart";
+import { createStreetQualityControls } from "./explore/view/street-quality-controls";
+import {
+  mountStreetRenderWorker,
+  type StreetRenderClientView,
+} from "./explore/webgpu/street-render-client";
+import {
+  streetGeometryOrderParameter,
+  terrainBakeHelperQuery,
+} from "./explore/streaming/street-streaming-constants";
+import { setExploreWorkerConnection } from "./explore/inspection/street-worker-tracing";
+import { streetRendererTrace } from "./explore/inspection/street-pipeline-trace";
+import { mountStreetPipelineChart } from "./explore/inspection/street-pipeline-chart";
 import {
   streetMeshMapDefaultZoom,
   streetMeshMapWheelZoomStep,
-} from "./street-culling-debug-constants";
-import { streetWheelSteps } from "./street-controls";
-import type { StreetWebgpuPreview } from "./street-webgpu-preview";
-import { createStreetFrameInspectorPanel } from "./street-frame-inspector-panel";
-import { pickStreetInspectionRegion } from "./street-frame-inspector-picker";
+} from "./explore/inspection/street-culling-debug-constants";
+import { streetWheelSteps } from "./explore/view/street-controls";
+import type { StreetWebgpuPreview } from "./explore/webgpu/street-webgpu-preview";
+import { mountStreetFrameInspector } from "./explore/inspection/app-frame-inspector";
 import {
   isStreetRendererPreference,
   isStreetWebgpuResidency,
@@ -24,13 +30,12 @@ import {
   streetWebgpuRendererValue,
   streetWebgpuResidencyParameter,
   type StreetRendererPreference,
-} from "./street-webgpu-constants";
-import { rendererReview } from "./street-renderer-review";
+} from "./explore/webgpu/street-webgpu-constants";
+import { rendererReview } from "./explore/inspection/street-renderer-review";
 import {
   normalizeStreetWebgpuQuality,
   streetWebgpuQualityOptions,
-  type StreetWebgpuQualityPreference,
-} from "./street-webgpu-quality";
+} from "./explore/webgpu/street-webgpu-quality";
 import {
   sidebarStorageKey as sidebarKey,
   editsStorageKey as editsKey,
@@ -38,48 +43,53 @@ import {
   devSnapshotStorageKey as devSnapshotKey,
   streetRendererStorageKey,
   streetBindlessTexturesStorageKey,
-  streetWebgpuQualityStorageKey,
   streetPipelineStorageKey,
   streetGeometryOrderStorageKey,
   streetTerrainSchedulerStorageKey,
   streetTerrainBakeWorkersStorageKey,
   streetWebgpuResidencyStorageKey,
-} from "./app-storage-constants";
-import { RoadNames } from "./road-names";
-import { StreetDrawChart } from "./street-draw-chart";
-import { StreetFpsChart } from "./street-fps-chart";
-import { rememberDevFiles, reopenDevFiles } from "./dev-file-session";
-import { Board, defaults, Images, layerNames, type LayerName } from "./board";
-import { inputProfile, cellKey, CELL, type Atlas, type Issue, type Rect } from "./recover";
-import { accept, dropped, rpf9ExecutableName } from "./inputs";
-import { indexFileName } from "./street-index-bundle";
-import { verifyRpf9Executable } from "./rpf9-prepare";
-import { parseEdits, serialize } from "./edits";
-import { hex } from "./archive";
-import { DistrictView } from "./district-view";
-import { TerrainView, type TerrainSource } from "./terrain-view";
-import { StreetView, type StreetPose, type StreetSpawn } from "./street-view";
+} from "./viewer/app-storage-constants";
+import { RoadNames } from "./map/road-names";
+import { StreetDrawChart } from "./explore/inspection/street-draw-chart";
+import { StreetFpsChart } from "./explore/inspection/street-fps-chart";
+import { rememberDevFiles, reopenDevFiles } from "./viewer/dev-file-session";
+import { Board, defaults, Images, layerNames, type LayerName } from "./map/board";
+import { inputProfile, cellKey, CELL, type Atlas, type Issue, type Rect } from "./map/recover";
+import { accept, dropped, rpf9ExecutableName } from "./viewer/inputs";
+import { indexFileName } from "./explore/index/street-index-bundle";
+import { verifyRpf9Executable } from "./archives/rpf9-prepare";
+import { parseEdits, serialize } from "./map/edits";
+import { hex } from "./archives/archive";
+import { DistrictView } from "./map/district-view";
+import { TerrainView, type TerrainSource } from "./map/terrain-view";
+import { StreetView, type StreetPose, type StreetSpawn } from "./explore/view/street-view";
 import {
   formatStreetDestination,
   parseStreetDestination,
   streetDestinationAngles,
   type StreetDestination,
-} from "./street-destination";
-import type { StreetChunk } from "./street-mesh";
-import type { Event, MatchSide, Request, SendStreetTextureRequest, SketchPoint } from "./protocol";
-import { LoadingOverlay } from "./loading-overlay";
-import { pickWalkSurface, type Point3 } from "./walk-surface";
-import type { NativeScene } from "./native-map";
-import { pauseMapBuildingPalette, pauseMapVertexLayout } from "./pause-map-constants";
-import { NativeStreetImagery } from "./native-street-imagery";
-import type { StreetStreamView } from "./street-priority";
-import { dynamicTerrainPrefix } from "./street-terrain-material";
-import { streetBudgets, supportsSharedTerrainWork } from "./street-capacity";
-import type { StreetEnvironment } from "./street-environment";
-import type { StreetCloudAssets } from "./street-cloud-assets";
-import type { StreetWaterOptics } from "./street-water-optics";
-import type { StreetWaterMaterials } from "./street-water-materials";
-import { canopyAtlasPrefix } from "./street-canopy-atlas";
+} from "./explore/view/street-destination";
+import type { StreetChunk } from "./explore/assets/street-mesh";
+import type {
+  Event,
+  MatchSide,
+  Request,
+  SendStreetTextureRequest,
+  SketchPoint,
+} from "./viewer/protocol";
+import { LoadingOverlay } from "./viewer/loading-overlay";
+import { pickWalkSurface, type Point3 } from "./map/walk-surface";
+import type { NativeScene } from "./map/native-map";
+import { pauseMapBuildingPalette, pauseMapVertexLayout } from "./map/pause-map-constants";
+import { NativeStreetImagery } from "./map/native-street-imagery";
+import type { StreetStreamView } from "./explore/streaming/street-priority";
+import { dynamicTerrainPrefix } from "./explore/terrain/street-terrain-material";
+import { streetBudgets, supportsSharedTerrainWork } from "./explore/streaming/street-capacity";
+import type { StreetEnvironment } from "./explore/environment/street-environment";
+import type { StreetCloudAssets } from "./explore/environment/street-cloud-assets";
+import type { StreetWaterOptics } from "./explore/water/street-water-optics";
+import type { StreetWaterMaterials } from "./explore/water/street-water-materials";
+import { canopyAtlasPrefix } from "./explore/foliage/street-canopy-atlas";
 
 const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const button = (id: string) => get<HTMLButtonElement>(id);
@@ -400,199 +410,8 @@ function setSidebarOpen(open: boolean) {
 }
 const streetSidebar = get("street-sidebar"),
   streetSidebarButton = button("toggle-street-sidebar");
-const streetFrameButton = button("street-frame-inspector-toggle");
-const streetFrameHost = get("street-frame-inspector-host");
 let disposeStreetFrameInspector: (() => void) | undefined;
 
-function mountStreetFrameInspector(preview: StreetWebgpuPreview) {
-  disposeStreetFrameInspector?.();
-  const streetView = street;
-  const redraw = () => streetView?.redraw();
-  const frameLayout = get("street-frame-layout");
-  const viewport = get("street-frame-viewport");
-  let mounted = true;
-  let captureSerial = 0;
-  let capturedCamera: string | undefined;
-  let stepping = false;
-  let picker: ReturnType<typeof pickStreetInspectionRegion> | undefined;
-  const closePicker = () => {
-    if (!picker) return;
-    picker.dispose();
-    picker = undefined;
-    preview.cancelFrameInspectionPick();
-    if (!stepping) unlockCamera();
-    redraw();
-  };
-  const cameraKey = () => JSON.stringify(streetView?.destination());
-  const unlockCamera = () => {
-    streetView?.lockInspectionCamera();
-    streetFrameButton.title = "";
-  };
-  const lockCamera = () => {
-    streetView?.lockInspectionCamera(() => {
-      closePicker();
-      captureSerial++;
-      capturedCamera = undefined;
-      preview.clearFrameInspection();
-      panel.stopStepping("Camera changed. Capture again to step through draws.");
-    });
-    streetFrameButton.title = "Camera locked during frame inspection";
-  };
-  // Scale the complete presentation while retaining the renderer's original
-  // viewport size, aspect, and pixel-dependent draw selection.
-  const fitFrame = () => {
-    if (!mounted || streetFrameHost.hidden) return;
-    const { clientWidth, clientHeight } = frameLayout;
-    if (!clientWidth || !clientHeight) return;
-    const scale = Math.min(
-      viewport.clientWidth / clientWidth,
-      viewport.clientHeight / clientHeight,
-    );
-    frameLayout.style.setProperty("--street-frame-scale", String(scale));
-  };
-  const resize = new ResizeObserver(() => {
-    fitFrame();
-    closePicker();
-  });
-  resize.observe(frameLayout);
-  resize.observe(viewport);
-  const panel = createStreetFrameInspectorPanel({
-    capture: () => {
-      closePicker();
-      const serial = ++captureSerial;
-      lockCamera();
-      preview.captureFrameInspection(async (frame, textures) => {
-        const image = await preview.captureFrameInspectionImage().catch(() => null);
-        if (!mounted || serial !== captureSerial) return;
-        capturedCamera = cameraKey();
-        unlockCamera();
-        panel.setTextureCatalog(textures);
-        panel.setFrame({ ...frame, camera: streetView?.destination() }, image ?? undefined);
-      });
-      redraw();
-    },
-    setView: (view) => {
-      closePicker();
-      stepping = view.mode !== "normal" && view.draw !== undefined;
-      if (stepping && capturedCamera !== cameraKey()) {
-        panel.stopStepping("Camera changed. Capture again to step through draws.");
-        return false;
-      }
-      if (stepping) lockCamera();
-      else unlockCamera();
-      preview.setFrameInspectionView(
-        view,
-        stepping
-          ? () => {
-              if (!mounted) return;
-              panel.stopStepping("This draw changed. Capture again to inspect the current frame.");
-            }
-          : undefined,
-      );
-      redraw();
-      return true;
-    },
-    clear: () => {
-      closePicker();
-      captureSerial++;
-      capturedCamera = undefined;
-      unlockCamera();
-      preview.clearFrameInspection();
-      redraw();
-    },
-    captureImage: () => preview.captureNextFrameInspectionImage(redraw),
-    cancelPick: closePicker,
-    pick: (mode) => {
-      closePicker();
-      if (capturedCamera !== cameraKey()) {
-        panel.setStatus("Camera changed. Capture again to pick a region.");
-        return;
-      }
-      const bounds = preview.frameInspectionBounds();
-      if (!bounds.width || !bounds.height || !frameLayout.parentElement) return;
-      lockCamera();
-      panel.setPicking(
-        mode === "pixel"
-          ? "Click a pixel in the frame. Esc cancels."
-          : "Drag a rectangle in the frame. Esc cancels.",
-      );
-      const activePicker = pickStreetInspectionRegion(
-        frameLayout.parentElement,
-        bounds,
-        mode,
-        async (region) => {
-          panel.setPicking("Checking which scene draws passed raster tests here…");
-          const image = await preview.captureNextFrameInspectionImage(redraw).catch(() => null);
-          if (picker !== activePicker) return;
-          activePicker.freeze(image);
-          const result = await preview.pickFrameInspectionRegion(region, redraw);
-          if (picker !== activePicker) return;
-          closePicker();
-          if (!result) {
-            panel.setStatus("Region inspection unavailable. Capture again and retry.");
-            return;
-          }
-          panel.setRegionResults(
-            result.ids,
-            `${result.ids.length.toLocaleString()} scene draws passed here in draw order.` +
-              (result.missing
-                ? ` ${result.missing.toLocaleString()} captured draws changed or could not be replayed.`
-                : ""),
-          );
-        },
-        () => {
-          closePicker();
-          panel.setStatus("Region selection canceled.");
-        },
-      );
-      picker = activePicker;
-    },
-    previewTexture: (id, layer, mip, aspect?: "color" | "alpha") =>
-      preview.previewFrameTexture(id, layer, mip, aspect),
-  });
-  const viewportKeys = (event: KeyboardEvent) => {
-    if (
-      streetFrameHost.hidden ||
-      picker ||
-      !(event.target instanceof Node) ||
-      !viewport.contains(event.target)
-    )
-      return;
-    panel.keydown(event);
-  };
-  window.addEventListener("keydown", viewportKeys, true);
-  streetFrameHost.replaceChildren(panel.element);
-  streetFrameButton.hidden = false;
-  const setOpen = (open: boolean) => {
-    if (!open) closePicker();
-    streetFrameHost.hidden = !open;
-    streetFrameButton.setAttribute("aria-expanded", String(open));
-    panel.element.open = open;
-    if (open) fitFrame();
-  };
-  streetFrameButton.onclick = () => setOpen(streetFrameHost.hidden);
-  panel.element.addEventListener("toggle", () => {
-    if (!panel.element.open && !streetFrameHost.hidden) {
-      setOpen(false);
-      streetFrameButton.focus();
-    }
-  });
-  disposeStreetFrameInspector = () => {
-    mounted = false;
-    closePicker();
-    window.removeEventListener("keydown", viewportKeys, true);
-    unlockCamera();
-    resize.disconnect();
-    frameLayout.style.removeProperty("--street-frame-scale");
-    preview.clearFrameInspection();
-    panel.dispose();
-    streetFrameHost.replaceChildren();
-    streetFrameHost.hidden = true;
-    streetFrameButton.hidden = true;
-    streetFrameButton.setAttribute("aria-expanded", "false");
-    streetFrameButton.onclick = null;
-  };
-}
 function setStreetSidebarOpen(open: boolean) {
   streetSidebar.hidden = !open;
   streetSidebarButton.setAttribute("aria-expanded", String(open));
@@ -2877,7 +2696,10 @@ function mountStreet(
           : undefined,
       );
     street.setTerrainScheduler(terrainSchedulerToggle.checked);
-    if (webgpuPreview) mountStreetFrameInspector(webgpuPreview);
+    if (webgpuPreview) {
+      disposeStreetFrameInspector?.();
+      disposeStreetFrameInspector = mountStreetFrameInspector(webgpuPreview, street, get);
+    }
     get("street-draw-chart-option").hidden = !(webgpuPreview || renderWorker);
     updateStreetDrawChart();
     updateStreetLighting();
@@ -3059,119 +2881,7 @@ const streetRendererSelect = get<HTMLSelectElement>("street-renderer");
 const streetBindlessOption = get("street-bindless-option");
 const streetBindlessCheckbox = input("street-bindless-textures");
 const streetRetryWebgpu = button("street-retry-webgpu");
-const streetQuality = get("street-webgpu-quality");
-const streetQualityMain = get("street-quality-main");
-function streetDetailSelect(id: string, override = false) {
-  const select = get<HTMLSelectElement>(id);
-  if (override) select.add(new Option("Use master setting", "inherit"));
-  for (const [label, value] of [
-    ["Low", "low"],
-    ["Standard", "standard"],
-    ["High", "high"],
-  ])
-    select.add(new Option(label, value));
-  return select;
-}
-const streetQualityModel = streetDetailSelect("street-quality-model");
-const streetQualityTextures = streetDetailSelect("street-quality-textures");
-const streetQualityMeshLod = streetDetailSelect("street-quality-mesh-lod", true);
-const streetQualityFoliageLod = streetDetailSelect("street-quality-foliage-lod", true);
-const streetQualityMeshTextures = streetDetailSelect("street-quality-mesh-textures", true);
-const streetQualityFoliageTextures = streetDetailSelect("street-quality-foliage-textures", true);
-const streetQualityDecals = input("street-quality-decals");
-const streetQualityDistance = input("street-quality-distance");
-const streetQualityNearMeters = input("street-quality-near-meters");
-const streetQualityFarMeters = input("street-quality-far-meters");
-function showStreetDistanceQuality(quality: StreetWebgpuQualityPreference) {
-  streetQualityDistance.checked = quality.automaticDistanceQuality;
-  streetQualityNearMeters.value = String(quality.nearQualityMeters);
-  streetQualityFarMeters.value = String(quality.farQualityMeters);
-}
-const streetQualityAo = get<HTMLSelectElement>("street-quality-ao");
-const streetQualityFoliage = get<HTMLSelectElement>("street-quality-foliage");
-const streetQualityFoliageEdges = input("street-quality-foliage-edges");
-const streetQualityGrassCoverage = input("street-quality-grass-coverage");
-const streetQualityAntialiasing = get<HTMLSelectElement>("street-quality-antialiasing");
-const streetQualityShadow = get<HTMLSelectElement>("street-quality-shadow");
-const streetQualityOverhead = input("street-quality-overhead-occlusion");
-const streetQualityTerrain = input("street-quality-terrain-detail");
-const streetQualityPavement = input("street-quality-pavement-detail");
-const streetQualityGroundNormals = input("street-quality-ground-normals");
-const streetQualityPropMaterials = input("street-quality-prop-materials");
-const streetQualityBridge = input("street-quality-bridge-materials");
-const streetQualityBridgeCoverage = input("street-quality-bridge-coverage");
-const streetQualityTreeNormals = input("street-quality-tree-normals");
-const streetQualityTerrainLipShadows = input("street-quality-terrain-lip-shadows");
-const streetQualityFoliageShadowHandoff = input("street-quality-foliage-shadow-handoff");
-const streetQualityCloudContrast = input("street-quality-cloud-contrast");
-const streetQualityFullSkyScattering = input("street-quality-full-sky-scattering");
-const streetQualityRoadWear = input("street-quality-road-wear");
-const streetQualitySmootherAsphalt = input("street-quality-smoother-asphalt");
-let selectedStreetQuality: StreetWebgpuQualityPreference | undefined;
-function streetQualityPreference() {
-  if (selectedStreetQuality) return selectedStreetQuality;
-  try {
-    return normalizeStreetWebgpuQuality(
-      JSON.parse(localStorage.getItem(streetWebgpuQualityStorageKey) ?? "{}"),
-    );
-  } catch {
-    return normalizeStreetWebgpuQuality(null);
-  }
-}
-function saveStreetQualityPreference(quality: StreetWebgpuQualityPreference) {
-  selectedStreetQuality = quality;
-  try {
-    localStorage.setItem(streetWebgpuQualityStorageKey, JSON.stringify(quality));
-  } catch {}
-}
-function showStreetQuality(
-  preview: Pick<
-    StreetWebgpuPreview,
-    "supportsDirectFoliageRays" | "supportsOverheadOcclusion" | "supportsLocalShadowDetail"
-  >,
-  quality: StreetWebgpuQualityPreference,
-) {
-  showStreetDistanceQuality(quality);
-  streetQualityModel.value = quality.modelQuality;
-  streetQualityTextures.value = quality.textureQuality;
-  streetQualityMeshLod.value = quality.meshLod;
-  streetQualityFoliageLod.value = quality.foliageLod;
-  streetQualityMeshTextures.value = quality.meshTextureQuality;
-  streetQualityFoliageTextures.value = quality.foliageTextureQuality;
-  streetQualityDecals.checked = quality.decals;
-  streetQualityAntialiasing.value = quality.antialiasing;
-  streetQualityAo.value = quality.ambientOcclusion;
-  const directRays = get<HTMLOptionElement>("street-quality-direct-rays-option");
-  directRays.hidden = !preview.supportsDirectFoliageRays;
-  const skyRays = get<HTMLOptionElement>("street-quality-sky-rays-option");
-  skyRays.hidden = directRays.hidden;
-  streetQualityFoliage.value =
-    directRays.hidden &&
-    (quality.foliageShading === "direct-rays" || quality.foliageShading === "sky-rays")
-      ? "off"
-      : quality.foliageShading;
-  streetQualityFoliageEdges.checked = quality.softFoliageEdges;
-  streetQualityGrassCoverage.checked = quality.stableGrassCoverage;
-  streetQualityShadow.value = quality.shadowDetail;
-  streetQualityOverhead.checked = quality.overheadOcclusion;
-  get("street-quality-overhead-option").hidden = !preview.supportsOverheadOcclusion;
-  streetQualityTerrain.checked = quality.authoredTerrainDetail;
-  streetQualityPavement.checked = quality.authoredPavementDetail;
-  streetQualityGroundNormals.checked = quality.authoredGroundNormals;
-  streetQualityPropMaterials.checked = quality.authoredPropMaterials;
-  streetQualityBridge.checked = quality.authoredBridgeMaterials;
-  streetQualityBridgeCoverage.checked = quality.preciseBridgeCoverage;
-  streetQualityTreeNormals.checked = quality.authoredTreeNormals;
-  streetQualityFoliageShadowHandoff.checked = quality.foliageShadowHandoff;
-  streetQualityTerrainLipShadows.checked = quality.terrainLipShadows;
-  streetQualityCloudContrast.checked = quality.highContrastClouds;
-  streetQualityFullSkyScattering.checked = quality.fullSkyScattering;
-  streetQualityRoadWear.checked = quality.subtleRoadWear;
-  streetQualitySmootherAsphalt.checked = quality.smootherAsphaltTextures;
-  get("street-quality-shadow-option").hidden = !preview.supportsLocalShadowDetail;
-  streetQuality.hidden = false;
-  streetQualityMain.hidden = false;
-}
+const streetQuality = createStreetQualityControls(get);
 
 function streetBindlessPreference() {
   if (selectedStreetBindlessTextures !== undefined) return selectedStreetBindlessTextures;
@@ -3241,8 +2951,7 @@ function openStreetWorld(
   const attempt = ++streetWebgpuAttempt;
   streetWebgpuFailure = undefined;
   streetBindlessOption.hidden = true;
-  streetQuality.hidden = true;
-  streetQualityMain.hidden = true;
+  streetQuality.hide();
   get("street-webgpu-failure").hidden = true;
   get("street-canvas").inert = false;
   get("street-sidebar").inert = false;
@@ -3303,7 +3012,7 @@ async function openStreetWebgpuPreview(
   automatic: boolean,
 ) {
   let activeBindless = false;
-  const quality = streetQualityPreference();
+  const quality = streetQuality.preference();
   const source = get("street-source");
   source.textContent = "Starting WebGPU";
   showStreetRenderer("Starting WebGPU");
@@ -3316,7 +3025,7 @@ async function openStreetWebgpuPreview(
       streetWebgpuFailure
     )
       return;
-    const activeQuality = streetQualityPreference();
+    const activeQuality = streetQuality.preference();
     streetWebgpuFailure = {
       destination: street?.destination() ?? destination,
       resumePose: streetResumePose(),
@@ -3406,7 +3115,7 @@ async function openStreetWebgpuPreview(
         return;
       }
       activeBindless = capabilities.usesBindless;
-      showStreetQuality(capabilities, quality);
+      streetQuality.show(capabilities, quality);
       streetBindlessOption.hidden = !capabilities.supportsBindless;
       streetBindlessCheckbox.checked = activeBindless;
       const label = activeBindless ? "WebGPU · Render worker · Bindless" : "WebGPU · Render worker";
@@ -3426,7 +3135,7 @@ async function openStreetWebgpuPreview(
   let supportedBindless = false;
   let fellBack = false;
   try {
-    const { StreetWebgpuPreview } = await import("./street-webgpu-preview");
+    const { StreetWebgpuPreview } = await import("./explore/webgpu/street-webgpu-preview");
     if (!current()) return;
     let adapter: GPUAdapter;
     try {
@@ -3489,7 +3198,7 @@ async function openStreetWebgpuPreview(
     return;
   }
   get("street-canvas").after(canvas);
-  showStreetQuality(preview, quality);
+  streetQuality.show(preview, quality);
   if (fellBack) saveStreetBindlessPreference(false);
   streetBindlessOption.hidden = !supportedBindless;
   streetBindlessCheckbox.checked = activeBindless;
@@ -3565,50 +3274,18 @@ streetBindlessCheckbox.onchange = () => {
   saveStreetBindlessPreference(streetBindlessCheckbox.checked);
   restartStreetRenderer();
 };
-streetQuality.onchange = streetQualityMain.onchange = (event) => {
-  if (event.target === streetResidencySelect) return;
-  if (streetQuality.hidden || !street || !streetDialog.open) return;
-  const next = normalizeStreetWebgpuQuality({
-    automaticDistanceQuality: streetQualityDistance.checked,
-    nearQualityMeters: streetQualityNearMeters.valueAsNumber,
-    farQualityMeters: streetQualityFarMeters.valueAsNumber,
-    modelQuality: streetQualityModel.value,
-    textureQuality: streetQualityTextures.value,
-    meshLod: streetQualityMeshLod.value,
-    foliageLod: streetQualityFoliageLod.value,
-    meshTextureQuality: streetQualityMeshTextures.value,
-    foliageTextureQuality: streetQualityFoliageTextures.value,
-    decals: streetQualityDecals.checked,
-    antialiasing: streetQualityAntialiasing.value,
-    ambientOcclusion: streetQualityAo.value,
-    foliageShading: streetQualityFoliage.value,
-    softFoliageEdges: streetQualityFoliageEdges.checked,
-    stableGrassCoverage: streetQualityGrassCoverage.checked,
-    shadowDetail: streetQualityShadow.value,
-    overheadOcclusion: streetQualityOverhead.checked,
-    foliageShadowHandoff: streetQualityFoliageShadowHandoff.checked,
-    terrainLipShadows: streetQualityTerrainLipShadows.checked,
-    authoredTerrainDetail: streetQualityTerrain.checked,
-    authoredPavementDetail: streetQualityPavement.checked,
-    authoredGroundNormals: streetQualityGroundNormals.checked,
-    authoredPropMaterials: streetQualityPropMaterials.checked,
-    authoredBridgeMaterials: streetQualityBridge.checked,
-    preciseBridgeCoverage: streetQualityBridgeCoverage.checked,
-    authoredTreeNormals: streetQualityTreeNormals.checked,
-    highContrastClouds: streetQualityCloudContrast.checked,
-    fullSkyScattering: streetQualityFullSkyScattering.checked,
-    subtleRoadWear: streetQualityRoadWear.checked,
-    smootherAsphaltTextures: streetQualitySmootherAsphalt.checked,
-  });
-  saveStreetQualityPreference(next);
-  showStreetDistanceQuality(next);
+streetQuality.onChange((event) => {
+  if (event.target === streetResidencySelect || !street || !streetDialog.open) return;
+  const next = streetQuality.read();
+  streetQuality.save(next);
+  streetQuality.showDistance(next);
   street.setLiveGraphicsQuality(streetWebgpuQualityOptions(next));
-};
+});
 streetRetryWebgpu.onclick = () => {
   const failure = streetWebgpuFailure;
   if (!failure || !(failure.bindless || failure.advancedGraphics) || !streetDialog.open) return;
   if (failure.bindless) saveStreetBindlessPreference(false);
-  if (failure.advancedGraphics) saveStreetQualityPreference(normalizeStreetWebgpuQuality(null));
+  if (failure.advancedGraphics) streetQuality.save(normalizeStreetWebgpuQuality(null));
   restartStreetRenderer();
 };
 
@@ -4247,7 +3924,7 @@ function reloadStreetWorker() {
 }
 
 if (import.meta.hot) {
-  import.meta.hot.accept("./street-view", (updated) => {
+  import.meta.hot.accept("./explore/view/street-view", (updated) => {
     if (!updated) return;
     StreetViewType = updated.StreetView;
     if (!street || "setFrameListener" in street) return;

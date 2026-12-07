@@ -1,4 +1,4 @@
-import type { VegetationLocator, VegetationRange } from "../src/street-vegetation";
+import type { VegetationLocator, VegetationRange } from "../src/explore/foliage/street-vegetation";
 
 const version = 1;
 

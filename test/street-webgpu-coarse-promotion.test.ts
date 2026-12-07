@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { streetWebgpuCoarseProps } from "../src/street-webgpu-constants";
-import { StreetWebgpuPreview } from "../src/street-webgpu-preview";
+import { streetWebgpuCoarseProps } from "../src/explore/webgpu/street-webgpu-constants";
+import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
 
 const name = "0x1234";
 const coarseBytes = 16;

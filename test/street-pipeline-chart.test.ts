@@ -5,7 +5,7 @@ import {
   streetPipelineWorkerGroup,
   timelineWindowEnd,
   zoomTimelineEnd,
-} from "../src/street-pipeline-chart";
+} from "../src/explore/inspection/street-pipeline-chart";
 
 test("idle outlines end before even a narrow painted work marker", () => {
   const outline = { start: 0, end: 100, leftEdge: false, rightEdge: false };

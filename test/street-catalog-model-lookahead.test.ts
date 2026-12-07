@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 import { zlibSync } from "fflate";
-import { Archive, view } from "../src/archive";
-import { scanStreetSegment } from "../src/street-index-scan";
+import { Archive } from "../src/archives/archive.disk";
+import { view } from "../src/archives/archive";
+import { scanStreetSegment } from "../src/explore/index/street-index-scan";
 
 test("lookahead reads ahead while preserving every ordered model and range", async () => {
   const bytes = new Uint8Array(9 * 1024 * 1024);

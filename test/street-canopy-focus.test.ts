@@ -1,11 +1,14 @@
 import { expect, test } from "bun:test";
-import { nativeCanopyModel } from "../src/street-canopy-atlas";
-import { streetCanopyCardDepth, streetCanopyFocusPlacement } from "../src/street-canopy-focus";
+import { nativeCanopyModel } from "../src/explore/foliage/street-canopy-atlas";
+import {
+  streetCanopyCardDepth,
+  streetCanopyFocusPlacement,
+} from "../src/explore/foliage/street-canopy-focus";
 import {
   streetImposterExtentLayout,
   streetImposterShapeMode,
-} from "../src/street-imposter-constants";
-import { streetCenterSurface } from "../src/street-priority";
+} from "../src/explore/foliage/street-imposter-constants";
+import { streetCenterSurface } from "../src/explore/streaming/street-priority";
 
 const eye = [0, 0, 0] as const;
 const model = nativeCanopyModel(

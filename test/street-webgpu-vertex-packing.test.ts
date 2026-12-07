@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import type { StreetChunk } from "../src/street-mesh";
+import type { StreetChunk } from "../src/explore/assets/street-mesh";
 import {
   streetWebgpuVertexLayout,
   streetWebgpuVertexPacking,
-} from "../src/street-webgpu-constants";
+} from "../src/explore/webgpu/street-webgpu-constants";
 import {
   packOverviewTerrainCoverage,
   packOverviewTerrainIndices,
   planSeabedGeometryBatch,
-} from "../src/street-webgpu-terrain-batch";
-import { StreetWebgpuVertexPacker } from "../src/street-webgpu-vertex-packing";
+} from "../src/explore/webgpu/street-webgpu-terrain-batch.hot";
+import { StreetWebgpuVertexPacker } from "../src/explore/webgpu/street-webgpu-vertex-packing";
 
 test("base vertex flushes keep their inputs until the shared submission", async () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, "GPUBufferUsage");

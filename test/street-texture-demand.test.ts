@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { canopyAtlasPrefix } from "../src/street-canopy-atlas";
-import type { StreetChunk } from "../src/street-mesh";
-import { dynamicTerrainPrefix } from "../src/street-terrain-material";
-import { prepareStreetTextureDemand } from "../src/street-texture-demand";
+import { canopyAtlasPrefix } from "../src/explore/foliage/street-canopy-atlas";
+import type { StreetChunk } from "../src/explore/assets/street-mesh";
+import { dynamicTerrainPrefix } from "../src/explore/terrain/street-terrain-material";
+import { prepareStreetTextureDemand } from "../src/explore/streaming/street-texture-demand";
 
 type Span = NonNullable<StreetChunk["appearance"]>["spans"][number];
 

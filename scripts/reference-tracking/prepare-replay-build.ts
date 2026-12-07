@@ -14,17 +14,17 @@ async function replace(file: string, before: string, after: string) {
 }
 
 await replace(
-  "street-view.ts",
+  "explore/view/street-view.ts",
   "    this.resize = this.observeCanvas();\n  }",
   "    this.resize = this.observeCanvas();\n    (globalThis as any).referenceReplayAttach?.(this);\n  }",
 );
 await replace(
-  "street-view.ts",
-  "    const [cssWidth, cssHeight] = this.canvasSize;\n    let ratio = Math.min(2, devicePixelRatio || 1);",
+  "explore/view/street-view-frame.hot.ts",
+  "    const [cssWidth, cssHeight] = this.canvasSize;\n    let ratio = Math.min(2, (this.workerHost ? this.pixelRatio : devicePixelRatio) || 1);",
   "    const [cssWidth, cssHeight] = [1280, 720];\n    let ratio = 1;",
 );
 await replace(
-  "street-view.ts",
+  "explore/view/street-view-frame.hot.ts",
   "    if (this.world && moving)\n      ratio = Math.min(ratio, Math.sqrt(movingPixelBudget / (cssWidth * cssHeight))) * movingScale;",
   "",
 );
@@ -56,14 +56,14 @@ await replace(
       if (worldEntry && event.serial === vegetationSerial) {`,
 );
 await replace(
-  "street-worker.ts",
+  "explore/streaming/street-scene.worker.ts",
   "              nativeGrass: nativeGrassPlaced,\n              nativeWoody: nativeWoodyPlaced,",
   `              nativeGrass: nativeGrassPlaced,
               nativeWoody: nativeWoodyPlaced,
               ...(includeDistant ? { referenceReplayVegetationInterim: true } : {}),`,
 );
 await replace(
-  "street-camera-projection.ts",
+  "explore/view/street-camera-projection.hot.ts",
   "  const { right, up, forward } = streetCameraAxes(view);\n  const { scale: depthScale }",
   `  const axes = streetCameraAxes(view);
   const roll = (globalThis as any).referenceReplayRoll ?? 0;
@@ -73,7 +73,7 @@ await replace(
   const { scale: depthScale }`,
 );
 await replace(
-  "street-contact-shadow-frame.ts",
+  "explore/lighting/street-contact-shadow-frame.ts",
   "  const sun = [\n    sunDirection[0] * sy - sunDirection[1] * cx,\n    sunDirection[2] * cp - ahead * sp,",
   `  const roll = (globalThis as any).referenceReplayRoll ?? 0;
   const right = sunDirection[0] * sy - sunDirection[1] * cx;
@@ -86,9 +86,9 @@ await replace(
 // Focused replays keep the original projection and clip only the main view.
 // The guard band supplies nearby pixels to screen-space effects.
 await replace(
-  "street-webgpu-preview.ts",
-  "  begin(\n",
-  `  private replayScissor(pass: GPURenderPassEncoder) {
+  "explore/webgpu/street-webgpu-frame.hot.ts",
+  "export const streetWebgpuFrameHot:",
+  `function replayScissor(pass: GPURenderPassEncoder) {
     const focus = (globalThis as any).referenceReplayFocus as number[] | undefined;
     if (!focus) return;
     const [x, y, width, height] = focus;
@@ -98,23 +98,22 @@ await replace(
     const right = Math.min(1280, x + width + padding);
     const bottom = Math.min(720, y + height + padding);
     pass.setScissorRect(left, top, right - left, bottom - top);
-  }
+}
 
-  begin(
-`,
+export const streetWebgpuFrameHot:`,
 );
 await replace(
-  "street-webgpu-preview.ts",
+  "explore/webgpu/street-webgpu-frame.hot.ts",
   "    const pass = encoder.beginRenderPass(attachments);\n    pass.setBindGroup",
-  "    const pass = encoder.beginRenderPass(attachments);\n    this.replayScissor(pass);\n    pass.setBindGroup",
+  "    const pass = encoder.beginRenderPass(attachments);\n    replayScissor(pass);\n    pass.setBindGroup",
 );
 await replace(
-  "street-webgpu-preview.ts",
+  "explore/webgpu/street-webgpu-frame.hot.ts",
   "    this.pass = encoder.beginRenderPass(attachments);\n    this.pass.setBindGroup",
-  "    this.pass = encoder.beginRenderPass(attachments);\n    this.replayScissor(this.pass);\n    this.pass.setBindGroup",
+  "    this.pass = encoder.beginRenderPass(attachments);\n    replayScissor(this.pass);\n    this.pass.setBindGroup",
 );
 await replace(
-  "street-priority.ts",
+  "explore/streaming/street-priority.ts",
   "  nearDepth = 0,\n) {\n  const cos = Math.cos(yaw)",
   `  nearDepth = 0,
   focus?: readonly number[],
@@ -124,7 +123,7 @@ await replace(
   const cos = Math.cos(yaw)`,
 );
 await replace(
-  "street-priority.ts",
+  "explore/streaming/street-priority.ts",
   "  const planes = [\n    makePlane(forward, nearDepth),",
   `  let focusedPlanes: ReturnType<typeof makePlane>[] | undefined;
   if (focus) {
@@ -148,26 +147,26 @@ await replace(
     makePlane(forward, nearDepth),`,
 );
 await replace(
-  "street-priority.ts",
+  "explore/streaming/street-priority.ts",
   "    ...[plane(right, 1), plane(right, -1), plane(up, 1), plane(up, -1)].map((axis) =>\n      makePlane(axis),\n    ),",
   "    ...(focusedPlanes ?? [plane(right, 1), plane(right, -1), plane(up, 1), plane(up, -1)].map((axis) => makePlane(axis))),",
 );
 await replace(
-  "street-world.ts",
+  "explore/world/street-world-texture-selection.hot.ts",
   "    const onScreen = streetFrustum(camera);\n    const mipTargets",
-  `    const focus = (globalThis as any).referenceReplayFocus;
-    const focused = focus ? streetFrustum(camera, 1, Infinity, 0, focus) : undefined;
+  `    const replayFocus = (globalThis as any).referenceReplayFocus;
+    const focused = replayFocus ? streetFrustum(camera, 1, Infinity, 0, replayFocus) : undefined;
     const onScreen = (globalThis as any).referenceReplayIsolateFocus && focused
       ? focused : streetFrustum(camera);
     const mipTargets`,
 );
 await replace(
-  "street-world.ts",
+  "explore/world/street-world-texture-selection.hot.ts",
   "        (Math.max(dx * dy, dx * dz, dy * dz) / (25 + range)) *",
   "        (focused?.(bounds) ? 8 : 1) * (Math.max(dx * dy, dx * dz, dy * dz) / (25 + range)) *",
 );
 await replace(
-  "street-world.ts",
+  "explore/world/street-world-frame.hot.ts",
   "      inView = streetFrustum(camera);\n    const { gl } = this;",
   `      inView = streetFrustum(camera, 1, Infinity, 0,
         (globalThis as any).referenceReplayIsolateFocus
@@ -175,33 +174,33 @@ await replace(
     const { gl } = this;`,
 );
 await replace(
-  "street-world.ts",
+  "explore/world/street-world-texture-selection.hot.ts",
   '      if (mesh.kind === "water") {\n        if (!onScreen(bounds)) continue;',
   `      if (mesh.kind === "water") {
         if (${replayOmitsWater} || !onScreen(bounds)) continue;`,
 );
 await replace(
-  "street-world.ts",
+  "explore/world/street-world-frame.hot.ts",
   "    for (const chunk of visible) {\n      if (reviewCoarse?.has(chunk)) continue;",
   `    for (const chunk of visible) {
       if (${replayOmitsWater} && chunk.mesh.kind === "water") continue;
       if (reviewCoarse?.has(chunk)) continue;`,
 );
 await replace(
-  "street-world.ts",
-  "          if (span.water) {\n            flush();\n            queueWater",
-  `          if (span.water) {
-            flush();
-            if (${replayOmitsWater}) continue;
-            queueWater`,
+  "explore/world/street-world-chunk-pass.hot.ts",
+  "        if (span.water) {\n          flush();\n          queueWater",
+  `        if (span.water) {
+          flush();
+          if (${replayOmitsWater}) continue;
+          queueWater`,
 );
 await replace(
-  "street-priority.ts",
+  "explore/streaming/street-priority.ts",
   "  distantCanopy?: boolean;\n};",
   "  distantCanopy?: boolean;\n  replayFocus?: readonly number[];\n  replayRoll?: number;\n  replayPadding?: number;\n};",
 );
 await replace(
-  "street-priority.ts",
+  "explore/streaming/street-priority.ts",
   "  return streetFrustum(view, 1, far, near);\n}",
   "  return streetFrustum(view, 1, far, near, view.replayFocus, view.replayRoll, view.replayPadding);\n}",
 );

@@ -1,0 +1,118 @@
+import type { StreetTerrainBatchInput } from "./street-webgpu-terrain-batch.hot";
+import { StreetWebgpuTextureTable } from "./street-webgpu-bindless";
+import type { StreetTextureHandle } from "../materials/street-texture-handle";
+import type { StreetCanopyFocusShape } from "../foliage/street-canopy-focus";
+import {
+  groundReceiver,
+  objectReceiver,
+  surfaceReceiver,
+  surfaceStencil,
+  terrainCoverage,
+  terrainReceiver,
+  type StreetSkylineStencil,
+} from "../world/street-stencil-constants";
+import { streetWebgpuFoliageEdgePass } from "./street-webgpu-constants";
+import type { StreetWebgpuPropInputs } from "./street-webgpu-resources";
+
+export type SurfaceState = {
+  overviewCoverage?: true;
+  reference: number;
+  writeMask: number;
+  readMask?: number;
+  compare?: GPUCompareFunction;
+  passOp?: GPUStencilOperation;
+  blend?: boolean;
+  tint?: boolean;
+  frontOnlyDecal?: boolean;
+  topology?: GPUPrimitiveTopology;
+};
+export const surfacesByKind = {
+  object: { reference: objectReceiver, writeMask: surfaceReceiver },
+  navigation: { reference: 0, writeMask: 0, topology: "line-list" },
+  road: { reference: groundReceiver, writeMask: surfaceReceiver },
+  terrain: { reference: terrainReceiver, writeMask: surfaceStencil },
+  terrainFallback: {
+    reference: terrainReceiver,
+    readMask: terrainCoverage,
+    writeMask: surfaceStencil,
+    compare: "not-equal",
+  },
+  fill: {
+    reference: 0,
+    readMask: surfaceStencil,
+    writeMask: terrainReceiver,
+    compare: "equal",
+    passOp: "invert",
+  },
+  overview: {
+    reference: 0,
+    readMask: surfaceStencil,
+    writeMask: terrainReceiver,
+    compare: "equal",
+    passOp: "invert",
+    overviewCoverage: true,
+  },
+  groundDecal: {
+    reference: groundReceiver,
+    readMask: groundReceiver,
+    writeMask: 0,
+    compare: "equal",
+    blend: true,
+  },
+  decal: { reference: 0, writeMask: 0, blend: true },
+  groundPaletteDecal: {
+    reference: groundReceiver,
+    readMask: groundReceiver,
+    writeMask: 0,
+    compare: "equal",
+    blend: true,
+    tint: true,
+  },
+  paletteDecal: { reference: 0, writeMask: 0, blend: true, tint: true },
+  frontDecal: { reference: 0, writeMask: 0, blend: true, frontOnlyDecal: true },
+  frontPaletteDecal: { reference: 0, writeMask: 0, blend: true, tint: true, frontOnlyDecal: true },
+} as const satisfies Record<string, SurfaceState>;
+export type StreetWebgpuSurface = keyof typeof surfacesByKind;
+export const decalBlend: GPUBlendState = {
+  color: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
+  alpha: { srcFactor: "src-alpha", dstFactor: "one-minus-src-alpha" },
+};
+export type LayeredPipeline = "road" | "terrain" | "static" | "decal" | "compactDecal" | "room";
+export type SkylinePipeline = (
+  state: StreetSkylineStencil,
+  singleSided: boolean,
+  cutout: boolean,
+) => GPURenderPipeline;
+export type FoliageEdgePass =
+  (typeof streetWebgpuFoliageEdgePass)[keyof typeof streetWebgpuFoliageEdgePass];
+export type FoliageEdgePipeline = (
+  base: GPURenderPipeline,
+  pass: FoliageEdgePass,
+) => GPURenderPipeline;
+export type SurfacePipeline = GPURenderPipeline | (() => GPURenderPipeline);
+export type SurfacePipelines = ReadonlyMap<StreetWebgpuSurface, SurfacePipeline[]>;
+export type BindlessOpaque = {
+  textures: StreetWebgpuTextureTable;
+  pipelines: readonly [GPURenderPipeline, GPURenderPipeline];
+};
+export type PendingTerrain = StreetTerrainBatchInput & { handle: StreetTextureHandle };
+export type OrderedMeshSurface = "object" | "terrain" | "groundDecal" | "groundPaletteDecal";
+export type PropVertexMode =
+  | "ordinary"
+  | "rigid"
+  | "normal"
+  | "rigidNormal"
+  | "rigidPalette"
+  | "rigidPaletteNormal"
+  | "maskedPalette"
+  | "maskedPaletteNormal"
+  | "affine"
+  | "affineNormal"
+  | "packedTint"
+  | "packedTintNormal";
+export type StreetFocusCutoutDraw = {
+  canopy?: StreetCanopyFocusShape;
+  first: number;
+  count: number;
+  ranges?: StreetWebgpuPropInputs["ranges"];
+};

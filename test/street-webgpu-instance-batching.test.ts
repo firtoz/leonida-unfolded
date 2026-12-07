@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { StreetWebgpuPreview } from "../src/street-webgpu-preview";
-import { rendererReview } from "../src/street-renderer-review";
-import { streetGarageBookmarkEye } from "../src/street-garage-visibility";
-import { terrainArrayLayerBytes } from "../src/street-webgpu-terrain-batch";
+import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
+import { rendererReview } from "../src/explore/inspection/street-renderer-review";
+import { streetGarageBookmarkEye } from "../src/explore/world/street-garage-visibility";
+import { terrainArrayLayerBytes } from "../src/explore/webgpu/street-webgpu-terrain-batch.hot";
 import {
   streetWebgpuGeometryUploadBytesPerFrame,
   streetWebgpuOrderedMeshBatch as layout,
   streetWebgpuTerrainCellBatch as cells,
-} from "../src/street-webgpu-constants";
+} from "../src/explore/webgpu/street-webgpu-constants";
 
 test("visible instance packing keeps submitted order and protects earlier span draws", () => {
   const uploads: number[][] = [];

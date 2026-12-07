@@ -3,7 +3,7 @@ import {
   terrainBcpackExecutor,
   type TerrainBcpackMessage,
   type TerrainBcpackResult,
-} from "../src/street-terrain-bcpack";
+} from "../src/explore/terrain/street-terrain-bcpack";
 
 class TestUnpackWorker {
   expand: Uint8Array[] = [];

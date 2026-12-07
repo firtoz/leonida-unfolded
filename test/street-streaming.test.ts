@@ -1,17 +1,17 @@
 import { expect, test } from "bun:test";
-import type { Bounds } from "../src/native-spatial";
+import type { Bounds } from "../src/map/native-spatial";
 import {
   sameStreetStreamingDepthProof,
   type StreetDepthTiles,
-} from "../src/street-webgpu-occlusion";
+} from "../src/explore/webgpu/street-webgpu-occlusion";
 import {
   streetShadowContributionVolumes,
   streetShadowIntersectsBounds,
-} from "../src/street-shadows";
+} from "../src/explore/lighting/street-shadows";
 import {
   streetWaterExpandedOccluder,
   streetWaterReflectionReceiverBounds,
-} from "../src/street-water-reflection-view";
+} from "../src/explore/water/street-water-reflection-view";
 import {
   allowsStreetGeometry,
   isDistantStreetGeometryOccluded,
@@ -21,14 +21,14 @@ import {
   streetFrustum,
   streetGeometryDepthAdmission,
   streetScreenMipSide,
-} from "../src/street-priority";
-import { StreetWorld } from "../src/street-world";
-import { waitWithStreetGeometryFlush } from "../src/street-mesh";
-import { streetStreamingFocus } from "../src/street-streaming-constants";
+} from "../src/explore/streaming/street-priority";
+import { StreetWorld } from "../src/explore/world/street-world";
+import { waitWithStreetGeometryFlush } from "../src/explore/assets/street-mesh";
+import { streetStreamingFocus } from "../src/explore/streaming/street-streaming-constants";
 import {
   vehiclePropPaintEffect,
   vehicleReflectorPropPaintEffect,
-} from "../src/street-material-constants";
+} from "../src/explore/materials/street-material-constants";
 
 const view = { eye: [0, 0, 0] as const, yaw: 0, pitch: 0, aspect: 1.5, pixelHeight: 900 };
 

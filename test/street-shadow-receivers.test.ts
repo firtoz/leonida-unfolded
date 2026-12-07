@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import type { StreetStreamView } from "../src/street-priority";
-import type { StreetChunk } from "../src/street-mesh";
-import { streetShadowDecalReceiverGroupTriangles } from "../src/street-shadow-constants";
+import type { StreetStreamView } from "../src/explore/streaming/street-priority";
+import type { StreetChunk } from "../src/explore/assets/street-mesh";
+import { streetShadowDecalReceiverGroupTriangles } from "../src/explore/lighting/street-shadow-constants";
 import {
   collectStreetShadowReceivers,
   streetCanopyReceiverBounds,
@@ -9,8 +9,8 @@ import {
   streetShadowReceiverFootprints,
   trimStreetShadowInstanceRanges,
   type StreetShadowReceiverJob,
-} from "../src/street-shadow-receivers";
-import type { StreetDepthTiles } from "../src/street-webgpu-occlusion";
+} from "../src/explore/lighting/street-shadow-receivers";
+import type { StreetDepthTiles } from "../src/explore/webgpu/street-webgpu-occlusion";
 
 const camera: StreetStreamView = { eye: [0, 0, 0], yaw: 0, pitch: 0, fov: 90, aspect: 1 };
 const tiles: StreetDepthTiles = {

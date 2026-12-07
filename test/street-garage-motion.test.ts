@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { prepareGarageMotionOcclusion } from "../src/street-garage-motion";
-import type { StreetChunk } from "../src/street-mesh";
-import { StreetWebgpuPreview } from "../src/street-webgpu-preview";
-import type { StreetSolidDepthDraw } from "../src/street-webgpu-occlusion";
+import { prepareGarageMotionOcclusion } from "../src/explore/world/street-garage-motion";
+import type { StreetChunk } from "../src/explore/assets/street-mesh";
+import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
+import type { StreetSolidDepthDraw } from "../src/explore/webgpu/street-webgpu-occlusion";
 
 const camera = (eye: readonly [number, number, number]) => ({ eye, aspect: 1.77, fov: 72 });
 

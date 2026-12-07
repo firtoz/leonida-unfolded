@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { streetTerrainIndexBlockSize as blockSize } from "../src/street-streaming-constants";
-import { prepareTerrainIndexBounds, terrainIndexExtent } from "../src/street-terrain-index-bounds";
+import { streetTerrainIndexBlockSize as blockSize } from "../src/explore/streaming/street-streaming-constants";
+import {
+  prepareTerrainIndexBounds,
+  terrainIndexExtent,
+} from "../src/explore/terrain/street-terrain-index-bounds";
 
 test("worker-prepared terrain bounds preserve exact results for clipped and merged spans", () => {
   for (const Index of [Uint16Array, Uint32Array]) {

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import {
   StreetWebgpuTextureTable,
   type StreetGpuResourceTable,
-} from "../src/street-webgpu-bindless";
+} from "../src/explore/webgpu/street-webgpu-bindless";
 
 test("a retired texture's binding survives until the current frame is submitted", () => {
   const removed: number[] = [];

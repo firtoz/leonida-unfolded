@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { streetWebgpuOcclusion } from "../src/street-webgpu-constants";
+import { streetWebgpuOcclusion } from "../src/explore/webgpu/street-webgpu-constants";
 import {
   hasStreetOccludingDepth,
   retainsStreetSolidDepth,
@@ -12,19 +12,22 @@ import {
   trackStreetSolidDepth,
   type StreetDepthTiles,
   type StreetSolidDepthDraw,
-} from "../src/street-webgpu-occlusion";
-import { StreetWebgpuPreview } from "../src/street-webgpu-preview";
-import { streetScreenProjector, type StreetStreamView } from "../src/street-priority";
-import type { Bounds } from "../src/native-spatial";
-import { rendererReview } from "../src/street-renderer-review";
-import { StreetWorld } from "../src/street-world";
-import { StreetView } from "../src/street-view";
-import { streetLighting } from "../src/street-lighting";
+} from "../src/explore/webgpu/street-webgpu-occlusion";
+import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
+import {
+  streetScreenProjector,
+  type StreetStreamView,
+} from "../src/explore/streaming/street-priority";
+import type { Bounds } from "../src/map/native-spatial";
+import { rendererReview } from "../src/explore/inspection/street-renderer-review";
+import { StreetWorld } from "../src/explore/world/street-world";
+import { StreetView } from "../src/explore/view/street-view";
+import { streetLighting } from "../src/explore/lighting/street-lighting";
 import {
   objectReceiver,
   skylineCoverageBits,
   streetSkylineStencil,
-} from "../src/street-stencil-constants";
+} from "../src/explore/world/street-stencil-constants";
 
 const tile = streetWebgpuOcclusion.tilePixels;
 const camera: StreetStreamView = { eye: [0, 0, 0], yaw: 0, pitch: 0, fov: 90, aspect: 1 };
@@ -223,7 +226,8 @@ test("whole object culling and streaming priority require retained solid coverag
 });
 
 test("streaming priority collects solid support without enabling camera culling", () => {
-  const reviewPath = new URL("../src/street-renderer-review.ts", import.meta.url).pathname;
+  const reviewPath = new URL("../src/explore/inspection/street-renderer-review.ts", import.meta.url)
+    .pathname;
   // The options module reads the URL once. Exercise an independent launch for
   // each configuration without changing the options of this test process.
   for (const [option, cameraCulling] of [

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { TextureExpandedBlockCache } from "../src/texture-expanded-block-cache";
+import { TextureExpandedBlockCache } from "../src/textures/texture-expanded-block-cache";
 
 test("duplicate expansions share work and return separately transferable buffers", async () => {
   const cache = new TextureExpandedBlockCache(64);

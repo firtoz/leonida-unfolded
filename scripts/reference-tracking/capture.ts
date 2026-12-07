@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { readFile, readdir, writeFile, mkdir, realpath } from "node:fs/promises";
 import { join } from "node:path";
-import { streetWebgpuQualityStorageKey } from "../../src/app-storage-constants";
+import { streetWebgpuQualityStorageKey } from "../../src/viewer/app-storage-constants";
 import {
   normalizeStreetWebgpuQuality,
   streetWebgpuQualityOptions,
-} from "../../src/street-webgpu-quality";
+} from "../../src/explore/webgpu/street-webgpu-quality";
 
 const [profile, build, game, poses, output, expectedGpu] = Bun.argv.slice(2);
 assert(

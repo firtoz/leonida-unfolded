@@ -1,9 +1,13 @@
-import { legacyIndexScanVersions } from "../src/street-cache-versions";
+import { legacyIndexScanVersions } from "../src/explore/assets/street-cache-versions";
 import { open, rename, unlink } from "node:fs/promises";
 import { resolve } from "node:path";
-import { Archive } from "../src/archive";
-import { packStreetIndex } from "../src/street-index-pack";
-import { indexScanVersion, indexSegmentSize, type ScanSegment } from "../src/street-index-scan";
+import { Archive } from "../src/archives/archive.disk";
+import { packStreetIndex } from "../src/explore/index/street-index-pack";
+import {
+  indexScanVersion,
+  indexSegmentSize,
+  type ScanSegment,
+} from "../src/explore/index/street-index-scan";
 
 const [source, checkpoint, output] = process.argv.slice(2);
 if (!source || !checkpoint || !output)

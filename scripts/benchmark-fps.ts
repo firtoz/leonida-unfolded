@@ -9,7 +9,7 @@ import type { Writable } from "node:stream";
 import {
   streetWebglRendererValue,
   streetWebgpuRendererParameter,
-} from "../src/street-webgpu-constants";
+} from "../src/explore/webgpu/street-webgpu-constants";
 
 const scenes = {
   swamp: [-4350, -7240, 60, 55, -21, 70],

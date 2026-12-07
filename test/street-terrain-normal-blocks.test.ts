@@ -1,16 +1,16 @@
 import { expect, spyOn, test } from "bun:test";
-import type { Request } from "../src/protocol";
-import { StreetMaterialLoader } from "../src/street-material-loader";
-import { compressedMaterialFormats } from "../src/street-capacity";
+import type { Request } from "../src/viewer/protocol";
+import { StreetMaterialLoader } from "../src/explore/materials/street-material-loader";
+import { compressedMaterialFormats } from "../src/explore/streaming/street-capacity";
 import {
   terrainHeightPrefix,
   terrainNormalPrefix,
   terrainParallaxControlPrefix,
   type StreetBlockTexture,
   type StreetTextureImage,
-} from "../src/street-terrain-material";
-import { StreetTextures } from "../src/street-textures";
-import { StreetWorld } from "../src/street-world";
+} from "../src/explore/terrain/street-terrain-material";
+import { StreetTextures } from "../src/explore/materials/street-textures.disk";
+import { StreetWorld } from "../src/explore/world/street-world";
 
 const id = terrainNormalPrefix + "fixture";
 const request = {

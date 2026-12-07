@@ -1,12 +1,15 @@
 import { expect, test } from "bun:test";
-import { compactCanopyAtlasImage, nativeCanopyAtlasPrefix } from "../src/street-canopy-atlas";
-import { rendererReview } from "../src/street-renderer-review";
+import {
+  compactCanopyAtlasImage,
+  nativeCanopyAtlasPrefix,
+} from "../src/explore/foliage/street-canopy-atlas";
+import { rendererReview } from "../src/explore/inspection/street-renderer-review";
 import {
   streetWebgpuCanopyResidency,
   streetWebgpuGeometryUploadBytesPerFrame,
-} from "../src/street-webgpu-constants";
-import { StreetWebgpuPreview } from "../src/street-webgpu-preview";
-import { StreetWorld } from "../src/street-world";
+} from "../src/explore/webgpu/street-webgpu-constants";
+import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
+import { StreetWorld } from "../src/explore/world/street-world";
 
 function reloadFixture(
   canReloadCanopySource: StreetWebgpuPreview["canReloadCanopySource"] = () => true,

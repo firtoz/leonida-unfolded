@@ -1,0 +1,160 @@
+import type { StreetTextureDemand } from "../streaming/street-texture-demand";
+import type { StreetTextureHandle } from "../materials/street-texture-handle";
+import type { InstanceTile, StreetChunk } from "../assets/street-mesh";
+import type { Bounds } from "../../map/native-spatial";
+import type { StreetBlockTexture, TerrainLayers } from "../terrain/street-terrain-material";
+import type { RoadLayers } from "../materials/street-road-material";
+import { matchPlacedCanopyOrdinals } from "../foliage/street-vegetation";
+import type { StreetStreamView } from "../streaming/street-priority";
+import { streetLodVariant } from "./street-lod";
+import type { IndoorFoliageRoom } from "../foliage/street-indoor-foliage";
+import { visibilityPlacement } from "./street-world-placement";
+
+export type VisibilityCell = {
+  key: string;
+  bounds: Bounds;
+  count: number;
+  drawCandidateCount: number;
+  horizon: number;
+  visible: boolean;
+  contained: boolean;
+  candidate: boolean;
+};
+export type NativeTextureRecipe = { id: string; ground: boolean } & (
+  | {
+      kind: "color";
+      format?: StreetBlockTexture["format"];
+      baseOnly: boolean;
+      srgb: boolean;
+      authoredMips: boolean;
+      expandRgbaMips?: true;
+      mipSide?: number;
+    }
+  | { kind: "terrainRG"; channel: 0 | 2 }
+  | { kind: "roadHeight"; authored: boolean }
+  | { kind: "roadControl" | "generatedNormal" | "roomCube" | "waterCoverage" }
+);
+export type NativeTextureReload = {
+  handle: StreetTextureHandle;
+  recipe: NativeTextureRecipe;
+  focus?: number;
+  shadowMask?: true;
+  skyline?: true;
+  canopyShadow?: true;
+  canopyDetail?: true;
+  visibleColor?: true;
+};
+
+export type Chunk = {
+  mesh: StreetChunk;
+  bounds: Bounds;
+  tiles?: InstanceTile[];
+  sectorPageBounds?: [string, Bounds][];
+  fullTileRange?: { bounds: Bounds; ranges: InstanceRange[] };
+  textureBounds?: [string, Bounds][];
+  visibilityCell?: VisibilityCell;
+  visibilityPass: number;
+  horizon: number;
+  visibilityPlacement?: ReturnType<typeof visibilityPlacement>;
+  terrainLayers?: { terrain: TerrainLayers; bounds?: Bounds }[];
+  groundRoads?: { road: RoadLayers; bounds: Bounds }[];
+  textureDemand?: StreetTextureDemand;
+  spanBounds?: (Bounds | undefined)[];
+  drawColorRoutes?: Uint8Array;
+  fallbackAtlasKeys?: string[];
+  lodClone?: true;
+  lod?: ReturnType<typeof streetLodVariant>;
+  lodParent?: string;
+  drawOrder: number;
+  drawRank: number;
+  drawDistance: number;
+};
+export type InstanceRange = Pick<InstanceTile, "first" | "count">;
+export type StreetDrawSpan = NonNullable<StreetChunk["appearance"]>["spans"][number];
+export type StreamingDebugItem = {
+  chunk: Chunk;
+  span?: StreetDrawSpan;
+  bounds: Bounds;
+  range: number;
+  anchor?: readonly [number, number];
+};
+export type CenterSurfaceCandidates = {
+  grouped: Map<VisibilityCell, Chunk[]>;
+  ungrouped: Chunk[];
+};
+export type CenterSurfaceHit = {
+  chunk: Chunk;
+  span: StreetDrawSpan;
+  depth: number;
+};
+export type VisibilityPlan = {
+  camera: StreetStreamView;
+  flightTerrain: boolean;
+  visible: Chunk[];
+  fallbackTerrain: Set<Chunk>;
+  interiorClips: Map<Chunk, Float32Array>;
+  indoorFoliage?: IndoorFoliageRoom;
+  aggregateFallback: Set<Chunk>;
+  instanceRanges: Map<Chunk, InstanceRange[]>;
+  replacements: Map<Chunk, Chunk[]>;
+  bridgeFallbacks: Map<Chunk, Chunk>;
+  bridgeParents: Set<Chunk>;
+  skylineChildren: Map<Chunk, Chunk[]>;
+  skylineCoverage: Map<Chunk, { read: number; write: number }>;
+  preciseBridgeCoverage: boolean;
+  bridgeCoverage?: ReadonlyMap<StreetChunk, number>;
+  pairedCanopyChildren: Set<Chunk>;
+  placedCanopyChildren: Set<Chunk>;
+  placedCanopyReplacements: Map<Chunk, Map<Chunk, ReturnType<typeof matchPlacedCanopyOrdinals>>>;
+  drawOrder?: { selected: Chunk[]; sorted: Chunk[]; ready: Set<Chunk> };
+};
+export type TexturePlan = {
+  wanted: Set<string>;
+  queue: string[];
+  foregroundRoad: string[];
+  dynamic: string[];
+  centerTerrainPage?: string;
+};
+export type SharedGeometry = {
+  key: string;
+  vertices: WebGLBuffer;
+  indices: WebGLBuffer;
+  uv?: WebGLBuffer;
+  normals?: WebGLBuffer;
+  references: number;
+  bytes: number;
+  visibleFrame: number;
+};
+export type Resident = {
+  mesh: StreetChunk;
+  vao: WebGLVertexArrayObject | null;
+  vertices: WebGLBuffer | null;
+  indices: WebGLBuffer | null;
+  uv?: WebGLBuffer;
+  normals?: WebGLBuffer;
+  terrainColors?: WebGLBuffer;
+  terrainTintUV?: WebGLBuffer;
+  terrainTangents?: WebGLBuffer;
+  terrainSecondaryTangents?: WebGLBuffer;
+  roadUV?: WebGLBuffer;
+  roadWeights?: WebGLBuffer;
+  decalFactors?: WebGLBuffer;
+  poses?: WebGLBuffer;
+  instances: number;
+  instanceMode: number;
+  instanceStart: number;
+  count: number;
+  frame: number;
+  viewFrame?: number;
+  opaqueCoverageFrame?: number;
+  bytes: number;
+  shadowMaterials?: string[];
+  shadowOnly?: true;
+  indexType?: number;
+  indexBytes: 2 | 4;
+  shared?: SharedGeometry;
+  instanceExtras?: true;
+  propInstances?: WebGLBuffer;
+  propPalettes?: Map<string, WebGLTexture>;
+  propDirtControls?: true;
+};

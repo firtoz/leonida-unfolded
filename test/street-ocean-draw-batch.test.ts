@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
-import { StreetOceanDrawBatch } from "../src/street-ocean-draw-batch";
-import { streetOceanRenderBatch, streetWaterMaterial } from "../src/street-water-constants";
-import type { StreetWebgpuWaterPacket } from "../src/street-webgpu-water";
+import { StreetOceanDrawBatch } from "../src/explore/water/street-ocean-draw-batch";
+import {
+  streetOceanRenderBatch,
+  streetWaterMaterial,
+} from "../src/explore/water/street-water-constants";
+import type { StreetWebgpuWaterPacket } from "../src/explore/webgpu/street-webgpu-water";
 
 const sceneOrigin = [100, 200, 0] as const;
 

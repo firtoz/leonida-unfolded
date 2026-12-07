@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { StreetNativeCatalog } from "../src/street-native-catalog";
-import type { IndexedPlacement } from "../src/street-index-placement";
-import type { StreetAsset } from "../src/street-mesh";
-import type { StreetArchiveMember } from "../src/street-rpf9";
+import { StreetNativeCatalog } from "../src/explore/assets/street-native-catalog";
+import type { IndexedPlacement } from "../src/explore/index/street-index-placement";
+import type { StreetAsset } from "../src/explore/assets/street-mesh";
+import type { StreetArchiveMember } from "../src/explore/assets/street-rpf9";
 
 test("foreground publishes direct drawables as they register and keeps authored placement IDs", async () => {
   const catalog = new StreetNativeCatalog(new Blob(), new Blob());

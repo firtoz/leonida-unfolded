@@ -1,0 +1,650 @@
+import { test, expect } from "bun:test";
+import { zlibSync } from "fflate";
+import { Archive } from "../src/archives/archive.disk";
+import { view } from "../src/archives/archive";
+import { bc1, blockOffset, type Pack, type Texture } from "../src/textures/texture";
+import { loadPack, readMip, readTextureChunk } from "../src/textures/texture-pack.disk";
+import { decodeBcpackBc1 } from "../src/textures/bcpack";
+import { decodeBcpackColor } from "../src/textures/bcpack-color";
+import { readTerrainLayerInput } from "../src/explore/materials/street-texture-inputs.disk";
+import { StreetTextures } from "../src/explore/materials/street-textures.disk";
+import { readStreetCube } from "../src/explore/environment/street-cube-texture";
+
+test("RDS5 and ETPF join to a real swizzled BC1 mip", async () => {
+  const texture = new Uint8Array(8192),
+    mipColors = view(texture);
+  for (let y = 0; y < 32; y++)
+    for (let x = 0; x < 32; x++) mipColors.setUint16(blockOffset(x, y, 32, 8), 0xf800, true);
+  const packed = zlibSync(texture),
+    file = new Uint8Array(512 + packed.length);
+  file.set(new TextEncoder().encode("RDS5"));
+  const d = view(file);
+  d.setUint32(4, 3, true);
+  const end = file.length;
+  const padded = new Uint8Array(256 * Math.ceil(end / 256));
+  padded.set(file);
+  const v = view(padded);
+  v.setBigUint64(24, 2n | (0x20n << 24n) | (BigInt(padded.length - end) << 52n), true);
+  v.setBigUint64(32, BigInt(padded.length / 256) | (2n << 30n), true);
+  padded.set(new TextEncoder().encode("ETPF"), 48);
+  v.setUint32(52, 0x27a, true);
+  v.setUint32(56, 1, true);
+  v.setUint32(64, 127 | (127 << 14), true);
+  v.setUint32(68, 0x243, true);
+  v.setBigUint64(80, 0xdef0aabbccddeeffn, true);
+  padded.set(packed, 512);
+  const pack = await loadPack(new Archive("synthetic.ttpf", new Blob([padded])));
+  const row = pack.descriptors[0];
+  expect(row.id).toBe("0xdef0aabbccddeeff");
+  const mip = await readMip(pack, row, 128);
+  expect(mip?.offset).toBe(512);
+  expect([...bc1(mip!.data, 128, 128).rgba.slice(0, 4)]).toEqual([255, 0, 0, 255]);
+});
+
+test("pack reads merge requested neighbors and decode rows independently", async () => {
+  class TrackedArchive extends Archive {
+    readonly ranges: number[][] = [];
+    async read(at: number, length: number) {
+      this.ranges.push([at, length]);
+      return super.read(at, length);
+    }
+  }
+  const raw = Uint8Array.of(1, 2, 3, 4),
+    color = Uint8Array.of(5, 6, 7, 8),
+    compressed = zlibSync(color);
+  const bytes = new Uint8Array(24 + compressed.length);
+  bytes.set(raw);
+  bytes.set(compressed, 8);
+  bytes.set(raw, 20 + compressed.length);
+  const source = new TrackedArchive("fixture", new Blob([bytes]));
+  const pack: Pack = {
+    source,
+    descriptors: [],
+    offsets: [0, 8, 8 + compressed.length, 20 + compressed.length, bytes.length],
+    addresses: [0, 4, 8, 12],
+    eofAddress: 16,
+    codecs: Uint8Array.of(0, 32, 0, 0),
+    padding: Uint16Array.of(4, 0, 8, 0),
+  };
+  const rows = await Promise.all([3, 1, 0, 0].map((row) => readTextureChunk(pack, row, 4)));
+  expect(rows).toEqual([raw, color, raw, raw]);
+  expect(source.ranges).toEqual([
+    [0, 8 + compressed.length],
+    [20 + compressed.length, 4],
+  ]);
+  expect(rows[2]!.buffer).not.toBe(rows[3]!.buffer);
+  bytes[8] = 0;
+  const damaged = new TrackedArchive("damaged", new Blob([bytes]));
+  const damagedPack = { ...pack, source: damaged };
+  const outcome = await Promise.allSettled(
+    [0, 1].map((row) => readTextureChunk(damagedPack, row, 4)),
+  );
+  expect(outcome[0]).toEqual({ status: "fulfilled", value: raw });
+  expect(outcome[1].status).toBe("rejected");
+  expect(damaged.ranges).toEqual([[0, 8 + compressed.length]]);
+});
+
+test("terrain textures locate standalone and packed-tail BC1 mips in a shared stream", async () => {
+  const bytes = new Uint8Array(512 + 12288),
+    header = view(bytes),
+    data = bytes.subarray(512),
+    blocks = view(data);
+  const encode = new TextEncoder();
+  bytes.set(encode.encode("RDS5"));
+  header.setUint32(4, 3, true);
+  header.setBigUint64(24, 2n, true);
+  header.setBigUint64(32, BigInt(bytes.length / 256) | (3n << 30n), true);
+  bytes.set(encode.encode("ETPF"), 48);
+  header.setUint32(52, 0x27a, true);
+  header.setUint32(56, 1, true);
+  header.setUint32(64, 127 | (95 << 14) | (3 << 28), true);
+  header.setUint32(68, 1 | (72 << 3) | (1 << 21) | (4 << 23), true);
+  header.setBigUint64(80, 1n, true);
+  blocks.setUint16(4096 + blockOffset(0, 0, 32, 8), 0xf800, true);
+  blocks.setUint16(blockOffset(16, 0, 16, 8), 0x07e0, true);
+  const path = "data/ttdb/terrain/fixture.ttpf",
+    archive = new Archive(path, new Blob([bytes]));
+  const pack = await loadPack(archive),
+    texture = pack.descriptors[0];
+  expect(texture.surface).toEqual({ format: 72, dimension: 1, depth: 1, mipLevels: 4 });
+  const textures = new StreetTextures(new Map(), new Map([[path, pack]]));
+  const image = await textures.image(texture.id, true);
+  expect([image?.width, image?.height]).toEqual([128, 96]);
+  expect([...image!.rgba.slice(0, 4)]).toEqual([255, 0, 0, 255]);
+  const { readPoolBc1 } = await import("../src/textures/texture-pool-blocks");
+  const tail = await readPoolBc1(pack, texture, 64, false);
+  expect([tail?.width, tail?.height]).toEqual([64, 48]);
+  expect([...tail!.rgba.slice(0, 4)]).toEqual([0, 255, 0, 255]);
+  const linear = { ...texture, surface: { ...texture.surface!, format: 71 } };
+  const normal = await readTerrainLayerInput(pack, linear, "normal");
+  expect([normal?.width, normal?.height]).toEqual([128, 96]);
+  expect([...normal!.rgba.slice(0, 4)]).toEqual([255, 0, 0, 255]);
+  const masks = new StreetTextures(
+    new Map(),
+    new Map([[path, { ...pack, descriptors: [linear] }]]),
+  );
+  const mask = await masks.image(`terrain-layer:material-mask:${linear.id}`, false);
+  expect(mask).toEqual(normal);
+  expect(
+    await readPoolBc1(pack, { ...texture, surface: { ...texture.surface!, depth: 2 } }, 64, false),
+  ).toBeNull();
+  expect(await readPoolBc1({ ...pack, eofAddress: 16384 }, texture, 64, false)).toBeNull();
+});
+
+test("single-mip BC1 material reads its first block rather than the packed tail", async () => {
+  const path = "data/ttdb/maps/one-block.ttpf",
+    id = "0x0000000000000001";
+  const bytes = new Uint8Array(4096);
+  view(bytes).setUint16(0, 0xffff, true);
+  const texture: Texture = {
+    id,
+    pack: path,
+    index: 0,
+    descriptorOffset: 0,
+    width: 4,
+    height: 4,
+    mode: 0x240,
+    start: 0,
+    end: 1,
+    mipCount: 2,
+    tileMode: 1,
+    surface: { format: 72, dimension: 1, depth: 1, mipLevels: 1 },
+  };
+  const pack: Pack = {
+    source: new Archive(path, new Blob([bytes])),
+    descriptors: [texture],
+    offsets: [0, bytes.length],
+    addresses: [0],
+    eofAddress: bytes.length,
+    codecs: new Uint8Array(1),
+    padding: new Uint16Array(1),
+  };
+  const loader = new StreetTextures(new Map(), new Map([[path, pack]]));
+  const key = "terrain-layer:color:" + id;
+  const image = await loader.image(key, false);
+  expect(image?.rgba.every((value) => value === 255)).toBeTrue();
+
+  const alias = "0x0000000000000002";
+  const aliasBytes = bytes.slice();
+  view(aliasBytes).setUint16(0, 0xf800, true);
+  const aliasTexture = { ...texture, id: alias };
+  const aliasPack = {
+    ...pack,
+    source: new Archive(path, new Blob([aliasBytes])),
+    descriptors: [aliasTexture],
+  };
+  const resolver = new StreetTextures(
+    new Map([["textures.rpf", new Archive("textures.rpf", new Blob())]]),
+    new Map(),
+  );
+  resolver["aliases"] = Promise.resolve(new Map([[id, alias]]));
+  const directReady = Promise.withResolvers<void>();
+  const aliasStarted = Promise.withResolvers<void>();
+  let directPresent = true;
+  resolver["findSource"] = async (key) => {
+    if (key === alias) {
+      aliasStarted.resolve();
+      return { pack: aliasPack, texture: aliasTexture };
+    }
+    await directReady.promise;
+    return directPresent ? { pack, texture } : undefined;
+  };
+  const pending = resolver.image(key, false);
+  try {
+    await aliasStarted.promise;
+  } finally {
+    directReady.resolve();
+  }
+  expect(await pending).toEqual(image);
+  directPresent = false;
+  const fallback = await resolver.image(key, false);
+  expect([...fallback!.rgba.slice(0, 4)]).toEqual([255, 0, 0, 255]);
+});
+
+test("a BCPack top level can use a lower BC1 level in a readable chunk", async () => {
+  const tail = new Uint8Array(12288),
+    blocks = view(tail);
+  for (let y = 0; y < 32; y++)
+    for (let x = 0; x < 32; x++) blocks.setUint16(4096 + blockOffset(x, y, 32, 8), 0xf800, true);
+  const compressed = zlibSync(tail);
+  const topOffset = 512 + 256 * Math.ceil(compressed.length / 256);
+  const bytes = new Uint8Array(topOffset + 256),
+    header = view(bytes);
+  bytes.set(new TextEncoder().encode("RDS5"));
+  header.setUint32(4, 4, true);
+  header.setBigUint64(
+    24,
+    2n | (0x20n << 24n) | (BigInt(topOffset - 512 - compressed.length) << 52n),
+    true,
+  );
+  header.setBigUint64(32, BigInt(topOffset / 256) | (4n << 24n) | (3n << 30n), true);
+  header.setBigUint64(40, BigInt(bytes.length / 256) | (11n << 30n), true);
+  bytes.set(new TextEncoder().encode("ETPF"), 48);
+  header.setUint32(52, 0x27a, true);
+  header.setUint32(56, 1, true);
+  header.setUint32(64, 255 | (255 << 14) | (6 << 28), true);
+  header.setUint32(68, 0x02000241, true);
+  header.setBigUint64(80, 0xdef0aabbccddeeffn, true);
+  bytes.set(compressed, 512);
+  const path = "data/ttdb/maps/synthetic.ttpf";
+  const source = new StreetTextures(
+    new Map([[path, new Archive(path, new Blob([bytes]))]]),
+    new Map(),
+  );
+  const image = await source.image("0xdef0aabbccddeeff", false);
+  expect([image?.width, image?.height]).toEqual([128, 128]);
+  expect([...image!.rgba.slice(0, 4)]).toEqual([255, 0, 0, 255]);
+  const match = new Archive("data/ttdb/maps/ttdb_maps_7_7.ttpf", new Blob([bytes]));
+  const unrelated = new Archive("data/ttdb/maps/ttdb_maps_0_7.ttpf", new Blob([bytes]));
+  const candidates = new Map([
+    [unrelated.path, unrelated],
+    [match.path, match],
+  ]);
+  const checked: string[] = [];
+  const routed = new StreetTextures(
+    candidates,
+    new Map(),
+    new Set(candidates.values()),
+    async (archive) => {
+      checked.push(archive.path);
+    },
+  );
+  expect(await routed.image("0xdef0aabbccddeeff", false)).toEqual(image);
+  expect(unrelated.bytesRead).toBe(0);
+  expect(checked).toEqual([match.path]);
+  const later = new Archive("data/ttdb/maps/lower_priority.ttpf", new Blob([bytes]));
+  const gate = Promise.withResolvers<void>();
+  const ordered = new StreetTextures(
+    new Map([
+      [match.path, match],
+      [later.path, later],
+    ]),
+    new Map(),
+    undefined,
+    async (archive) => {
+      if (archive === later) await gate.promise;
+    },
+  );
+  try {
+    expect(await ordered.image("0xdef0aabbccddeeff", false)).toEqual(image);
+    expect(later.bytesRead).toBe(0);
+  } finally {
+    gate.resolve();
+  }
+  const rejected = new StreetTextures(
+    candidates,
+    new Map(),
+    new Set(candidates.values()),
+    async () => {
+      throw new Error("Fixture mismatch");
+    },
+  );
+  expect(await rejected.image("0xdef0aabbccddeeff", false)).toBeNull();
+});
+
+test("BCPack BC1 WASM decodes synthetic streams and rejects truncation", async () => {
+  // Synthetic vector 11 from the pinned bcpack-rs release, with the default tables.
+  const packed = Buffer.from(
+    `
+FRQbG98QExQ9PgkRAygUAwEB9RwBEAURcRe3rwAP/VRs0uqkdGjcdmwQK+0dZQH0GxiR48F0GxgcJwMc1QVJKCEj86aBBh1r
+q2XbipPcqD2oBGb1GlQ93xqTSncbNjyTYCIxKsSjJZ+X4fyheWbQu6EYKMTHJ65j1twC7btyCgovrvQq5OwRp5HWwj0fX+np
+9XE0x1Iay4DUCiL9CVv5ZO9UOqogkwY5hBUB/23HTLojXStdJV49skUZFUmL5l65CCpFDHTaGvDXFgG8zkfwefMaWOlq3wN3
+JxFzhQ3kgwEAY2u/Z0OFzXUiPzsMTQvq3PcJAwEM9QujFog9kyAlFrfYLFnonwSHLn4EwWtC/BWXtRUTKxhgAXIHxFbgEqf0
+x5yOe/v7oBGWB3w0fQXblwsymd/2LN7wXSFJZD1qfiBr+bF5IiC2lGRPo9INhB5EcAlRiz5nNgd6mrs1eZQDDySPdxGvzR0F
+NN85hVeJhsWietQTmu12Um8sJT3gIx3zou5muE4zOvPKpEIsiCu0P9GRavEnUARdlrbEH+uVyvYDAQRIEZ9tI/YeUIF++5EY
+DreoTlYJ9ug14fNSFwoBrks97/+FpVnaLmYGb/YwNi2ZsF+GJdWzRidi8tDSh/eWAJw10iuIFIVrIIiHYPDBDHdy09MgA+U9
+lyBGMZTgpMCA9kw=
+  `,
+    "base64",
+  );
+  const fetchOriginal = globalThis.fetch;
+  globalThis.fetch = ((input, init) => {
+    if (input instanceof URL && input.pathname.endsWith("/bcpack-decode.wasm"))
+      return Promise.resolve(
+        new Response(Bun.file(new URL("../third-party/bcpack-decode.wasm", import.meta.url))),
+      );
+    return fetchOriginal(input, init);
+  }) as typeof fetch;
+  try {
+    const blocks = await decodeBcpackBc1(packed, 512);
+    expect(blocks?.length).toBe(512);
+    expect(new Bun.CryptoHasher("sha256").update(blocks!).digest("hex")).toBe(
+      "4132fc94d85d8eb4dbe94641d754efa04e523669defe495724a02d6956ebf271",
+    );
+    expect(await decodeBcpackBc1(packed.subarray(0, 64), 512)).toBeNull();
+
+    // Eight synthetic blocks, in input order, encoded by OpenRage
+    // 8e62c47aaa41c8b08213a516308038599b104599 with its built-in BC1 tables.
+    const openRagePacked = Buffer.from(
+      "mt7W1VPV1VEGAwMFBgQFBgEB9QNTAwbCewFCFP+z1i9FAL53B8YiEkwollXvGzZJpWl3yFCplpUHB5aV" +
+        "mgcHB6mpmgcsIqmplJosIhjxlJoY8S8AGBiShobdr2lpOPl/+X+9bFpa",
+      "base64",
+    );
+    const original = Buffer.from(
+      [
+        "e00700f800000000",
+        "e1f7e207ffffffff",
+        "c2f7e4071b1b1b1b",
+        "e607a3f7e4e4e4e4",
+        "84f7e807aa55aa55",
+        "65f7ea0700000000",
+        "ec0746f7ffffffff",
+        "27f7ee071b1b1b1b",
+      ].join(""),
+      "hex",
+    );
+    expect(await decodeBcpackBc1(openRagePacked, original.length)).toEqual(
+      new Uint8Array(original),
+    );
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+test("strict BCPack BC3 and BC5 restore endpoints, history and index pairs", () => {
+  // One-block uniform rANS fixtures. The BC5 stream uses confirmed history entry 255.
+  const bc3 = Buffer.from(
+    "EBAQEBAQEBAEBAMEBAQEAwEBARAQEBAEAAAABAgICAACAgIEAAAAUAEBAQAJCQkQAgIREREREBADAxAQEAQDAwAAAQEwMAEAEEAAAgMD",
+    "base64",
+  );
+  const bc5 = Buffer.from(
+    "EBAQEBAQEBADBAMEBAQEBAEBAQEQEBAQAAAAAQQICAgBAgIEBAAAABEBAQAACQkJAgIREREREBAEBBAQEBAEBAQIEBAIAAgIAAkAABERCQkREQ==",
+    "base64",
+  );
+  expect(Buffer.from(decodeBcpackColor(bc3, 16, 3) ?? []).toString("hex")).toBe(
+    "817f090000000000c3284408a5a50f0f",
+  );
+  expect(Buffer.from(decodeBcpackColor(bc5, 16, 5) ?? []).toString("hex")).toBe(
+    "827e090000000000827e240000000000",
+  );
+  expect(decodeBcpackColor(bc5.subarray(0, -1), 16, 5)).toBeNull();
+  expect(decodeBcpackColor(Buffer.concat([bc3, Buffer.from([1])]), 16, 3)).toBeNull();
+});
+
+test("BC1 GPU materials preserve authored mip coordinates and cutout alpha", async () => {
+  const start = 512,
+    top = start + 12288,
+    end = top + 32768;
+  const bytes = new Uint8Array(end),
+    header = view(bytes);
+  bytes.set(new TextEncoder().encode("RDS5"));
+  header.setUint32(4, 4, true);
+  header.setBigUint64(24, BigInt(start / 256), true);
+  header.setBigUint64(32, BigInt(top / 256) | (3n << 30n), true);
+  header.setBigUint64(40, BigInt(end / 256) | (11n << 30n), true);
+  bytes.set(new TextEncoder().encode("ETPF"), 48);
+  header.setUint32(52, 0x27a, true);
+  header.setUint32(56, 1, true);
+  header.setUint32(64, 255 | (255 << 14) | (4 << 28), true);
+  header.setUint32(68, 0x02000243, true);
+  header.setBigUint64(80, 0xdef0aabbccddeeffn, true);
+  const secondTile = top + blockOffset(32, 0, 64, 8);
+  header.setUint16(secondTile, 0x001f, true);
+  header.setUint16(secondTile + 2, 0xf800, true);
+  header.setUint32(secondTile + 4, 3, true);
+  header.setUint16(start + 2048, 0x07e0, true);
+
+  const path = "data/ttdb/maps/synthetic.ttpf";
+  const source = new StreetTextures(
+    new Map([[path, new Archive(path, new Blob([bytes]))]]),
+    new Map(),
+  );
+  const id = "0xdef0aabbccddeeff";
+  const blocks = await source.compressedBaseColor(id);
+  expect(blocks?.levels.map(({ width, height, blocks }) => [width, height, blocks.length])).toEqual(
+    [
+      [256, 256, 32768],
+      [128, 128, 8192],
+      [64, 64, 2048],
+      [32, 32, 512],
+      [16, 16, 128],
+    ],
+  );
+  expect(blocks?.alphaCutout).toBeTrue();
+  expect(view(blocks!.levels[0].blocks).getUint16(32 * 8, true)).toBe(0x001f);
+  expect(view(blocks!.levels[2].blocks).getUint16(0, true)).toBe(0x07e0);
+  expect((await source.image(id, false))?.rgba[4 * 128 + 3]).toBe(0);
+});
+
+test("compact BC7 materials decode the authored top mip at its packed tile coordinates", async () => {
+  const path = "data/ttdb/maps/compact.ttpf",
+    id = "0x0000000000000001";
+  const bytes = new Uint8Array(8192);
+  const colorBlock = (r: number, g: number, b: number) => {
+    // BC7 mode 6, identical endpoints and zero indices give a constant color.
+    let bits = 64n,
+      offset = 7n;
+    for (const value of [r, r, g, g, b, b, 127, 127]) {
+      bits |= BigInt(value) << offset;
+      offset += 7n;
+    }
+    const block = new Uint8Array(16);
+    for (let i = 0; i < 16; i++) block[i] = Number((bits >> BigInt(8 * i)) & 255n);
+    return block;
+  };
+  const red = colorBlock(127, 0, 0),
+    green = colorBlock(0, 127, 0),
+    blue = colorBlock(0, 0, 127);
+  bytes.set(red, 0);
+  for (let y = 0; y < 2; y++)
+    for (let x = 0; x < 16; x++) {
+      const tileIndex = y | ((x & 3) << 2) | ((x & 4) << 3) | ((x & 8) << 4);
+      bytes.set(x === 15 && y === 1 ? blue : green, 4096 + tileIndex * 16);
+    }
+  const source = new Archive(path, new Blob([bytes]));
+  const texture: Texture = {
+    id,
+    pack: path,
+    index: 0,
+    descriptorOffset: 0,
+    width: 64,
+    height: 8,
+    mode: 0x318,
+    start: 0,
+    end: 1,
+    mipCount: 3,
+    tileMode: 1,
+    surface: { format: 99, dimension: 1, depth: 1, mipLevels: 2 },
+  };
+  const pack: Pack = {
+    source,
+    descriptors: [texture],
+    offsets: [0, bytes.length],
+    addresses: [0],
+    eofAddress: bytes.length,
+    codecs: new Uint8Array(1),
+    padding: new Uint16Array(1),
+  };
+  const fetchOriginal = globalThis.fetch;
+  globalThis.fetch = Object.assign(
+    (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith("/night-decode.wasm")
+        ? Promise.resolve(
+            new Response(Bun.file(new URL("../third-party/night-decode.wasm", import.meta.url))),
+          )
+        : fetchOriginal(input, init),
+    { preconnect: fetchOriginal.preconnect },
+  );
+  try {
+    const textures = new StreetTextures(new Map(), new Map([[path, pack]]));
+    const image = await textures.image(id, false);
+    expect([image?.width, image?.height]).toEqual([64, 8]);
+    expect([...image!.rgba.slice(0, 4)]).toEqual([0, 254, 0, 254]);
+    expect([...image!.rgba.slice(-4)]).toEqual([0, 0, 254, 254]);
+    const linear = { ...texture, surface: { ...texture.surface!, format: 98 } };
+    const normal = await readTerrainLayerInput(pack, linear, "normal");
+    expect([normal?.width, normal?.height]).toEqual([64, 8]);
+    expect([...normal!.rgba.slice(0, 4)]).toEqual([0, 254, 0, 254]);
+    for (const mode of [0x311, 0x313]) {
+      const maskTexture = { ...linear, mode };
+      const materials = new StreetTextures(
+        new Map(),
+        new Map([[path, { ...pack, descriptors: [maskTexture] }]]),
+      );
+      expect(await materials.image(`terrain-layer:material-mask:${id}`, false)).toEqual(normal);
+    }
+    const wide = new Uint8Array(2 * 65536);
+    // The 128px mip starts in the packed tail; mip zero is a standalone page.
+    wide.set(blue, 32768);
+    wide.set(green, 65536);
+    const glass = { ...texture, width: 256, height: 256, mode: 0x31b, tileMode: 0 };
+    const glassPack = {
+      ...pack,
+      source: new Archive(path, new Blob([wide])),
+      descriptors: [glass],
+      offsets: [0, wide.length],
+      eofAddress: wide.length,
+    };
+    const glassTextures = new StreetTextures(new Map(), new Map([[path, glassPack]]));
+    const glassId = `terrain-layer:room-glass:${id}`;
+    const blocks = await glassTextures.compressedRoomGlass(glassId);
+    expect(blocks?.format).toBe("bc7");
+    expect(
+      blocks?.levels.map(({ width, height, blocks }) => [width, height, blocks.length]),
+    ).toEqual([
+      [256, 256, 65536],
+      [128, 128, 16384],
+    ]);
+    expect(blocks?.levels[0].blocks.slice(0, 16)).toEqual(green);
+    expect(blocks?.levels[1].blocks.slice(0, 16)).toEqual(blue);
+    const glassImage = await glassTextures.image(glassId, false);
+    expect([...glassImage!.rgba.slice(0, 4)]).toEqual([0, 254, 0, 254]);
+    expect([...glassImage!.authoredMips![0].rgba.slice(0, 4)]).toEqual([0, 0, 254, 254]);
+  } finally {
+    globalThis.fetch = fetchOriginal;
+  }
+});
+
+test("street BC1 pages keep block coordinates across 4 KiB boundaries", async () => {
+  const start = 512,
+    top = start + 4096,
+    end = top + 65536;
+  const bytes = new Uint8Array(end),
+    header = view(bytes);
+  bytes.set(new TextEncoder().encode("RDS5"));
+  header.setUint32(4, 4, true);
+  header.setBigUint64(24, BigInt(start / 256), true);
+  header.setBigUint64(32, BigInt(top / 256) | (1n << 30n), true);
+  header.setBigUint64(40, BigInt(end / 256) | (17n << 30n), true);
+  bytes.set(new TextEncoder().encode("ETPF"), 48);
+  header.setUint32(52, 0x27a, true);
+  header.setUint32(56, 1, true);
+  header.setUint32(64, 511 | (255 << 14) | (5 << 28), true);
+  header.setUint32(68, 0x243, true);
+  header.setBigUint64(80, 0xdef0aabbccddeeffn, true);
+  // Block x32 is at address bit 10, and block y16 is at bit 9.
+  header.setUint16(top + (1 << 10) * 8, 0xf800, true);
+  header.setUint16(top + (1 << 9) * 8, 0x07e0, true);
+  const path = "data/ttdb/maps/synthetic.ttpf";
+  const source = new StreetTextures(
+    new Map([[path, new Archive(path, new Blob([bytes]))]]),
+    new Map(),
+  );
+  const image = await source.image("0xdef0aabbccddeeff", false);
+  expect([image?.width, image?.height]).toEqual([512, 256]);
+  const pixel = (x: number, y: number) => [
+    ...image!.rgba.slice((y * 512 + x) * 4, (y * 512 + x) * 4 + 4),
+  ];
+  expect(pixel(128, 0)).toEqual([255, 0, 0, 255]);
+  expect(pixel(0, 64)).toEqual([0, 255, 0, 255]);
+});
+
+test("road displacement reads the BC4 red channel from the authored top mip", async () => {
+  const path = "data/ttdb/maps/control.ttpf",
+    id = "0x0000000000000010";
+  const bytes = new Uint8Array(12288);
+  // Mip 1 occupies the first page. Mip 0 reaches a second 4 KiB tile in X.
+  bytes.set([22, 22], 0);
+  bytes.set([140, 0, 2], 4096);
+  bytes.set([200, 200], 8192);
+  const texture: Texture = {
+    id,
+    pack: path,
+    index: 0,
+    descriptorOffset: 0,
+    width: 256,
+    height: 64,
+    mode: 0x283,
+    start: 0,
+    end: 2,
+    mipCount: 1,
+    tileMode: 1,
+    surface: { format: 80, dimension: 1, depth: 1, mipLevels: 2 },
+  };
+  const pack: Pack = {
+    source: new Archive(path, new Blob([bytes])),
+    descriptors: [texture],
+    offsets: [0, 4096, bytes.length],
+    addresses: [0, 4096],
+    eofAddress: bytes.length,
+    codecs: new Uint8Array(2),
+    padding: new Uint16Array(2),
+  };
+  const load = (candidate: Pack) =>
+    new StreetTextures(new Map(), new Map([[path, candidate]])).image("road-control:" + id, false);
+  const image = await load(pack);
+  expect([image?.width, image?.height, image?.baseLevelOnly]).toEqual([256, 64, true]);
+  expect([...image!.rgba.slice(0, 4)]).toEqual([120, 0, 0, 255]);
+  expect([...image!.rgba.slice(512, 516)]).toEqual([200, 0, 0, 255]);
+  expect(await load({ ...pack, codecs: new Uint8Array([0, 1]) })).toBeNull();
+});
+
+test("interior cube reads each face after its lower mips and linearizes its blocks", async () => {
+  const path = "data/ttdb/maps/sample.ttpf";
+  for (const [format, mode, blockBytes] of [
+    [72, 0x643, 8],
+    [95, 0x6fb, 16],
+  ] as const) {
+    const tail = blockBytes * 512,
+      faceBytes = blockBytes * 1024,
+      stride = tail + faceBytes;
+    const start = 6 * tail,
+      size = 6 * stride;
+    const bytes = new Uint8Array(start + size);
+    for (let face = 0; face < 6; face++) {
+      const origin = start + face * stride;
+      bytes[origin] = 255;
+      bytes[origin + tail + blockOffset(31, 31, 32, blockBytes)] = face + 1;
+      const offset = blockBytes === 8 ? blockOffset(16, 0, 32, 8) : 4096;
+      bytes[face * tail + offset] = face + 7;
+    }
+    const texture: Texture = {
+      id: "0x0000000000000001",
+      pack: path,
+      index: 0,
+      descriptorOffset: 0,
+      width: 128,
+      height: 128,
+      mode,
+      start: 0,
+      end: 2,
+      mipCount: 6,
+      tileMode: 12,
+      surface: { format, dimension: 2, depth: 6, mipLevels: 8 },
+    };
+    const pack: Pack = {
+      source: new Archive(path, new Blob([bytes])),
+      descriptors: [texture],
+      offsets: [0, start, start + size],
+      addresses: [0, start],
+      eofAddress: start + size,
+      codecs: new Uint8Array(2),
+      padding: new Uint16Array(2),
+    };
+    const cube = await readStreetCube(pack, texture);
+    expect(cube?.format).toBe(format === 72 ? "bc1-srgb" : "bc6h-unsigned");
+    expect(cube?.levels.map((level) => level.side)).toEqual([128, 64, 32, 16, 8, 4, 2, 1]);
+    const blocks = cube!.levels[0].blocks;
+    expect(
+      Array.from({ length: 6 }, (_, face) => blocks[(face + 1) * faceBytes - blockBytes]),
+    ).toEqual([1, 2, 3, 4, 5, 6]);
+    expect(blocks.includes(255)).toBeFalse();
+    const small = cube!.levels[1].blocks;
+    expect(Array.from({ length: 6 }, (_, face) => small[(face * small.length) / 6])).toEqual([
+      7, 8, 9, 10, 11, 12,
+    ]);
+    expect(
+      await readStreetCube({ ...pack, eofAddress: pack.eofAddress - 4096 }, texture),
+    ).toBeNull();
+  }
+});

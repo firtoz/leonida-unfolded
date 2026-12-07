@@ -1,0 +1,326 @@
+import { prepareStreetTextureDemand } from "../streaming/street-texture-demand";
+import { streetAffineInstanceLayout, streetRigidInstanceLayout } from "./street-instance-layout";
+import { streetDrawColorRoute } from "../materials/street-material-constants";
+import type { StreetChunk } from "../assets/street-mesh";
+import { emptyBounds, extendBounds, type Bounds } from "../../map/native-spatial";
+import { dynamicTerrainPrefix } from "../terrain/street-terrain-material";
+import { streetFrustum } from "../streaming/street-priority";
+import { authoredLodParent, streetLodVariant, streetPropLodVariant } from "./street-lod";
+import { canopyAtlasPrefix } from "../foliage/street-canopy-atlas";
+import type { Chunk } from "./street-world-types";
+import { supportsNativeSimpleDecal } from "./street-world-object-spans.hot";
+import { samePackedFoliage } from "../foliage/street-packed-foliage-mesh";
+import { type StreetWorld } from "./street-world";
+import { meshHorizon } from "./street-world-render-inputs.hot";
+import { visibilityPlacement } from "./street-world-placement";
+
+export interface StreetWorldSceneMethods {
+  locate(mesh: StreetChunk): Chunk;
+  setNavigation(enabled: boolean): void;
+  installNavigation(wanted: string[], meshes: StreetChunk[]): void;
+  installInteriors(wanted: string[] | null, meshes: StreetChunk[], complete: boolean): boolean;
+  install(
+    wanted: string[] | null,
+    meshes: StreetChunk[],
+    error?: string,
+    lane?: "region" | "vegetation" | "interior",
+  ): boolean;
+  installBridgeLods(links: [string, NonNullable<StreetChunk["placementLod"]>][]): boolean;
+}
+
+export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> = {
+  locate(mesh: StreetChunk): Chunk {
+    const [dx, dy, dz] = mesh.origin.map((value, i) => value - this.origin[i]);
+    const { vertices, bounds, instances } = mesh;
+    const positions = instances?.poses ?? vertices,
+      stride = instances?.affine
+        ? streetAffineInstanceLayout.strideFloats
+        : instances
+          ? streetRigidInstanceLayout.strideFloats
+          : 4;
+    for (let i = 0; i < positions.length; i += stride) {
+      positions[i] += dx;
+      positions[i + 1] += dy;
+      positions[i + 2] += dz;
+    }
+    const collision = mesh.collision?.vertices;
+    if (collision)
+      for (let i = 0; i < collision.length; i += 3) {
+        collision[i] += dx;
+        collision[i + 1] += dy;
+        collision[i + 2] += dz;
+      }
+    const local = ([x0, y0, z0, x1, y1, z1]: Bounds): Bounds => [
+      x0 + dx,
+      y0 + dy,
+      z0 + dz,
+      x1 + dx,
+      y1 + dy,
+      z1 + dz,
+    ];
+    let textureBounds: Chunk["textureBounds"],
+      sectorPageBounds: Chunk["sectorPageBounds"],
+      terrainLayers: Chunk["terrainLayers"],
+      groundRoads: Chunk["groundRoads"];
+    const spans = mesh.appearance?.spans;
+    const spanBounds = !instances
+      ? spans?.map((span) => span.textureBounds && local(span.textureBounds))
+      : undefined;
+    const drawColorRoutes = spans && new Uint8Array(spans.length);
+    const ordinaryStructure = mesh.kind === "structure" && !instances;
+    const rigidProp = mesh.kind === "prop" && instances && !instances.affine;
+    let fallbackAtlasKeys: string[] | undefined;
+    for (let index = 0; spans && index < spans.length; index++) {
+      const span = spans[index];
+      const dynamicPage = span.texture?.startsWith(dynamicTerrainPrefix) ? span.texture : undefined;
+      const blendPage = span.terrain?.sectorBlendPage;
+      const closePage = span.terrain?.sectorPage;
+      let terrainBounds = span.textureBounds && local(span.textureBounds);
+      if (!instances && mesh.kind === "terrain" && span.count && (span.terrain || dynamicPage)) {
+        // Projected texture bounds can cover a whole part, including triangles
+        // assigned to another material. Rank the work against this draw's mesh.
+        const bounds = emptyBounds();
+        for (let at = span.first; at < span.first + span.count; at++) {
+          const vertex = mesh.indices[at] * 4;
+          for (let axis = 0; axis < 3; axis++) {
+            bounds[axis] = Math.min(bounds[axis], vertices[vertex + axis]);
+            bounds[axis + 3] = Math.max(bounds[axis + 3], vertices[vertex + axis]);
+          }
+        }
+        terrainBounds = bounds;
+        if (spanBounds) spanBounds[index] = bounds;
+      }
+      if (terrainBounds) {
+        if (dynamicPage) (textureBounds ??= []).push([dynamicPage, terrainBounds]);
+        if (blendPage) (textureBounds ??= []).push([blendPage, terrainBounds]);
+        if (closePage) (sectorPageBounds ??= []).push([closePage, terrainBounds]);
+      }
+      if (span.terrain)
+        (terrainLayers ??= []).push({ terrain: span.terrain, bounds: terrainBounds });
+      if (span.road?.primaryLayers && span.textureBounds)
+        (groundRoads ??= []).push({ road: span.road, bounds: local(span.textureBounds) });
+      const ground = span.ground ?? mesh.kind === "terrain";
+      if (span.texture) {
+        if (mesh.kind === "skyline" && !span.overlay) (fallbackAtlasKeys ??= []).push(span.texture);
+        const closePropDecal = span.overlay && rigidProp && supportsNativeSimpleDecal(span);
+        drawColorRoutes![index] = span.texture.startsWith(canopyAtlasPrefix)
+          ? streetDrawColorRoute.canopy
+          : ground
+            ? streetDrawColorRoute.ground
+            : closePropDecal ||
+                (ordinaryStructure &&
+                  !span.overlay &&
+                  (!span.staticLayers || span.staticLayers.authoredProp) &&
+                  !span.room)
+              ? streetDrawColorRoute.preferredRefinement
+              : span.overlay
+                ? streetDrawColorRoute.base
+                : streetDrawColorRoute.refined;
+      }
+    }
+    const tiles = instances?.tiles?.map((tile) => ({ ...tile, bounds: local(tile.bounds) }));
+    let fullTileRange: Chunk["fullTileRange"];
+    if (tiles && tiles.length > 1 && (mesh.kind !== "prop" || instances?.affine)) {
+      const bounds = emptyBounds();
+      const first = tiles[0].first;
+      let next = first;
+      let index = 0;
+      for (; index < tiles.length; index++) {
+        const tile = tiles[index];
+        if (tile.first !== next) break;
+        extendBounds(bounds, tile.bounds);
+        next += tile.count;
+      }
+      if (index === tiles.length) {
+        fullTileRange = { bounds, ranges: [{ first, count: next - first }] };
+      }
+    }
+    return {
+      mesh,
+      bounds: local(bounds),
+      visibilityPass: 0,
+      horizon: meshHorizon(mesh),
+      visibilityPlacement: visibilityPlacement(mesh),
+      tiles,
+      fullTileRange,
+      textureBounds,
+      sectorPageBounds,
+      terrainLayers,
+      groundRoads,
+      textureDemand: mesh.textureDemand ?? prepareStreetTextureDemand(mesh),
+      drawColorRoutes,
+      fallbackAtlasKeys,
+      lodClone: mesh.modelName && /_lod_cln$/i.test(mesh.modelName) ? true : undefined,
+      drawOrder: 0,
+      drawRank: 0,
+      drawDistance: 0,
+      spanBounds,
+      lodParent: mesh.modelName ? authoredLodParent(mesh.modelName) : undefined,
+      lod: !mesh.modelName
+        ? undefined
+        : instances && mesh.kind === "prop" && !instances.affine
+          ? streetPropLodVariant(mesh.modelName)
+          : !instances && mesh.kind !== "skyline" && mesh.kind !== "terrain"
+            ? streetLodVariant(mesh.modelName)
+            : undefined,
+    };
+  },
+
+  setNavigation(enabled: boolean) {
+    this.showNavigation = enabled;
+    this.navigationRegion = "";
+    if (!enabled) this.installNavigation([], []);
+  },
+
+  installNavigation(wanted: string[], meshes: StreetChunk[]) {
+    this.visibilityPlan = undefined;
+    if (this.showNavigation)
+      for (const mesh of meshes) {
+        const previous = this.navigation.get(mesh.id);
+        const gpu = previous && this.cache.get(previous);
+        if (gpu) {
+          this.release(gpu);
+          this.cache.delete(previous);
+        }
+        this.navigation.set(mesh.id, this.locate(mesh));
+      }
+    const keep = new Set(this.showNavigation ? wanted : []);
+    for (const [id, chunk] of this.navigation) {
+      if (keep.has(id)) continue;
+      const gpu = this.cache.get(chunk);
+      if (gpu) {
+        this.release(gpu);
+        this.cache.delete(chunk);
+      }
+      this.navigation.delete(id);
+    }
+  },
+
+  installInteriors(wanted: string[] | null, meshes: StreetChunk[], complete: boolean) {
+    const wasComplete = this.interiorComplete;
+    this.interiorComplete = wanted !== null && complete;
+    return (
+      this.install(wanted, meshes, undefined, "interior") || wasComplete !== this.interiorComplete
+    );
+  },
+
+  install(
+    wanted: string[] | null,
+    meshes: StreetChunk[],
+    error?: string,
+    lane: "region" | "vegetation" | "interior" = "region",
+  ) {
+    if (this.occlusionReview) this.occlusionRevision++;
+    if (wanted !== null) this.visibilityPlan = undefined;
+    const camera = this.streamCamera,
+      inView = camera && streetFrustum(camera, 1.18);
+    let redraw = wanted !== null;
+    for (const mesh of meshes) {
+      const previous = this.chunks.get(mesh.id);
+      if (mesh.foregroundPreview && previous) continue;
+      this.pendingBoxes.delete(mesh.id);
+      // Packed selections can be refreshed by a turn or nearby cell change
+      // even when this group's authored instances are identical.
+      if (previous && samePackedFoliage(previous.mesh, mesh, this.origin)) continue;
+      this.invalidateOcclusionSupport(mesh.id);
+      this.visibilityPlan = undefined;
+      if (mesh.placementLod || previous?.mesh.placementLod) this.attachedLodFamilies = undefined;
+      if (previous) {
+        this.removeVisibilityCell(previous);
+        const gpu = this.cache.get(previous);
+        if (gpu) {
+          this.release(gpu);
+          this.cache.delete(previous);
+        }
+        this.collision.delete(previous);
+      }
+      const chunk = this.locate(mesh);
+      this.addVisibilityCell(chunk);
+      this.chunks.set(mesh.id, chunk);
+      this.garageReceiverRevision++;
+      this.webgpuPreview?.updateFoliageCoverage(mesh, chunk.bounds);
+      const priorMotion = this.rollerMotion.get(mesh.id);
+      this.rollerMotion.delete(mesh.id);
+      if (mesh.roller && !mesh.instances) {
+        this.rollers.set(mesh.id, chunk);
+        const target = Number(this.openRollers.has(mesh.id));
+        if (priorMotion || target) {
+          const closed = mesh.vertices.slice();
+          const state = priorMotion
+            ? { ...priorMotion, closed }
+            : { closed, fraction: target, from: target, to: target, started: 0, duration: 0 };
+          this.rollerMotion.set(mesh.id, state);
+          this.applyRoller(chunk, closed, state.fraction);
+        }
+      } else this.rollers.delete(mesh.id);
+      if (!redraw) {
+        const horizon = meshHorizon(mesh);
+        redraw =
+          !inView ||
+          (mesh.kind !== "collision" &&
+            (inView(chunk.bounds, horizon) || (!!previous && inView(previous.bounds, horizon))));
+      }
+    }
+    if (lane === "region" && wanted !== null && this.loading) redraw = true;
+    if (redraw) this.textureSelectionDirty = true;
+    if (wanted === null) return redraw;
+    if (lane === "region") {
+      this.loading = false;
+      this.error = error ?? "";
+      this.pendingBoxes.clear();
+    }
+    const keep = new Set(wanted);
+    for (const [key, chunk] of this.chunks) {
+      const owner = chunk.mesh.interior
+        ? "interior"
+        : chunk.mesh.vegetation !== undefined
+          ? "vegetation"
+          : "region";
+      if (owner !== lane || (keep.has(key) && !chunk.mesh.foregroundPreview)) continue;
+      const alternate = key.endsWith(":lod") ? key.slice(0, -4) : `${key}:lod`;
+      if (
+        lane === "region" &&
+        !chunk.mesh.foregroundPreview &&
+        keep.has(alternate) &&
+        !this.chunks.has(alternate)
+      )
+        continue;
+      this.invalidateOcclusionSupport(key);
+      const gpu = this.cache.get(chunk);
+      if (gpu) {
+        this.release(gpu);
+        this.cache.delete(chunk);
+      }
+      this.collision.delete(chunk);
+      this.removeVisibilityCell(chunk);
+      this.chunks.delete(key);
+      this.garageReceiverRevision++;
+      this.webgpuPreview?.removeFoliageCoverage(key);
+      if (this.usesNativeRenderer) {
+        this.retireUnreferencedTextures = true;
+        this.textureSelectionDirty = true;
+      }
+      this.rollers.delete(key);
+      this.rollerMotion.delete(key);
+      if (chunk.mesh.placementLod) this.attachedLodFamilies = undefined;
+    }
+    return redraw;
+  },
+
+  installBridgeLods(links: [string, NonNullable<StreetChunk["placementLod"]>][]) {
+    let changed = false;
+    for (const [id, link] of links) {
+      const chunk = this.chunks.get(id);
+      if (!chunk || chunk.mesh.placementLod?.distance === link.distance) continue;
+      chunk.mesh.placementLod = link;
+      chunk.visibilityPlacement = visibilityPlacement(chunk.mesh);
+      changed = true;
+    }
+    if (changed) {
+      this.visibilityPlan = undefined;
+      this.attachedLodFamilies = undefined;
+      this.textureSelectionDirty = true;
+    }
+    return changed;
+  },
+};

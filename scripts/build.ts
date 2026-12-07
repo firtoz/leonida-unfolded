@@ -1,10 +1,21 @@
-import { mkdir, mkdtemp, copyFile, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import {
+  mkdir,
+  mkdtemp,
+  copyFile,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { viewerWorkers } from "./viewer-workers";
 
 const staticFiles = [
   "index.html",
   "styles.css",
+  "street-pipeline.css",
   "street-frame-inspector.css",
   "demo.html",
   "demo.css",
@@ -14,10 +25,10 @@ const publicFiles = ["explorer.webp"];
 const dist = resolve(Bun.env.TERRAIN_ATLAS_DIST ?? join(import.meta.dir, "../dist"));
 const out = await mkdtemp(join(tmpdir(), "terrain-atlas-build-"));
 try {
-  const sourceFiles = await readdir(join(import.meta.dir, "../src"));
+  const sourceFiles = await readdir(join(import.meta.dir, "../src"), { recursive: true });
   const bundledProfiles = sourceFiles.filter((name) =>
     /^profile\.json$|^street-.*-profile\.json(?:\.gz)?$|^street-vegetation-(?:locator\.bin|models\.json)$/.test(
-      name,
+      basename(name),
     ),
   );
   if (bundledProfiles.length)
@@ -25,22 +36,9 @@ try {
       `Remove generated game profiles before building: ${bundledProfiles.join(", ")}`,
     );
   const output = await Bun.build({
-    entrypoints: [
-      "app",
-      "demo",
-      "worker",
-      "street-scan-worker",
-      "street-render-worker",
-      "street-cloud-worker",
-      "street-ocean-worker",
-      "street-terrain-lip-worker",
-      "street-terrain-pages-worker",
-      "street-terrain-bcpack-worker",
-      "street-terrain-shade-worker",
-      "street-archive-read-worker",
-      "street-visible-instances-worker",
-      "street-shadow-receivers-worker",
-    ].map((name) => join(import.meta.dir, `../src/${name}.ts`)),
+    entrypoints: ["app", "demo", ...Object.values(viewerWorkers)].map((name) =>
+      join(import.meta.dir, `../src/${name}.ts`),
+    ),
     target: "browser",
     format: "esm",
     outdir: out,
@@ -50,6 +48,14 @@ try {
     naming: { entry: "[name].js", chunk: "shared-[hash].js" },
   });
   if (!output.success) throw new Error(output.logs.map((log) => log.message).join("\n"));
+  const workerOutputs = new Map(
+    Object.entries(viewerWorkers).map(([published, source]) => [
+      `${basename(source)}.js`,
+      `${published}.js`,
+    ]),
+  );
+  for (const [source, published] of workerOutputs)
+    await rename(join(out, source), join(out, published));
   for (const name of staticFiles)
     await copyFile(join(import.meta.dir, "..", name), join(out, name));
   for (const name of publicFiles)
@@ -101,7 +107,12 @@ try {
   );
   await writeFile(join(out, ".nojekyll"), "");
 
-  const expected = new Set(output.outputs.map((file) => file.path.split("/").at(-1)));
+  const expected = new Set(
+    output.outputs.map((file) => {
+      const name = file.path.split("/").at(-1)!;
+      return workerOutputs.get(name) ?? name;
+    }),
+  );
   for (const name of [
     ...staticFiles,
     ...publicFiles,

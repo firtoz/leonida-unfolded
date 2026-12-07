@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import type { Bounds } from "../src/native-spatial";
-import type { StreetChunk } from "../src/street-mesh";
-import { streetFrustum } from "../src/street-priority";
-import { StreetWorld } from "../src/street-world";
+import type { Bounds } from "../src/map/native-spatial";
+import type { StreetChunk } from "../src/explore/assets/street-mesh";
+import { streetFrustum } from "../src/explore/streaming/street-priority";
+import { StreetWorld } from "../src/explore/world/street-world";
 
 const camera = {
   eye: [0, 0, 10] as const,

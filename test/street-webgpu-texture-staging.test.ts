@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { StreetWebgpuPreview } from "../src/street-webgpu-preview";
+import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
 import {
   streetWebgpuTextureSourceBudgetBytes,
   streetWebgpuTextureUploadBytesPerFrame,
-} from "../src/street-webgpu-constants";
+} from "../src/explore/webgpu/street-webgpu-constants";
 
 function stagingFixture() {
   const target = { webgl: null },

@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
-import { rendererReview } from "../src/street-renderer-review";
-import { StreetWebgpuPreview, type ResolvedOpaqueDraw } from "../src/street-webgpu-preview";
+import { rendererReview } from "../src/explore/inspection/street-renderer-review";
+import {
+  StreetWebgpuPreview,
+  type ResolvedOpaqueDraw,
+} from "../src/explore/webgpu/street-webgpu-preview";
 
 test("a resolved opaque draw expires when its resident resources or quality change", () => {
   const mesh = {} as ResolvedOpaqueDraw["mesh"];

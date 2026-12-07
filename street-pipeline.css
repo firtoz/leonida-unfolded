@@ -1,0 +1,280 @@
+.street-pipeline-chart {
+  --pipeline-work: #73d5ba;
+  --pipeline-in-flight: #d0a4e6;
+  --pipeline-row: #fff1;
+  --pipeline-divider: #ffffff36;
+  --pipeline-grid: #826f96;
+  --pipeline-gap-starved: #c7bfd1;
+  --pipeline-gap-dependency: #8ebef6;
+  --pipeline-gap-capacity: #f7b87d;
+  --pipeline-muted: #ddd1e8;
+  position: absolute;
+  inset: auto auto 0.75rem 0.75rem;
+  z-index: 8;
+  width: min(49rem, calc(100% - 1.5rem));
+  padding: 0.65rem;
+  border-radius: 0.45rem;
+  background: var(--panel);
+  font:
+    0.75rem system-ui,
+    sans-serif;
+}
+.street-pipeline-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.8rem;
+  justify-content: space-between;
+}
+.street-pipeline-chart canvas {
+  position: static;
+  display: block;
+  width: 100%;
+}
+.street-pipeline-timeline {
+  position: relative;
+}
+.street-pipeline-labels {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--pipeline-label-width);
+  pointer-events: none;
+}
+.street-pipeline-chart .street-pipeline-group,
+.street-pipeline-lane {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 0.38rem;
+  color: inherit;
+}
+.street-pipeline-chart .street-pipeline-group {
+  pointer-events: auto;
+  border: 0;
+  border-radius: 0.25rem;
+  background: transparent;
+  padding: 0 0.25rem;
+  text-align: left;
+  font:
+    650 0.75rem system-ui,
+    sans-serif;
+}
+.street-pipeline-group::before {
+  content: "▾";
+  font-size: 0.85rem;
+}
+.street-pipeline-group[aria-expanded="false"]::before {
+  content: "▸";
+}
+.street-pipeline-chart .street-pipeline-group:hover {
+  background: var(--pipeline-row);
+}
+.street-pipeline-lane {
+  justify-content: space-between;
+  padding: 0 0.4rem 0 0.95rem;
+  font-size: 0.7rem;
+}
+.street-pipeline-lane span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.street-pipeline-chart .street-pipeline-lane button,
+.street-pipeline-chart .street-pipeline-lane-help button {
+  display: grid;
+  place-items: center;
+  width: 1.15rem;
+  height: 1.15rem;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 1px solid var(--pipeline-divider);
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  pointer-events: auto;
+  font:
+    650 0.7rem system-ui,
+    sans-serif;
+}
+.street-pipeline-lane-help {
+  position: absolute;
+  inset-inline-start: min(calc(var(--pipeline-label-width) + 0.6rem), max(0px, 100% - 24rem));
+  z-index: 1;
+  width: min(24rem, 100%);
+  box-sizing: border-box;
+  padding: 0.7rem;
+  background: var(--panel);
+  border: 1px solid var(--pipeline-divider);
+  border-radius: 0.4rem;
+  box-shadow: 0 0.2rem 0.8rem #0007;
+}
+.street-pipeline-lane-help button {
+  float: right;
+  margin-inline-start: 0.5rem;
+}
+.street-pipeline-lane-help p {
+  margin: 0.35rem 0 0;
+  line-height: 1.45;
+}
+.street-pipeline-navigation {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding-block: 0.25rem;
+  background: var(--panel);
+}
+.street-pipeline-navigation output {
+  flex: 0 0 5rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.street-pipeline-timeline > canvas {
+  cursor: grab;
+  touch-action: pan-y;
+}
+.street-pipeline-timeline > canvas:active,
+.street-pipeline-overview:active {
+  cursor: grabbing;
+}
+.street-pipeline-overview {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 2.1rem;
+  overflow: hidden;
+  border: 1px solid var(--pipeline-divider);
+  border-radius: 0.25rem;
+  background: var(--pipeline-row);
+  cursor: grab;
+  touch-action: pan-y;
+}
+.street-pipeline-overview[aria-disabled="true"] {
+  cursor: default;
+}
+.street-pipeline-overview canvas {
+  height: 100%;
+  pointer-events: none;
+}
+.street-pipeline-overview-window {
+  position: absolute;
+  inset-block: 0;
+  min-width: 2px;
+  box-sizing: border-box;
+  border: 1px solid var(--pipeline-gap-dependency);
+  background: #8ebef629;
+  pointer-events: none;
+}
+.street-pipeline-tooltip {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  max-width: min(34rem, calc(100vw - 1.5rem));
+  max-height: calc(100vh - 1.5rem);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  padding: 0.45rem 0.65rem;
+  color: var(--pipeline-muted);
+  background: var(--panel);
+  border: 1px solid var(--pipeline-divider);
+  border-radius: 0.35rem;
+  box-shadow: 0 0.2rem 0.8rem #0009;
+  pointer-events: none;
+}
+
+.street-pipeline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+.street-pipeline-actions [data-trace-pause] {
+  inline-size: 5rem;
+}
+.street-pipeline-actions [data-trace-range] {
+  inline-size: 8rem;
+}
+
+.street-pipeline-queues {
+  margin-block: 0.35rem;
+  color: var(--pipeline-muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+.street-pipeline-queues > div {
+  height: 1.4em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.street-pipeline-gap-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.9rem;
+  margin-top: 0.3rem;
+  color: var(--pipeline-muted);
+}
+.street-pipeline-gap-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+.street-pipeline-gap-legend i {
+  width: 0.65rem;
+  height: 0.45rem;
+  border: 1px solid var(--pipeline-gap-capacity);
+}
+.street-pipeline-gap-legend i[data-style="starved"] {
+  border-color: var(--pipeline-gap-starved);
+}
+.street-pipeline-gap-legend i[data-style="dependency"] {
+  border-color: var(--pipeline-gap-dependency);
+}
+
+.street-pipeline-gap-legend i[data-style="work"] {
+  border-color: var(--pipeline-work);
+  background: var(--pipeline-work);
+}
+
+.street-pipeline-gap-legend i[data-style="in-flight"] {
+  border-color: var(--pipeline-in-flight);
+  background: var(--pipeline-in-flight);
+}
+
+.street-pipeline-expanded {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--panel);
+  color: inherit;
+}
+.street-pipeline-expanded .street-pipeline-chart {
+  position: relative;
+  inset: auto;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 1rem;
+  border-radius: 0;
+}
+
+.street-pipeline-chart {
+  max-height: calc(100% - 1.5rem);
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.street-pipeline-expanded .street-pipeline-chart {
+  max-height: none;
+}

@@ -1,0 +1,698 @@
+import { rendererReview } from "../inspection/street-renderer-review";
+import { streetWebgpuInstancePaletteShader } from "./street-webgpu-instance-palette";
+import { streetDirectionalAmbientShader } from "./street-webgpu-directional-ambient";
+import { streetFoliageCoverageShader } from "./street-webgpu-foliage-coverage";
+import { streetWebgpuFoliageDirectShader } from "./street-webgpu-foliage-rays";
+import { streetWebgpuFoliageRays as foliageRayConstants } from "./street-webgpu-foliage-ray-constants";
+import { streetWebgpuInteriorShader } from "./street-webgpu-interior";
+import { streetWebgpuRoomShader } from "./street-webgpu-room-material";
+import {
+  streetWebgpuInstanceTransformShader,
+  streetWebgpuShadowBindGroup,
+  streetWebgpuShadowSamplingShader,
+  streetWebgpuSoftContactShadowShader,
+} from "./street-webgpu-shadows";
+import { streetCloudShadow } from "../environment/street-sky-constants";
+import { streetWebgpuWaterShader } from "./street-webgpu-water-shader";
+import { streetWebgpuSurfaceLayersShader } from "./street-webgpu-surface-layers";
+import { streetWebgpuTerrainShader } from "./street-webgpu-terrain";
+import { streetWebgpuRoadShader } from "./street-webgpu-road";
+import {
+  roadParallaxFadeStartMeters,
+  roadParallaxFadeSpanMeters,
+} from "../materials/street-road-material";
+import { CELL } from "../../map/recover";
+import { overviewTerrainTileSize } from "../world/street-grid";
+import {
+  unresolvedVehiclePaintMaterial,
+  unresolvedVehiclePaintSrgb,
+  vehiclePropPaintNormal,
+  streetDiffuseCutoutAlpha,
+  streetFrontDecalNormalOffsetMeters,
+  streetLeafBacklight,
+  streetNavigationStyle,
+  streetStaticLayerMode,
+  streetSkylineMaterial,
+  streetOverviewLandMaterial,
+  streetOverviewSeabedMaterial,
+  streetVegetationDither,
+} from "../materials/street-material-constants";
+import { streetHorizon } from "../streaming/street-priority";
+import { standardPaletteMaterial } from "../terrain/street-terrain-material";
+import {
+  nativePackedTintInstanceTag,
+  nativePackedTintMaterial,
+  nativePaletteMaterial,
+} from "../foliage/street-vegetation";
+import {
+  streetWebgpuBindless,
+  streetWebgpuFrameQuality,
+  streetWebgpuOpacitySnormDecode,
+  streetWebgpuLayeredPlacementAttributes,
+  streetWebgpuSurfaceCutout,
+  streetWebgpuGrassCoveragePhasePixels,
+  streetWebgpuPropNormalMode,
+  streetWebgpuVertexFlags,
+  streetWebgpuTerrainCellBatch as terrainBatchLayout,
+  streetWebgpuUnifiedTerrain as unifiedTerrain,
+  streetWebgpuPackedTintAttributes as packedTintAttributes,
+  streetWebgpuFoliageEdgeAlpha,
+  streetWebgpuFoliageEdgePass,
+} from "./street-webgpu-constants";
+
+export const layeredPlacement = streetWebgpuLayeredPlacementAttributes;
+export const frameShader = `
+struct Frame {
+  camera: mat4x4<f32>,
+  eye: vec4<f32>,
+  sunDirection: vec4<f32>,
+  sunlight: vec4<f32>,
+  skyLight: vec4<f32>,
+  groundLight: vec4<f32>,
+  horizon: vec4<f32>,
+  zenith: vec4<f32>,
+  fog: vec4<f32>,
+  viewport: vec4<f32>,
+  cloudRegion: vec4<f32>,
+  cloudSpace: vec4<f32>,
+}
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var<storage, read> atlasOrigins: array<vec2<f32>>;
+@group(0) @binding(2) var<storage, read> cloudMask: array<f32>;
+`;
+export const colorShader = `
+fn linearColor(c: vec3<f32>) -> vec3<f32> {
+  return select(c / 12.92, pow((c + .055) / 1.055, vec3(2.4)), c >= vec3(.04045));
+}
+fn srgbColor(c: vec3<f32>) -> vec3<f32> {
+  return select(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - .055, c >= vec3(.0031308));
+}
+fn safeNormalize(v: vec3<f32>) -> vec3<f32> {
+  return v * inverseSqrt(max(dot(v, v), 1e-12));
+}
+fn grain(point: vec3<f32>) -> f32 {
+  var p = fract(point * .1031);
+  p += dot(p, p.yxz + 33.33);
+  return fract((p.x + p.y) * p.z);
+}
+`;
+export const atmosphereShader = `
+fn cloudMaskAt(pixel: vec2<i32>) -> f32 {
+  let cell=clamp(pixel,vec2(0),vec2(${streetCloudShadow.side - 1}));
+  return cloudMask[u32(cell.y)*${streetCloudShadow.side}u+u32(cell.x)];
+}
+fn cloudSunVisibility(position: vec3<f32>) -> f32 {
+  if(frame.cloudRegion.w<=0.0) { return 1.0; }
+  let altitude=frame.fog.w+position.z-frame.eye.z;
+  let projected=(position.xy+frame.cloudSpace.xy-frame.sunDirection.xy*altitude/max(${streetCloudShadow.minimumSunElevation},frame.sunDirection.z))*.001;
+  let uv=(projected-frame.cloudRegion.xy)/frame.cloudRegion.z;
+  let edge=min(min(uv.x,1.0-uv.x),min(uv.y,1.0-uv.y));
+  if(edge<=0.0) { return 1.0; }
+  let pixel=uv*${streetCloudShadow.side}.0-.5;
+  let i=vec2<i32>(floor(pixel));
+  let f=fract(pixel);
+  let a=mix(cloudMaskAt(i),cloudMaskAt(i+vec2(1,0)),f.x);
+  let b=mix(cloudMaskAt(i+vec2(0,1)),cloudMaskAt(i+vec2(1,1)),f.x);
+  let fade=smoothstep(0.0,${streetCloudShadow.fadeUv},edge)*(1.0-smoothstep(frame.cloudSpace.z,frame.cloudSpace.w,altitude*.001));
+  return mix(1.0,mix(a,b,f.y),frame.cloudRegion.w*fade);
+}
+fn atmosphereHaze(distance:f32,worldZ:f32) -> f32 {
+  let altitude=max(0.0,frame.fog.w+(worldZ-frame.eye.z)*.5-max(0.0,frame.fog.y))/max(1.0,frame.fog.z);
+  let density=frame.fog.x*exp(-altitude);
+  return 1.0-exp(-(distance*(density+.000105)+distance*distance*.000000062));
+}
+`;
+export const visibilityShader = (
+  receiveShadows: boolean,
+  shadowGroup?: number,
+  localShadows = false,
+  overheadOcclusion = false,
+  terrainLipShadows = false,
+) => `
+${atmosphereShader}
+${
+  receiveShadows
+    ? streetWebgpuShadowSamplingShader(
+        shadowGroup,
+        localShadows,
+        overheadOcclusion,
+        terrainLipShadows,
+      )
+    : `
+fn shadowVisibility(position: vec3<f32>, normal: vec3<f32>, light: vec3<f32>) -> f32 { return 1.0; }
+`
+}
+`;
+export const waterShader = (receiveShadows: boolean, localShadows: boolean) => `
+${frameShader}
+${streetWebgpuInteriorShader}
+${colorShader}
+${streetWebgpuInstanceTransformShader}
+${visibilityShader(receiveShadows, undefined, localShadows)}
+${streetWebgpuWaterShader(rendererReview.waterHeightCoverage)}
+`;
+
+export const shader = (
+  receiveShadows: boolean,
+  bindless = false,
+  foliageCoverage = false,
+  localShadows = false,
+  directionalAmbient = false,
+  overheadOcclusion = false,
+  contactShadowDetail = false,
+  directFoliageRays = false,
+  terrainLipShadows = false,
+) => `
+${bindless ? `enable ${streetWebgpuBindless.wgslExtension};` : ""}
+${foliageCoverage ? streetFoliageCoverageShader : ""}
+${frameShader}
+${directFoliageRays ? streetWebgpuFoliageDirectShader : ""}
+${streetWebgpuInteriorShader}
+@group(${bindless ? streetWebgpuShadowBindGroup : 1}) @binding(0) var diffuse: texture_2d<f32>;
+@group(${bindless ? streetWebgpuShadowBindGroup : 1}) @binding(1) var baseSampler: sampler;
+struct SurfaceMaterial {
+  flags: vec4<u32>,
+  alternate: vec4<f32>, // Authored cutout parameters on foliage.
+  normal: vec4<f32>, // x: normal strength; z: authored cutoff; w: decal opacity reduction
+  vegetation: vec4<f32>,
+}
+${
+  bindless
+    ? "const surfaceMaterial = SurfaceMaterial(vec4<u32>(1u,0u,0u,0u),vec4f(0.0),vec4f(0.0),vec4f(0.0));"
+    : "@group(1) @binding(2) var<uniform> surfaceMaterial: SurfaceMaterial;"
+}
+@group(${bindless ? streetWebgpuShadowBindGroup : 1}) @binding(3) var detailNormal: texture_2d<f32>;
+@group(${bindless ? streetWebgpuShadowBindGroup : 1}) @binding(4) var detailNormalSampler: sampler;
+override alphaCutout: bool = false;
+override foliageEdgePass: u32 = 0u;
+override inspectionPremultiply: bool = false;
+fn inspectionOutput(color: vec4f) -> vec4f {
+  if (inspectionPremultiply) { return vec4f(color.rgb * color.a, color.a); }
+  return color;
+}
+fn foliageEdgeColor(color: vec4f, alpha: f32) -> vec4f {
+  if (foliageEdgePass != ${streetWebgpuFoliageEdgePass.edge}u) { return color; }
+  let coverage = smoothstep(${streetWebgpuFoliageEdgeAlpha.start},${streetWebgpuFoliageEdgeAlpha.end},alpha);
+  return inspectionOutput(vec4f(color.rgb,coverage));
+}
+fn rejectsDiffuse(alpha: f32, v: Vertex) -> bool {
+  if (!alphaCutout) { return false; }
+  if (foliageEdgePass == ${streetWebgpuFoliageEdgePass.core}u) {
+    return alpha < ${streetWebgpuFoliageEdgeAlpha.end};
+  }
+  if (foliageEdgePass == ${streetWebgpuFoliageEdgePass.edge}u) {
+    return alpha <= ${streetWebgpuFoliageEdgeAlpha.start} || alpha >= ${streetWebgpuFoliageEdgeAlpha.end};
+  }
+  if (surfaceMaterial.normal.z == 0.0) { return alpha < ${streetDiffuseCutoutAlpha}; }
+  let parameters = surfaceMaterial.alternate.xyz;
+  let treeCoverage = surfaceMaterial.normal.z == ${streetWebgpuSurfaceCutout.treeCoverage}.0;
+  if (treeCoverage || surfaceMaterial.normal.z == ${streetWebgpuSurfaceCutout.grassCoverage}.0) {
+    let pixel = v.position.xy + vec2f(${streetWebgpuGrassCoveragePhasePixels});
+    let threshold = fract(${streetVegetationDither.scale} * fract(dot(pixel,
+      vec2f(${streetVegetationDither.x}, ${streetVegetationDither.y}))));
+    let coverage = clamp(alpha * parameters.x, 0.0, 1.0);
+    return alpha <= 0.0 || (treeCoverage && coverage <= 0.0) || threshold > coverage;
+  }
+  var cutoff = parameters.x;
+  if (parameters.y > 0.0) {
+    let geometric = safeNormalize(cross(dpdx(v.world), -dpdy(v.world)));
+    let interpolated = safeNormalize(v.normal);
+    let alignment = clamp(abs(dot(geometric, interpolated)), 0.0, 1.0);
+    cutoff = min(parameters.z, parameters.x + 1.0 - pow(alignment, parameters.y));
+  }
+  // An authored zero cutoff still leaves fully transparent texels invisible.
+  return alpha <= 0.0 || alpha < cutoff;
+}
+override alphaBlend: bool = false;
+override fullDecalTint: bool = false;
+override frontOnlyDecal: bool = false;
+override layeredVertexTint: bool = false;
+override packedVegetationTint: bool = false;
+
+struct Vertex {
+  @builtin(position) position: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+  @location(1) world: vec3<f32>,
+  @location(2) normal: vec3<f32>,
+  @location(3) tint: vec4<f32>,
+  @location(4) @interpolate(flat) material: f32,
+  @location(5) @interpolate(flat) flags: u32,
+  @location(6) decalOpacity: f32,
+  @location(7) secondaryUv: vec2<f32>,
+  @location(8) thirdUv: vec2<f32>,
+  @location(9) roadWeights: vec4<f32>,
+  @location(10) atlasUv: vec2<f32>,
+  @location(11) roadTangent: vec4<f32>,
+  @location(12) secondaryTangent: vec4<f32>,
+  @location(13) decalBlend: f32,
+  @location(14) @interpolate(flat) vegetationCoverage: f32,
+}
+${colorShader}
+fn fallbackColor(v: Vertex, n: vec3<f32>, distance: f32) -> vec3<f32> {
+  switch i32(v.material) {
+    case 65: { return vec3(.47, .56, .35); }
+    case 66, ${standardPaletteMaterial}: { return vec3(.72, .60, .47); }
+    case 68: { return vec3(.34, .35, .36); }
+    case ${unresolvedVehiclePaintMaterial}: { return vec3(${unresolvedVehiclePaintSrgb}); }
+    case ${streetSkylineMaterial.distant}, ${streetSkylineMaterial.aggregate}: { return vec3(.49, .53, .55); }
+    case 73: { return vec3(.46, .45, .42); }
+    case ${streetOverviewLandMaterial}: { return mix(vec3(.53, .49, .39), vec3(.43, .49, .34), abs(n.z)); }
+    case ${streetOverviewSeabedMaterial}: {
+      let weight = 1.0 - smoothstep(8.0, 65.0, distance);
+      return vec3(.53, .51, .39) + (grain(floor(v.world * 5.0)) - .5) * .12 * weight;
+    }
+    case 77: { return vec3(.17, .22, .24); }
+    case 78: { return vec3(.48, .46, .43); }
+    case ${nativePaletteMaterial}: { return srgbColor(v.tint.rgb); }
+    case 2, 3, 6, 10: { return vec3(.40, .42, .43); }
+    case 7, 9: { return vec3(.68, .49, .31); }
+    default: {}
+  }
+  if (v.material >= 40.0) {
+    return mix(vec3(.29, .35, .21), vec3(.58, .47, .35), clamp((v.world.z + 4.0) * .10, 0.0, 1.0));
+  }
+  if (v.material >= 32.0) { return vec3(.72, .62, .55); }
+  if (v.material >= 16.0) { return vec3(.53, .56, .57); }
+  return vec3(.62, .55, .45);
+}
+fn projectedVertex(v: Vertex) -> bool {
+  return (v.flags & ${streetWebgpuVertexFlags.projected}u) != 0u;
+}
+fn buildVertex(point: vec4<f32>, uv: vec2<f32>,
+  normal: vec4<f32>, tint: vec4<f32>, atlasIndex: u32) -> Vertex {
+  var color = tint;
+  if (fullDecalTint || surfaceMaterial.flags.z != 0u || point.w == ${standardPaletteMaterial}.0 || point.w == ${nativePaletteMaterial}.0) {
+    color = vec4(linearColor(tint.rgb), tint.a);
+  }
+  var materialUv = uv;
+  if (atlasIndex != 0u) {
+    let atlasUv = (point.xy - atlasOrigins[atlasIndex - 1u]) / ${CELL}.0;
+    materialUv = vec2(atlasUv.x, 1.0 - atlasUv.y);
+  }
+  let decalOffset = select(vec3(0.0),safeNormalize(normal.xyz) * ${streetFrontDecalNormalOffsetMeters},frontOnlyDecal);
+  let navigationOffset = select(0.0,${streetNavigationStyle.offsetMeters},point.w == ${streetNavigationStyle.materialId}.0);
+  let clipPoint = point.xyz + decalOffset + vec3(0.0,0.0,navigationOffset);
+  return Vertex(frame.camera * vec4(clipPoint, 1.0), materialUv, point.xyz, normal.xyz, color, point.w, u32(atlasIndex != 0u) * ${streetWebgpuVertexFlags.projected}u, normal.w * ${streetWebgpuOpacitySnormDecode}, vec2(0.0), vec2(0.0), vec4(0.0), materialUv, vec4(0.0), vec4(0.0), 0.0, 1.0);
+}
+@vertex fn vertexMain(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
+  @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>,
+  @builtin(instance_index) atlasIndex: u32) -> Vertex {
+${
+  bindless
+    ? `  var v = buildVertex(point, uv, normal, tint, 0u);
+  v.flags = atlasIndex;
+  return v;`
+    : "  return buildVertex(point, uv, normal, tint, atlasIndex);"
+}
+}
+${streetWebgpuInstanceTransformShader}
+fn vegetationCoverage(position: vec3<f32>) -> f32 {
+  let range = surfaceMaterial.vegetation.xyz;
+  if (range.y <= 0.0) { return 1.0; }
+  let distance = length(position - frame.eye.xyz);
+  if (range.x >= range.y) { return select(0.0, 1.0, distance <= range.y); }
+  if (range.z > 0.0) { return clamp((range.y - distance) / (range.y - range.x), 0.0, 1.0); }
+  return 1.0 - smoothstep(range.x, range.y, distance);
+}
+fn buildRigidVertex(point: vec4<f32>, uv: vec2<f32>, normal: vec4<f32>, tint: vec4<f32>,
+  position: vec3<f32>, rotation: vec4<f32>, scale: vec2<f32>) -> Vertex {
+  let world = rotateRigid(point.xyz*scale.xxy,rotation)+position;
+  let transformed = safeNormalize(rotateRigid(normal.xyz/scale.xxy,rotation));
+  var result = buildVertex(vec4(world,point.w),uv,vec4(transformed,normal.w),tint,0u);
+  result.vegetationCoverage = vegetationCoverage(position);
+  return result;
+}
+@vertex fn vertexRigid(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
+  @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>,
+  @location(4) position: vec3<f32>, @location(5) rotation: vec4<f32>, @location(6) scale: vec2<f32>) -> Vertex {
+  return buildRigidVertex(point,uv,normal,tint,position,rotation,scale);
+}
+@vertex fn vertexPropNormal(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
+  @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>, @location(8) tangent: vec4<f32>) -> Vertex {
+  var result = buildVertex(point,uv,vec4(safeNormalize(normal.xyz),normal.w),tint,0u);
+  result.roadTangent = tangent;
+  return result;
+}
+@vertex fn vertexRigidNormal(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
+  @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>,
+  @location(4) position: vec3<f32>, @location(5) rotation: vec4<f32>, @location(6) scale: vec2<f32>,
+  @location(8) tangent: vec4<f32>) -> Vertex {
+  var result = buildRigidVertex(point,uv,normal,tint,position,rotation,scale);
+  result.roadTangent = vec4(rotateRigid(tangent.xyz*scale.xxy,rotation),tangent.w);
+  return result;
+}
+fn buildAffineVertex(point: vec4<f32>, uv: vec2<f32>, normal: vec4<f32>, tint: vec4<f32>,
+  position: vec3<f32>, row0: vec3<f32>, row1: vec3<f32>, row2: vec3<f32>, tangent: vec4<f32>) -> Vertex {
+  let transform = transpose(mat3x3(row0, row1, row2));
+  let cx = cross(row1, row2);
+  let cy = cross(row2, row0);
+  let cz = cross(row0, row1);
+  let determinant = dot(row0, cx);
+  let world = transform * point.xyz + position;
+  let transformed = safeNormalize(transpose(mat3x3(cx, cy, cz)) * normal.xyz * sign(determinant));
+  var result = buildVertex(vec4(world, point.w), uv, vec4(transformed, normal.w), tint, 0u);
+  result.roadTangent = vec4(transform * tangent.xyz, tangent.w * select(1.0, -1.0, determinant < 0.0));
+  result.flags |= u32(determinant < 0.0)*${streetWebgpuVertexFlags.mirrored}u;
+  result.vegetationCoverage = vegetationCoverage(position);
+  return result;
+}
+@vertex fn vertexAffine(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
+  @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>, @location(4) position: vec3<f32>,
+  @location(5) row0: vec3<f32>, @location(6) row1: vec3<f32>, @location(7) row2: vec3<f32>) -> Vertex {
+  return buildAffineVertex(point, uv, normal, tint, position, row0, row1, row2, vec4(0.0));
+}
+@vertex fn vertexAffineNormal(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
+  @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>, @location(4) position: vec3<f32>,
+  @location(5) row0: vec3<f32>, @location(6) row1: vec3<f32>, @location(7) row2: vec3<f32>,
+  @location(8) tangent: vec4<f32>) -> Vertex {
+  return buildAffineVertex(point, uv, normal, tint, position, row0, row1, row2, tangent);
+}
+fn applyPackedTint(vertex: Vertex, instanceColor: vec4<f32>, weights: vec2<f32>) -> Vertex {
+  var result = vertex;
+  if (vertex.material == ${nativePackedTintMaterial}.0) {
+    result.tint = vec4(1.0, 1.0, 1.0, 0.0);
+    if (instanceColor.w == ${nativePackedTintInstanceTag}.0) {
+      result.tint = vec4(mix(vec3(1.0), instanceColor.rgb * instanceColor.rgb, weights.x), weights.y);
+    }
+  }
+  return result;
+}
+@vertex fn vertexPackedTint(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
+  @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>, @location(4) position: vec3<f32>,
+  @location(5) row0: vec3<f32>, @location(6) row1: vec3<f32>, @location(7) row2: vec3<f32>,
+  @location(${packedTintAttributes.instanceColor}) instanceColor: vec4<f32>, @location(${packedTintAttributes.vertexTint}) weights: vec2<f32>) -> Vertex {
+  return applyPackedTint(buildAffineVertex(point, uv, normal, tint, position, row0, row1, row2, vec4(0.0)), instanceColor, weights);
+}
+@vertex fn vertexPackedTintNormal(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
+  @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>, @location(4) position: vec3<f32>,
+  @location(5) row0: vec3<f32>, @location(6) row1: vec3<f32>, @location(7) row2: vec3<f32>, @location(8) tangent: vec4<f32>,
+  @location(${packedTintAttributes.instanceColor}) instanceColor: vec4<f32>, @location(${packedTintAttributes.vertexTint}) weights: vec2<f32>) -> Vertex {
+  return applyPackedTint(buildAffineVertex(point, uv, normal, tint, position, row0, row1, row2, tangent), instanceColor, weights);
+}
+fn layeredPlacementVertex(vertex: Vertex, tint: vec4<f32>, secondaryUv: vec2<f32>, blend: f32) -> Vertex {
+  var result = vertex;
+  if (result.material != ${standardPaletteMaterial}.0 && result.material != ${nativePaletteMaterial}.0) {
+    result.tint = vec4(linearColor(tint.rgb),tint.a);
+  }
+  result.decalBlend = blend;
+  result.secondaryUv = secondaryUv;
+  return result;
+}
+@vertex fn vertexCompactDecal(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
+  @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>,
+  @location(${layeredPlacement.secondaryUv}) secondaryUv: vec2<f32>, @location(${layeredPlacement.blend}) blend: vec4<f32>) -> Vertex {
+  return layeredPlacementVertex(buildVertex(point,uv,normal,tint,0u),tint,secondaryUv,blend.x);
+}
+@vertex fn vertexRigidLayeredDecal(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
+  @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>,
+  @location(${layeredPlacement.secondaryUv}) secondaryUv: vec2<f32>, @location(${layeredPlacement.blend}) blend: vec4<f32>,
+  @location(${layeredPlacement.position}) position: vec3<f32>, @location(${layeredPlacement.rotationOrRow0}) rotation: vec4<f32>,
+  @location(${layeredPlacement.scaleOrRow1}) scale: vec2<f32>) -> Vertex {
+  return layeredPlacementVertex(buildRigidVertex(point,uv,normal,tint,position,rotation,scale),tint,secondaryUv,blend.x);
+}
+@vertex fn vertexAffineLayeredDecal(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
+  @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>,
+  @location(${layeredPlacement.secondaryUv}) secondaryUv: vec2<f32>, @location(${layeredPlacement.blend}) blend: vec4<f32>,
+  @location(${layeredPlacement.position}) position: vec3<f32>, @location(${layeredPlacement.rotationOrRow0}) row0: vec3<f32>,
+  @location(${layeredPlacement.scaleOrRow1}) row1: vec3<f32>, @location(${layeredPlacement.row2}) row2: vec3<f32>) -> Vertex {
+  let vertex = buildAffineVertex(point,uv,normal,tint,position,row0,row1,row2,vec4(0.0));
+  return layeredPlacementVertex(vertex,tint,secondaryUv,blend.x);
+}
+@vertex fn vertexRoad(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
+  @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>,
+  @location(4) secondaryUv: vec2<f32>, @location(5) thirdUv: vec2<f32>, @location(6) weights: vec4<f32>,
+  @location(7) tangent: vec4<f32>, @location(8) secondTangent: vec4<f32>, @location(9) blend: vec4<f32>,
+  @builtin(instance_index) atlasIndex: u32) -> Vertex {
+  return buildRoadVertex(point,uv,normal,tint,secondaryUv,thirdUv,weights,tangent,secondTangent,blend,atlasIndex,road);
+}
+fn buildRoadVertex(point: vec4f, uv: vec2f, normal: vec4f, tint: vec4f, secondaryUv: vec2f,
+  thirdUv: vec2f, weights: vec4f, tangent: vec4f, secondTangent: vec4f, blend: vec4f,
+  atlasIndex: u32, road: RoadMaterial) -> Vertex {
+  var result = buildVertex(point, uv, normal, tint, atlasIndex);
+  if (layeredVertexTint && road.staticFlags.w == ${streetStaticLayerMode.authoredProp}.0) {
+    result.tint = vec4(linearColor(weights.rgb), weights.a);
+  } else if (layeredVertexTint && point.w != ${standardPaletteMaterial}.0 && point.w != ${nativePaletteMaterial}.0) {
+    result.tint = vec4(linearColor(tint.rgb),tint.a);
+  }
+  result.decalBlend = blend.x;
+  result.uv = uv;
+  result.secondaryUv = secondaryUv;
+  result.thirdUv = thirdUv;
+  result.roadWeights = weights;
+  result.roadTangent = tangent;
+  result.secondaryTangent = secondTangent;
+  if (road.featureFlags.w != 0.0) {
+    let n = safeNormalize(normal.xyz);
+    let tangent = secondTangent.xyz;
+    let bitangent = cross(tangent, n)*secondTangent.w;
+    let d = point.xyz - frame.eye.xyz;
+    let fade = (1.0-result.decalOpacity)*clamp(1.0-(length(d)-${roadParallaxFadeStartMeters}.0)/${roadParallaxFadeSpanMeters}.0, 0.0, 1.0);
+    result.secondaryTangent = vec4(dot(tangent,d), dot(bitangent,d), dot(n,d), fade);
+  }
+  return result;
+}
+fn surfaceNormalOf(v: Vertex) -> vec3<f32> {
+  let face = cross(dpdx(v.world), -dpdy(v.world));
+  return safeNormalize(select(face, v.normal, dot(v.normal, v.normal) > .001));
+}
+${visibilityShader(receiveShadows, bindless ? streetWebgpuBindless.shadowBindGroup : undefined, localShadows, overheadOcclusion, terrainLipShadows)}
+${contactShadowDetail ? streetWebgpuSoftContactShadowShader : ""}
+${directionalAmbient ? streetDirectionalAmbientShader : ""}
+fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: bool, normalOverride: vec3<f32>,
+    useNormalForShade: bool, interior: vec4<f32>, rasterFacingNormal: bool) -> vec4<f32> {
+  var n = surfaceNormalOf(v);
+  ${terrainLipShadows ? "let geometricFace = cross(dpdx(v.world), -dpdy(v.world));" : ""}
+  if (useNormalForShade && dot(normalOverride,normalOverride)>0.0) { n = normalOverride; }
+  let eyeDelta = frame.eye.xyz - v.world;
+  let distance = length(eyeDelta);
+  let toward = safeNormalize(eyeDelta);
+  let farMaterial = v.material >= 64.0;
+  var fog = select(smoothstep(35.0, 190.0, distance), smoothstep(220.0, 3600.0, distance), farMaterial);
+  var fogColor = vec3(.54, .67, .75);
+  var shade = .36 + .29 * abs(dot(n, normalize(vec3(-.4, .5, .8)))) + .31 * abs(dot(n, toward)) / (1.0 + distance * .05);
+  if (!farMaterial) {
+    shade += (grain(floor(v.world * vec3(13, 13, 8))) - .5) * .09 * (1.0 - smoothstep(3.0, 25.0, distance));
+  }
+  var base = fallbackColor(v, n, distance);
+  if (textured) {
+    base = sampled.rgb;
+    if (!layered && surfaceMaterial.flags.y != 0u) {
+      let tint = mix(vec3(1.0), linearColor(surfaceMaterial.alternate.rgb), surfaceMaterial.alternate.a);
+      base = srgbColor(linearColor(base) * tint);
+    } else if (!layered && (fullDecalTint || surfaceMaterial.flags.z != 0u)) {
+      base = srgbColor(linearColor(base) * v.tint.rgb);
+    }
+    if (!layered && v.material == ${standardPaletteMaterial}.0) {
+      base = srgbColor(linearColor(base) * mix(vec3(1.0), v.tint.rgb, sampled.a));
+    }
+    if (packedVegetationTint && v.material == ${nativePackedTintMaterial}.0 && v.tint.a > 0.0) {
+      base = srgbColor(linearColor(base) * mix(vec3(1.0), v.tint.rgb, v.tint.a));
+    }
+    shade = mix(1.0, shade, .55);
+  }
+  if(interior.a>0.0){base=srgbColor(interior.rgb);}
+  var shaded = base * shade;
+  if (frame.eye.w != 0.0) {
+    n = select(n, normalOverride, dot(normalOverride, normalOverride) > 0.0);
+    n = select(n, -n, !rasterFacingNormal && dot(n, toward) < 0.0);
+    let skyWeight = n.z * .5 + .5;
+    var localSky = frame.skyLight.xyz;
+    ${
+      directFoliageRays
+        ? `
+    if (frame.viewport.w==${foliageRayConstants.skyMaterialMode}.0 && layered && !alphaCutout && !alphaBlend && interior.a<=0.0) {
+      localSky*=1.0-${foliageRayConstants.terrainSkyStrength}*foliageRayObscurance(v.position,frame.viewport.xy,true);
+    }`
+        : ""
+    }
+    var ambient = mix(frame.groundLight.xyz, localSky, skyWeight);
+    ${
+      directionalAmbient
+        ? "let hemisphere = directionalAmbientWeights(v.position,skyWeight); ambient = localSky * hemisphere.x + frame.groundLight.xyz * hemisphere.y;"
+        : ""
+    }
+    ${foliageCoverage ? `if ((u32(frame.viewport.z) & ${streetWebgpuFrameQuality.foliageCoverage}u) != 0u && !alphaCutout && interior.a <= 0.0) { ambient *= 1.0 - groundFoliageObscurance(v.world, n); }` : ""}
+    ${overheadOcclusion ? "if (!alphaBlend && !interiorPortalEnabled && interior.a <= 0.0) { ambient *= overheadAmbientMultiplier(v.world, n); }" : ""}
+    let incidence = dot(n, frame.sunDirection.xyz);
+    var cascade = shadowVisibility(v.world,n,frame.sunDirection.xyz);
+    ${
+      contactShadowDetail
+        ? `
+    let contactMode = u32(frame.viewport.z) & ${streetWebgpuFrameQuality.softContact | streetWebgpuFrameQuality.depthContact}u;
+    if (contactMode != 0u && incidence > 0.0 && !alphaBlend && !interiorPortalEnabled && interior.a <= 0.0) {
+      cascade = softContactVisibility(v.world, n, cascade, (contactMode & ${streetWebgpuFrameQuality.depthContact}u) != 0u);
+    }`
+        : ""
+    }
+    ${
+      terrainLipShadows
+        ? `
+    if (shadows.detailActive.y != 0.0 && !alphaCutout && !alphaBlend && layered) {
+      let oriented = select(geometricFace, -geometricFace, dot(geometricFace, toward) < 0.0);
+      if (dot(oriented, frame.sunDirection.xyz) <= 0.0) {
+        cascade = terrainLipsShadowVisibility(v.world, n, max(0.0, incidence), cascade);
+      }
+    }`
+        : ""
+    }
+    var sunlit = cascade*cloudSunVisibility(v.world);
+    ${
+      directFoliageRays
+        ? `
+    if (frame.viewport.w == ${foliageRayConstants.directMaterialMode}.0 && !alphaCutout && !alphaBlend && interior.a <= 0.0) {
+      sunlit *= 1.0-${foliageRayConstants.directStrength}*foliageRayObscurance(v.position,frame.viewport.xy,false);
+    }`
+        : ""
+    }
+    var light = ambient + frame.sunlight.xyz * (max(0.0, incidence) * sunlit);
+    if (alphaCutout && surfaceMaterial.vegetation.w != 0.0) {
+      let backlight = max(0.0, -incidence) * smoothstep(${streetLeafBacklight.start}, ${streetLeafBacklight.end}, dot(-toward, frame.sunDirection.xyz));
+      light += frame.sunlight.xyz * vec3(${streetLeafBacklight.red}, 1.0, ${streetLeafBacklight.blue}) * (${streetLeafBacklight.strength} * backlight * sunlit);
+    }
+    var lit = select(linearColor(base), v.tint.rgb, v.material == ${nativePaletteMaterial}.0) * light;
+    if (v.material == 78.0 && textured && !layered) {
+      let night = 1.0 - smoothstep(-.14, .22, frame.sunDirection.z);
+      lit += linearColor(base) * (.16 + night * 1.12);
+    }
+    shaded = srgbColor(lit / (1.0 + .24 * lit));
+    fogColor = mix(frame.horizon.xyz, frame.zenith.xyz, .15 * max(0.0, -toward.z));
+    if (farMaterial) {
+      let altitude = max(0.0, frame.fog.w - eyeDelta.z * .5 - max(0.0, frame.fog.y)) / max(1.0, frame.fog.z);
+      let localDensity = frame.fog.x * exp(-altitude);
+      fog = 1.0 - exp(-(distance * (localDensity + .000105) + distance * distance * .000000062));
+    }
+  }
+  if(interiorPortalEnabled&&!insideInteriorPortal(v.position.xy,frame.viewport.xy)){discard;}
+  let opacity = sampled.a * v.decalOpacity * (1.0 - surfaceMaterial.normal.w);
+  let color = vec4(mix(shaded, fogColor, fog), select(1.0, opacity, alphaBlend));
+  // The foliage edge fragment applies its coverage after shading.
+  if (foliageEdgePass == ${streetWebgpuFoliageEdgePass.edge}u) { return color; }
+  return inspectionOutput(color);
+}
+fn shadeSurface(v: Vertex, sampled: vec4<f32>, textured: bool, layered: bool, normalOverride: vec3<f32>, useNormalForShade: bool) -> vec4<f32> {
+  return shadeSurfaceWithRoom(v,sampled,textured,layered,normalOverride,useNormalForShade,vec4(0.0),false);
+}
+fn rejectVegetation(v: Vertex) -> bool {
+  if (v.vegetationCoverage >= 1.0) { return false; }
+  let pixel = vec2(v.position.x, frame.viewport.y - v.position.y);
+  let threshold = fract(${streetVegetationDither.scale} * fract(dot(pixel, vec2(${streetVegetationDither.x}, ${streetVegetationDither.y}))));
+  return v.vegetationCoverage <= threshold;
+}
+@fragment fn fragmentNavigation(v: Vertex) -> @location(0) vec4<f32> {
+  if(interiorPortalEnabled&&!insideInteriorPortal(v.position.xy,frame.viewport.xy)){discard;}
+  return vec4(${streetNavigationStyle.color.join(",")},1.0);
+}
+fn coveredOverviewCell(world: vec2<f32>, origin: vec2<f32>, mask: u32) -> bool {
+  let relative = vec2<i32>(floor((world - origin) / ${CELL}.0));
+  let cell = relative & vec2(${overviewTerrainTileSize / CELL - 1});
+  let slot = u32(cell.y * ${overviewTerrainTileSize / CELL} + cell.x);
+  return (mask & (1u << slot)) != 0u;
+}
+@fragment fn fragmentOverview(v: Vertex) -> @location(0) vec4<f32> {
+  // The overview uniform puts the surface mask and tile origin in the
+  // tint words, which this untextured entry point never reads as tint.
+  if (coveredOverviewCell(v.world.xy, surfaceMaterial.alternate.xy, surfaceMaterial.flags.y)) { discard; }
+  return shadeSurface(v, vec4(1.0), false, false, vec3(0.0), false);
+}
+@fragment fn fragmentMain(v: Vertex) -> @location(0) vec4<f32> {
+${
+  bindless
+    ? `  let color = getResource<texture_2d<f32>>(v.flags);
+  let colorSampler = getResource<sampler>(${streetWebgpuBindless.samplerSlot}u);
+  let sampled = textureSample(color, colorSampler, v.uv);`
+    : `  let uv = select(v.uv, clamp(v.uv, vec2(0.0), vec2(1.0)), projectedVertex(v));
+  let sampled = textureSample(diffuse, baseSampler, uv);`
+}
+  return shadeOrdinarySurface(v, sampled);
+}
+fn shadeOrdinarySurface(v: Vertex, sampled: vec4<f32>) -> vec4<f32> {
+  let rejectedAlpha = rejectsDiffuse(sampled.a, v);
+  let offset=abs(v.world.xy-frame.eye.xy);
+  if ((v.material==${streetSkylineMaterial.distant}.0&&max(offset.x,offset.y)<${streetHorizon}.0) ||
+      rejectedAlpha || rejectVegetation(v)) { discard; }
+  return foliageEdgeColor(shadeSurface(v, sampled, surfaceMaterial.flags.x != 0u, false, vec3(0.0), false),sampled.a);
+}
+${
+  bindless
+    ? ""
+    : `
+@group(${terrainBatchLayout.bindGroup}) @binding(${terrainBatchLayout.primaryBinding}) var cellArray0: texture_2d_array<f32>;
+@group(${terrainBatchLayout.bindGroup}) @binding(${terrainBatchLayout.secondaryBinding}) var cellArray1: texture_2d_array<f32>;
+@vertex fn vertexTerrainCells(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
+  @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>,
+  @location(${terrainBatchLayout.materialLocation}) indices: vec2<u32>) -> Vertex {
+  var v = buildVertex(point, uv, normal, tint, indices.x);
+  v.flags |= indices.y;
+  return v;
+}
+fn sampleTerrainCell(flags: u32, uv: vec2<f32>) -> vec4<f32> {
+  let layer = i32((flags & ${2 ** unifiedTerrain.materialShift - 1}u) >> ${terrainBatchLayout.layerShift}u);
+  // Keep the same implicit LOD operation as the unbatched terrain.
+  let primary = textureSample(cellArray0, baseSampler, uv, layer);
+  let secondary = textureSample(cellArray1, baseSampler, uv, layer);
+  return select(primary, secondary, (flags & ${terrainBatchLayout.arrayFlag}u) != 0u);
+}
+@fragment fn fragmentTerrainCells(v: Vertex) -> @location(0) vec4<f32> {
+  return shadeTerrainCell(v);
+}
+fn shadeTerrainCell(v: Vertex) -> vec4<f32> {
+  let uv = select(v.uv, clamp(v.uv, vec2(0.0), vec2(1.0)), projectedVertex(v));
+  return shadeOrdinarySurface(v, sampleTerrainCell(v.flags, uv));
+}
+`
+}
+fn propNormal(v: Vertex, front: bool) -> vec3<f32> {
+  var normal = vec3(0.0);
+  if (surfaceMaterial.flags.w != ${streetWebgpuPropNormalMode.none}u) {
+    let rg = textureSample(detailNormal,detailNormalSampler,v.uv).rg;
+    let tree = surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.authoredTree}u;
+    let vehiclePaint = surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.vehiclePaint}u;
+    let authored = tree || vehiclePaint || surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.authored}u;
+    let channels = select(rg,clamp(rg-${vehiclePropPaintNormal.unormCenterOffset},vec2(0.0),vec2(1.0)),vehiclePaint);
+    let xy = select((rg*255.0-128.0)/127.0,2.0*channels-1.0,authored);
+    let n = surfaceNormalOf(v);
+    let axis = v.roadTangent.xyz-n*dot(v.roadTangent.xyz,n);
+    if (dot(axis,axis)>.000001 && v.roadTangent.w!=0.0) {
+      let tangent = safeNormalize(axis);
+      // Tree wind materials interpret the packed tangent sign opposite to ordinary prop maps.
+      let handedness = sign(v.roadTangent.w)*select(1.0,-1.0,tree);
+      let bitangent = cross(tangent,n)*handedness;
+      let scaled = xy*select(1.0,surfaceMaterial.normal.x,authored);
+      let slope = select(xy,scaled,vehiclePaint);
+      let z = sqrt(max(.0001,1.0-dot(slope,slope)));
+      let facing = select(1.0,-1.0,tree && !front);
+      normal = safeNormalize(tangent*scaled.x+bitangent*scaled.y+n*(z*facing));
+    }
+  }
+  return normal;
+}
+@fragment fn fragmentPropNormal(v: Vertex, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+  let sampled = textureSample(diffuse, baseSampler, v.uv);
+  let normal = propNormal(v, front);
+  if (rejectsDiffuse(sampled.a, v) || rejectVegetation(v)) { discard; }
+  let rasterFacingNormal = surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.authoredTree}u
+    && dot(normal,normal)>0.0;
+  return foliageEdgeColor(shadeSurfaceWithRoom(v, sampled, surfaceMaterial.flags.x != 0u, false, normal, true, vec4(0.0), rasterFacingNormal),sampled.a);
+}
+${streetWebgpuInstancePaletteShader}
+${streetWebgpuRoadShader}
+${streetWebgpuTerrainShader}
+${streetWebgpuSurfaceLayersShader}
+${streetWebgpuRoomShader}
+`;
+export const mipShader = `
+struct Vertex {
+  @builtin(position) position: vec4<f32>,
+  @location(0) uv: vec2<f32>,
+}
+@group(0) @binding(0) var previousLevel: texture_2d<f32>;
+@group(0) @binding(1) var mipSampler: sampler;
+@vertex fn vertexMain(@builtin(vertex_index) index: u32) -> Vertex {
+  let points = array(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
+  let clip = points[index];
+  return Vertex(vec4(clip, 0.0, 1.0), clip * vec2(.5, -.5) + .5);
+}
+@fragment fn fragmentMain(v: Vertex) -> @location(0) vec4<f32> {
+  return textureSampleLevel(previousLevel, mipSampler, v.uv, 0.0);
+}
+`;

@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import type { Bounds } from "../src/native-spatial";
+import type { Bounds } from "../src/map/native-spatial";
 import {
   streetScreenBounds,
   streetScreenMipSide,
   streetScreenProjector,
-} from "../src/street-priority";
+} from "../src/explore/streaming/street-priority";
 
 test("a reused camera projector preserves fractional view bounds and mip choices", () => {
   const view = {

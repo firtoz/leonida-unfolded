@@ -1,8 +1,15 @@
 import { expect, test } from "bun:test";
-import { Archive } from "../src/archive";
-import { loadStreetRegion, type StreetAsset, type StreetChunk } from "../src/street-mesh";
-import type { StreetAssetCache } from "../src/street-asset-cache";
-import { planReadyGeometry, type GeometryLookahead } from "../src/street-geometry-queue";
+import { Archive } from "../src/archives/archive.disk";
+import {
+  loadStreetRegion,
+  type StreetAsset,
+  type StreetChunk,
+} from "../src/explore/assets/street-mesh";
+import type { StreetAssetCache } from "../src/explore/assets/street-asset-cache.idb";
+import {
+  planReadyGeometry,
+  type GeometryLookahead,
+} from "../src/explore/streaming/street-geometry-queue";
 
 const candidates: GeometryLookahead<string>[] = [
   { job: "archive pending", input: "archive", sameTier: true, independent: true },

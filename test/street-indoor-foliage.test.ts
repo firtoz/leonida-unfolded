@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
-import type { Bounds } from "../src/native-spatial";
+import type { Bounds } from "../src/map/native-spatial";
 import {
   hiddenExteriorFoliage,
   visibleIndoorFoliage,
   type IndoorFoliageRoom,
-} from "../src/street-indoor-foliage";
+} from "../src/explore/foliage/street-indoor-foliage";
 
 test("indoor foliage excludes only exterior bounds outside the padded portal view", () => {
   const room: IndoorFoliageRoom = {

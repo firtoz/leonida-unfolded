@@ -9,16 +9,19 @@ import {
   packLocalDpmTriangles,
   sectorTerrainPage,
   type ComposedTerrainSource,
-} from "../src/street-dynamic-terrain";
+} from "../src/explore/terrain/street-dynamic-terrain";
 import {
   isolatedCenterTerrainPage,
   streetTexturePlanning,
-} from "../src/street-streaming-constants";
-import { terrainTexturePrefix } from "../src/street-terrain-material";
-import { composedShadeSplit, mergeComposedTerrainPixels } from "../src/street-terrain-shade-rows";
-import type { AcquireTerrainShade } from "../src/street-terrain-scheduler";
-import { shareTerrainInput } from "../src/street-terrain-shared-input";
-import { supportsSharedTerrainWork } from "../src/street-capacity";
+} from "../src/explore/streaming/street-streaming-constants";
+import { terrainTexturePrefix } from "../src/explore/terrain/street-terrain-material";
+import {
+  composedShadeSplit,
+  mergeComposedTerrainPixels,
+} from "../src/explore/terrain/street-terrain-shade-rows";
+import type { AcquireTerrainShade } from "../src/explore/terrain/street-terrain-scheduler";
+import { shareTerrainInput } from "../src/explore/terrain/street-terrain-shared-input";
+import { supportsSharedTerrainWork } from "../src/explore/streaming/street-capacity";
 
 test("neighboring sectors reuse material reads without discarding authored mips or failed-read retries", async () => {
   const bytes = new Uint8Array(0x1c4);

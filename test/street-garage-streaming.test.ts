@@ -13,17 +13,20 @@ import {
   streetGarageVegetationOccluder,
   withinGarageSideOfExit,
   withinGarageReplayReadRange,
-} from "../src/street-garage-streaming";
-import { streetGarageBookmarkEye, streetGarageDepthOwners } from "../src/street-garage-visibility";
-import type { StreetAsset } from "../src/street-mesh";
-import type { Bounds } from "../src/native-spatial";
+} from "../src/explore/streaming/street-garage-streaming";
+import {
+  streetGarageBookmarkEye,
+  streetGarageDepthOwners,
+} from "../src/explore/world/street-garage-visibility";
+import type { StreetAsset } from "../src/explore/assets/street-mesh";
+import type { Bounds } from "../src/map/native-spatial";
 import {
   allowsStreetGeometry,
   streetGeometryFrustum,
   type StreetStreamView,
-} from "../src/street-priority";
-import { streetWebgpuOcclusion } from "../src/street-webgpu-constants";
-import type { StreetDepthTiles } from "../src/street-webgpu-occlusion";
+} from "../src/explore/streaming/street-priority";
+import { streetWebgpuOcclusion } from "../src/explore/webgpu/street-webgpu-constants";
+import type { StreetDepthTiles } from "../src/explore/webgpu/street-webgpu-occlusion";
 
 const camera: StreetStreamView = {
   eye: [0, 0, 0],

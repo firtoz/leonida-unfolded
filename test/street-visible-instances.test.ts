@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { StreetStreamView } from "../src/street-priority";
+import type { StreetStreamView } from "../src/explore/streaming/street-priority";
 import {
   mayPrepareStreetInstanceRanges,
   prepareStreetInstanceBatch,
@@ -7,7 +7,7 @@ import {
   StreetVisibleInstances,
   type StreetInstanceWorkerJob,
   type StreetInstanceReply,
-} from "../src/street-visible-instances";
+} from "../src/explore/world/street-visible-instances";
 
 test("packing preserves exact source words, record order, and gaps between first instances", () => {
   const words = new Uint32Array([

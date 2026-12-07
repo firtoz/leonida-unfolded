@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { RoadNames } from "../src/road-names";
+import { RoadNames } from "../src/map/road-names";
 
 test("road labels distinguish an overpass from the road below", () => {
   const roads = new RoadNames([

@@ -1,0 +1,772 @@
+import { streetRendererTrace } from "../inspection/street-pipeline-trace";
+import type { StreetTextureHandle } from "../materials/street-texture-handle";
+import {
+  streetWebgpuCanopyResidency,
+  streetWebgpuTextureReloadSlots,
+  streetWebgpuTextureReloadRetryMs,
+  streetWebgpuTextureReloadIntervalMs,
+} from "../webgpu/street-webgpu-constants";
+import { sameStreetOcclusionView } from "../webgpu/street-webgpu-occlusion";
+import { rendererReview } from "../inspection/street-renderer-review";
+import type { StaticMaterialLayers } from "../assets/street-mesh";
+import {
+  detailAtlasSlicePrefix,
+  dynamicTerrainPrefix,
+  streetBlueNoiseId,
+  terrainNormalPrefix,
+  terrainHeightPrefix,
+  type TerrainLayers,
+} from "../terrain/street-terrain-material";
+import {
+  isolatedCenterTerrainPage,
+  streetTexturePlanning,
+} from "../streaming/street-streaming-constants";
+import { streetBudgets } from "../streaming/street-capacity";
+import { nativeCanopyAtlasPrefix } from "../foliage/street-canopy-atlas";
+import type { Chunk, NativeTextureReload, TexturePlan } from "./street-world-types";
+import { staticDetailSlice } from "./street-world-material-inputs";
+import { comparePriority } from "./street-world-visibility.hot";
+import { type StreetWorld } from "./street-world";
+import {
+  largestTerrainWeight,
+  terrainWeightBudget,
+  terrainTintLimit,
+  terrainNormalLimit,
+  canopyTextureLimit,
+  groundTextureLimit,
+} from "./street-world-render-inputs.hot";
+
+export interface StreetWorldTextureDemandHotMethods {
+  requestNativeTextureReloads(): number | undefined;
+  retireDepartedTextures(): void;
+  prepareTerrainTextures(
+    ordered: readonly { terrain: TerrainLayers; focus?: number }[],
+    objectNormals: readonly string[],
+    layeredMaterials: readonly { ids: string[]; focus?: number }[],
+    nativeSurfaceSources?: Set<string>,
+    waterCoverage?: readonly string[],
+    visibleSectorPages?: ReadonlySet<string>,
+    nativeEarlySurfaceSources?: Set<string>,
+  ): void;
+  requestTerrainTextures(): void;
+  staticLayerNormalKeys(material: StaticMaterialLayers): readonly [string, string] | undefined;
+  staticLayerDetailInputs(material: StaticMaterialLayers, layerIds: readonly string[]): string[];
+  requestTerrainTexture(id: string): void;
+  requestCanopyTextures(): void;
+  planTextureSet(
+    ordered: Chunk[],
+    ground: boolean,
+    dynamic: string[],
+    groundRoads?: NonNullable<Chunk["groundRoads"]>,
+    primary?: string[],
+  ): TexturePlan;
+  updateTerrainPageOrder(plan: TexturePlan): void;
+  trackTerrainPageSubmission(plan: TexturePlan): void;
+  requestTextureSet(ground: boolean, plan: TexturePlan): void;
+  refillTextureSlots(): void;
+  requestPlannedTextures(): void;
+}
+
+export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
+  ThisType<StreetWorld> = {
+  requestNativeTextureReloads() {
+    const preview = this.webgpuPreview;
+    if (
+      !preview?.acceptsStreamingSources ||
+      this.nativeReloads.size >= streetWebgpuTextureReloadSlots
+    )
+      return;
+    const now = performance.now();
+    let next = Infinity;
+    const candidates: NativeTextureReload[] = [],
+      visibleCandidates: NativeTextureReload[] = [];
+    const inflight = new Set([...this.nativeReloads.values()].map(({ handle }) => handle));
+    const gather = (
+      handles: Iterable<StreetTextureHandle>,
+      kind?: "shadow" | "skyline" | "canopyShadow" | "canopyDetail",
+    ) => {
+      for (const handle of handles) {
+        const recipe = this.nativeTextureRecipes.get(handle);
+        const focus =
+          recipe && (!kind || kind === "canopyDetail")
+            ? this.nativeReloadFocus.get(recipe.id)
+            : undefined;
+        const visibleColor =
+          !kind &&
+          focus === undefined &&
+          recipe?.kind === "color" &&
+          !this.nativeReloadWanted.has(recipe.id) &&
+          preview.wantsVisibleColorTexture(handle);
+        if (
+          !recipe ||
+          inflight.has(handle) ||
+          (kind === "shadow" || kind === "canopyShadow" || kind === "canopyDetail"
+            ? recipe.kind !== "color"
+            : kind === "skyline"
+              ? recipe.kind !== "color" || !this.nativeSkylineReloadWanted.has(recipe.id)
+              : !this.nativeReloadWanted.has(recipe.id) &&
+                focus === undefined &&
+                !preview.isCanopyShadowInput(handle) &&
+                !visibleColor)
+        )
+          continue;
+        const after = Math.max(this.nativeReloadNextBatch, this.nativeReloadAfter.get(handle) ?? 0);
+        if (after > now) {
+          next = Math.min(next, after);
+          continue;
+        }
+        if (
+          rendererReview.canopySourceBudget &&
+          recipe.id.startsWith(nativeCanopyAtlasPrefix) &&
+          (kind === undefined || kind === "canopyDetail") &&
+          !preview.canReloadCanopySource(handle, recipe.id, kind === "canopyDetail")
+        )
+          continue;
+        if (visibleColor && !this.visibleReloadOrder.has(handle))
+          this.visibleReloadOrder.set(handle, ++this.visibleReloadSequence);
+        (visibleColor ? visibleCandidates : candidates).push({
+          handle,
+          recipe,
+          focus,
+          shadowMask: kind === "shadow" ? true : undefined,
+          skyline: kind === "skyline" ? true : undefined,
+          canopyShadow: kind === "canopyShadow" ? true : undefined,
+          canopyDetail: kind === "canopyDetail" ? true : undefined,
+          visibleColor: visibleColor ? true : undefined,
+        });
+        inflight.add(handle);
+        if (kind === "shadow" || kind === "canopyShadow") break;
+      }
+    };
+    gather(preview.requestedTextureInputs);
+    const active = [...this.nativeReloads.values()];
+    if (!active.some(({ shadowMask }) => shadowMask))
+      gather(preview.requestedShadowMaskInputs(), "shadow");
+    let skylineInFlight = active.some(({ skyline }) => skyline);
+    let canopyInFlight = active.some(({ recipe }) => recipe.id.startsWith(nativeCanopyAtlasPrefix));
+    if (!canopyInFlight) {
+      gather(preview.requestedDetailedCanopyInputs, "canopyDetail");
+      gather(preview.requestedCanopyShadowInputs());
+      gather(preview.requestedPackedCanopyShadowInputs(), "canopyShadow");
+    }
+    if (!skylineInFlight) gather(preview.requestedSkylineTextureInputs, "skyline");
+    const priority = ({ recipe: { id }, shadowMask, skyline }: NativeTextureReload) =>
+      shadowMask
+        ? -1
+        : skyline
+          ? -2 - this.nativeSkylineReloadWanted.get(id)!
+          : this.nativeEarlyReloadWanted.has(id)
+            ? 2
+            : id.startsWith(nativeCanopyAtlasPrefix)
+              ? -0.5
+              : this.nativeMeshReloadWanted.has(id)
+                ? 0
+                : 1;
+    const handoffRank = ({ handle }: NativeTextureReload) =>
+      this.nativeLodHandoffInputs.get(handle) ?? Infinity;
+    const compareReloads = (a: NativeTextureReload, b: NativeTextureReload) =>
+      comparePriority(handoffRank(a), handoffRank(b)) ||
+      comparePriority(a.focus ?? Infinity, b.focus ?? Infinity) ||
+      priority(b) - priority(a);
+    candidates.sort(compareReloads);
+    visibleCandidates.sort(
+      (a, b) =>
+        comparePriority(handoffRank(a), handoffRank(b)) ||
+        this.visibleReloadOrder.get(a.handle)! - this.visibleReloadOrder.get(b.handle)!,
+    );
+    let planned = 0,
+      visible = 0;
+    // Serve the sampled surfaces first, then alternate planned and visible
+    // work even when only one slot becomes free at a time.
+    while (
+      this.nativeReloads.size < streetWebgpuTextureReloadSlots &&
+      (planned < candidates.length || visible < visibleCandidates.length)
+    ) {
+      const visibleReady = visible < visibleCandidates.length;
+      const plannedNext = candidates[planned];
+      const visibleNext = visibleCandidates[visible];
+      const plannedRank = plannedNext ? handoffRank(plannedNext) : Infinity;
+      const visibleRank = visibleNext ? handoffRank(visibleNext) : Infinity;
+      const reload =
+        visibleReady &&
+        (!plannedNext ||
+          visibleRank < plannedRank ||
+          (visibleRank === Infinity &&
+            plannedRank === Infinity &&
+            this.visibleReloadNext &&
+            plannedNext.focus === undefined))
+          ? visibleCandidates[visible++]
+          : candidates[planned++];
+      if (reload.skyline && skylineInFlight) continue;
+      const { handle, recipe } = reload,
+        { id, ground } = recipe;
+      const canopy = id.startsWith(nativeCanopyAtlasPrefix);
+      if (canopy && canopyInFlight) continue;
+      skylineInFlight ||= Boolean(reload.skyline);
+      canopyInFlight ||= canopy;
+      const useRgba =
+        recipe.kind === "color" && recipe.expandRgbaMips && (reload.shadowMask || reload.skyline);
+      const compression =
+        recipe.kind === "color" && recipe.format && !useRgba
+          ? this.textureRequestCompression(id, ground)
+          : undefined;
+      const compactCanopy =
+        rendererReview.canopyCompactReload &&
+        canopy &&
+        !reload.canopyDetail &&
+        !reload.canopyShadow &&
+        recipe.kind === "color" &&
+        !recipe.baseOnly;
+      const mipSide = compactCanopy
+        ? streetWebgpuCanopyResidency.maximumWidth
+        : !canopy && recipe.kind === "color"
+          ? recipe.mipSide
+          : undefined;
+      if (reload.visibleColor) {
+        this.visibleReloadOrder.delete(handle);
+        this.visibleReloadNext = false;
+      } else if (visibleReady) this.visibleReloadNext = true;
+      const serial = ++this.nativeReloadSerial;
+      this.nativeReloadAfter.set(handle, now + streetWebgpuTextureReloadRetryMs);
+      this.nativeReloads.set(serial, reload);
+      this.nativeReloadNextBatch = now + streetWebgpuTextureReloadIntervalMs;
+      this.requestTexture(id, ground, {
+        compression,
+        nativeReload: serial,
+        nativeSkyline: reload.skyline,
+        nativeCanopyShadow: reload.canopyShadow,
+        mipSide,
+        terrainHeightUpload:
+          recipe.kind === "terrainRG" && id.startsWith(terrainHeightPrefix) ? true : undefined,
+      });
+    }
+    return this.nativeReloads.size < streetWebgpuTextureReloadSlots && Number.isFinite(next)
+      ? Math.max(1, next - now)
+      : undefined;
+  },
+
+  retireDepartedTextures() {
+    // Keep offscreen materials for meshes still owned by the current regions.
+    const referenced = new Set([
+      ...this.materialPlan!.wanted,
+      ...this.groundPlan!.wanted,
+      ...this.nativeReloadWanted,
+    ]);
+    for (const { mesh } of this.chunks.values())
+      for (const { texture, fallback, decalLayers, road, terrain } of mesh.appearance?.spans ??
+        []) {
+        if (texture) referenced.add(texture);
+        if (this.sectorTerrainDetail && terrain?.sectorPage) referenced.add(terrain.sectorPage);
+        if (terrain?.sectorBlendPage) referenced.add(terrain.sectorBlendPage);
+        if (fallback) referenced.add(fallback);
+        for (const id of decalLayers ?? []) if (id) referenced.add(id);
+        if (!road) continue;
+        for (const id of road.textures) referenced.add(id);
+        for (const id of road.height?.textures ?? []) if (id) referenced.add(id);
+        if (road.tint) referenced.add(road.tint.texture);
+        if (road.parallax) referenced.add(road.parallax.texture);
+      }
+    for (const [textures, pending] of [
+      [this.textures, this.pending],
+      [this.groundTextures, this.groundPending],
+    ] as const) {
+      for (const [id, texture] of textures) {
+        // Preserve failed lookups until the user refreshes textures.
+        if (!texture || referenced.has(id)) continue;
+        this.deleteMaterialTexture(texture);
+        textures.delete(id);
+      }
+      for (const id of pending)
+        if (!referenced.has(id)) {
+          pending.delete(id);
+          this.materialMipUpgrades.delete(id);
+          this.foregroundRoadPending.delete(id);
+        }
+    }
+  },
+
+  prepareTerrainTextures(
+    ordered: readonly { terrain: TerrainLayers; focus?: number }[],
+    objectNormals: readonly string[],
+    layeredMaterials: readonly { ids: string[]; focus?: number }[],
+    nativeSurfaceSources?: Set<string>,
+    waterCoverage: readonly string[] = [],
+    visibleSectorPages?: ReadonlySet<string>,
+    nativeEarlySurfaceSources?: Set<string>,
+  ) {
+    const wanted = new Set<string>(),
+      masks = new Set<string>(),
+      tints = new Set<string>(),
+      normals = new Set<string>();
+    const focused = new Map<string, number>();
+    const promote = (id: string, rank?: number) => {
+      if (rank !== undefined && rank < (focused.get(id) ?? Infinity)) focused.set(id, rank);
+    };
+    let foreground: string[] = [];
+    let weightPixels = 0;
+    for (const { terrain, focus } of ordered) {
+      const tint = terrain.tint?.texture;
+      const required = [...terrain.textures];
+      if ((terrain.vertexWeightUV || terrain.nativeLocalBlend || terrain.parallax) && tint)
+        required.push(tint);
+      if (terrain.parallax) required.push(terrain.parallax.control);
+      if (required.some((id) => this.terrainMissing.has(id))) continue;
+      const mask = terrain.vertexWeightUV ? undefined : terrain.textures[0];
+      const extra =
+        !mask || masks.has(mask) ? 0 : (this.terrainWeightSizes.get(mask) ?? largestTerrainWeight);
+      if (
+        this.loading &&
+        (weightPixels + extra > terrainWeightBudget ||
+          wanted.size + required.filter((id) => !wanted.has(id)).length > 27)
+      )
+        continue;
+      if (mask) masks.add(mask);
+      weightPixels += extra;
+      for (const id of required) {
+        wanted.add(id);
+        promote(id, focus);
+      }
+      if (!foreground.length && required.some((id) => !this.terrainTextures.has(id)))
+        foreground = required;
+      // A terrain group can be far enough to miss road detail priority and
+      // still cover visible ground. Preserve the inputs of planned groups.
+      if (nativeSurfaceSources) for (const id of required) nativeSurfaceSources.add(id);
+      if (terrain.sectorBlendPage && nativeEarlySurfaceSources?.has(terrain.sectorBlendPage))
+        for (const id of required) nativeEarlySurfaceSources.add(id);
+      if (
+        tint &&
+        !terrain.vertexWeightUV &&
+        (!this.loading || tints.size < terrainTintLimit) &&
+        !this.terrainMissing.has(tint)
+      ) {
+        tints.add(tint);
+        nativeSurfaceSources?.add(tint);
+      }
+      const normal = terrain.normals;
+      normal?.textures.forEach((id, i) => {
+        if (
+          (!this.loading || normals.size < terrainNormalLimit) &&
+          normal.strength[i] > 0 &&
+          !this.terrainMissing.has(id)
+        ) {
+          normals.add(id);
+          nativeSurfaceSources?.add(id);
+        }
+      });
+      if (nativeSurfaceSources)
+        for (const id of terrain.detail?.textures ?? []) nativeSurfaceSources.add(id);
+    }
+    for (const tint of tints) wanted.add(tint);
+    for (const normal of normals) wanted.add(normal);
+    let added = 0;
+    for (const id of objectNormals) {
+      if (this.loading && added >= 8) break;
+      if (!wanted.has(id) && !this.terrainMissing.has(id)) {
+        wanted.add(id);
+        added++;
+      }
+    }
+    const layeredWanted = new Set<string>();
+    for (const { ids, focus } of layeredMaterials) {
+      if (
+        ids.some((id) => this.terrainMissing.has(id)) ||
+        (this.loading &&
+          layeredWanted.size + ids.filter((id) => !layeredWanted.has(id)).length > 32)
+      )
+        continue;
+      for (const id of ids) {
+        layeredWanted.add(id);
+        promote(id, focus);
+      }
+    }
+    for (const id of layeredWanted) wanted.add(id);
+    for (const id of visibleSectorPages ?? []) {
+      const page = this.textures.get(id);
+      const relief = page && this.sectorReliefs.get(page);
+      if (!relief || relief.atlasIds.some((atlasId) => this.terrainMissing.has(atlasId))) continue;
+      for (const atlasId of relief.atlasIds) {
+        wanted.add(atlasId);
+        nativeSurfaceSources?.add(atlasId);
+      }
+    }
+    for (const key of waterCoverage) nativeSurfaceSources?.add(key);
+    this.terrainWanted = waterCoverage.length ? new Set([...waterCoverage, ...wanted]) : wanted;
+    const focusOrder = [...focused].sort((a, b) => comparePriority(a[1], b[1]));
+    this.foregroundTerrainTextures = [...new Set([...focusOrder.map(([id]) => id), ...foreground])];
+    this.layeredMaterialWanted = layeredWanted;
+    this.trimTerrainTextures();
+  },
+
+  requestTerrainTextures() {
+    if (this.terrainPending.size >= streetBudgets.terrainReads) return;
+    for (const id of this.foregroundTerrainTextures) {
+      if (this.terrainPending.size >= streetBudgets.terrainReads) return;
+      if (!this.terrainTextures.has(id) && !this.terrainPending.has(id))
+        this.requestTerrainTexture(id);
+    }
+    // Finish visible material groups alongside the ground queue, so terrain
+    // layers and optional normals cannot delay every input to an opaque surface.
+    if (![...this.terrainPending].some((id) => this.layeredMaterialWanted.has(id))) {
+      for (const id of this.layeredMaterialWanted) {
+        if (this.terrainTextures.has(id)) continue;
+        this.requestTerrainTexture(id);
+        break;
+      }
+    }
+    for (const id of this.terrainWanted) {
+      if (this.terrainPending.size >= streetBudgets.terrainReads) break;
+      if (this.terrainTextures.has(id) || this.terrainPending.has(id)) continue;
+      this.requestTerrainTexture(id);
+    }
+  },
+  staticLayerNormalKeys(material: StaticMaterialLayers) {
+    if (
+      this.lightingMaterials &&
+      (!material.groundedNormalFrame || this.webgpuPreview?.authoredGroundNormals)
+    )
+      return material.normals;
+  },
+  staticLayerDetailInputs(material: StaticMaterialLayers, layerIds: readonly string[]) {
+    const inputs: string[] = [];
+    let noise = false;
+    for (const [index, detail] of (material.detail ?? []).entries()) {
+      const slice = staticDetailSlice(
+        detail,
+        this.materialMaskSlices.get(layerIds[index + 2]),
+        this.webgpuPreview?.authoredPavementDetail === true,
+      );
+      if (slice === undefined || !detail) continue;
+      const id = detailAtlasSlicePrefix + slice;
+      if (this.terrainMissing.has(id)) continue;
+      if (!inputs.includes(id)) inputs.push(id);
+      noise ||= detail[3] === 1;
+    }
+    if (noise) inputs.push(streetBlueNoiseId);
+    return inputs;
+  },
+  requestTerrainTexture(id: string) {
+    this.terrainPending.add(id);
+    const blocksOnly =
+      rendererReview.terrainNormalBlocksOnly &&
+      this.usesNativeRenderer &&
+      id.startsWith(terrainNormalPrefix);
+    this.requestTexture(id, false, {
+      compression: this.textureRequestCompression(id, false),
+      terrainNormalBlocksOnly: blocksOnly ? true : undefined,
+      terrainHeightUpload:
+        this.usesNativeRenderer && id.startsWith(terrainHeightPrefix) ? true : undefined,
+    });
+  },
+  requestCanopyTextures() {
+    if (this.loading || this.canopyPending.size >= 4) return;
+    const limit = Math.max(canopyTextureLimit, this.canopyWanted.size);
+    for (const [key, texture] of this.canopyTextures) {
+      if (this.canopyTextures.size + this.canopyPending.size < limit) break;
+      if (this.canopyWanted.has(key)) continue;
+      if (texture) this.deleteMaterialTexture(texture);
+      if (texture && this.shadowMaterials?.has(key)) this.shadowRevision++;
+      this.canopyTextures.delete(key);
+    }
+    for (const id of this.canopyWanted) {
+      if (
+        this.canopyPending.size >= 4 ||
+        this.canopyTextures.size + this.canopyPending.size >= limit
+      )
+        break;
+      if (this.canopyTextures.has(id) || this.canopyPending.has(id)) continue;
+      this.canopyPending.add(id);
+      this.requestTexture(id, false);
+    }
+  },
+  planTextureSet(
+    ordered: Chunk[],
+    ground: boolean,
+    dynamic: string[],
+    groundRoads: NonNullable<Chunk["groundRoads"]> = [],
+    primary: string[] = [],
+  ): TexturePlan {
+    const textures = ground ? this.groundTextures : this.textures;
+    const pending = ground ? this.groundPending : this.pending;
+    const foliageMaterials = new Set<string>();
+    if (!ground)
+      for (const { textureDemand } of ordered)
+        for (const id of textureDemand?.foliage ?? [])
+          if (textures.get(id) !== null) foliageMaterials.add(id);
+    // Keep foreground work ahead of other materials during initial loading.
+    // Once the scene is ready, let its actual texture demand drive residency.
+    const bounded = this.loading;
+    const limit = !bounded
+      ? Infinity
+      : ground
+        ? groundTextureLimit
+        : streetBudgets.materialTextures + foliageMaterials.size;
+    const wanted = new Set([...primary, ...dynamic]);
+    const wantLimit = limit - dynamic.length;
+    const detailTextures = new Set<string>();
+    let nearestRoad: string[] = [];
+    const hasStructures =
+      !ground && ordered.some(({ mesh }) => mesh.kind !== "terrain" && mesh.appearance);
+    if (!ground) {
+      for (const { mesh } of ordered) {
+        if (mesh.kind !== "road" && !mesh.decalBlend) continue;
+        for (const { road, texture, overlay, decalLayers } of mesh.appearance?.spans ?? []) {
+          if (
+            overlay &&
+            texture &&
+            (mesh.kind === "road" || decalLayers) &&
+            wanted.size < wantLimit &&
+            textures.get(texture) !== null
+          )
+            wanted.add(texture);
+          if (decalLayers)
+            for (const id of decalLayers)
+              if (id && wanted.size < wantLimit && textures.get(id) !== null) wanted.add(id);
+          if (!road || road.textures.some((id) => textures.get(id) === null)) continue;
+          for (const id of road.textures) if (wanted.size < wantLimit) wanted.add(id);
+        }
+      }
+      for (const { road } of groundRoads) {
+        const keys = new Set(road.textures);
+        const heights = road.height?.textures ?? [];
+        if (
+          (!road.localVertexColor && !road.height?.optional) ||
+          !heights.some((id) => id && textures.get(id) === null)
+        )
+          for (const height of heights) if (height) keys.add(height);
+        if (road.tint && (!road.tint.surfaceAlpha || textures.get(road.tint.texture) !== null))
+          keys.add(road.tint.texture);
+        const mask = road.textures[0];
+        if (road.useProjectedColor && !road.vertexOnly && textures.get(mask) === null)
+          keys.delete(mask);
+        if ([...keys].some((id) => textures.get(id) === null)) continue;
+        if (bounded && wanted.size + [...keys].filter((id) => !wanted.has(id)).length > wantLimit)
+          continue;
+        for (const id of keys) wanted.add(id);
+        // A complete or already-requested group cannot benefit from priority.
+        // Keep advancing to the next visible group as its neighbors finish.
+        if (!nearestRoad.length) {
+          const control = road.parallax?.texture;
+          const needsControl =
+            control !== undefined &&
+            !textures.has(control) &&
+            !pending.has(control) &&
+            (wanted.has(control) || wanted.size < wantLimit);
+          if (needsControl || [...keys].some((id) => !textures.has(id) && !pending.has(id))) {
+            nearestRoad = [...keys];
+            if (needsControl) {
+              wanted.add(control);
+              nearestRoad.push(control);
+            }
+          }
+        }
+      }
+      for (const { road } of groundRoads) {
+        const control = road.parallax?.texture;
+        if (control && textures.get(control) !== null && wanted.size < wantLimit)
+          wanted.add(control);
+      }
+      for (const id of foliageMaterials) wanted.add(id);
+    }
+    let terrainOverlays = 0,
+      objectOverlays = 0;
+    for (const { mesh, textureDemand } of ordered) {
+      if (bounded && mesh.replaces && hasStructures && detailTextures.size >= 64) continue;
+      const terrain = mesh.kind === "terrain";
+      for (const { id, overlay } of (ground ? textureDemand?.ground : textureDemand?.material) ??
+        []) {
+        // A detailed ground cell can have dozens of overlays. Keep a separate
+        // allowance so its materials don't crowd out nearby structure decals.
+        if (bounded && overlay && (terrain ? terrainOverlays >= 24 : objectOverlays >= 24))
+          continue;
+        if (wanted.size < wantLimit && !wanted.has(id) && textures.get(id) !== null) {
+          wanted.add(id);
+          if (mesh.replaces && !ground) detailTextures.add(id);
+          if (overlay) {
+            if (terrain) terrainOverlays++;
+            else objectOverlays++;
+          }
+        }
+        if (wanted.size === wantLimit) break;
+        if (bounded && mesh.replaces && hasStructures && detailTextures.size >= 64) break;
+      }
+      if (wanted.size === wantLimit) break;
+    }
+    const requests = [...wanted].filter(
+      (id) => !id.startsWith(dynamicTerrainPrefix) && !textures.has(id) && !pending.has(id),
+    );
+    const detailRequests = requests.filter((id) => detailTextures.has(id));
+    const otherRequests = requests.filter((id) => !detailTextures.has(id));
+    // Let structures and terrain make progress even when one tile has dozens of layers.
+    const priority = new Set([...primary.slice(0, 8), ...nearestRoad, ...primary.slice(8)]);
+    const queue = [...priority].filter(
+      (id) => !id.startsWith(dynamicTerrainPrefix) && !textures.has(id) && !pending.has(id),
+    );
+    for (let i = 0; i < Math.max(detailRequests.length, otherRequests.length); i++) {
+      if (otherRequests[i] && !priority.has(otherRequests[i])) queue.push(otherRequests[i]);
+      if (detailRequests[i]) queue.push(detailRequests[i]);
+    }
+    return { wanted, queue, foregroundRoad: nearestRoad, dynamic };
+  },
+
+  updateTerrainPageOrder(plan: TexturePlan) {
+    const camera = this.materialPlanCamera;
+    if (!camera || sameStreetOcclusionView(camera, this.terrainPageOrderCamera)) return;
+    this.terrainPageOrderCamera = camera;
+    const previous = this.lastTerrainPageOrder;
+    if (
+      previous?.length === plan.dynamic.length &&
+      plan.dynamic.every((page, index) => page === previous[index])
+    )
+      return;
+    this.lastTerrainPageOrder = plan.dynamic;
+    this.reportTerrainPageOrder?.(plan.dynamic);
+  },
+
+  trackTerrainPageSubmission(plan: TexturePlan) {
+    const trace = streetRendererTrace;
+    if (!trace) return;
+    const waits = (this.terrainPageSubmissionWaits ??= new Map());
+    const candidates = new Set(
+      plan.dynamic.filter((page) => !this.pending.has(page) && !this.textures.has(page)),
+    );
+    for (const [page, end] of waits) {
+      if (candidates.has(page)) continue;
+      end();
+      waits.delete(page);
+    }
+    for (const page of candidates) {
+      if (!waits.has(page)) waits.set(page, trace("Wait to submit page", page));
+    }
+  },
+
+  requestTextureSet(ground: boolean, plan: TexturePlan) {
+    const pending = ground ? this.groundPending : this.pending;
+    const parallel = ground ? streetBudgets.groundReads : streetBudgets.materialReads;
+    const textures = ground ? this.groundTextures : this.textures;
+    // A short lookahead overlaps page inputs while the worker builds each page.
+    // Ordinary archive reads retain their own slots.
+    let dynamicPending = 0;
+    if (!ground) {
+      dynamicPending = [...pending].filter((id) => id.startsWith(dynamicTerrainPrefix)).length;
+      // Let the first visible bake finish before overlapping more page inputs.
+      const hasBakedPage = plan.dynamic.some((page) => Boolean(textures.get(page)));
+      const scheduleFollowups =
+        this.scheduleTerrainPages &&
+        hasBakedPage &&
+        (!plan.centerTerrainPage || textures.has(plan.centerTerrainPage));
+      // Keep re-ranking after a view change even if the new center is still missing.
+      this.terrainPageSchedulingActive ||= scheduleFollowups;
+      if (this.terrainPageSchedulingActive) this.updateTerrainPageOrder(plan);
+      this.trackTerrainPageSubmission(plan);
+      const pageBudget = hasBakedPage
+        ? scheduleFollowups
+          ? streetTexturePlanning.terrainScheduledPagesAfterFirstBake
+          : streetTexturePlanning.terrainPagesInFlightAfterFirstBake
+        : streetTexturePlanning.terrainPagesInFlight;
+      // A view without a terrain hit still refines its surroundings, while
+      // its foreground geometry can use the CPU and read budget.
+      const parallelPages =
+        this.scheduleTerrainPages && this.loading && !plan.centerTerrainPage
+          ? Math.min(pageBudget, streetTexturePlanning.backgroundTerrainPagesDuringGeometryLoad)
+          : pageBudget;
+      for (const [rank, page] of plan.dynamic.entries()) {
+        if (pending.has(page) || textures.has(page)) continue;
+        const centerTerrainLookahead = dynamicPending >= parallelPages;
+        if (centerTerrainLookahead) {
+          // A confirmed center hit can change while the worker is busy with
+          // a previous view. Allow one such page beyond the regular queue.
+          if (
+            page !== plan.centerTerrainPage ||
+            dynamicPending >
+              Math.max(parallelPages, streetTexturePlanning.terrainPagesInFlightAfterFirstBake) ||
+            (this.centerTerrainPending && pending.has(this.centerTerrainPending))
+          )
+            break;
+          this.centerTerrainPending = page;
+        }
+        const isolateCenter =
+          !hasBakedPage && dynamicPending === 0 && page === plan.centerTerrainPage;
+        pending.add(page);
+        dynamicPending++;
+        this.terrainPageSubmissionWaits?.get(page)?.();
+        this.terrainPageSubmissionWaits?.delete(page);
+        this.requestTexture(page, false, {
+          centerTerrainLookahead: isolateCenter
+            ? isolatedCenterTerrainPage
+            : centerTerrainLookahead
+              ? true
+              : undefined,
+          terrainPageRank:
+            this.terrainPageSchedulingActive && !isolateCenter
+              ? page === plan.centerTerrainPage
+                ? -1
+                : rank
+              : undefined,
+        });
+      }
+      streetRendererTrace?.snapshot?.({
+        queue: "visible-pages",
+        planned: plan.dynamic.length,
+        waitingToSubmit: plan.dynamic.filter((page) => !pending.has(page) && !textures.has(page))
+          .length,
+        pending: dynamicPending,
+        pageLimit: parallelPages,
+      });
+    }
+    // A road needs its full material group before it can draw. Give the first
+    // visible group its own admission while the region is still receiving meshes.
+    if (!ground && this.loading && !this.foregroundRoadPending.size) {
+      for (const id of plan.foregroundRoad) {
+        if (pending.has(id) || textures.has(id)) continue;
+        pending.add(id);
+        this.foregroundRoadPending.add(id);
+        this.requestTexture(id, false, { compression: this.textureRequestCompression(id, false) });
+      }
+    }
+    const scheduled = () =>
+      pending.size - (ground ? 0 : this.foregroundRoadPending.size + dynamicPending);
+    if (scheduled() >= parallel) return;
+    for (const id of plan.queue) {
+      if (scheduled() >= parallel) break;
+      if (pending.has(id) || textures.has(id)) continue;
+      pending.add(id);
+      const mipSide = ground ? undefined : this.materialMipTargets.get(id);
+      this.requestTexture(id, ground, {
+        compression: this.textureRequestCompression(id, ground),
+        mipSide,
+      });
+    }
+    if (ground) return;
+    for (const [id, target] of this.materialMipTargets) {
+      if (scheduled() >= parallel) break;
+      if (pending.has(id) || !plan.wanted.has(id)) continue;
+      const current = textures.get(id);
+      if (!current || this.closeTextures.get(id)) continue;
+      const recipe = this.nativeTextureRecipes.get(current);
+      if (
+        recipe?.kind !== "color" ||
+        recipe.mipSide === undefined ||
+        target <= (this.materialMipAttempts.get(current) ?? recipe.mipSide)
+      )
+        continue;
+      pending.add(id);
+      this.materialMipUpgrades.set(id, target);
+      this.requestTexture(id, false, {
+        compression: this.textureRequestCompression(id, false),
+        mipSide: target,
+      });
+    }
+  },
+
+  refillTextureSlots() {
+    if (this.textureSelectionDirty) return;
+    this.requestPlannedTextures();
+  },
+
+  requestPlannedTextures() {
+    if (this.groundPlan) this.requestTextureSet(true, this.groundPlan);
+    this.requestTerrainTextures();
+    if (this.materialPlan) this.requestTextureSet(false, this.materialPlan);
+    this.requestCanopyTextures();
+  },
+};

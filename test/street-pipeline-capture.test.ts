@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { StreetPipelineCapture } from "../src/street-pipeline-capture";
-import { streetPipelineCapture } from "../src/street-streaming-constants";
+import { StreetPipelineCapture } from "../src/explore/inspection/street-pipeline-capture";
+import { streetPipelineCapture } from "../src/explore/streaming/street-streaming-constants";
 
 const context = {
   schedulerEnabled: true,

@@ -1,16 +1,16 @@
 import { expect, test } from "bun:test";
-import { nativeCanopyAtlasPrefix } from "../src/street-canopy-atlas";
-import { StreetWebgpuPreview } from "../src/street-webgpu-preview";
-import { StreetWorld } from "../src/street-world";
+import { nativeCanopyAtlasPrefix } from "../src/explore/foliage/street-canopy-atlas";
+import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
+import { StreetWorld } from "../src/explore/world/street-world";
 import {
   StreetWebgpuTextureAdmission,
   StreetWebgpuTextureRecoveryLeases,
-} from "../src/street-webgpu-texture-admission";
+} from "../src/explore/webgpu/street-webgpu-texture-admission";
 import {
   streetWebgpuTextureAdmission,
   streetWebgpuCanopyResidency,
   streetWebgpuTextureUploadBytesPerFrame,
-} from "../src/street-webgpu-constants";
+} from "../src/explore/webgpu/street-webgpu-constants";
 
 class OutOfMemory extends Error {}
 Object.assign(globalThis, { GPUOutOfMemoryError: OutOfMemory });

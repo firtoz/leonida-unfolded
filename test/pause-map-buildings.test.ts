@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import type { NativePart } from "../src/native-spatial";
-import { pauseMapEntries, shadePauseMapEntries } from "../src/pause-map-buildings";
-import { pauseMapBuildingPalette } from "../src/pause-map-constants";
-import type { StreetInterior } from "../src/street-interior";
-import { CELL } from "../src/recover";
+import type { NativePart } from "../src/map/native-spatial";
+import { pauseMapEntries, shadePauseMapEntries } from "../src/map/pause-map-buildings";
+import { pauseMapBuildingPalette } from "../src/map/pause-map-constants";
+import type { StreetInterior } from "../src/explore/world/street-interior";
+import { CELL } from "../src/map/recover";
 
 test("pause-map entry probes follow exterior portals and the interior placement", () => {
   const rooms: StreetInterior["rooms"] = [

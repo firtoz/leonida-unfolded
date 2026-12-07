@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { StreetWebgpuPreview } from "../src/street-webgpu-preview";
+import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
 import {
   streetWebgpuTextureSourceBudgetBytes,
   streetWebgpuTextureUploadBytesPerFrame,
-} from "../src/street-webgpu-constants";
+} from "../src/explore/webgpu/street-webgpu-constants";
 
 const groundId = "0x5";
 const otherId = "other";
