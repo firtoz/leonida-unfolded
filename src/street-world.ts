@@ -700,6 +700,7 @@ export class StreetWorld {
   private nativeMeshReloadWanted: ReadonlySet<string> = new Set();
   private nativeSkylineReloadWanted: ReadonlyMap<string, number> = new Map();
   private readonly nativeReloads = new Map<number, NativeTextureReload>();
+  private readonly nativeLodHandoffInputs = new Map<StreetTextureHandle, number>();
   private readonly nativeReloadAfter = new WeakMap<StreetTextureHandle, number>();
   private readonly visibleReloadOrder = new WeakMap<StreetTextureHandle, number>();
   private nativeReloadSerial = 0;
@@ -2752,12 +2753,17 @@ export class StreetWorld {
               : this.nativeMeshReloadWanted.has(id)
                 ? 0
                 : 1;
-    candidates.sort(
-      (a, b) =>
-        comparePriority(a.focus ?? Infinity, b.focus ?? Infinity) || priority(b) - priority(a),
-    );
+    const handoffRank = ({ handle }: NativeTextureReload) =>
+      this.nativeLodHandoffInputs.get(handle) ?? Infinity;
+    const compareReloads = (a: NativeTextureReload, b: NativeTextureReload) =>
+      comparePriority(handoffRank(a), handoffRank(b)) ||
+      comparePriority(a.focus ?? Infinity, b.focus ?? Infinity) ||
+      priority(b) - priority(a);
+    candidates.sort(compareReloads);
     visibleCandidates.sort(
-      (a, b) => this.visibleReloadOrder.get(a.handle)! - this.visibleReloadOrder.get(b.handle)!,
+      (a, b) =>
+        comparePriority(handoffRank(a), handoffRank(b)) ||
+        this.visibleReloadOrder.get(a.handle)! - this.visibleReloadOrder.get(b.handle)!,
     );
     let planned = 0,
       visible = 0;
@@ -2768,10 +2774,18 @@ export class StreetWorld {
       (planned < candidates.length || visible < visibleCandidates.length)
     ) {
       const visibleReady = visible < visibleCandidates.length;
+      const plannedNext = candidates[planned];
+      const visibleNext = visibleCandidates[visible];
+      const plannedRank = plannedNext ? handoffRank(plannedNext) : Infinity;
+      const visibleRank = visibleNext ? handoffRank(visibleNext) : Infinity;
       const reload =
         visibleReady &&
-        (planned === candidates.length ||
-          (this.visibleReloadNext && candidates[planned].focus === undefined))
+        (!plannedNext ||
+          visibleRank < plannedRank ||
+          (visibleRank === Infinity &&
+            plannedRank === Infinity &&
+            this.visibleReloadNext &&
+            plannedNext.focus === undefined))
           ? visibleCandidates[visible++]
           : candidates[planned++];
       if (reload.skyline && skylineInFlight) continue;
@@ -8636,6 +8650,29 @@ export class StreetWorld {
       textured -= reduction.roads;
     };
     const motionOcclusion = moving ? validGarageMotion : undefined;
+    const handoffParents = new Map<Chunk, Chunk>();
+    this.nativeLodHandoffInputs.clear();
+    if (preview && !drawLegacyOpaque && !preview.filtersInspectedScene)
+      for (const [parent, children] of replacements) {
+        const [child] = children;
+        const a = parent.mesh.placementLod;
+        const b = child?.mesh.placementLod;
+        if (
+          children.length === 1 &&
+          a &&
+          b &&
+          singleStreetLodReplacement(a, b) &&
+          parent.mesh.kind === "structure" &&
+          child.mesh.kind === "structure" &&
+          !parent.mesh.instances &&
+          !child.mesh.instances &&
+          !parent.mesh.interior &&
+          !child.mesh.interior &&
+          !child.mesh.roller &&
+          !occluded?.has(parent)
+        )
+          handoffParents.set(child, parent);
+      }
     let collectingTerrain = Boolean(preview);
     for (const chunk of visible) {
       if (reviewCoarse?.has(chunk)) continue;
@@ -8690,6 +8727,31 @@ export class StreetWorld {
       // with slightly different depth. Keep one representation once the
       // complete parent atlas is ready and covers the cloned part.
       if (coveredClones.has(chunk) || coveredPrefabs.has(chunk)) continue;
+      const handoffParent = handoffParents.get(chunk);
+      if (
+        handoffParent &&
+        preview &&
+        this.cache.get(handoffParent)?.opaqueCoverageFrame === this.frame - 1
+      ) {
+        // Keep the already-painted parent until the child's ordinary opaque
+        // color inputs can be drawn together. Allow their usual upload and
+        // reload paths to make progress even while the child is held back.
+        let ready = true;
+        for (const [index, span] of (chunk.mesh.appearance?.spans ?? []).entries()) {
+          if (span.overlay || !span.count || !span.texture) continue;
+          if (chunk.drawColorRoutes?.[index] !== streetDrawColorRoute.preferredRefinement) continue;
+          const base = this.textures.get(span.texture);
+          const refined = this.closeTextures.get(span.texture);
+          const color =
+            base && refined ? preview.preferRefinedColor(base, refined) : (refined ?? base);
+          if (color && !preview.prepareLodHandoffColor(color)) {
+            if (!preview.hasTextureInput(color))
+              this.nativeLodHandoffInputs.set(color, chunk.drawDistance);
+            ready = false;
+          } else if (color === undefined) ready = false;
+        }
+        if (!ready) continue;
+      }
       const fallbackBridge = bridgeFallbacks.get(chunk);
       const bridgeParent =
         fallbackBridge?.mesh.placementLod?.children === 1 ? fallbackBridge : undefined;
@@ -9297,7 +9359,11 @@ export class StreetWorld {
           if (coverSamples) legacyGl?.disable(legacyGl.SAMPLE_ALPHA_TO_COVERAGE);
         }
         if (native || drawLegacyOpaque) drawnOpaque = true;
-        else deferredOpaque = true;
+        else {
+          deferredOpaque = true;
+          if (handoffParent && texture && preview?.wantsVisibleColorTexture(texture))
+            this.nativeLodHandoffInputs.set(texture, chunk.drawDistance);
+        }
         if (chunk.mesh.vegetation !== undefined) vegetationDraws += colorRanges?.length ?? 1;
         if (texture) {
           if (ground) groundDraws++;

@@ -7165,6 +7165,12 @@ ${bindings
     );
   }
 
+  prepareLodHandoffColor(handle: StreetTextureHandle) {
+    if (this.useTextureInput(handle)) return Boolean(this.textureForDraw(handle));
+    this.missingVisibleColorInputs.add(handle);
+    return false;
+  }
+
   preferRefinedColor(base: StreetTextureHandle, refined: StreetTextureHandle) {
     if (!this.textures.has(base)) return refined;
     if (this.useTextureInput(refined)) {

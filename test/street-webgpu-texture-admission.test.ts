@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { nativeCanopyAtlasPrefix } from "../src/street-canopy-atlas";
 import { StreetWebgpuPreview } from "../src/street-webgpu-preview";
+import { StreetWorld } from "../src/street-world";
 import {
   StreetWebgpuTextureAdmission,
   StreetWebgpuTextureRecoveryLeases,
@@ -14,6 +15,50 @@ import {
 class OutOfMemory extends Error {}
 Object.assign(globalThis, { GPUOutOfMemoryError: OutOfMemory });
 const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+test("an authored LOD handoff gets its missing color before ordinary texture recovery", () => {
+  const ordinary = {};
+  const facade = {};
+  const center = {};
+  const handles = [ordinary, facade, center];
+  const ids = ["ordinary", "facade", "center"];
+  const run = (pendingHandoff: boolean) => {
+    const requested: string[] = [];
+    const state = Object.assign(Object.create(StreetWorld.prototype) as StreetWorld, {
+      webgpuPreview: {
+        acceptsStreamingSources: true,
+        requestedTextureInputs: new Set(handles),
+        wantsVisibleColorTexture: () => true,
+        isCanopyShadowInput: () => false,
+        requestedShadowMaskInputs: () => [],
+        requestedDetailedCanopyInputs: [],
+        requestedCanopyShadowInputs: () => [],
+        requestedPackedCanopyShadowInputs: () => [],
+        requestedSkylineTextureInputs: [],
+      },
+      nativeReloads: new Map(),
+      nativeTextureRecipes: new WeakMap(
+        handles.map((handle, index) => [handle, { id: ids[index], ground: false, kind: "color" }]),
+      ),
+      nativeReloadFocus: new Map([["center", 0]]),
+      nativeReloadWanted: new Set(["center"]),
+      nativeEarlyReloadWanted: new Set(),
+      nativeMeshReloadWanted: new Set(),
+      nativeLodHandoffInputs: pendingHandoff ? new Map([[facade, 1]]) : new Map(),
+      nativeReloadAfter: new WeakMap(),
+      nativeReloadNextBatch: 0,
+      visibleReloadOrder: new WeakMap(),
+      visibleReloadSequence: 0,
+      visibleReloadNext: false,
+      nativeReloadSerial: 0,
+      requestTexture: (id: string) => requested.push(id),
+    });
+    StreetWorld.prototype["requestNativeTextureReloads"].call(state);
+    return requested;
+  };
+  expect(run(true)).toEqual(["facade", "center"]);
+  expect(run(false)).toEqual(["center", "ordinary"]);
+});
 
 test("a waiting foreground material can reclaim lower-priority textures from a full frame", () => {
   const bytes = streetWebgpuTextureUploadBytesPerFrame;
