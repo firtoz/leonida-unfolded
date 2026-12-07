@@ -5,7 +5,11 @@ import {
   streetWebgpuVertexLayout,
   streetWebgpuVertexPacking,
 } from "../src/street-webgpu-constants";
-import { planSeabedGeometryBatch } from "../src/street-webgpu-terrain-batch";
+import {
+  packOverviewTerrainCoverage,
+  packOverviewTerrainIndices,
+  planSeabedGeometryBatch,
+} from "../src/street-webgpu-terrain-batch";
 import { StreetWebgpuVertexPacker } from "../src/street-webgpu-vertex-packing";
 
 test("base vertex flushes keep their inputs until the shared submission", async () => {
@@ -139,4 +143,26 @@ test("seabed batch preserves distinct tile index order and refuses invalid geome
     if (original) Object.defineProperty(globalThis, "GPUBufferUsage", original);
     else Reflect.deleteProperty(globalThis, "GPUBufferUsage");
   }
+});
+
+test("overview batches change visible order without moving the resident tile rows", () => {
+  const a = { indices: new Uint16Array([2, 1, 0]) };
+  const b = { indices: new Uint32Array([3, 0, 2]) };
+  assert.deepEqual([...packOverviewTerrainIndices([b, a], [8, 0], 6)], [11, 8, 10, 2, 1, 0]);
+
+  const data = packOverviewTerrainCoverage(
+    [
+      { row: 2, origin: [512, 1024], mask: 0x80000001 },
+      { row: 0, origin: [0, 512], mask: 16 },
+    ],
+    3,
+    [128, 256],
+  );
+  const floats = new Float32Array(data);
+  const words = new Uint32Array(data);
+  assert.deepEqual([...floats.slice(0, 2)], [-128, 256]);
+  assert.equal(words[2], 16);
+  assert.deepEqual([...words.slice(4, 8)], [0, 0, 0, 0]);
+  assert.deepEqual([...floats.slice(8, 10)], [384, 768]);
+  assert.equal(words[10], 0x80000001);
 });

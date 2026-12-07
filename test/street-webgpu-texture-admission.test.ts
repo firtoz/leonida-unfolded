@@ -45,6 +45,7 @@ test("a waiting foreground material can reclaim lower-priority textures from a f
     textureSources: sources,
     surfaceSourceKeys: new Set(["center"]),
     detailArrays: new Map(),
+    terrainTableBatches: new Set(),
     reclaimTextureBytes: bytes * 2,
     reclaimForegroundTextureBytes: bytes * 2,
     reclaimReloadedTextureBytes: 0,
@@ -518,4 +519,43 @@ test("canopy pressure reclaims a complete set of lower-ranked idle sources", () 
   state.canopyAtlasReclaims.set(requested, { key: ownBase.sourceKey, bytes: 16 });
   expect(preview["reclaimRankedCanopyAtlases"]()).toBe(16);
   expect(evicted).toEqual([outside.sourceKey, idle.sourceKey]);
+});
+
+test("terrain table reclamation keeps texture banks referenced by another ordered draw", () => {
+  let destroyed = 0;
+  const texture = { destroy: () => destroyed++ };
+  const buffer = { destroy() {} };
+  const batch = () => ({
+    textures: [texture],
+    geometryBytes: 32,
+    vertices: buffer,
+    road: buffer,
+    metadata: buffer,
+    indices: buffer,
+    table: buffer,
+    origins: buffer,
+  });
+  const a = batch();
+  const b = batch();
+  const state = {
+    terrainTableBatches: new Set([a, b]),
+    terrainTableTextures: new Map([[texture, { references: 2, bytes: 128 }]]),
+    terrainTableTextureBytes: 128,
+    textureBytes: 128,
+    geometryBytes: 64,
+  };
+  const release = (entry: typeof a) =>
+    StreetWebgpuPreview.prototype["releaseTerrainTable"].call(
+      state as unknown as StreetWebgpuPreview,
+      entry as unknown as Parameters<StreetWebgpuPreview["releaseTerrainTable"]>[0],
+    );
+  release(a);
+  expect(destroyed).toBe(0);
+  expect(state.textureBytes).toBe(128);
+  expect(state.geometryBytes).toBe(32);
+  release(b);
+  expect(destroyed).toBe(1);
+  expect(state.textureBytes).toBe(0);
+  expect(state.terrainTableTextureBytes).toBe(0);
+  expect(state.geometryBytes).toBe(0);
 });

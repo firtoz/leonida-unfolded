@@ -1,3 +1,4 @@
+import { streetWebgpuRoadTableShader } from "./street-webgpu-road";
 import type { StreetTextureHandle } from "./street-texture-handle";
 import type { Bounds } from "./native-spatial";
 import { terrainAuxiliaryBlend, terrainParallaxControls as pxm } from "./street-material-constants";
@@ -16,8 +17,9 @@ import {
   type TerrainLayers,
 } from "./street-terrain-material";
 import {
+  streetWebgpuRoadSurfaceSamplerBinding,
+  streetWebgpuRoadTintSamplerBinding,
   streetWebgpuTerrainTable as terrainTable,
-  streetWebgpuRoadDetailArrayBinding,
   streetWebgpuTerrainMaskSamplerBinding,
   streetWebgpuTerrainSectorPageMode,
 } from "./street-webgpu-constants";
@@ -122,53 +124,117 @@ fn terrainSectorRelief(uv: vec2<f32>, reciprocalDepth: f32, base: vec3<f32>) -> 
 ${terrainFragment(false)}
 `;
 
-export const layeredTerrainArrayBindings = Array.from(
-  { length: terrainTable.arrayBanks + 1 },
-  (_, i) => i + 1,
-).filter((binding) => binding !== streetWebgpuRoadDetailArrayBinding);
+export function terrainTableArrayBindings(count: number) {
+  const bindings: number[] = [];
+  for (let binding = terrainTable.tableBinding + 1; bindings.length < count; binding++) {
+    if (
+      binding !== streetWebgpuRoadTintSamplerBinding &&
+      binding !== streetWebgpuRoadSurfaceSamplerBinding
+    )
+      bindings.push(binding);
+  }
+  return bindings;
+}
 
-export const streetWebgpuTerrainTableShader = `
+export function streetWebgpuTerrainTableShader(arrayBindings: readonly number[]) {
+  const arraySampler = (name: string, sample: string, extra = "", parameter = "") =>
+    terrainArraySampler(arrayBindings, name, sample, extra, parameter);
+  return `
 struct LayeredTerrainRow {
   material: RoadMaterial,
   textures: array<vec4u, ${terrainTable.textureWords / 4}>,
 }
 @group(2) @binding(${terrainTable.tableBinding}) var<storage, read> layeredTerrainRows: array<LayeredTerrainRow>;
-${layeredTerrainArrayBindings
+${arrayBindings
   .map(
     (binding, i) => `@group(2) @binding(${binding}) var layeredTexture${i}: texture_2d_array<f32>;`,
   )
   .join("\n")}
 ${arraySampler("sampleLayeredTerrain", "textureSample")}
 ${arraySampler("sampleLayeredTerrainCoarse", "textureSampleBias", `, ${terrainProjectedDetailMipBias}.0`)}
+${arraySampler("sampleLayeredTerrainBias", "textureSampleBias", ", bias", ", bias: f32")}
+${arraySampler("sampleLayeredTerrainLevel", "textureSampleLevel", ", level", ", level: f32")}
+${arraySampler("sampleLayeredTerrainGrad", "textureSampleGrad", ", dx, dy", ", dx: vec2f, dy: vec2f")}
 fn terrainTextureSlot(row: LayeredTerrainRow, role: u32) -> u32 {
   return row.textures[role/4u][role%4u];
+}
+fn sampleTerrainTableDetail(row: LayeredTerrainRow, uv: vec2f, weight: f32, inRange: bool, lane: u32, sourceSampler: sampler) -> vec3f {
+  let dx = dpdx(uv);
+  let dy = dpdy(uv);
+  if (!inRange || weight <= 0.0) { return vec3(.5); }
+  let slot = terrainTextureSlot(row,${terrainTable.detailTextureStart}u + lane);
+  return sampleLayeredTerrainGrad(slot,sourceSampler,uv,dx,dy).rgb;
+}
+fn terrainRowMode(row: LayeredTerrainRow) -> u32 {
+  return terrainTextureSlot(row,${terrainTable.modeWord}u) & ${terrainTable.modeMask}u;
+}
+fn terrainRowClamps(row: LayeredTerrainRow, flag: u32) -> bool {
+  return (terrainTextureSlot(row,${terrainTable.modeWord}u) & flag) != 0u;
+}
+fn sampleTerrainTint(row: LayeredTerrainRow, uv: vec2f) -> vec4f {
+  let slot = terrainTextureSlot(row,14u);
+  if (terrainRowClamps(row,${terrainTable.clampTintBit}u)) {
+    return sampleLayeredTerrain(slot,roadTintSampler,uv);
+  }
+  return sampleLayeredTerrain(slot,baseSampler,uv);
+}
+fn sampleTerrainTintLevel(row: LayeredTerrainRow, uv: vec2f, level: f32) -> vec4f {
+  let slot = terrainTextureSlot(row,14u);
+  if (terrainRowClamps(row,${terrainTable.clampTintBit}u)) {
+    return sampleLayeredTerrainLevel(slot,roadTintSampler,uv,level);
+  }
+  return sampleLayeredTerrainLevel(slot,baseSampler,uv,level);
+}
+fn sampleTerrainMask(row: LayeredTerrainRow, uv: vec2f) -> vec4f {
+  let slot = terrainTextureSlot(row,0u);
+  if (terrainRowClamps(row,${terrainTable.clampMaskBit}u)) {
+    return sampleLayeredTerrain(slot,roadTintSampler,uv);
+  }
+  return sampleLayeredTerrain(slot,baseSampler,uv);
 }
 fn terrainArrayDetail(slot: u32, uv: vec2f) -> f32 {
   return terrainDetailGain(sampleLayeredTerrain(slot,roadSurfaceSampler,uv).rgb,
     sampleLayeredTerrainCoarse(slot,roadSurfaceSampler,uv).rgb);
 }
+fn roadMeanTerrainTable(slot: u32, uv: vec2f, reference: f32) -> f32 {
+  if (reference >= 0.0) { return reference; }
+  return dot(linearColor(sampleLayeredTerrainLevel(slot,baseSampler,uv,12.0).rgb),vec3(.2126,.7152,.0722));
+}
+${streetWebgpuRoadTableShader}
+override terrainTableCullBackFaces: bool = true;
 @vertex fn vertexTerrainTable(@location(0) point: vec4f, @location(1) uv: vec2f,
   @location(2) normal: vec4f, @location(3) tint: vec4f,
   @location(4) secondaryUv: vec2f, @location(5) thirdUv: vec2f, @location(6) weights: vec4f,
   @location(7) tangent: vec4f, @location(8) secondTangent: vec4f, @location(9) blend: vec4f,
   @location(${terrainTable.metadataLocation}) metadata: vec2u) -> Vertex {
-  let row = layeredTerrainRows[metadata.y];
+  let materialIndex = metadata.y & ${terrainTable.layerMask}u;
+  let row = layeredTerrainRows[materialIndex];
   var v = buildVertex(point,uv,normal,tint,metadata.x);
-  if (terrainTextureSlot(row,${terrainTable.modeWord}u) != ${terrainTable.ordinaryMode}u) {
+  if (terrainRowMode(row) != ${terrainTable.ordinaryMode}u) {
     v = buildRoadVertex(point,uv,normal,tint,secondaryUv,thirdUv,weights,tangent,secondTangent,blend,
       metadata.x,row.material);
   }
-  v.flags |= metadata.y << ${terrainTable.materialShift}u;
+  v.flags |= materialIndex << ${terrainTable.materialShift}u;
+  if ((metadata.y & ${terrainTable.metadataCullBackBit}u) != 0u) {
+    v.flags |= ${terrainTable.vertexCullBackBit}u;
+  }
   return v;
 }
 ${terrainFragment(true)}
 `;
+}
 
-function arraySampler(name: string, sample: string, extra = "") {
-  return `fn ${name}(location: u32, sourceSampler: sampler, uv: vec2f) -> vec4f {
+function terrainArraySampler(
+  arrayBindings: readonly number[],
+  name: string,
+  sample: string,
+  extra: string,
+  parameter: string,
+) {
+  return `fn ${name}(location: u32, sourceSampler: sampler, uv: vec2f${parameter}) -> vec4f {
   let layer = i32(location & ${terrainTable.layerMask}u);
   switch location >> ${terrainTable.materialShift}u {
-    ${layeredTerrainArrayBindings
+    ${arrayBindings
       .map(
         (_, i) => `case ${i}u: {
       return ${sample}(layeredTexture${i},sourceSampler,uv,layer${extra}); }`,
@@ -188,14 +254,24 @@ function terrainFragment(batch: boolean) {
     batch
       ? `terrainArrayDetail(terrainTextureSlot(row,${i + 1}u),uv${i})`
       : `terrainLayerDetail(roadColor${i},uv${i})`;
+  const normalDetail = (i: number, lane: string) => {
+    const uv = `uv${i}*vec2(road.detailU.${lane},road.detailV.${lane})`;
+    return batch
+      ? `sampleTerrainTableDetail(row,${uv},weights.${lane},inRange,${i}u,baseSampler)`
+      : `sampleRoadDetail(${uv},weights.${lane},inRange,road.detailLayers.${lane},baseSampler)`;
+  };
   return `
 ${
   batch
-    ? `@fragment fn fragmentTerrainTable(v: Vertex) -> @location(0) vec4f {
+    ? `@fragment fn fragmentTerrainTable(v: Vertex, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+  if (terrainTableCullBackFaces && !front && (v.flags & ${terrainTable.vertexCullBackBit}u) != 0u) { discard; }
   let row = layeredTerrainRows[v.flags>>${terrainTable.materialShift}u];
-  if (terrainTextureSlot(row,${terrainTable.modeWord}u) == ${terrainTable.ordinaryMode}u) {
+  if (terrainRowMode(row) == ${terrainTable.ordinaryMode}u) {
     let uv = select(v.uv,clamp(v.uv,vec2(0.0),vec2(1.0)),projectedVertex(v));
     return shadeOrdinarySurface(v,sampleLayeredTerrain(terrainTextureSlot(row,${terrainTable.projectedColor}u),baseSampler,uv));
+  }
+  if (terrainRowMode(row) == ${terrainTable.roadMode}u) {
+    return shadeRoadTable(v,row);
   }
   let road = row.material;`
     : `@fragment fn fragmentTerrain(v: Vertex) -> @location(0) vec4<f32> {
@@ -219,7 +295,7 @@ ${
 }
   let vertexWeights = road.flags.y != 0.0;
   let maskUv = select(v.uv, v.thirdUv, road.flags.x == 3.0);
-  let mask = select(${sample("roadMask", 0, "terrainMaskSampler", "maskUv")}.rgb, v.roadWeights.rgb, vertexWeights);
+  let mask = select(${batch ? "sampleTerrainMask(row,maskUv)" : "textureSample(roadMask,terrainMaskSampler,maskUv)"}.rgb, v.roadWeights.rgb, vertexWeights);
   var weights = vec4(mask, max(0.0, 1.0-dot(mask,vec3(1.0))));
   if (road.terrainFlags.x != 0.0) {
     let residual = max(0.0,1.0-dot(v.roadWeights.rgb,vec3(1.0)));
@@ -368,7 +444,7 @@ ${
   if (road.terrainTintFlags.x != 0.0) {
     var tintUv = select(select(v.uv,v.secondaryUv,road.terrainTintFlags.y==2.0),v.thirdUv,road.terrainTintFlags.y==3.0);
     if (road.terrainTintFlags.z != 0.0) { tintUv = tintUv*(508.0/512.0)+2.0/512.0; }
-    let tint = ${sample("roadTint", 14, "roadTintSampler", "tintUv")}.rgb;
+    let tint = ${batch ? "sampleTerrainTint(row,tintUv)" : "textureSample(roadTint,roadTintSampler,tintUv)"}.rgb;
     let amount = road.tintAmount*select(vec4(1.0),packedAlpha,road.terrainTintFlags.w != 0.0);
     c0 = applyTerrainTint(c0,tint,road.terrainTintMode.x,road.tintScale.x,amount.x);
     c1 = applyTerrainTint(c1,tint,road.terrainTintMode.y,road.tintScale.y,amount.y);
@@ -380,10 +456,10 @@ ${
   }
   if (road.featureFlags.x != 0.0) {
     let inRange = v.position.w*${roadDetailFarDepth}.0>1.0;
-    let d0 = sampleRoadDetail(uv0*vec2(road.detailU.x,road.detailV.x),weights.x,inRange,road.detailLayers.x,baseSampler);
-    let d1 = sampleRoadDetail(uv1*vec2(road.detailU.y,road.detailV.y),weights.y,inRange,road.detailLayers.y,baseSampler);
-    let d2 = sampleRoadDetail(uv2*vec2(road.detailU.z,road.detailV.z),weights.z,inRange,road.detailLayers.z,baseSampler);
-    let d3 = sampleRoadDetail(uv3*vec2(road.detailU.w,road.detailV.w),weights.w,inRange,road.detailLayers.w,baseSampler);
+    let d0 = ${normalDetail(0, "x")};
+    let d1 = ${normalDetail(1, "y")};
+    let d2 = ${normalDetail(2, "z")};
+    let d3 = ${normalDetail(3, "w")};
     c0 *= roadDetailGain(d0.b,weights.x,road.detailStrength.x);
     c1 *= roadDetailGain(d1.b,weights.y,road.detailStrength.y);
     c2 *= roadDetailGain(d2.b,weights.z,road.detailStrength.z);

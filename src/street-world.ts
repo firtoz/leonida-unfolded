@@ -10411,7 +10411,8 @@ export class StreetWorld {
       fills.sort((a, b) => fillOrder(a.chunk) - fillOrder(b.chunk));
       const coveredCellsUniform = uniform("overviewCoveredCells");
       let coveredCells = 0,
-        seabedRunEnd = 0;
+        seabedRunEnd = 0,
+        overviewRunEnd = 0;
       const canBatchSeabed = ({ gpu, chunk, first, count, texture }: (typeof fills)[number]) =>
         !texture &&
         !gpu.instanceMode &&
@@ -10421,6 +10422,14 @@ export class StreetWorld {
         chunk.mesh.id.startsWith("seabed:") &&
         !visibility.interiorClips.has(chunk) &&
         !coveredOverviewCells.get(chunk.mesh.id);
+      const canBatchOverview = ({ gpu, chunk, first, count, texture }: (typeof fills)[number]) =>
+        !texture &&
+        !gpu.instanceMode &&
+        !first &&
+        count === chunk.mesh.indices.length &&
+        chunk.mesh.overview &&
+        chunk.mesh.id.startsWith("overview:") &&
+        !visibility.interiorClips.has(chunk);
       for (let i = 0; i < fills.length; i++) {
         const { gpu, chunk, first, count, texture } = fills[i];
         useInteriorClip(visibility.interiorClips.get(chunk));
@@ -10439,6 +10448,24 @@ export class StreetWorld {
           ) {
             i = end - 1;
             continue;
+          }
+        }
+        if (
+          rendererReview.terrainFillBatch &&
+          preview &&
+          i >= overviewRunEnd &&
+          canBatchOverview(fills[i])
+        ) {
+          let end = i + 1;
+          while (end < fills.length && canBatchOverview(fills[end])) end++;
+          overviewRunEnd = end;
+          if (end > i + 1) {
+            const meshes = fills.slice(i, end).map(({ chunk }) => chunk.mesh);
+            const masks = meshes.map((mesh) => coveredOverviewCells.get(mesh.id) ?? 0);
+            if (preview.drawOverviewBatch(meshes, masks)) {
+              i = end - 1;
+              continue;
+            }
           }
         }
         if (

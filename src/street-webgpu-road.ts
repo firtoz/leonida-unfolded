@@ -15,6 +15,7 @@ import {
   streetWebgpuRoadSurfaceSamplerBinding,
   streetWebgpuRoadTintSamplerBinding,
   streetWebgpuUnifiedTerrain as unified,
+  streetWebgpuTerrainTable as terrainTable,
 } from "./street-webgpu-constants";
 
 type Layers<T> = readonly [T, T, T, T];
@@ -190,30 +191,75 @@ function roadBatchPicker(signature: string, sample: (slot: number) => string, ty
   }`;
 }
 
-function roadFragment(batch: boolean) {
+export const streetWebgpuRoadTableShader = roadFragment("terrain-table");
+
+function roadFragment(batch: boolean | "terrain-table") {
+  const table = batch === "terrain-table";
+  const simplified = batch === true;
+  const tint = table
+    ? `sampleTerrainTint(row, v.uv)`
+    : "textureSample(roadTint, roadTintSampler, v.uv)";
+  const controlUv = "vec2(sectorUv.x, 1.0-sectorUv.y)";
+  const control = table
+    ? `sampleTerrainTintLevel(row, ${controlUv}, 0.0)`
+    : `textureSampleLevel(roadTint, roadTintSampler, ${controlUv}, 0.0)`;
+  const shiftedHeight = (i: number) =>
+    table
+      ? `sampleLayeredTerrain(terrainTextureSlot(row,${i + 5}u), baseSampler, shifted)`
+      : `textureSample(roadHeight${i}, baseSampler, shifted)`;
+  const normal = (i: number) =>
+    table
+      ? `sampleLayeredTerrain(terrainTextureSlot(row,${i + 10}u), baseSampler, uv${i})`
+      : `textureSample(roadNormal${i}, baseSampler, uv${i})`;
+  const detail = (i: number, lane: string) => {
+    const uv = `uv${i}*vec2(road.detailU.${lane}, road.detailV.${lane})`;
+    return table
+      ? `sampleTerrainTableDetail(row,${uv},weights.${lane},inRange,${i}u,roadSurfaceSampler)`
+      : `sampleRoadDetail(${uv},weights.${lane},inRange,road.detailLayers.${lane},roadSurfaceSampler)`;
+  };
   const height = (i: number, lane: string) =>
-    batch
-      ? `sampleRoadBatch(slots.heights.${lane}, baseSampler, uv${i})`
-      : `textureSample(roadHeight${i}, baseSampler, uv${i})`;
+    table
+      ? `sampleLayeredTerrain(terrainTextureSlot(row,${i + 5}u), baseSampler, uv${i})`
+      : batch
+        ? `sampleRoadBatch(slots.heights.${lane}, baseSampler, uv${i})`
+        : `textureSample(roadHeight${i}, baseSampler, uv${i})`;
   const diffuse = (i: number, lane: string) =>
-    batch
-      ? `sampleRoadBatchBias(slots.colors.${lane}, uv${i}, diffuseMipBias)`
-      : `textureSampleBias(roadColor${i}, roadSurfaceSampler, uv${i}, diffuseMipBias)`;
+    table
+      ? `sampleLayeredTerrainBias(terrainTextureSlot(row,${i + 1}u), roadSurfaceSampler, uv${i}, diffuseMipBias)`
+      : batch
+        ? `sampleRoadBatchBias(slots.colors.${lane}, uv${i}, diffuseMipBias)`
+        : `textureSampleBias(roadColor${i}, roadSurfaceSampler, uv${i}, diffuseMipBias)`;
   const mean = (i: number, lane: string) =>
-    batch
-      ? `roadMeanBatch(slots.colors.${lane}, uv${i}, road.references.${lane})`
-      : `roadMean(roadColor${i}, uv${i}, road.references.${lane})`;
+    table
+      ? `roadMeanTerrainTable(terrainTextureSlot(row,${i + 1}u), uv${i}, road.references.${lane})`
+      : batch
+        ? `roadMeanBatch(slots.colors.${lane}, uv${i}, road.references.${lane})`
+        : `roadMean(roadColor${i}, uv${i}, road.references.${lane})`;
+  const mask = table
+    ? "sampleLayeredTerrain(terrainTextureSlot(row,0u), baseSampler, maskUv)"
+    : batch
+      ? "sampleRoadBatch(slots.mask, baseSampler, maskUv)"
+      : "textureSample(roadMask, baseSampler, maskUv)";
+  const atlasUv = "clamp(v.atlasUv, vec2(0.0), vec2(1.0))";
+  const sector = table
+    ? `sampleLayeredTerrain(terrainTextureSlot(row,${terrainTable.projectedColor}u), baseSampler, ${atlasUv})`
+    : batch
+      ? `sampleTerrainCell(v.flags, ${atlasUv})`
+      : `textureSample(diffuse, baseSampler, ${atlasUv})`;
   return `
 ${
-  batch
-    ? "fn shadeProjectedRoadBatch(v: Vertex, road: RoadMaterial, slots: RoadBatchSlots) -> vec4<f32>"
-    : "@fragment fn fragmentRoad(v: Vertex) -> @location(0) vec4<f32>"
+  table
+    ? "fn shadeRoadTable(v: Vertex, row: LayeredTerrainRow) -> vec4<f32>"
+    : batch
+      ? "fn shadeProjectedRoadBatch(v: Vertex, road: RoadMaterial, slots: RoadBatchSlots) -> vec4<f32>"
+      : "@fragment fn fragmentRoad(v: Vertex) -> @location(0) vec4<f32>"
 } {
+  ${table ? "let road = row.material;" : ""}
   let vertexResidual = clamp(1.0 - dot(v.roadWeights.rgb, vec3(1.0)), 0.0, 1.0);
   var weights = vec4(v.roadWeights.rgb, vertexResidual);
   if (road.flags.y == 0.0) {
     let maskUv = select(select(v.uv, v.secondaryUv, road.flags.x == 1.0), v.thirdUv, road.flags.x == 3.0);
-    let mask = ${batch ? "sampleRoadBatch(slots.mask, baseSampler, maskUv)" : "textureSample(roadMask, baseSampler, maskUv)"}.rgb;
+    let mask = ${mask}.rgb;
     let residual = clamp(1.0 - dot(mask, vec3(1.0)), 0.0, 1.0);
     weights = mix(vec4(mask, residual), weights, v.roadWeights.a);
   }
@@ -246,12 +292,12 @@ ${
   let normalization = dot(weights, vec4(1.0)) - select(0.0, ${roadWeightBaseline}, authored);
   weights = clamp(weights / max(normalization, ${roadWeightDenominatorMinimum}), vec4(0.0), vec4(1.0));
 ${
-  batch
+  simplified
     ? ""
     : `
   if (road.featureFlags.w != 0.0) {
     let sectorUv = (v.world.xy - road.parallaxOrigin.xy) / ${roadParallaxSectorMeters}.0;
-    let control = textureSampleLevel(roadTint, roadTintSampler, vec2(sectorUv.x, 1.0-sectorUv.y), 0.0).r;
+    let control = ${control}.r;
     let fade = v.secondaryTangent.w * (1.0-control);
     let tangent = v.secondaryTangent.xyz * inverseSqrt(max(dot(v.secondaryTangent.xyz, v.secondaryTangent.xyz), 1e-10));
     let direction = tangent.xy / min(-1.0, tangent.z);
@@ -259,10 +305,10 @@ ${
     let ray = direction * select(0.0, fade, refine*fade > 0.0);
     let shifted = primary + ray * dot(weights, road.parallaxStrength * (baseHeights - 1.0 + road.parallaxCenter));
     let shiftedHeights = vec4(
-      roadSurfaceChannels(textureSample(roadHeight0, baseSampler, shifted), road.packedHeight.x).x,
-      roadSurfaceChannels(textureSample(roadHeight1, baseSampler, shifted), road.packedHeight.y).x,
-      roadSurfaceChannels(textureSample(roadHeight2, baseSampler, shifted), road.packedHeight.z).x,
-      roadSurfaceChannels(textureSample(roadHeight3, baseSampler, shifted), road.packedHeight.w).x);
+      roadSurfaceChannels(${shiftedHeight(0)}, road.packedHeight.x).x,
+      roadSurfaceChannels(${shiftedHeight(1)}, road.packedHeight.y).x,
+      roadSurfaceChannels(${shiftedHeight(2)}, road.packedHeight.z).x,
+      roadSurfaceChannels(${shiftedHeight(3)}, road.packedHeight.w).x);
     let refined = shifted - ray * ${roadParallaxRefineStep} * refine * (1.0 - dot(weights, shiftedHeights));
     uv0 = refined; uv1 = refined; uv2 = refined; uv3 = refined;
   }
@@ -275,14 +321,14 @@ ${
   var c2 = roadLinear(${diffuse(2, "z")}.rgb, road.references.z);
   var c3 = roadLinear(${diffuse(3, "w")}.rgb, road.references.w);
 ${
-  batch
+  simplified
     ? "  let resolvedNormal = vec3(0.0);"
     : `
   if (road.flags.w != 0.0) {
     let tint = linearColor(v.tint.rgb);
     c0 *= tint; c1 *= tint; c2 *= tint; c3 *= tint;
   } else if (road.featureFlags.z != 0.0) {
-    let tint = textureSample(roadTint, roadTintSampler, v.uv).rgb;
+    let tint = ${tint}.rgb;
     if (road.featureFlags.z >= 2.0) {
       let vertexTint = linearColor(v.tint.rgb);
       let sector = packedAlpha * road.tintAmount;
@@ -305,10 +351,10 @@ ${
   var d3 = vec3(.5);
   let hasDetail = road.featureFlags.x != 0.0;
   if (hasDetail) {
-    d0 = sampleRoadDetail(uv0*vec2(road.detailU.x, road.detailV.x), weights.x, inRange, road.detailLayers.x, roadSurfaceSampler);
-    d1 = sampleRoadDetail(uv1*vec2(road.detailU.y, road.detailV.y), weights.y, inRange, road.detailLayers.y, roadSurfaceSampler);
-    d2 = sampleRoadDetail(uv2*vec2(road.detailU.z, road.detailV.z), weights.z, inRange, road.detailLayers.z, roadSurfaceSampler);
-    d3 = sampleRoadDetail(uv3*vec2(road.detailU.w, road.detailV.w), weights.w, inRange, road.detailLayers.w, roadSurfaceSampler);
+    d0 = ${detail(0, "x")};
+    d1 = ${detail(1, "y")};
+    d2 = ${detail(2, "z")};
+    d3 = ${detail(3, "w")};
     c0 *= roadDetailGain(d0.b, weights.x, road.detailStrength.x);
     c1 *= roadDetailGain(d1.b, weights.y, road.detailStrength.y);
     c2 *= roadDetailGain(d2.b, weights.z, road.detailStrength.z);
@@ -320,10 +366,10 @@ ${
   var b3 = vec2(0.0);
   let baseNormals = road.featureFlags.y != 0.0;
   if (baseNormals) {
-    b0 = (textureSample(roadNormal0, baseSampler, uv0).rg*2.0-1.0)*road.baseNormalStrength.x;
-    b1 = (textureSample(roadNormal1, baseSampler, uv1).rg*2.0-1.0)*road.baseNormalStrength.y;
-    b2 = (textureSample(roadNormal2, baseSampler, uv2).rg*2.0-1.0)*road.baseNormalStrength.z;
-    b3 = (textureSample(roadNormal3, baseSampler, uv3).rg*2.0-1.0)*road.baseNormalStrength.w;
+    b0 = (${normal(0)}.rg*2.0-1.0)*road.baseNormalStrength.x;
+    b1 = (${normal(1)}.rg*2.0-1.0)*road.baseNormalStrength.y;
+    b2 = (${normal(2)}.rg*2.0-1.0)*road.baseNormalStrength.z;
+    b3 = (${normal(3)}.rg*2.0-1.0)*road.baseNormalStrength.w;
   }
   let detailNormals = hasDetail && inRange && any(road.detailNormalStrength > vec4(0.0));
   var resolvedNormal = vec3(0.0);
@@ -346,7 +392,7 @@ ${
 `
 }
   var color = c0*weights.x + c1*weights.y + c2*weights.z + c3*weights.w;
-  let sector = ${batch ? "sampleTerrainCell(v.flags, clamp(v.atlasUv, vec2(0.0), vec2(1.0)))" : "textureSample(diffuse, baseSampler, clamp(v.atlasUv, vec2(0.0), vec2(1.0)))"};
+  let sector = ${sector};
   if (projectedVertex(v)) {
     let means = vec4(${mean(0, "x")}, ${mean(1, "y")},
       ${mean(2, "z")}, ${mean(3, "w")});

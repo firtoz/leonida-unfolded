@@ -7,11 +7,13 @@ import {
   streetWebgpuVertexLayout,
 } from "./street-webgpu-constants";
 
-export type TerrainTableTexture = { texture: GPUTexture; mip: number };
+export type TerrainTableTexture = { texture: GPUTexture; mip: number; layer?: number };
 export type TerrainTableMaterial = {
   words: Uint32Array;
-  ordinary?: true;
+  mode?: typeof layout.ordinaryMode | typeof layout.roadMode;
+  samplerFlags?: number;
   textures: readonly TerrainTableTexture[];
+  details?: readonly TerrainTableTexture[];
 };
 export type TerrainTableInput = {
   mesh: StreetChunk;
@@ -21,6 +23,7 @@ export type TerrainTableInput = {
   road?: GPUBuffer;
   material: TerrainTableMaterial;
   projected: boolean;
+  singleSided?: boolean;
 };
 
 export type TerrainTableBlock = {
@@ -89,15 +92,29 @@ export function terrainTableMatches(
         a.vertices === b.vertices &&
         a.road === b.road &&
         a.material === b.material &&
-        a.projected === b.projected
+        a.projected === b.projected &&
+        Boolean(a.singleSided) === Boolean(b.singleSided)
       );
     })
   );
 }
 
-export function planTerrainTable(inputs: readonly TerrainTableInput[]) {
+function materialTextureAt(material: TerrainTableMaterial, slot: number) {
+  return slot < layout.detailTextureStart
+    ? material.textures[slot]
+    : material.details?.[slot - layout.detailTextureStart];
+}
+
+function sameTerrainTableTexture(a: TerrainTableTexture, b: TerrainTableTexture) {
+  return a.texture === b.texture && a.mip === b.mip && (a.layer ?? 0) === (b.layer ?? 0);
+}
+
+export function planTerrainTable(
+  inputs: readonly TerrainTableInput[],
+  { banks: maxBanks, layersPerBank }: { banks: number; layersPerBank: number },
+) {
   const banks: Bank[] = [];
-  const addresses = new Map<GPUTexture, Map<number, number>>();
+  const addresses = new Map<GPUTexture, Map<number, Map<number, number>>>();
   const materials = new Map<TerrainTableMaterial, number>();
   const table: number[] = [];
   const origins = new Map<StreetChunk, number>();
@@ -112,16 +129,31 @@ export function planTerrainTable(inputs: readonly TerrainTableInput[]) {
       if (row > layout.layerMask) return;
       materials.set(input.material, row);
       table.push(...input.material.words);
-      for (const source of input.material.textures) {
+      for (let slot = 0; slot < layout.textureWords; slot++) {
+        if (slot === layout.modeWord) {
+          table.push((input.material.mode ?? 0) | (input.material.samplerFlags ?? 0));
+          continue;
+        }
+        const source = materialTextureAt(input.material, slot);
+        if (!source) {
+          table.push(0);
+          continue;
+        }
         let mips = addresses.get(source.texture);
         if (!mips) addresses.set(source.texture, (mips = new Map()));
-        let address = mips.get(source.mip);
+        let layers = mips.get(source.mip);
+        if (!layers) mips.set(source.mip, (layers = new Map()));
+        const layer = source.layer ?? 0;
+        let address = layers.get(layer);
         if (address === undefined) {
           const { texture, mip } = source;
           if (
             !(texture.usage & GPUTextureUsage.COPY_SRC) ||
             texture.dimension !== "2d" ||
-            texture.depthOrArrayLayers !== 1 ||
+            (source.layer === undefined && texture.depthOrArrayLayers !== 1) ||
+            !Number.isInteger(layer) ||
+            layer < 0 ||
+            layer >= texture.depthOrArrayLayers ||
             texture.sampleCount !== 1 ||
             !/^(?:rgba8unorm(?:-srgb)?|rg8unorm|r8unorm|bc[1-7]-)/.test(texture.format)
           )
@@ -136,10 +168,11 @@ export function planTerrainTable(inputs: readonly TerrainTableInput[]) {
               bank.width === width &&
               bank.height === height &&
               bank.mips === count &&
-              bank.format === texture.format,
+              bank.format === texture.format &&
+              bank.textures.length < layersPerBank,
           );
           if (i < 0) {
-            if (banks.length === layout.arrayBanks) return;
+            if (banks.length === maxBanks) return;
             i = banks.length;
             banks.push({
               width,
@@ -153,12 +186,10 @@ export function planTerrainTable(inputs: readonly TerrainTableInput[]) {
           const bank = banks[i];
           address = i * (layout.layerMask + 1) + bank.textures.length;
           bank.textures.push(source);
-          mips.set(mip, address);
+          layers.set(layer, address);
         }
         table.push(address);
       }
-      for (let i = input.material.textures.length; i < layout.textureWords; i++)
-        table.push(i === layout.modeWord && input.material.ordinary ? layout.ordinaryMode : 0);
     }
     let atlas = 0;
     if (input.projected) {
@@ -167,7 +198,7 @@ export function planTerrainTable(inputs: readonly TerrainTableInput[]) {
     }
     let materialBlocks = byVertices.get(input.vertices);
     if (!materialBlocks) byVertices.set(input.vertices, (materialBlocks = new Map()));
-    const key = row * 2 + Number(input.projected);
+    const key = row * 4 + Number(input.projected) * 2 + Number(Boolean(input.singleSided));
     let block = materialBlocks.get(key);
     if (!block) {
       block = { input, row, atlas, low: Infinity, high: -1, offset: 0 };
@@ -230,15 +261,13 @@ export function reuseTerrainTableBanks(
   const remaps = plan.banks.map((bank) => {
     const resident = previous.find(({ sources }) =>
       bank.textures.every((source) =>
-        sources.some(({ texture, mip }) => texture === source.texture && mip === source.mip),
+        sources.some((candidate) => sameTerrainTableTexture(candidate, source)),
       ),
     );
     if (!resident) return;
     if (plan.textureBytes + resident.bytes - bank.bytes > maxTextureBytes) return;
     const layers = bank.textures.map((source) =>
-      resident.sources.findIndex(
-        ({ texture, mip }) => texture === source.texture && mip === source.mip,
-      ),
+      resident.sources.findIndex((candidate) => sameTerrainTableTexture(candidate, source)),
     );
     plan.textureBytes += resident.bytes - bank.bytes;
     bank.bytes = resident.bytes;
@@ -250,10 +279,10 @@ export function reuseTerrainTableBanks(
   for (const { row, input } of plan.blocks) {
     if (remappedRows.has(row)) continue;
     remappedRows.add(row);
-    const roles = input.material.textures.length;
     const start =
       row * (input.material.words.length + layout.textureWords) + input.material.words.length;
-    for (let role = 0; role < roles; role++) {
+    for (let role = 0; role < layout.textureWords; role++) {
+      if (role === layout.modeWord || !materialTextureAt(input.material, role)) continue;
       const at = start + role;
       const address = plan.table[at];
       const bank = address >>> layout.materialShift;
@@ -320,7 +349,7 @@ export function uploadTerrainTable(
       );
     for (let i = offset; i < offset + count; i++) {
       attribute[i * 2] = atlas;
-      attribute[i * 2 + 1] = row;
+      attribute[i * 2 + 1] = row | (input.singleSided ? layout.metadataCullBackBit : 0);
     }
   }
   const indexed = new Uint32Array(indices.getMappedRange());
@@ -348,7 +377,11 @@ export function uploadTerrainTable(
       for (let mip = 0; mip < bank.mips; mip++) {
         const [w, h] = textureExtent(bank, mip);
         encoder.copyTextureToTexture(
-          { texture: source.texture, mipLevel: source.mip + mip },
+          {
+            texture: source.texture,
+            mipLevel: source.mip + mip,
+            origin: [0, 0, source.layer ?? 0],
+          },
           { texture, mipLevel: mip, origin: [0, 0, layer] },
           [w, h, 1],
         );
@@ -386,7 +419,8 @@ export function updateTerrainTableIndices(
         source.vertices === input.vertices &&
         source.road === input.road &&
         source.material === input.material &&
-        source.projected === input.projected,
+        source.projected === input.projected &&
+        Boolean(source.singleSided) === Boolean(input.singleSided),
     );
     if (!block) return;
     const { low, high } = terrainRangeExtent(input);

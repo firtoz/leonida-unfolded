@@ -1,6 +1,7 @@
 import type { StreetChunk } from "./street-mesh";
 import {
   streetWebgpuTerrainCellBatch as layout,
+  streetWebgpuOverviewBatch as overviewBatch,
   streetWebgpuUnifiedTerrain as unified,
   streetWebgpuLayeredMaterialFloats,
   streetWebgpuOrderedMeshBatch as orderedMesh,
@@ -229,6 +230,35 @@ export function packTerrainBatchIndices(
   for (const { base, input } of draws)
     for (const { first, count } of input.ranges)
       for (let i = first; i < first + count; i++) packed[next++] = base + input.mesh.indices[i];
+}
+
+export function packOverviewTerrainIndices(
+  meshes: readonly Pick<StreetChunk, "indices">[],
+  bases: readonly number[],
+  count: number,
+) {
+  const indices = new Uint32Array(count);
+  let at = 0;
+  for (const [i, mesh] of meshes.entries())
+    for (const index of mesh.indices) indices[at++] = bases[i] + index;
+  return indices;
+}
+
+export function packOverviewTerrainCoverage(
+  tiles: readonly { row: number; origin: readonly number[]; mask: number }[],
+  rowCount: number,
+  worldOrigin: readonly number[],
+) {
+  const data = new ArrayBuffer(rowCount * overviewBatch.coverageStrideBytes);
+  const floats = new Float32Array(data);
+  const words = new Uint32Array(data);
+  for (const { row, origin, mask } of tiles) {
+    const at = (row * overviewBatch.coverageStrideBytes) / Uint32Array.BYTES_PER_ELEMENT;
+    floats[at] = origin[0] - worldOrigin[0];
+    floats[at + 1] = origin[1] - worldOrigin[1];
+    words[at + 2] = mask;
+  }
+  return data;
 }
 
 export function planSeabedGeometryBatch(

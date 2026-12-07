@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { streetWebgpuLayeredMaterialFloats } from "../src/street-webgpu-constants";
+import {
+  streetWebgpuLayeredMaterialFloats,
+  streetWebgpuTerrainTable as layout,
+} from "../src/street-webgpu-constants";
 import {
   planTerrainTable,
   reuseTerrainTableBanks,
   type TerrainTableInput,
   updateTerrainTableIndices,
 } from "../src/street-webgpu-terrain-table";
+
+const tableLimits = { banks: 16, layersPerBank: 256 };
 
 test("terrain table updates preserve primitive order and separate material rows", () => {
   const mesh = {
@@ -26,7 +31,7 @@ test("terrain table updates preserve primitive order and separate material rows"
     projected: true,
   };
   const second = { ...first, first: 3, material: material() };
-  const plan = planTerrainTable([first, second]);
+  const plan = planTerrainTable([first, second], tableLimits);
   assert.ok(plan);
   const output = new Uint32Array(6);
   assert.equal(updateTerrainTableIndices(output, plan.blocks, [second, first]), 6);
@@ -45,7 +50,7 @@ test("resident texture banks retain layer addresses for reordered subsets", () =
   const resident = { texture: {} as GPUTexture, sources: [b, a], bytes: 8 };
   const words = new Uint32Array(streetWebgpuLayeredMaterialFloats);
   const input = { material: { words, textures: [a] } } as TerrainTableInput;
-  const plan = planTerrainTable([]);
+  const plan = planTerrainTable([], tableLimits);
   assert.ok(plan);
   plan.banks.push({ width: 1, height: 1, mips: 1, format: "rgba8unorm", textures: [a], bytes: 4 });
   plan.table.push(...words, 0);
@@ -58,4 +63,122 @@ test("resident texture banks retain layer addresses for reordered subsets", () =
   assert.equal(plan.banks[0].resident, resident.texture);
   assert.equal(plan.table[words.length], 1);
   assert.equal(plan.textureBytes, 8);
+});
+
+test("mixed culling modes keep separate metadata blocks for the same material", () => {
+  const first: TerrainTableInput = {
+    mesh: {
+      indices: new Uint16Array([0, 1, 2, 2, 1, 0]),
+      origin: [0, 0, 0],
+    } as TerrainTableInput["mesh"],
+    first: 0,
+    count: 3,
+    vertices: {} as GPUBuffer,
+    material: { words: new Uint32Array(streetWebgpuLayeredMaterialFloats), textures: [] },
+    projected: false,
+    singleSided: true,
+  };
+  const second = { ...first, first: 3, singleSided: false };
+  const plan = planTerrainTable([first, second], tableLimits);
+  assert.ok(plan);
+  assert.equal(plan.blocks.length, 2);
+  assert.equal(plan.blocks[0].row, plan.blocks[1].row);
+  const output = new Uint32Array(6);
+  assert.equal(updateTerrainTableIndices(output, plan.blocks, [first, second]), 6);
+  assert.deepEqual([...output], [0, 1, 2, 5, 4, 3]);
+  assert.equal(updateTerrainTableIndices(output, plan.blocks.slice(0, 1), [second]), undefined);
+});
+
+test("road and terrain rows retain shader modes and sampler flags in one table", () => {
+  const material = { words: new Uint32Array(streetWebgpuLayeredMaterialFloats), textures: [] };
+  const terrain: TerrainTableInput = {
+    mesh: { indices: new Uint16Array([0, 1, 2]), origin: [0, 0, 0] } as TerrainTableInput["mesh"],
+    vertices: {} as GPUBuffer,
+    first: 0,
+    count: 3,
+    projected: true,
+    material,
+  };
+  const road = {
+    ...terrain,
+    material: { ...material, mode: layout.roadMode, samplerFlags: layout.clampTintBit },
+  };
+  const plan = planTerrainTable([terrain, road], tableLimits);
+  assert.ok(plan);
+  const firstMode = streetWebgpuLayeredMaterialFloats + layout.modeWord;
+  assert.equal(plan.table[firstMode], 0);
+  assert.equal(
+    plan.table[firstMode + streetWebgpuLayeredMaterialFloats + layout.textureWords],
+    layout.roadMode | layout.clampTintBit,
+  );
+});
+
+test("detail atlas rows preserve the source slice when texture banks are reused", () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "GPUTextureUsage");
+  Object.defineProperty(globalThis, "GPUTextureUsage", {
+    configurable: true,
+    value: { COPY_SRC: 1 },
+  });
+  try {
+    const texture = {
+      usage: 1,
+      dimension: "2d",
+      width: 4,
+      height: 4,
+      depthOrArrayLayers: 3,
+      sampleCount: 1,
+      format: "rgba8unorm",
+      mipLevelCount: 1,
+    } as GPUTexture;
+    const details = [2, 0, 2, 1].map((layer) => ({ texture, layer, mip: 0 }));
+    const input: TerrainTableInput = {
+      mesh: { indices: new Uint16Array([0, 1, 2]), origin: [0, 0, 0] } as TerrainTableInput["mesh"],
+      vertices: {} as GPUBuffer,
+      first: 0,
+      count: 3,
+      projected: false,
+      material: {
+        words: new Uint32Array(streetWebgpuLayeredMaterialFloats),
+        textures: [],
+        details,
+      },
+    };
+    const plan = planTerrainTable([input], tableLimits);
+    assert.ok(plan);
+    const split = planTerrainTable([input], { banks: 2, layersPerBank: 2 });
+    assert.deepEqual(
+      split?.banks.map(({ textures }) => textures.map((source) => source.layer)),
+      [[2, 0], [1]],
+    );
+    assert.equal(planTerrainTable([input], { banks: 1, layersPerBank: 2 }), undefined);
+    const distinctShapes = Array.from({ length: 13 }, (_, i) => ({
+      ...input,
+      material: {
+        words: input.material.words,
+        textures: [
+          { texture: { ...texture, width: texture.width + i } as GPUTexture, layer: 0, mip: 0 },
+        ],
+      },
+    }));
+    assert.equal(planTerrainTable(distinctShapes, { ...tableLimits, banks: 12 }), undefined);
+    assert.equal(
+      planTerrainTable(distinctShapes, tableLimits)?.banks.length,
+      distinctShapes.length,
+    );
+    assert.deepEqual(
+      plan.banks[0].textures.map((source) => source.layer),
+      [2, 0, 1],
+    );
+    const slot = streetWebgpuLayeredMaterialFloats + layout.detailTextureStart;
+    assert.deepEqual(plan.table.slice(slot, slot + 4), [0, 1, 0, 2]);
+    reuseTerrainTableBanks(
+      plan,
+      [{ texture, bytes: plan.textureBytes, sources: [details[3], details[0], details[1]] }],
+      Infinity,
+    );
+    assert.deepEqual(plan.table.slice(slot, slot + 4), [1, 2, 1, 0]);
+  } finally {
+    if (original) Object.defineProperty(globalThis, "GPUTextureUsage", original);
+    else Reflect.deleteProperty(globalThis, "GPUTextureUsage");
+  }
 });
