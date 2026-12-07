@@ -323,8 +323,11 @@ export function trackInteriorCamera(
     }
     if (room === 0 || containsEye(scene.rooms[room], local)) rooms.add(room);
   }
-  // Free flight can pass through a solid wall and leave the tracked room.
-  return { eye, rooms: rooms.size ? [...rooms] : initialInteriorRooms(scene, eye) };
+  // Free flight can cross a wall without intersecting a tracked portal.
+  // An authored volume can establish entry even when tracking kept room 0.
+  if (!rooms.size || (scene.spatial && rooms.size === 1 && rooms.has(0)))
+    return { eye, rooms: initialInteriorRooms(scene, eye) };
+  return { eye, rooms: [...rooms] };
 }
 
 // Keep distinct portal routes separate. Combining them into one rectangle

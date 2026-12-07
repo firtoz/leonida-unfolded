@@ -2463,7 +2463,7 @@ test("continuous interior room tracking crosses apertures and preserves the room
   expect(trackInteriorCamera(scene, [1.2, 0, 0], outside).rooms).toEqual([1]);
 });
 
-test("cold interior room classification uses the authored volume within overlapping bounds", () => {
+test("authored room volumes classify fresh views and recover missed portal crossings", () => {
   const bounds: Bounds = [0, 0, 0, 1, 1, 1];
   const scene: InteriorScene = {
     id: "room-volume",
@@ -2488,8 +2488,14 @@ test("cold interior room classification uses the authored volume within overlapp
       ],
     },
   };
-  expect(trackInteriorCamera(scene, [10.2, 20.2, 30.3]).rooms).toEqual([1]);
-  expect(trackInteriorCamera(scene, [11.8, 21.8, 32.7]).rooms).toEqual([0]);
+  const inside = [10.2, 20.2, 30.3] as const;
+  const outside = [11.8, 21.8, 32.7] as const;
+  expect(trackInteriorCamera(scene, inside).rooms).toEqual([1]);
+  expect(trackInteriorCamera(scene, outside).rooms).toEqual([0]);
+  expect(trackInteriorCamera(scene, inside, { eye: outside, rooms: [0] }).rooms).toEqual([1]);
+  expect(
+    trackInteriorCamera(scene, outside, { eye: [12.2, 22.2, 33.2], rooms: [0] }).rooms,
+  ).toEqual([0]);
   expect(trackInteriorCamera(scene, [10.2, 20.2, 29.99975]).rooms).toEqual([1]);
 });
 
