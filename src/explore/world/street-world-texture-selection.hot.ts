@@ -119,7 +119,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     // Texture arrivals can rebuild priorities without changing the view.
     // Located chunk and span bounds are replaced when geometry is relocated.
     const sampledCamera: StreetStreamView = { ...camera, eye: [...camera.eye] };
-    const project = streetScreenProjector(sampledCamera);
+    const project = streetScreenProjector(sampledCamera, true);
     const projections = new WeakMap<Bounds, NonNullable<ReturnType<typeof project>> | null>();
     const cachedProject = (bounds: Bounds) => {
       const cached = projections.get(bounds);
@@ -474,8 +474,12 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       const sampled = sampledChunks.get(chunk);
       if (sampled !== undefined) return sampled;
       let score = Infinity;
-      for (const tile of chunk.tiles ?? [])
-        if (inView(tile.bounds, chunk.horizon)) score = Math.min(score, focus(tile.bounds));
+      for (const { bounds } of chunk.tiles ?? []) {
+        // Distance is a lower bound on the focus score.
+        const distance = streetDistance(bounds, eye);
+        if (distance >= score || !inView(bounds, chunk.horizon)) continue;
+        score = Math.min(score, focus(bounds, distance));
+      }
       return Number.isFinite(score) ? score : focus(chunk.bounds);
     };
     const distance = ([left, bottom, , right, top]: Bounds) =>

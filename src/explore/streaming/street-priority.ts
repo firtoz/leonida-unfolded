@@ -140,13 +140,17 @@ export function streetScreenBounds(
   );
 }
 
-export function streetScreenProjector({ eye, yaw, pitch, aspect, fov }: StreetStreamView) {
+export function streetScreenProjector(
+  { eye, yaw, pitch, aspect, fov }: StreetStreamView,
+  reuseCornerTerms = false,
+) {
   const cos = Math.cos(yaw),
     sin = Math.sin(yaw),
     ct = Math.cos(pitch),
     st = Math.sin(pitch),
     scale = streetProjection(fov);
-  return (bounds: Bounds) => projectStreetBounds(bounds, eye, cos, sin, ct, st, scale, aspect);
+  const project = reuseCornerTerms ? projectStreetBoundsWithSharedCornerTerms : projectStreetBounds;
+  return (bounds: Bounds) => project(bounds, eye, cos, sin, ct, st, scale, aspect);
 }
 
 function projectStreetBounds(
@@ -175,6 +179,49 @@ function projectStreetBounds(
     result[3] = Math.max(result[3], up);
   }
   return result;
+}
+
+// Both heights above each XY corner share the horizontal basis terms.
+function projectStreetBoundsWithSharedCornerTerms(
+  bounds: Bounds,
+  eye: StreetStreamView["eye"],
+  cos: number,
+  sin: number,
+  ct: number,
+  st: number,
+  scale: number,
+  aspect: number,
+) {
+  const lowZ = bounds[2] - eye[2];
+  const highZ = bounds[5] - eye[2];
+  const lowDepth = lowZ * st,
+    highDepth = highZ * st,
+    lowUp = lowZ * ct,
+    highUp = highZ * ct;
+  let left = Infinity,
+    bottom = Infinity,
+    right = -Infinity,
+    top = -Infinity;
+  for (let corner = 0; corner < 4; corner++) {
+    const x = bounds[corner & 1 ? 3 : 0] - eye[0];
+    const y = bounds[corner & 2 ? 4 : 1] - eye[1];
+    const ahead = x * cos + y * sin;
+    const depthXY = ahead * ct;
+    const depth0 = depthXY + lowDepth,
+      depth1 = depthXY + highDepth;
+    if (depth0 <= streetNearPlane || depth1 <= streetNearPlane) return;
+    const side = (x * sin - y * cos) * scale;
+    const vertical = ahead * st;
+    const r0 = side / (depth0 * aspect),
+      r1 = side / (depth1 * aspect);
+    const u0 = ((lowUp - vertical) * scale) / depth0,
+      u1 = ((highUp - vertical) * scale) / depth1;
+    left = Math.min(left, r0, r1);
+    bottom = Math.min(bottom, u0, u1);
+    right = Math.max(right, r0, r1);
+    top = Math.max(top, u0, u1);
+  }
+  return [left, bottom, right, top] as [number, number, number, number];
 }
 
 export function streetProjectedPixels(
@@ -308,8 +355,7 @@ export function streetFocusPriority(
   camera: StreetStreamView,
   project = streetScreenProjector(camera),
 ) {
-  return (bounds: Bounds) => {
-    const distance = streetDistance(bounds, camera.eye);
+  return (bounds: Bounds, distance = streetDistance(bounds, camera.eye)) => {
     const rectangle = project(bounds);
     if (!rectangle) return distance;
     const [left, bottom, right, top] = rectangle;

@@ -29,3 +29,20 @@ test("a reused camera projector preserves fractional view bounds and mip choices
   }
   expect(project(boxes[2])).toBeUndefined();
 });
+
+test("pairing the corner basis keeps exact projected boxes and near-plane rejection", () => {
+  const view = { eye: [1, 2, -3] as const, yaw: 0, pitch: 0, aspect: 1.7, fov: 73 };
+  for (let index = 0; index < 256; index++) {
+    const camera = {
+      ...view,
+      yaw: (index * Math.PI) / 64,
+      pitch: (Math.sin(index) * Math.PI) / 3,
+    };
+    const x = Math.cos(index) * 20;
+    const y = Math.sin(index) * 20;
+    const z = Math.cos(index * 2) * 4;
+    const bounds: Bounds = [x, y, z, x + 3, y + 4, z + 5];
+    const expected = streetScreenProjector(camera)(bounds);
+    expect(streetScreenProjector(camera, true)(bounds)).toEqual(expected);
+  }
+});
