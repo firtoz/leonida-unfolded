@@ -1375,8 +1375,10 @@ export async function bakeDynamicTerrain(
         : read("weights", localMask.key)
       : undefined;
   const endLocalWait = trace?.("Wait for local layers", source.control.id);
+  const interleaveLocalReads =
+    centerTerrainLookahead || normalKeys.some((key, i) => key && (normalStrength?.[i] ?? 0) > 0);
   try {
-    if (centerTerrainLookahead) {
+    if (interleaveLocalReads) {
       // Drain color, height and normal reads together so a slow lane does not
       // hold up the other inputs. Each job writes back to its authored lane.
       const jobs: (() => Promise<void>)[] = [];
@@ -1394,6 +1396,12 @@ export async function bakeDynamicTerrain(
             normalMaps[i] = await readLocalNormal(i);
           });
       }
+      if (!centerTerrainLookahead)
+        for (let i = source.colors.length; i < normalKeys.length; i++)
+          if (normalKeys[i] && normalStrength && normalStrength[i] > 0)
+            jobs.push(async () => {
+              normalMaps[i] = await readLocalNormal(i);
+            });
       if (localSector)
         jobs.push(async () => {
           localTintImage = await read("tint", localSector.key);
@@ -1407,7 +1415,14 @@ export async function bakeDynamicTerrain(
       let failed = false;
       const readJobs = async () => {
         try {
-          while (!failed && next < jobs.length) await jobs[next++]();
+          while (!failed && next < jobs.length) {
+            await jobs[next++]();
+            if (
+              !centerTerrainLookahead &&
+              (localColors.includes(null) || localHeights.includes(null))
+            )
+              failed = true;
+          }
         } catch (error) {
           failed = true;
           throw error;
@@ -1419,9 +1434,13 @@ export async function bakeDynamicTerrain(
         Array.from({ length: Math.min(count, jobs.length - next) }, readJobs);
       // Leave room in the existing read budget for both sector maps while their
       // metadata resolves. Once the maps settle, let local reads use all slots.
+      // Ordinary pages keep the concurrency of one color/height pair.
+      const ordinaryLocalReaders = 2;
       const readers = overlapCenterInputs
         ? startReaders(centerTerrainLocalReadsInFlight - centerTerrainSectorMapReads)
-        : startReaders(centerTerrainLocalReadsInFlight);
+        : startReaders(
+            centerTerrainLookahead ? centerTerrainLocalReadsInFlight : ordinaryLocalReaders,
+          );
       const remaining = overlapCenterInputs
         ? sectorReady.then(
             async (ready) => {
@@ -1444,7 +1463,7 @@ export async function bakeDynamicTerrain(
       const results = await Promise.allSettled(remaining ? [...readers, remaining] : readers);
       const failure = results.find((reader) => reader.status === "rejected");
       if (failure) throw failure.reason;
-      if (!inputs) return null;
+      if (failed || !inputs) return null;
     } else {
       for (let i = 0; i < source.colors.length; i++) {
         const [color, height] = await Promise.all([

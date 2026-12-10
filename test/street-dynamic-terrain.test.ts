@@ -204,6 +204,11 @@ test("terrain bake multiplies color by the tint at the third UV", async () => {
   assert(baked);
   assert.deepEqual(Array.from(baked.rgba.slice(0, 4)), [0, 96, 0, 255]);
   assert.deepEqual(Array.from(baked.detailNormal!.slice(0, 2)), [192, 128]);
+  assert.equal(peakReads, 2);
+  const ordinaryNormalRead = reads.indexOf(firstNormal);
+  assert(
+    ordinaryNormalRead >= 0 && ordinaryNormalRead < reads.indexOf(terrainTexturePrefix + "color:d"),
+  );
   let splitPixels = 0;
   const splitShade: AcquireTerrainShade = async () => () => {};
   splitShade.composedPage = async (page) => {
