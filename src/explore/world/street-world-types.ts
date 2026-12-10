@@ -93,6 +93,8 @@ export type VisibilityPlan = {
   visible: Chunk[];
   fallbackTerrain: Set<Chunk>;
   interiorClips: Map<Chunk, Float32Array>;
+  interiorLodExteriorClips?: Map<Chunk, Float32Array>;
+  interiorClipEdges?: Float32Array[];
   indoorFoliage?: IndoorFoliageRoom;
   aggregateFallback: Set<Chunk>;
   instanceRanges: Map<Chunk, InstanceRange[]>;

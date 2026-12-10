@@ -3,6 +3,7 @@ import type { Bounds } from "../src/map/native-spatial";
 import type { StreetChunk } from "../src/explore/assets/street-mesh";
 import { streetFrustum } from "../src/explore/streaming/street-priority";
 import { StreetWorld } from "../src/explore/world/street-world";
+import type { InteriorScene } from "../src/explore/world/street-interior";
 
 const camera = {
   eye: [0, 0, 10] as const,
@@ -76,4 +77,72 @@ test("visibility cell rejection accounts for extended LOD horizons", () => {
   const plan = scene["visibleChunks"](camera, streetFrustum(camera), true);
   expect(plan.visible.map(({ mesh }) => mesh.id)).toEqual(["far"]);
   expect(scene["chunks"].get("far")?.visibilityCell?.visible).toBeFalse();
+});
+
+test("inside a room, only the authored coarse parent is paired with its visible detail", () => {
+  const scene = world();
+  const bounds: Bounds = [-2, -5, 7, 9, 5, 20];
+  const interior: InteriorScene = {
+    id: "interior",
+    placement: { position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1] },
+    bounds,
+    rooms: [bounds, bounds],
+    portals: [],
+    lodParent: [12, 2],
+    spatial: {
+      bounds,
+      volumes: [
+        {
+          room: 1,
+          bounds,
+          vertices: [
+            [-2, -5, 7],
+            [9, -5, 7],
+            [-2, 5, 7],
+            [-2, -5, 20],
+          ],
+          triangles: Uint16Array.of(0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3),
+        },
+      ],
+    },
+  };
+  const detail = mesh("room", [4, -3, 8, 6, 3, 12]);
+  detail.interior = { scene: interior, rooms: [1] };
+  const coarse = mesh("coarse", bounds);
+  coarse.placementLod = { map: 12, ordinal: 2, level: 1, children: 8 };
+  const unrelated = mesh("unrelated", bounds);
+  unrelated.placementLod = { ...coarse.placementLod, ordinal: 3 };
+  scene.install(null, [coarse, unrelated, detail]);
+
+  const plan = scene["visibleChunks"](camera, streetFrustum(camera), true);
+  expect(
+    [...plan.replacements].map(([parent, children]) => [
+      parent.mesh.id,
+      children.map(({ mesh }) => mesh.id),
+    ]),
+  ).toEqual([["coarse", ["room"]]]);
+
+  const outside = { ...camera, eye: [-10, 0, 10] as const };
+  const outsidePlan = scene["visibleChunks"](outside, streetFrustum(outside), true);
+  expect(outsidePlan.replacements.size).toBe(0);
+  expect(outsidePlan.visible.some(({ mesh }) => mesh.id === "coarse")).toBeTrue();
+
+  interior.portals.push({
+    from: 1,
+    to: 0,
+    plane: [1, 0, 0, 2],
+    corners: [
+      [2, -1, 9],
+      [2, 1, 9],
+      [2, 1, 11],
+      [2, -1, 11],
+    ],
+  });
+  scene.resetInteriorCamera();
+  const portalPlan = scene["visibleChunks"](camera, streetFrustum(camera), true);
+  const parent = portalPlan.visible.find(({ mesh }) => mesh.id === "coarse")!;
+  const clip = portalPlan.interiorLodExteriorClips?.get(parent);
+  expect(portalPlan.replacements.has(parent)).toBeTrue();
+  expect(clip?.length).toBe(16);
+  expect(portalPlan.interiorClipEdges).toContain(clip!);
 });

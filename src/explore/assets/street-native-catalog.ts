@@ -199,6 +199,7 @@ export function placeInteriorAssets({
     definition,
     instance.placement,
     spatial,
+    instance.lodParent,
   );
   const ownership = definition.entities.map(() => new Set<number>());
   definition.rooms.forEach(({ entities }, room) =>
@@ -868,6 +869,7 @@ export class StreetNativeCatalog {
               definition,
               instance.placement,
               spatial,
+              instance.lodParent,
             );
             const collision =
               collisionData && readInteriorCollision(view(collisionData), { scene, rooms: [] });

@@ -868,6 +868,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
           coveredPrefabs.has(parent) ||
           occluded?.has(parent) ||
           mesh.interior ||
+          child.mesh.interior ||
           mesh.instances ||
           child.mesh.instances ||
           mesh.modelName?.startsWith("veg_") ||
@@ -1056,7 +1057,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       lighting,
       this.origin,
       visible.length,
-      visibility.interiorClips.values(),
+      visibility.interiorClipEdges ?? visibility.interiorClips.values(),
       !this.loading,
       !moving,
       garageShell ?? collectSolidOcclusion,
@@ -1395,6 +1396,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         );
       }
       const children = replacements.get(chunk);
+      let interiorLodClip: Float32Array | undefined;
       let cropStart = 0,
         cropEnd = 0;
       let ranges = instanceRanges.get(chunk);
@@ -1517,8 +1519,11 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
           continue;
       } else if (
         children?.some((detail) => this.cache.get(detail)?.opaqueCoverageFrame === this.frame)
-      )
-        continue;
+      ) {
+        // Keep the coarse representation visible through any outdoor apertures.
+        interiorLodClip = visibility.interiorLodExteriorClips?.get(chunk);
+        if (!interiorLodClip) continue;
+      }
       const ground = chunk.mesh.kind === "terrain";
       const foliage = chunk.mesh.kind === "foliage";
       const fallback = fallbackTerrain.has(chunk);
@@ -1574,6 +1579,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         !chunk.mesh.overview &&
         !chunk.mesh.replaces &&
         !fallbackBridge &&
+        !interiorLodClip &&
         !visibility.interiorClips.has(chunk);
       const reflectionWholeHidden =
         reflectionOnlyColor &&
@@ -1599,7 +1605,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         continue;
       }
       // Foliage occludes by depth. Building receivers keep priority over district proxies.
-      const interiorClip = visibility.interiorClips.get(chunk);
+      const interiorClip = interiorLodClip ?? visibility.interiorClips.get(chunk);
       useInteriorClip(interiorClip);
       const surface =
         foliage || chunk.mesh.kind === "navigation"

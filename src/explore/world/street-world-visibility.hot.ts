@@ -144,6 +144,9 @@ export function selectStreetVisibility(
   const packedInView = streetFrustum(camera, 1, camera.farPlane);
   const interiorRooms = new Map<string, ReturnType<typeof visibleInteriorRooms>>();
   const interiorCamera = new Map<string, InteriorCamera>();
+  let interiorLodRooms:
+    | Map<string, { room: number; key: string; exteriorClip?: Float32Array; children: Chunk[] }>
+    | undefined;
   const indoorRooms: (IndoorFoliageRoom | undefined)[] = [];
   const clipsByMembership = new Map<string, Float32Array | undefined>(),
     interiorClips = new Map<Chunk, Float32Array>();
@@ -255,12 +258,23 @@ export function selectStreetVisibility(
           const tracked = interiorCamera.get(scene.id);
           selected = visibleInteriorRooms(scene, worldCamera, tracked?.rooms);
           interiorRooms.set(scene.id, selected);
-          if (tracked?.rooms.length && !tracked.rooms.includes(0))
+          if (tracked?.rooms.length && !tracked.rooms.includes(0)) {
+            const inside = isInsideAuthoredInterior(scene, worldCamera.eye, tracked.rooms);
             indoorRooms.push(
-              isInsideAuthoredInterior(scene, worldCamera.eye, tracked.rooms)
-                ? indoorFoliageRoom(scene, selected.get(0) ?? [], origin)
-                : undefined,
+              inside ? indoorFoliageRoom(scene, selected.get(0) ?? [], origin) : undefined,
             );
+            if (inside && scene.lodParent) {
+              const exterior = selected.get(0);
+              const exteriorClip = exterior && packInteriorClip(exterior);
+              if (!exterior || exteriorClip)
+                (interiorLodRooms ??= new Map()).set(scene.id, {
+                  room: tracked.rooms[0],
+                  key: scene.lodParent.join(":"),
+                  exteriorClip,
+                  children: [],
+                });
+            }
+          }
         }
         const screen = streetScreenBounds(chunk.bounds, camera);
         const openings = (
@@ -327,6 +341,11 @@ export function selectStreetVisibility(
       chunk.visibilityPass = pass;
       visible.push(chunk);
 
+      if (interiorLodRooms && mesh.interior && kind === "structure") {
+        const { scene, rooms } = mesh.interior;
+        const detail = interiorLodRooms.get(scene.id);
+        if (detail && rooms.includes(detail.room)) detail.children.push(chunk);
+      }
       const { lod, visibilityPlacement: placement } = chunk;
       if (lod) {
         if (lod.rank && !lodGroups.has(lod.name)) lodGroups.set(lod.name, []);
@@ -445,6 +464,18 @@ export function selectStreetVisibility(
     )
       replacements.set(parent, [child]);
   }
+  // An interior instance can be one of many children of a coarse map draw.
+  // Inside that room, the opaque detail draw takes over the linked proxy.
+  let interiorLodExteriorClips: VisibilityPlan["interiorLodExteriorClips"];
+  if (interiorLodRooms)
+    for (const { key, children, exteriorClip } of interiorLodRooms.values()) {
+      if (!children.length) continue;
+      const parent = placementIds.get(key);
+      if (parent?.mesh.kind === "structure" && !parent.mesh.interior && !parent.mesh.instances) {
+        replacements.set(parent, children);
+        if (exteriorClip) (interiorLodExteriorClips ??= new Map()).set(parent, exteriorClip);
+      }
+    }
   const skylineChildren = new Map<Chunk, Chunk[]>();
   const skylineCoverage: VisibilityPlan["skylineCoverage"] = new Map();
   let bridgeCoverage: Map<StreetChunk, number> | undefined;
@@ -664,6 +695,10 @@ export function selectStreetVisibility(
     placedCanopyChildren,
     placedCanopyReplacements,
     interiorClips,
+    interiorLodExteriorClips,
+    interiorClipEdges: interiorLodExteriorClips
+      ? [...interiorClips.values(), ...interiorLodExteriorClips.values()]
+      : undefined,
   };
   return { plan, interiorCamera };
 }

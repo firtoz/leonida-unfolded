@@ -2,6 +2,7 @@ import type { Bounds } from "../../map/native-spatial";
 import { placementMatrix, readPlacement, type Placement } from "../assets/street-placement";
 import { streetProjection } from "../view/street-destination";
 import type { StreetStreamView } from "../streaming/street-priority";
+import type { TerrainPlacementLink } from "../inspection/street-placement-probe";
 
 const mapTypes = 0xd98bb561,
   mapData = 0xd3593fa6,
@@ -13,6 +14,14 @@ const roomType = 0x0b1811f1,
   setType = 0xd6a799f9;
 const roomSpatialType = 0xec238d86,
   roomVolumeType = 0x2a27943c;
+const interiorLodLink = {
+  parentMaps: { hash: 0x75d16adf, kind: 0x52, arrayType: 0x4a },
+  parentOrdinal: { hash: 0xd89231bd, kind: 0x12, size: 2 },
+  parentScope: { hash: 0xe74c3c23, kind: 0x12, size: 2 },
+  parentMapIndex: { hash: 0x84799847, kind: 0x10, size: 1 },
+  linkedMapScope: -1,
+};
+type InteriorLodParent = NonNullable<TerrainPlacementLink["parent"]>;
 type Point3 = [number, number, number];
 type InteriorEntity = { key: bigint; hash: number; placement: Placement };
 type InteriorRoom = { name: number; bounds: Bounds; entities: number[] };
@@ -37,6 +46,7 @@ export type StreetInteriorInstance = InteriorEntity & {
   ordinal: number;
   defaultSets: number[];
   spatialKey: bigint;
+  lodParent?: InteriorLodParent;
 };
 type InteriorVolume = { room: number; bounds: Bounds; vertices: Point3[]; triangles: Uint16Array };
 export type InteriorRoomVolumes = { bounds: Bounds; volumes: InteriorVolume[] };
@@ -46,6 +56,7 @@ export type InteriorScene = {
   bounds: Bounds;
   rooms: Bounds[];
   spatial?: InteriorRoomVolumes;
+  lodParent?: InteriorLodParent;
   portals: {
     from: number;
     to: number;
@@ -61,6 +72,7 @@ export function streetInteriorScene(
   { bounds, rooms, portals }: StreetInterior,
   placement: Placement,
   spatial?: InteriorRoomVolumes,
+  lodParent?: InteriorLodParent,
 ): InteriorScene {
   const [a, b, c, d, e, f, g, h, k, x, y, z] = placementMatrix(placement, [0, 0, 0]);
   return {
@@ -68,6 +80,7 @@ export function streetInteriorScene(
     placement,
     bounds,
     spatial,
+    lodParent,
     rooms: rooms.map((room) => room.bounds),
     portals: portals.map(({ from, to, flags, corners }) => {
       const worldCorners = corners.map(([u, v, w]): Point3 => [
@@ -460,23 +473,31 @@ function interiorMetadata(data: DataView, type: number, required: number) {
     const start = record(u64(at), type, count * stride);
     return Array.from({ length: count }, (_, index) => read(start + index * stride));
   };
-  const field = (hash: number, kind: number) => {
+  const fieldOffset = (schemaType: number, hash: number, kind: number, size: number) => {
     const table = pointer(0x28),
       count = u16(0x48);
     if (table < 0 || table + 32 * count > data.byteLength) return;
     for (let i = 0; i < count; i++) {
       const row = table + 32 * i;
-      if (u32(row) !== type) continue;
+      if (u32(row) !== schemaType) continue;
       const members = pointer(row + 16),
         count = u16(row + 30);
       if (members < 0 || members + 16 * count > data.byteLength) return;
       for (let j = 0; j < count; j++) {
         const member = members + 16 * j,
           offset = u32(member + 4);
-        if (u32(member) === hash && data.getUint8(member + 8) === kind && offset + 12 <= root.size)
-          return root.start + offset;
+        if (
+          u32(member) === hash &&
+          data.getUint8(member + 8) === kind &&
+          offset + size <= u32(row + 24)
+        )
+          return offset;
       }
     }
+  };
+  const field = (hash: number, kind: number) => {
+    const offset = fieldOffset(type, hash, kind, 12);
+    if (offset !== undefined && offset + 12 <= root.size) return root.start + offset;
   };
   const entity = (at: number) => {
     const hash = u32(at + 0x44);
@@ -486,7 +507,7 @@ function interiorMetadata(data: DataView, type: number, required: number) {
     placement.propDirtControl = data.getUint8(at + 0x81);
     return { key: u64(at + 0x20), hash, placement };
   };
-  return { root, blockType, record, array, field, entity, u32, u64, vec3, box };
+  return { root, blockType, record, array, field, fieldOffset, entity, u32, u64, vec3, box };
 }
 
 export function readInteriorRoomVolumes(data: DataView): InteriorRoomVolumes | undefined {
@@ -519,7 +540,7 @@ export function readInteriorRoomVolumes(data: DataView): InteriorRoomVolumes | u
 export function readStreetInteriorInstances(data: DataView): StreetInteriorInstance[] {
   const meta = interiorMetadata(data, mapData, instanceType);
   if (!meta) return [];
-  const { blockType, record, array, field, entity, u32, u64 } = meta;
+  const { blockType, record, array, field, fieldOffset, entity, u32, u64 } = meta;
   const entityArray = field(0xccab9307, 0x52);
   if (entityArray === undefined) return [];
   let refs: bigint[];
@@ -527,6 +548,34 @@ export function readStreetInteriorInstances(data: DataView): StreetInteriorInsta
     refs = array(entityArray, 7, 8, u64);
   } catch {
     return [];
+  }
+  const { parentMaps, parentOrdinal, parentScope, parentMapIndex, linkedMapScope } =
+    interiorLodLink;
+  const parentArray = field(parentMaps.hash, parentMaps.kind);
+  const instanceField = ({ hash, kind, size }: { hash: number; kind: number; size: number }) =>
+    fieldOffset(instanceType, hash, kind, size);
+  const ordinalField = instanceField(parentOrdinal),
+    scopeField = instanceField(parentScope),
+    indexField = instanceField(parentMapIndex);
+  let parentLink: ((at: number) => InteriorLodParent | undefined) | undefined;
+  if (
+    parentArray !== undefined &&
+    ordinalField !== undefined &&
+    scopeField !== undefined &&
+    indexField !== undefined
+  ) {
+    try {
+      const maps = array(parentArray, parentMaps.arrayType, 4, u32);
+      if (maps.length)
+        parentLink = (at) => {
+          if (data.getInt16(at + scopeField, true) !== linkedMapScope) return;
+          const map = maps[data.getInt8(at + indexField)],
+            ordinal = data.getInt16(at + ordinalField, true);
+          if (map && ordinal >= 0) return [map, ordinal];
+        };
+    } catch {
+      // A malformed parent table leaves the room geometry independently usable.
+    }
   }
   return refs.flatMap((ref, ordinal) => {
     if (blockType(ref) !== instanceType) return [];
@@ -544,6 +593,7 @@ export function readStreetInteriorInstances(data: DataView): StreetInteriorInsta
           ordinal,
           spatialKey: u64(at + 0x98),
           defaultSets: array(at + 0xa0, 0x4a, 4, u32),
+          lodParent: parentLink?.(at),
         },
       ];
     } catch {
