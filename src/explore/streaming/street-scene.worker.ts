@@ -94,6 +94,9 @@ import { streetBudgets } from "./street-capacity";
 import { openArchives, type ImportState } from "../../map/recover";
 import type { Event, Request } from "../../viewer/protocol";
 import { loadStreetOcean } from "../water/street-ocean";
+import { readStreetOverviewAlbedo } from "../terrain/street-overview-albedo.disk";
+import { loadStreetPauseMapWater } from "../water/street-pause-map-water.disk";
+import { openStreetWaterHeightAtlas } from "../water/street-water-height-atlas.disk";
 import { StreetNavFloor } from "../world/street-nav-floor";
 import { LocalStreetIndex } from "../index/street-index";
 import { StreetAssetCache } from "../assets/street-asset-cache.idb";
@@ -261,6 +264,9 @@ export function createStreetWorker(
   let signFont: Promise<StreetSignFont | undefined> | undefined;
   let navigation: Promise<StreetNavCatalog | undefined> | undefined;
   let ocean: Promise<Awaited<ReturnType<typeof loadStreetOcean>> | undefined> | undefined;
+  let pauseMapWater:
+    | Promise<Awaited<ReturnType<typeof loadStreetPauseMapWater>> | undefined>
+    | undefined;
   let floors = new StreetNavFloor();
   const dynamicTerrain = new Map<string, { mesh: string; source: DynamicTerrainSource }>();
   let streetStructureMaterials = false;
@@ -309,6 +315,7 @@ export function createStreetWorker(
   const deferredGarageSkyline = new Map<string, Pick<HorizonEntry, "bounds" | "radius">>();
   let geometryReplay: ReturnType<typeof setTimeout> | undefined;
   const terrainViewListeners = new Set<() => void>();
+  let flightDetailGeneration = 0;
   const geometryAdmissionListeners = new Set<() => void>();
   let refreshOuterSkyline: ((view: StreetStreamView, settled?: boolean) => void) | undefined;
   let outerSkylineView: StreetStreamView | undefined;
@@ -768,20 +775,24 @@ export function createStreetWorker(
   const canopyAtlases = new Map<string, ReturnType<typeof bakeCanopyAtlas>>();
   const packedAtlasGeometry = new Map<bigint, { model: StreetChunk; texture: string }>();
   const detailedPlants = new Map<string, ImpostorCoverage>();
+  let archivePreparer: ReturnType<typeof openRpf9Preparer> | undefined;
   let nativeImposters: ReturnType<typeof openStreetImposterMetadata> | undefined;
   let nativeAtlasTable: Promise<Map<bigint, ImposterAtlasRecord> | undefined> | undefined;
+  function nativeArchivePreparer() {
+    const executable = files[rpf9ExecutableName];
+    if (executable)
+      return (archivePreparer ??= openRpf9Preparer(new Archive(rpf9ExecutableName, executable)));
+  }
   function imposterMetadata() {
     const common = files["common.rpf"],
-      data = files["data.rpf"],
-      exe = files[rpf9ExecutableName];
-    if (!common || !data || !exe || !files[imposterAtlasPackPath]) return;
-    return (nativeImposters ??= openRpf9Preparer(new Archive(rpf9ExecutableName, exe)).then(
-      (prepare) =>
-        openStreetImposterMetadata(
-          new Archive("common.rpf", common),
-          new Archive("data.rpf", data),
-          prepare,
-        ),
+      data = files["data.rpf"];
+    if (!common || !data || !files[imposterAtlasPackPath]) return;
+    return (nativeImposters ??= nativeArchivePreparer()?.then((prepare) =>
+      openStreetImposterMetadata(
+        new Archive("common.rpf", common),
+        new Archive("data.rpf", data),
+        prepare,
+      ),
     ));
   }
   function loadNativeCanopy(modelKey: string) {
@@ -804,7 +815,12 @@ export function createStreetWorker(
         if (!record) return;
         const geometry = nativeCanopyModel(record, modelKey);
         if (!geometry) return;
-        geometry.canopyExtents = (await metadata)?.extentPayload(baseKey);
+        const tables = await metadata;
+        geometry.canopyExtents = tables.extentPayload(baseKey);
+        const coverage = tables
+          .treeRegistry()
+          .then(({ coverage }) => coverage.get(baseKey))
+          .catch(() => undefined);
         const { textures: ids } = record;
         const cacheKey = `false:${texture}`;
         let image = await cache?.get("texture", cacheKey);
@@ -837,7 +853,9 @@ export function createStreetWorker(
             if (cache === assetCache) cache?.put("texture", cacheKey, image, bytes);
           }
         }
-        return image ? { model: geometry, texture, image } : undefined;
+        if (!image) return;
+        geometry.canopyCoverage = await coverage;
+        return { model: geometry, texture, image };
       })().catch(() => undefined);
     }
     canopyAtlases.set(key, cached);
@@ -1408,6 +1426,7 @@ export function createStreetWorker(
       signFont = undefined;
       navigation = undefined;
       ocean = undefined;
+      pauseMapWater = undefined;
       environmentStreaming.reset();
       floors = new StreetNavFloor();
       dynamicTerrain.clear();
@@ -1418,6 +1437,7 @@ export function createStreetWorker(
       canopyAtlases.clear();
       packedAtlasGeometry.clear();
       detailedPlants.clear();
+      archivePreparer = undefined;
       nativeImposters = undefined;
       nativeAtlasTable = undefined;
       vegetationHeaders.clear();
@@ -2401,7 +2421,7 @@ export function createStreetWorker(
                   };
                 }
               }
-              if (atlas && !nativeAtlas) {
+              if (atlas && !nativeAtlas && !mesh.instanceBaseColor) {
                 const key = `v1:${modelKey}`;
                 let baked = canopyAtlases.get(key);
                 canopyAtlases.delete(key);
@@ -2886,6 +2906,7 @@ export function createStreetWorker(
           serial = request.serial;
         if (!archive) return true;
         terrainViewListeners.clear();
+        const flightDetailTicket = ++flightDetailGeneration;
         notifyGeometryAdmission();
         finishForegroundDepth?.();
         finishGarageDepth?.();
@@ -2951,6 +2972,9 @@ export function createStreetWorker(
         };
         geometryReadReporter = reportGeometryRead;
         const readTerrain = terrainReader(archive, active);
+        const flightDetailCatalog = !request.karst && openTerrainCatalog(archive);
+        let refreshFlightDetail: (() => void) | undefined;
+        let publishedRegion = false;
         const prioritize = (ground?: Promise<StreetAsset[]>) =>
           index?.prioritize(request.point, [], streamView?.eye[2], ground);
         if (!readTerrain) prioritize();
@@ -3117,11 +3141,28 @@ export function createStreetWorker(
                 .then(({ archives }) => {
                   const common = archives.get("common.rpf"),
                     textures = archives.get("textures.rpf");
-                  return common && textures ? loadStreetOcean(common, textures) : undefined;
+                  if (!common || !textures) return;
+                  const preparer = nativeArchivePreparer();
+                  const coastalHeight = preparer
+                    ?.then((prepare) => openStreetWaterHeightAtlas(common, archive, prepare))
+                    .catch(() => undefined);
+                  const dataFile = files["data.rpf"];
+                  const albedo =
+                    dataFile &&
+                    preparer
+                      ?.then((prepare) =>
+                        readStreetOverviewAlbedo(
+                          new Archive("data.rpf", dataFile),
+                          textures,
+                          prepare,
+                        ),
+                      )
+                      .catch(() => undefined);
+                  return loadStreetOcean(common, textures, coastalHeight, albedo);
                 })
                 .catch(() => undefined));
           const overviewTask = sea
-            ?.then((surface) => {
+            ?.then(async (surface) => {
               if (!surface || !active()) return [];
               const overview = surface.terrain(request.point, loaded);
               const water = surface.water(request.point, loaded);
@@ -3132,9 +3173,30 @@ export function createStreetWorker(
                 for (const mesh of overview.meshes) loaded.add(mesh.id);
                 sendStreetRegion({ kind: "streetRegionBatch", serial, meshes: overview.meshes });
               }
-              return overview.wanted;
+              const shoreline = await surface
+                .shoreline(request.point, loaded, active)
+                .catch(() => undefined);
+              if (active() && shoreline?.meshes.length) {
+                for (const mesh of shoreline.meshes) loaded.add(mesh.id);
+                sendStreetRegion({ kind: "streetRegionBatch", serial, meshes: shoreline.meshes });
+              }
+              return [...overview.wanted, ...(shoreline?.wanted ?? [])];
             })
             .catch(() => []);
+          const pauseMapWaterTask = request.karst
+            ? undefined
+            : (pauseMapWater ??= loadStreetPauseMapWater(
+                archive,
+                sea?.then((surface) => surface?.coastalHeight),
+              ).catch(() => undefined)).then((regionalWater) => {
+                if (!regionalWater || !active()) return [];
+                const { meshes, wanted } = regionalWater(request.point, loaded);
+                if (meshes.length) {
+                  for (const mesh of meshes) loaded.add(mesh.id);
+                  sendStreetRegion({ kind: "streetRegionBatch", serial, meshes });
+                }
+                return wanted;
+              });
           let nativeRadius: number | undefined;
           let pendingWideRadius: number | undefined;
           let nativeHorizon: Promise<StreetAsset[]> | undefined;
@@ -3696,6 +3758,27 @@ export function createStreetWorker(
                 debugTerrainFailures = failures;
                 reportGeometryRead();
               },
+              flightDetail: flightDetailCatalog
+                ? {
+                    discover: async (cell, parents, current) =>
+                      (await flightDetailCatalog.queryTerrainDetail(cell, parents, current)).assets,
+                    defer: (refresh) => {
+                      refreshFlightDetail = () =>
+                        refresh(
+                          () =>
+                            active() &&
+                            !regionBusy &&
+                            flightDetailTicket === flightDetailGeneration,
+                        );
+                    },
+                    publish: (mesh) => {
+                      if (!lastRegion || loaded.has(mesh.id)) return;
+                      sendStreetRegion({ kind: "streetRegionBatch", serial, meshes: [mesh] });
+                      loaded.add(mesh.id);
+                      lastRegion.known.push(mesh.id);
+                    },
+                  }
+                : undefined,
             },
             request.screenStreaming && !request.karst
               ? {
@@ -3759,7 +3842,7 @@ export function createStreetWorker(
           if (collision) region.wanted.push(...collision.wanted);
           const floor = await floorTask;
           if (floor) region.wanted.push(...floor.wanted);
-          region.wanted.push(...((await overviewTask) ?? []));
+          region.wanted.push(...((await overviewTask) ?? []), ...((await pauseMapWaterTask) ?? []));
           if (active()) {
             const nearby = new Set(region.wanted);
             // The first native pass has no placement coverage outside its near radius.
@@ -3793,6 +3876,7 @@ export function createStreetWorker(
             for (const mesh of region.meshes) loaded.add(mesh.id);
             for (const id of loaded) if (!nearby.has(id)) loaded.delete(id);
             lastRegion = { ...request, known: [...nearby].filter((id) => loaded.has(id)) };
+            publishedRegion = true;
             if (
               request.karst ||
               !streetStructureMaterials ||
@@ -3833,6 +3917,15 @@ export function createStreetWorker(
               replayGarageFarVegetation();
               refreshNearby();
               environmentStreaming.streamWaterTiles();
+              if (
+                publishedRegion &&
+                refreshFlightDetail &&
+                flightDetailTicket === flightDetailGeneration
+              ) {
+                terrainViewListeners.add(refreshFlightDetail);
+                // The foreground completion event is already in the message queue.
+                setTimeout(refreshFlightDetail, 0);
+              }
             }
           });
         return true;

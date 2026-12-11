@@ -459,6 +459,8 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
             ? sampledGround
             : sampledMaterials;
         promote(visibleMaterials, span.texture, rank);
+        if (ground && this.webgpuPreview && span.terrainLodDiffuse)
+          promote(sampledGround, span.terrainLodDiffuse.secondary, rank);
       }
       if (
         (hit === cutoutHits?.[index] || span.unsupportedEffect === vehiclePropPaintEffect) &&
@@ -664,6 +666,8 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     const nativeFoliageGroups = new Map<string, ProjectedInputs>();
     const nativeMixedFoliageGroups = new Map<string, ProjectedInputs>();
     const nativeCanopyScores = nativeSurfaceSources && new Map<string, number>();
+    const rankPackedCanopy =
+      this.webgpuPreview && Number.isFinite(this.webgpuPreview.residency.textureBytes);
     const compactMaterialSides = new Map<string, number>();
     const recordFacade = (
       groups: typeof nativeLayeredFacades,
@@ -749,7 +753,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         nativeCanopyScores &&
         mesh.kind === "foliage" &&
         mesh.instances?.affine &&
-        !mesh.packedSlodCenter &&
+        (!mesh.packedSlodCenter || rankPackedCanopy) &&
         mesh.appearance?.spans.length === 1 &&
         onScreen(bounds, meshHorizon(mesh))
       ) {
@@ -1534,7 +1538,10 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     const layers: { terrain: TerrainLayers; near: number; center: number; focus?: number }[] = [];
     for (const chunk of visible) {
       for (const { terrain, bounds } of chunk.terrainLayers ?? []) {
-        if (bounds && !inView(bounds, streetHorizon)) continue;
+        // Standalone layers follow the visible object's LOD. The terrain horizon
+        // would leave its visible parts untextured before the object switches LOD.
+        const horizon = terrain.standaloneDpm && this.webgpuPreview ? Infinity : streetHorizon;
+        if (bounds && !inView(bounds, horizon)) continue;
         const extent = bounds ?? chunk.bounds;
         const [x0, y0, z0, x1, y1, z1] = extent;
         if (terrain.detail && roadDetailVisible(extent)) {

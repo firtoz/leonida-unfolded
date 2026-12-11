@@ -33,6 +33,8 @@ import { beginOpaque, chooseOpaque } from "../webgl/street-opaque-program";
 import { rendererReview } from "../inspection/street-renderer-review";
 import type { PropMaterialLayers, StreetChunk } from "../assets/street-mesh";
 import type { Bounds } from "../../map/native-spatial";
+import { flightTerrainRadius } from "./street-grid";
+import { preferAuthoredWater } from "../water/street-pause-map-water.hot";
 import { roadSurfacePrefix } from "../materials/street-road-material";
 import { uncoveredVegetationRanges } from "../foliage/street-vegetation";
 import { streetTexturePlanning } from "../streaming/street-streaming-constants";
@@ -518,6 +520,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       bridgeFallbacks,
       bridgeParents,
       skylineChildren,
+      terrainFillParents,
       skylineCoverage,
       pairedCanopyChildren,
       placedCanopyChildren,
@@ -621,6 +624,14 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       count: number,
       ranges?: InstanceRange[],
     ) => {
+      const previewFootprint = chunk.mesh.pauseMapWater;
+      const directWaterPreview =
+        previewFootprint !== undefined &&
+        streetDistance(chunk.bounds, [eye[0], eye[1], chunk.bounds[2]]) < flightTerrainRadius ** 2;
+      if (directWaterPreview) {
+        count = Math.min(count, previewFootprint.directFootprintIndices - first);
+        if (count <= 0) return;
+      }
       water.push({
         gpu,
         mesh: chunk.mesh,
@@ -628,6 +639,8 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         count,
         ranges,
         ocean: chunk.mesh.id.startsWith("ocean:"),
+        directWaterPreview,
+        bounds: chunk.bounds,
         clip: visibility.interiorClips.get(chunk),
         coveredByOpaqueDepth:
           (waterDepthProof &&
@@ -1084,7 +1097,10 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       for (const chunk of visible) {
         const { mesh } = chunk,
           replaced = replacements.has(chunk);
-        const lateSkyline = skylineChildren.has(chunk) || Boolean(skylineCoverage.get(chunk)?.read);
+        const lateSkyline =
+          skylineChildren.has(chunk) ||
+          terrainFillParents?.has(chunk) ||
+          Boolean(skylineCoverage.get(chunk)?.read);
         const pass = mesh.overview
           ? 6
           : lateSkyline
@@ -1858,7 +1874,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       occluded,
       garageShell,
       cameraSolidOcclusion,
-      water,
+      water: preferAuthoredWater(water, Boolean(preview) && !rendererReview.waterHeightCoverage),
       drawSky,
       overlays,
       aboveOcean,

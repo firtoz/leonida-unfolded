@@ -61,8 +61,10 @@ export type VegetationLod = {
 export const grassDrawRadius = 30,
   canopyDrawRadius = 280;
 export const nativePaletteMaterial = 81;
+export const nativeRegionTintMaterial = 84;
 export const nativePackedTintMaterial = 82;
 export const nativePackedTintInstanceTag = 2;
+export const nativeRegionTintInstanceTag = 3;
 export const vegetationUpdateSize = 16;
 export const grassQueryRadius = grassDrawRadius + vegetationUpdateSize;
 export const canopyQueryRadius = canopyDrawRadius + vegetationUpdateSize;
@@ -1078,6 +1080,14 @@ export async function placeVegetation(
         data.getUint8(offset + 9) / 255,
         data.getUint8(offset + 10) / 255,
         nativePackedTintInstanceTag,
+      );
+    } else if (!grass && mesh.instanceBaseColor) {
+      const color = offset + nativeWoodyInstanceLayout.regionTintRgbOffsetBytes;
+      group.poses.push(
+        data.getUint8(color) / 255,
+        data.getUint8(color + 1) / 255,
+        data.getUint8(color + 2) / 255,
+        nativeRegionTintInstanceTag,
       );
     } else group.poses.push(1, 1, 1, 1);
     group.ids.push(id + ":" + i);

@@ -540,7 +540,7 @@ test("packed canopy rejects out-of-range placement pages before decoding them", 
   expect(packedImpostorBatchInRange(batch, [-1, 0, 10])).toBe(false);
 });
 
-test("packed SLOD model banks expose the per-tag distance bands", () => {
+test("packed SLOD banks expose authored distance and projection by tag", () => {
   const header = 0x40,
     offset = 0x20,
     tag = 409,
@@ -560,11 +560,27 @@ test("packed SLOD model banks expose the per-tag distance bands", () => {
     [8, 10],
     [0x10, 550],
     [0x14, 6099],
+    [0x1c, 0.25],
+    [0x20, 1],
   ])
     data.setFloat32(row + at, value, true);
   expect([...readPackedSlodModels(bytes)]).toEqual([
-    [tag, { center: [-1, 1.5, 10], minimum: 550, maximum: 6099 }],
+    [
+      tag,
+      {
+        center: [-1, 1.5, 10],
+        minimum: 550,
+        maximum: 6099,
+        projection: [0.25, 1],
+      },
+    ],
   ]);
+  data.setFloat32(row + 0x1c, 0, true);
+  expect(readPackedSlodModels(bytes).get(tag)).toEqual({
+    center: [-1, 1.5, 10],
+    minimum: 550,
+    maximum: 6099,
+  });
   expect(() => readPackedSlodModels(bytes.subarray(0, -1))).toThrow();
 });
 
@@ -593,7 +609,17 @@ test("packed drawable fallback keeps the instance band and fits the replacement 
       { eye: [0, 0, 0], yaw: 0, pitch: 0, aspect: 16 / 9, fov: 70, farPlane },
       new Map([[tag, key]]),
       new Map([[key, { textures: [1n, 2n, 3n], center: [0, 0, 0], radius: 1, axis: 0 }]]),
-      new Map([[tag, { center: [0, 0, 0], minimum: 100, maximum: 11500 }]]),
+      new Map([
+        [
+          tag,
+          {
+            center: [0, 0, 0],
+            minimum: 100,
+            maximum: 11500,
+            projection: [0.25, 1],
+          },
+        ],
+      ]),
       () => 0,
     );
   const packed = packedView(),
@@ -622,6 +648,7 @@ test("packed drawable fallback keeps the instance band and fits the replacement 
   );
   expect(mesh.instances?.poses.slice(12)).toEqual(new Float32Array([500, 0, 75, 11500]));
   expect(mesh.bounds[5]).toBeGreaterThan(7.9);
+  expect(mesh.packedSlodProjection).toBeUndefined();
   expect(mesh.instances?.tiles?.[0].bounds).toEqual(mesh.bounds);
   for (const x of [7400, 10500, -7400, 12000]) {
     for (const field of [0x80, 0x90]) {
@@ -637,6 +664,7 @@ test("packed drawable fallback keeps the instance band and fits the replacement 
   const wide = packed.mesh(tag, mesh, "wide");
   expect(wide.instances?.poses).toHaveLength(4 * 16);
   expect(wide.instances?.ids).toBeUndefined();
+  expect(wide.packedSlodProjection).toEqual([0.25, 1]);
   expect(wide.instances?.poses.slice(16, 18)).toEqual(new Float32Array([7400, 1500]));
   expect(wide.instances?.poses[28]).toBe(12000);
   const reserve = narrow.mesh(tag, mesh, "reserve");

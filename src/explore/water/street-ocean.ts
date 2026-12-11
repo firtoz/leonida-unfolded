@@ -2,10 +2,19 @@ import {
   streetOverviewLandMaterial,
   streetOverviewSeabedMaterial,
 } from "../materials/street-material-constants";
+import type { StreetOverviewAlbedo } from "../terrain/street-overview-albedo.disk";
+import { overviewTerrainColors } from "../terrain/street-overview-albedo";
 import { readOverviewElevation } from "../../map/layers";
 import { CELL, loadWorld, type Rect } from "../../map/recover";
 import type { Archive } from "../../archives/archive.disk";
 import type { StreetChunk } from "../assets/street-mesh";
+import type { StreetWaterHeightReader } from "./street-water-height-atlas.disk";
+import { buildStreetOceanShoreline, type OverviewShoreCuts } from "./street-ocean-shoreline";
+import {
+  oceanConnectedSamples,
+  refineCoastalElevation,
+  type ElevationGrid,
+} from "./street-coastal-elevation";
 import {
   oceanRadius,
   overviewTerrainRadius,
@@ -15,13 +24,37 @@ import {
 const seaLevel = 27988,
   elevationScale = 0.010733639;
 const minimumDepth = 0.15;
+// The native water geometry shader scales the R16_UNORM height by 1600 m
+// and uses signed shoreline thresholds centered on half that span.
+const coastalHeightRangeMeters = 1600;
+const coastalHeightUnormMax = 0xffff;
 
-export async function loadStreetOcean(common: Archive, textures: Archive) {
-  const [world, { elevation, width, height }] = await Promise.all([
+export async function loadStreetOcean(
+  common: Archive,
+  textures: Archive,
+  coastalHeight?: Promise<StreetWaterHeightReader | undefined>,
+  overviewAlbedo?: Promise<StreetOverviewAlbedo | undefined>,
+) {
+  const [world, { elevation, width, height }, atlas, albedo] = await Promise.all([
     loadWorld(common),
     readOverviewElevation(textures),
+    coastalHeight,
+    overviewAlbedo,
   ]);
-  return streetOceanFromElevation(world, elevation, width, height);
+  const nativeHeight = await atlas?.readGlobal().catch(() => undefined);
+  return streetOceanFromElevation(
+    world,
+    elevation,
+    width,
+    height,
+    nativeHeight && {
+      ...nativeHeight,
+      datum: coastalHeightUnormMax / 2,
+      metersPerUnit: coastalHeightRangeMeters / coastalHeightUnormMax,
+    },
+    nativeHeight && atlas?.readRegion,
+    albedo,
+  );
 }
 
 export function streetOceanFromElevation(
@@ -29,42 +62,45 @@ export function streetOceanFromElevation(
   elevation: Uint16Array,
   width: number,
   height: number,
+  coastalHeight?: ElevationGrid,
+  readRegion?: StreetWaterHeightReader["readRegion"],
+  overviewAlbedo?: StreetOverviewAlbedo,
 ) {
-  const connected = new Uint8Array(elevation.length),
-    queue = new Uint32Array(elevation.length);
-  let read = 0,
-    write = 0;
-  function mark(i: number) {
-    if (connected[i] || elevation[i] >= seaLevel - minimumDepth / elevationScale) return;
-    connected[i] = 1;
-    queue[write++] = i;
-  }
-  for (let x = 0; x < width; x++) {
-    mark(x);
-    mark((height - 1) * width + x);
-  }
-  for (let y = 1; y < height - 1; y++) {
-    mark(y * width);
-    mark(y * width + width - 1);
-  }
-  while (read < write) {
-    const i = queue[read++],
-      x = i % width;
-    if (x > 0) mark(i - 1);
-    if (x < width - 1) mark(i + 1);
-    if (i >= width) mark(i - width);
-    if (i + width < elevation.length) mark(i + width);
-  }
   const xStep = (columns * CELL) / width,
     yStep = (rows * CELL) / height;
+  const heights = coastalHeight
+    ? refineCoastalElevation(
+        {
+          samples: elevation,
+          width,
+          height,
+          west: left * CELL,
+          north: -top * CELL,
+          stepX: xStep,
+          stepY: yStep,
+          datum: seaLevel,
+          metersPerUnit: elevationScale,
+        },
+        coastalHeight,
+        minimumDepth,
+      )
+    : elevation;
+  const connected = oceanConnectedSamples(
+    heights,
+    width,
+    height,
+    seaLevel - minimumDepth / elevationScale,
+  );
   const worldLeft = left * CELL + xStep / 2,
     worldTop = -top * CELL - yStep / 2;
   const depth = (i: number) =>
     connected[i]
-      ? (seaLevel - elevation[i]) * elevationScale - minimumDepth
-      : Math.min(-minimumDepth, (seaLevel - elevation[i]) * elevationScale - minimumDepth);
+      ? (seaLevel - heights[i]) * elevationScale - minimumDepth
+      : Math.min(-minimumDepth, (seaLevel - heights[i]) * elevationScale - minimumDepth);
   const emptyTerrain = new Set<string>(),
     emptyOcean = new Set<string>();
+  const emptyShoreline = new Set<string>();
+  const pairedOverview = new Set<string>();
   function tileExtent(col: number, row: number) {
     const origin: StreetChunk["origin"] = [col * terrainTile, row * terrainTile, 0];
     const x0 = Math.max(0, Math.ceil((origin[0] - worldLeft) / xStep));
@@ -73,7 +109,12 @@ export function streetOceanFromElevation(
     const y1 = Math.min(height - 1, Math.ceil((worldTop - origin[1]) / yStep));
     return { origin, x0, x1, y0, y1 };
   }
-  function terrainMesh(col: number, row: number, id: string): StreetChunk | undefined {
+  function terrainMesh(
+    col: number,
+    row: number,
+    id: string,
+    cuts?: OverviewShoreCuts,
+  ): StreetChunk | undefined {
     const { origin, x0, x1, y0, y1 } = tileExtent(col, row);
     const stride = x1 - x0 + 1;
     if (stride < 2 || y1 <= y0) return;
@@ -92,7 +133,7 @@ export function streetOceanFromElevation(
     for (let y = y0; y <= y1; y++)
       for (let x = x0; x <= x1; x++) {
         const sample = y * width + x,
-          z = (elevation[sample] - seaLevel) * elevationScale;
+          z = (heights[sample] - seaLevel) * elevationScale;
         distance[(y - y0) * stride + x - x0] = depth(sample);
         vertices.push(
           worldLeft + x * xStep - origin[0],
@@ -107,10 +148,10 @@ export function streetOceanFromElevation(
         const north = Math.max(0, y - 1),
           south = Math.min(height - 1, y + 1);
         const dx =
-          ((elevation[y * width + east] - elevation[y * width + west]) * elevationScale) /
+          ((heights[y * width + east] - heights[y * width + west]) * elevationScale) /
           ((east - west) * xStep);
         const dy =
-          ((elevation[north * width + x] - elevation[south * width + x]) * elevationScale) /
+          ((heights[north * width + x] - heights[south * width + x]) * elevationScale) /
           ((south - north) * yStep);
         const scale = 32767 / Math.sqrt(1 + dx * dx + dy * dy);
         normals.push(Math.round(-dx * scale), Math.round(-dy * scale), Math.round(scale));
@@ -148,13 +189,82 @@ export function streetOceanFromElevation(
       }
       for (let i = 1; i + 1 < ring.length; i++) indices.push(ring[0], ring[i], ring[i + 1]);
     }
+    const exactShoreDepthEpsilon = 1e-9;
+    function clippedLand(
+      polygons: [number, number, number][][],
+      first: number,
+      east: number,
+      south: number,
+      diagonal: number,
+      upper: boolean,
+      submerged = false,
+    ) {
+      const west = vertices[first * 4],
+        north = vertices[first * 4 + 1];
+      for (const polygon of polygons) {
+        const start = vertices.length / 4;
+        for (const [worldX, worldY, shoreDepth] of polygon) {
+          const x = worldX - origin[0],
+            y = worldY - origin[1];
+          const dx = (x - west) / xStep,
+            dy = (north - y) / yStep;
+          function interpolate(a: number, b: number, c: number, d: number) {
+            return upper
+              ? a + (b - a) * dx + (c - a) * dy
+              : d + (c - d) * (1 - dx) + (b - d) * (1 - dy);
+          }
+          const coarse = interpolate(
+            vertices[first * 4 + 2],
+            vertices[east * 4 + 2],
+            vertices[south * 4 + 2],
+            vertices[diagonal * 4 + 2],
+          );
+          // The new outline meets the surface at nominal sea level. Other dry
+          // vertices keep the existing coarse geometry and its normal.
+          // The replacement also supplies the opaque basin beneath the added
+          // water, using the same measured bathymetry and admitting the same
+          // detailed-terrain coverage as the rest of this overview mesh.
+          const z = submerged
+            ? -Math.max(0, shoreDepth)
+            : Math.abs(shoreDepth) <= exactShoreDepthEpsilon
+              ? Math.min(0, coarse)
+              : coarse;
+          vertices.push(x, y, z, streetOverviewLandMaterial);
+          bounds[2] = Math.min(bounds[2], z);
+          for (let axis = 0; axis < 3; axis++)
+            normals.push(
+              Math.round(
+                interpolate(
+                  normals[first * 3 + axis],
+                  normals[east * 3 + axis],
+                  normals[south * 3 + axis],
+                  normals[diagonal * 3 + axis],
+                ),
+              ),
+            );
+        }
+        for (let i = 1; i + 1 < polygon.length; i++) {
+          const [a, b, c] = [polygon[0], polygon[i], polygon[i + 1]];
+          if ((b[0] - a[0]) * (c[1] - a[1]) > (b[1] - a[1]) * (c[0] - a[0]))
+            indices.push(start, start + i, start + i + 1);
+        }
+      }
+    }
     for (let y = 0; y < y1 - y0; y++)
       for (let x = 0; x < x1 - x0; x++) {
         const a = y * stride + x,
           b = a + 1,
           c = a + stride;
-        triangle(a, c, b);
-        triangle(b, c, c + 1);
+        const cut = cuts?.get((y0 + y) * width + x0 + x);
+        if (cut) {
+          clippedLand(cut.upper, a, b, c, c + 1, true);
+          clippedLand(cut.lower, a, b, c, c + 1, false);
+          clippedLand(cut.submergedUpper, a, b, c, c + 1, true, true);
+          clippedLand(cut.submergedLower, a, b, c, c + 1, false, true);
+        } else {
+          triangle(a, c, b);
+          triangle(b, c, c + 1);
+        }
       }
     if (indices.length)
       return {
@@ -167,6 +277,7 @@ export function streetOceanFromElevation(
         vertices: Float32Array.from(vertices),
         indices: Uint32Array.from(indices),
         normals: Int16Array.from(normals),
+        terrainColors: overviewAlbedo && overviewTerrainColors(overviewAlbedo, vertices, origin),
       };
   }
   function oceanMesh(col: number, row: number, id: string, dense = false): StreetChunk | undefined {
@@ -327,9 +438,112 @@ export function streetOceanFromElevation(
       indices,
     };
   }
+  async function shoreline(
+    [x, y]: readonly [number, number],
+    known: Set<string>,
+    active: () => boolean,
+  ) {
+    const meshes: StreetChunk[] = [],
+      wanted: string[] = [];
+    if (!readRegion) return { meshes, wanted };
+    const centerX = Math.floor(x / terrainTile),
+      centerY = Math.floor(y / terrainTile);
+    const coarse = {
+      west: worldLeft,
+      north: worldTop,
+      stepX: xStep,
+      stepY: yStep,
+      width,
+      height,
+      depth,
+      landHeight: (index: number) => (heights[index] - seaLevel) * elevationScale,
+    };
+    const xHalo = Math.ceil(terrainTile / xStep),
+      yHalo = Math.ceil(terrainTile / yStep);
+    function hasSamples(x0: number, x1: number, y0: number, y1: number, wet: boolean) {
+      for (let y = Math.max(0, y0); y <= Math.min(height - 1, y1); y++)
+        for (let x = Math.max(0, x0); x <= Math.min(width - 1, x1); x++)
+          if ((connected[y * width + x] !== 0) === wet) return true;
+      return false;
+    }
+    // Match the range of the existing nearby wave mesh. Each output uses a fixed
+    // tile and one-tile halo, so camera movement cannot change its ownership or seed set.
+    for (let row = centerY - 1; row <= centerY + 1 && active(); row++)
+      for (let col = centerX - 1; col <= centerX + 1 && active(); col++) {
+        const id = `ocean:shore:${col},${row}`;
+        if (known.has(id)) {
+          wanted.push(id);
+          continue;
+        }
+        if (emptyShoreline.has(id)) continue;
+        const tile = tileExtent(col, row);
+        const { x0, x1, y0, y1 } = tile;
+        if (
+          x1 <= x0 ||
+          y1 <= y0 ||
+          !hasSamples(x0, x1, y0, y1, false) ||
+          !hasSamples(x0 - xHalo, x1 + xHalo, y0 - yHalo, y1 + yHalo, true)
+        ) {
+          emptyShoreline.add(id);
+          continue;
+        }
+        const fine = await readRegion(
+          [
+            worldLeft + x0 * xStep - terrainTile,
+            worldTop - y1 * yStep - terrainTile,
+            worldLeft + x1 * xStep + terrainTile,
+            worldTop - y0 * yStep + terrainTile,
+          ],
+          active,
+        );
+        if (!active()) break;
+        const cuts: OverviewShoreCuts = new Map();
+        const mesh = buildStreetOceanShoreline(
+          id,
+          coarse,
+          tile,
+          fine,
+          coastalHeightUnormMax / 2,
+          coastalHeightRangeMeters / coastalHeightUnormMax,
+          minimumDepth,
+          cuts,
+        );
+        // Don't remember absent/corrupt archive reads as an empty mesh.
+        if (!mesh) continue;
+        if (cuts.size) {
+          const overviewId = `overview:${col},${row}`;
+          const replacement = terrainMesh(col, row, overviewId, cuts);
+          if (!replacement) continue;
+          meshes.push(replacement);
+          wanted.push(overviewId);
+          pairedOverview.add(overviewId);
+        }
+        meshes.push(mesh);
+        wanted.push(id);
+      }
+    return { meshes, wanted };
+  }
   return {
-    terrain: (point: readonly [number, number], known: Set<string>) =>
-      tiles(point, overviewTerrainRadius, known, "overview", emptyTerrain, terrainMesh),
+    coastalHeight,
+    shoreline,
+    terrain: (point: readonly [number, number], known: Set<string>) => {
+      const plan = tiles(
+        point,
+        overviewTerrainRadius,
+        known,
+        "overview",
+        emptyTerrain,
+        (col, row, id) => terrainMesh(col, row, id),
+      );
+      // Keep the cut terrain and its matching water until the overview tile
+      // is retired. Leaving the close ring cannot expose an unfilled cut.
+      for (const id of [...plan.wanted]) {
+        if (!pairedOverview.has(id)) continue;
+        const waterId = `ocean:shore:${id.slice("overview:".length)}`;
+        if (known.has(waterId)) plan.wanted.push(waterId);
+      }
+      return plan;
+    },
     water: (point: readonly [number, number], known: Set<string>) =>
       tiles(point, oceanRadius, known, "ocean", emptyOcean, oceanMesh),
     seabed: (point: readonly [number, number], known: Set<string>) =>

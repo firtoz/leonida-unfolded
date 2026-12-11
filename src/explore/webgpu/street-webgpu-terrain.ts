@@ -3,6 +3,7 @@ import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import type { Bounds } from "../../map/native-spatial";
 import {
   terrainAuxiliaryBlend,
+  spxUv3StaticLayout as spxLayout,
   terrainParallaxControls as pxm,
 } from "../materials/street-material-constants";
 import { terrainSectorMeters } from "../world/street-grid";
@@ -25,6 +26,7 @@ import {
   streetWebgpuTerrainTable as terrainTable,
   streetWebgpuTerrainMaskSamplerBinding,
   streetWebgpuTerrainSectorPageMode,
+  streetWebgpuTerrainProjectionMode as terrainProjection,
 } from "./street-webgpu-constants";
 
 export type StreetWebgpuTerrainInputs = {
@@ -59,16 +61,28 @@ fn applyTerrainTint(base: vec3<f32>, tint: vec3<f32>, mode: f32, scale: f32, amo
   let recolored = select(scaled*dot(base, vec3(.2125,.7154,.0721)), clamp(scaled*base, vec3(0.0), vec3(1.0)), mode == 1.0);
   return mix(base, recolored, amount);
 }
+fn spxTerrainDetailNormal(uv: vec2f, layer: f32, weight: f32, fade: f32, base: vec2f, gain: f32) -> vec3f {
+  let dx = dpdx(uv);
+  let dy = dpdy(uv);
+  if (fade <= 0.0 || weight <= 0.0) { return unpackTerrainNormal(base,gain); }
+  let rg = textureSampleGrad(roadDetail,roadSurfaceSampler,uv,i32(layer),dx,dy).rg;
+  return roadNormalDirection(rg,weight,fade,(base*2.0-1.0)*gain);
+}
+fn terrainNormalTap(source: texture_2d<f32>,uv: vec2<f32>,nativeSampler:bool)->vec2<f32>{
+  if(nativeSampler){return textureSample(source,roadSurfaceSampler,uv).rg;}
+  return textureSample(source,baseSampler,uv).rg;
+}
 fn unpackTerrainNormal(rg: vec2<f32>, strength: f32) -> vec3<f32> {
   let xy = (rg*2.0-1.0)*strength;
   return safeNormalize(vec3(xy,sqrt(max(.0001,1.0-dot(xy,xy)))));
 }
-fn terrainParallaxOffset(heightMap: texture_2d<f32>, uv: vec2f, dx: vec2f, dy: vec2f, ray: vec2f, center: f32, steps: i32) -> vec2f {
+fn terrainParallaxOffset(heightMap: texture_2d<f32>, uv: vec2f, dx: vec2f, dy: vec2f, ray: vec2f, center: f32, steps: i32, fixedPrimary: bool) -> vec2f {
   if (steps <= 0 || dot(ray,ray) == 0.0) { return vec2(0.0); }
   let start = ray * center;
   let step = 1.0 / f32(steps);
   var lastHeight = 1.0;
-  var lastGap = lastHeight - textureSampleGrad(heightMap,baseSampler,uv+start,dx,dy).r;
+  let first = textureSampleGrad(heightMap,baseSampler,uv+start,dx,dy).r;
+  var lastGap = lastHeight - (first+select(0.0,${pxm.initialHeightEpsilon},fixedPrimary));
   if (lastGap <= 0.0) { return start; }
   for (var i = 1; i <= min(steps,${pxm.marchLimit}); i++) {
     let travel = f32(i) * step;
@@ -77,7 +91,8 @@ fn terrainParallaxOffset(heightMap: texture_2d<f32>, uv: vec2f, dx: vec2f, dy: v
     let gap = level-height;
     if (gap <= 0.0 || i == steps) {
       let divisor = lastGap-gap;
-      let hit = select(level,clamp((lastGap*level-lastHeight*gap)/max(0.000001,divisor),0.0,1.0),divisor>0.0);
+      let hit = clamp(select(select(level,height,fixedPrimary),
+        (lastGap*level-lastHeight*gap)/select(max(0.000001,divisor),select(1.0,divisor,divisor>0.0),fixedPrimary),divisor>0.0),0.0,1.0);
       return start-ray*(1.0-hit);
     }
     lastHeight = level;
@@ -296,6 +311,7 @@ ${
     return shadeSurface(v,vec4(color,1.0),true,true,normal,true);
   }`
 }
+  let spxStatic = ${batch ? "false" : `road.terrainFlags.z == ${terrainProjection.spxStatic}.0`};
   let vertexWeights = road.flags.y != 0.0;
   let maskUv = select(v.uv, v.thirdUv, road.flags.x == 3.0);
   let mask = select(${batch ? "sampleTerrainMask(row,maskUv)" : "textureSample(roadMask,terrainMaskSampler,maskUv)"}.rgb, v.roadWeights.rgb, vertexWeights);
@@ -310,7 +326,7 @@ ${
   let uv = v.uv * road.primary.xy + road.primary.zw;
   let second = road.uvLanes;
   let parallax = road.terrainVertexFlags.w != 0.0;
-  let secondaryUv = select(v.secondaryUv, v.secondaryUv*road.packedHeight.xy+road.packedHeight.zw,parallax);
+  let secondaryUv = select(v.secondaryUv, v.secondaryUv*road.packedHeight.xy+road.packedHeight.zw,parallax || spxStatic);
   var uv0 = mix(uv,secondaryUv,second.x);
   var uv1 = mix(uv,secondaryUv,second.y);
   var uv2 = mix(uv,secondaryUv,second.z);
@@ -359,6 +375,7 @@ ${
     weights /= max(dot(weights,vec4(1.0)),${roadWeightDenominatorMinimum});
   }
   let baseNormal = surfaceNormalOf(v);
+  var fixedPrimaryPreviewWeight = 0.0;
   ${
     batch
       ? ""
@@ -366,8 +383,11 @@ ${
     let uv = (v.world.xy-road.parallaxOrigin.xy)/${terrainSectorMeters}.0;
     let inset = vec2(0.5)/vec2f(textureDimensions(roadDetail));
     let control = textureSampleLevel(roadDetail,baseSampler,clamp(vec2(uv.x,1.0-uv.y),inset,1.0-inset),i32(road.detailLayers.x),0.0).r;
-    let fade = v.decalOpacity * (1.0-control);
-    let steps = i32(min(${pxm.maxSteps}.0, f32(i32(${pxm.baseSteps}.0-${pxm.uvStepReduction}.0*clamp(v.secondaryUv.y,0.0,1.0)))*fade));
+    let fade = v.bitangentAndOpacity.w * (1.0-control);
+    let fixedPrimary = road.terrainVertexFlags.w == ${pxm.fixedPrimaryMode}.0;
+    if (fixedPrimary) { fixedPrimaryPreviewWeight = clamp(fade,0.0,1.0); }
+    let stepReduction = select(clamp(v.secondaryUv.y,0.0,1.0),v.secondaryTangent.w,fixedPrimary);
+    let steps = i32(min(${pxm.maxSteps}.0,f32(i32(${pxm.baseSteps}.0-${pxm.uvStepReduction}.0*stepReduction))*fade));
     let peak = max(max(weights.x,weights.y),max(weights.z,weights.w));
     let lane = select(select(select(0u,1u,weights.y==peak),2u,weights.z==peak),3u,weights.w==peak);
     let otherFrame = second[lane] != 0.0;
@@ -375,16 +395,20 @@ ${
     let t = safeNormalize(tangent.xyz);
     let b = safeNormalize(cross(t,baseNormal))*sign(tangent.w);
     let direction = safeNormalize(v.world-frame.eye.xyz);
-    let ray = vec2(dot(t,direction),dot(b,direction))/min(${pxm.minimumViewZ},dot(baseNormal,direction));
-    let amplitude = road.parallaxRefine[lane]*${pxm.layerWeightScale}*fade*pow(peak,4.0);
+    let interpolatedView = safeNormalize(v.secondaryTangent.xyz);
+    let legacyRay = vec2(dot(t,direction),dot(b,direction))/min(${pxm.minimumViewZ},dot(baseNormal,direction));
+    let primaryRay = interpolatedView.xy/min(${pxm.minimumViewZ},interpolatedView.z);
+    let ray = select(legacyRay,primaryRay,fixedPrimary);
+    let amplitude = road.parallaxRefine[lane]*${pxm.layerWeightScale}*fade*pow(peak,4.0)*
+      select(1.0,weights[lane],fixedPrimary);
     let dx = mat4x2(dpdx(uv0),dpdx(uv1),dpdx(uv2),dpdx(uv3));
     let dy = mat4x2(dpdy(uv0),dpdy(uv1),dpdy(uv2),dpdy(uv3));
     var offset = vec2(0.0);
     switch lane {
-      case 0u: { offset = terrainParallaxOffset(roadHeight0,uv0,dx[0],dy[0],ray*amplitude,road.parallaxCenter.x,steps); }
-      case 1u: { offset = terrainParallaxOffset(roadHeight1,uv1,dx[1],dy[1],ray*amplitude,road.parallaxCenter.y,steps); }
-      case 2u: { offset = terrainParallaxOffset(roadHeight2,uv2,dx[2],dy[2],ray*amplitude,road.parallaxCenter.z,steps); }
-      default: { offset = terrainParallaxOffset(roadHeight3,uv3,dx[3],dy[3],ray*amplitude,road.parallaxCenter.w,steps); }
+      case 0u: { offset = terrainParallaxOffset(roadHeight0,uv0,dx[0],dy[0],ray*amplitude,road.parallaxCenter.x,steps,fixedPrimary); }
+      case 1u: { offset = terrainParallaxOffset(roadHeight1,uv1,dx[1],dy[1],ray*amplitude,road.parallaxCenter.y,steps,fixedPrimary); }
+      case 2u: { offset = terrainParallaxOffset(roadHeight2,uv2,dx[2],dy[2],ray*amplitude,road.parallaxCenter.z,steps,fixedPrimary); }
+      default: { offset = terrainParallaxOffset(roadHeight3,uv3,dx[3],dy[3],ray*amplitude,road.parallaxCenter.w,steps,fixedPrimary); }
     }
     uv0 += offset; uv1 += offset; uv2 += offset; uv3 += offset;
     packedAlpha = vec4(textureSample(roadHeight0,baseSampler,uv0).g,textureSample(roadHeight1,baseSampler,uv1).g,
@@ -392,16 +416,45 @@ ${
     weights *= 1.0-road.references;
   }`
   }
+  let fixedPrimaryNormalBasis = ${batch ? "false" : `road.terrainVertexFlags.w == ${pxm.fixedPrimaryMode}.0`};
+  let spxDetailReady = spxStatic && road.featureFlags.x != 0.0;
   var resolvedNormal = vec3(0.0);
-  if (road.featureFlags.y != 0.0) {
-    let flatNormal = vec3(0.0,0.0,1.0);
-    let n0 = select(flatNormal,unpackTerrainNormal(${sample("roadNormal0", 10, "baseSampler", "uv0")}.rg,road.baseNormalStrength.x),road.normalAvailability.x != 0.0);
-    let n1 = select(flatNormal,unpackTerrainNormal(${sample("roadNormal1", 11, "baseSampler", "uv1")}.rg,road.baseNormalStrength.y),road.normalAvailability.y != 0.0);
-    let n2 = select(flatNormal,unpackTerrainNormal(${sample("roadNormal2", 12, "baseSampler", "uv2")}.rg,road.baseNormalStrength.z),road.normalAvailability.z != 0.0);
-    let n3 = select(flatNormal,unpackTerrainNormal(${sample("roadNormal3", 13, "baseSampler", "uv3")}.rg,road.baseNormalStrength.w),road.normalAvailability.w != 0.0);
+  if (road.featureFlags.y != 0.0 || spxDetailReady) {
+    ${Array.from({ length: 4 }, (_, i) => {
+      const lane = "xyzw"[i];
+      const tap = batch
+        ? `${sample(`roadNormal${i}`, 10 + i, "baseSampler", `uv${i}`)}.rg`
+        : `terrainNormalTap(roadNormal${i},uv${i},spxStatic || fixedPrimaryNormalBasis)`;
+      return `let rg${i} = select(vec2(0.5),${tap},road.normalAvailability.${lane} != 0.0);
+    var n${i} = unpackTerrainNormal(rg${i},road.baseNormalStrength.${lane});`;
+    }).join("\n    ")}
+    ${
+      batch
+        ? ""
+        : `if (spxDetailReady) {
+      let depth = 1.0/v.position.w;
+      let distanceFade = clamp((${spxLayout.detailFadeEndDepthMeters}.0-depth)/
+        ${spxLayout.detailFadeEndDepthMeters - spxLayout.detailFadeStartDepthMeters}.0,0.0,1.0);
+      let fade = clamp(distanceFade*road.detailNormalStrength,vec4(0.0),vec4(1.0));
+      ${Array.from({ length: 4 }, (_, i) => {
+        const lane = "xyzw"[i];
+        return `n${i} = spxTerrainDetailNormal(uv${i}*vec2(road.detailU.${lane},road.detailV.${lane}),
+        road.detailLayers.${lane}, weights.${lane}, fade.${lane}, rg${i}, road.baseNormalStrength.${lane});`;
+      }).join("\n      ")}
+    }`
+    }
     let directions = mat4x3<f32>(n0,n1,n2,n3);
     if (dot(weights,weights)>0.0) {
-      if (vertexWeights || any(second>vec4(0.0))) {
+      if (spxStatic) {
+        let alternateWeights = weights*second;
+        let primary = directions*(weights-alternateWeights);
+        let alternate = directions*alternateWeights;
+        let primaryB = safeNormalize(v.bitangentAndOpacity.xyz);
+        let alternateB = safeNormalize(vec3(v.roadTangent.w,v.secondaryTangent.w,v.bitangentAndOpacity.w));
+        resolvedNormal = safeNormalize(
+          safeNormalize(v.roadTangent.xyz)*primary.x+primaryB*primary.y+baseNormal*primary.z+
+          safeNormalize(v.secondaryTangent.xyz)*alternate.x+alternateB*alternate.y+baseNormal*alternate.z);
+      } else if (vertexWeights || any(second>vec4(0.0))) {
         let secondWeights = weights*second;
         var direction = roadNormalInWorld(directions*(weights-secondWeights),v.roadTangent,baseNormal);
         if (any(secondWeights>vec4(0.0))) {
@@ -411,13 +464,14 @@ ${
         if (dot(direction,direction)>.000001) { resolvedNormal = safeNormalize(direction); }
       } else {
         let tangent = safeNormalize(v.roadTangent.xyz);
-        let bitangent = safeNormalize(cross(tangent,baseNormal))*sign(v.roadTangent.w);
+        let legacyBitangent = safeNormalize(cross(tangent,baseNormal))*sign(v.roadTangent.w);
+        let bitangent = select(legacyBitangent,safeNormalize(v.bitangentAndOpacity.xyz),fixedPrimaryNormalBasis);
         let direction = directions*weights;
         resolvedNormal = safeNormalize(tangent*direction.x+bitangent*direction.y+baseNormal*direction.z);
       }
     }
   }
-  if (road.terrainFlags.z != 0.0) {
+  if (road.terrainFlags.z == ${terrainProjection.detail}.0) {
     let detail = vec4(${detail(0)},${detail(1)},
       ${detail(2)},${detail(3)});
     let gain = clamp(1.0+dot(detail,detailWeights),${terrainProjectedDetailGain.minimum},${terrainProjectedDetailGain.maximum});
@@ -442,7 +496,12 @@ ${
     v1 = applyTerrainTint(c1,tint,road.terrainVertexMode.y,road.vertexTintScale.y,amount.y);
     v2 = applyTerrainTint(c2,tint,road.terrainVertexMode.z,road.vertexTintScale.z,amount.z);
     v3 = applyTerrainTint(c3,tint,road.terrainVertexMode.w,road.vertexTintScale.w,amount.w);
-    if (road.terrainVertexFlags.y != 0.0) { c0=v0; c1=v1; c2=v2; c3=v3; }
+    if (road.terrainVertexFlags.y != 0.0) {
+      c0=select(c0,v0,!spxStatic || road.terrainTintMode.x==1.0);
+      c1=select(c1,v1,!spxStatic || road.terrainTintMode.y==1.0);
+      c2=select(c2,v2,!spxStatic || road.terrainTintMode.z==1.0);
+      c3=select(c3,v3,!spxStatic || road.terrainTintMode.w==1.0);
+    }
   }
   if (road.terrainTintFlags.x != 0.0) {
     var tintUv = select(select(v.uv,v.secondaryUv,road.terrainTintFlags.y==2.0),v.thirdUv,road.terrainTintFlags.y==3.0);
@@ -457,7 +516,7 @@ ${
   if (road.terrainVertexFlags.x != 0.0) {
     c0=mix(c0,v0,v.tint.a); c1=mix(c1,v1,v.tint.a); c2=mix(c2,v2,v.tint.a); c3=mix(c3,v3,v.tint.a);
   }
-  if (road.featureFlags.x != 0.0) {
+  if (road.featureFlags.x != 0.0 && !spxStatic) {
     let inRange = v.position.w*${roadDetailFarDepth}.0>1.0;
     let d0 = ${normalDetail(0, "x")};
     let d1 = ${normalDetail(1, "y")};
@@ -469,6 +528,38 @@ ${
     c3 *= roadDetailGain(d3.b,weights.w,road.detailStrength.w);
   }
   let color = srgbColor(c0*weights.x+c1*weights.y+c2*weights.z+c3*weights.w+sectorColor*sectorWeight);
+  ${
+    batch
+      ? ""
+      : `if (road.terrainVertexFlags.w == ${pxm.fixedPrimaryMode}.0) {
+    // The viewer preview uses the decoded native relief envelope to hand off
+    // between the authored atlas and the locally shaded four layers.
+    let atlas = textureSample(diffuse,baseSampler,clamp(v.atlasUv,vec2(0.0),vec2(1.0)));
+    // Keep atlas albedo while lighting it with the same authored base normal.
+    // The projected shade remains the original path until all contributing maps are ready.
+    let normalWeights = select(vec4(0.0),weights,road.baseNormalStrength != vec4(0.0));
+    let projectedNormalReady =
+      dot(normalWeights,road.normalAvailability) > 0.0 &&
+      dot(normalWeights,vec4(1.0)-road.normalAvailability) == 0.0 &&
+      dot(v.roadTangent.xyz,v.roadTangent.xyz) > 0.0 &&
+      dot(v.bitangentAndOpacity.xyz,v.bitangentAndOpacity.xyz) > 0.0 &&
+      dot(resolvedNormal,resolvedNormal) > 0.0;
+    let projectedNormal = select(vec3(0.0),resolvedNormal,projectedNormalReady);
+    let projected = shadeSurface(v,atlas,true,false,projectedNormal,projectedNormalReady);
+    let local = shadeSurface(v,vec4(color,1.0),true,true,resolvedNormal,true);
+    let blended = mix(projected,local,fixedPrimaryPreviewWeight);
+    let withProjected = select(blended,projected,fixedPrimaryPreviewWeight <= 0.0);
+    return select(withProjected,local,fixedPrimaryPreviewWeight >= 1.0);
+  }
+  if (spxStatic) {
+    let atlas = textureSample(diffuse,baseSampler,clamp(v.atlasUv,vec2(0.0),vec2(1.0))).rgb;
+    let requiresNativeDetail = v.position.w > 1.0/${spxLayout.detailFadeEndDepthMeters}.0;
+    let useAtlas = (requiresNativeDetail && !spxDetailReady) || v.decalBlend > 0.0;
+    let local = shadeSurface(v,vec4(color,1.0),true,true,resolvedNormal,true);
+    let fallback = shadeSurface(v,vec4(atlas,1.0),true,false,vec3(0.0),false);
+    return select(local,fallback,useAtlas);
+  }`
+  }
   return shadeSurface(v,vec4(color,1.0),true,true,resolvedNormal,true);
 }
 `;

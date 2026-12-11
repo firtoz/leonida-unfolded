@@ -568,6 +568,34 @@ export function selectStreetVisibility(
         if (write) (bridgeCoverage ??= new Map()).set(child.mesh, write);
       }
   }
+  let terrainFillParents: Set<Chunk> | undefined;
+  if (hasStencil && detail) {
+    for (const [parent, children] of families.skyline) {
+      if (
+        !fallbackTerrain.has(parent) ||
+        parent.visibilityPass !== pass ||
+        aggregateFallback.has(parent) ||
+        !terrainSectorLod.test(parent.mesh.modelName ?? "") ||
+        children.length !== parent.mesh.placementLod!.children
+      )
+        continue;
+      // Draw a complete terrain family from fine to coarse so the parent
+      // fills any pixels left open by the child coverage stencil.
+      if (
+        children.some((child) => child.visibilityPass === pass) &&
+        children.every((child) => {
+          if (child.visibilityPass !== pass) return !inView(child.bounds, Infinity);
+          const distance = child.mesh.placementLod?.distance;
+          return (
+            fallbackTerrain.has(child) &&
+            distance !== undefined &&
+            streetLodInRange(child.bounds, camera.eye, distance)
+          );
+        })
+      )
+        (terrainFillParents ??= new Set()).add(parent);
+    }
+  }
   const pairedCanopyChildren = new Set<Chunk>();
   for (const child of canopyChildren) {
     const lod = child.mesh.vegetationLod!;
@@ -688,6 +716,7 @@ export function selectStreetVisibility(
     bridgeFallbacks,
     bridgeParents,
     skylineChildren,
+    terrainFillParents,
     skylineCoverage,
     preciseBridgeCoverage,
     bridgeCoverage,

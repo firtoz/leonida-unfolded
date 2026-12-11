@@ -86,12 +86,14 @@ export type StreetDiffuseCutout = readonly [
 export type SurfaceInstancePalette = Pick<PropMaterialLayers, "palette" | "paletteKey"> & {
   zeroDirtOnly?: true;
 };
+export type TerrainLodDiffuse = { secondary: string };
 type MaterialSpan = {
   first: number;
   count: number;
   texture: string | null;
   unsupportedEffect?: number;
   vertexPalette?: true;
+  terrainLodDiffuse?: TerrainLodDiffuse;
   bump?: string;
   bumpStrength?: number;
   ground?: boolean;
@@ -138,6 +140,7 @@ export type AppearanceBuilder = {
   waterScum?: string;
   mixedWater?: boolean;
   packedVegetationTint?: true;
+  instanceBaseColor?: true;
   ordinaryPropLayers?: true;
   mixedTintSelectors?: true;
   placementLayer?: PlacementLayer;
@@ -168,11 +171,15 @@ export type StreetChunk = StreetMesh & {
     | "prop";
   interior?: InteriorMembership;
   inlandWater?: StreetInlandWaterTile;
+  pauseMapWater?: { directFootprintIndices: number };
   roller?: StreetRoller;
   geometryKey?: string;
   packedSlodCenter?: readonly [number, number, number];
+  packedSlodProjection?: readonly [horizontal: number, vertical: number];
   packedVegetationTint?: true;
+  instanceBaseColor?: true;
   cropCanopy?: true;
+  canopyCoverage?: readonly [floor: number, scale: number];
   canopyExtents?: Uint8Array<ArrayBuffer>;
   vegetationLinearFade?: true;
   vegetationLod?: {

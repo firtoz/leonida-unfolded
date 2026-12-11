@@ -103,7 +103,7 @@ struct CanopyMaterial {
   cropRange:vec4<f32>,
   viewWeights:vec4<f32>,
   diffuseTint:vec4<f32>,
-  tintRamp:vec4<f32>,
+  tintRampAndCoverage:vec4<f32>,
   extents:array<vec4<u32>,${streetCanopyExtentBytes / 16}>,
 }
 @group(1) @binding(0) var canopyAtlas:texture_2d<f32>;
@@ -182,7 +182,8 @@ fn projectCanopy(point:vec4<f32>,uv:vec2<f32>,pivot:vec3<f32>,
   let toward=select(vec3(1.0,0.0,0.0),safeNormalize(localEye),dot(localEye,localEye)>${basis.minimumEyeDistanceSquared});
   let axis=select(select(vec3(0.0,0.0,1.0),vec3(0.0,1.0,0.0),uv.y==1.0),vec3(1.0,0.0,0.0),uv.y==0.0);
   let right=canopyRight(axis,toward);
-  let aspect=select(vec2(1.0),crop.xy,crop.x>0.0);
+  let regularAspect=select(vec2(1.0),crop.xy,crop.x>0.0);
+  let aspect=select(regularAspect,canopy.cropRange.xy,canopy.slodCenter.w>0.0);
   let selection=canopyViews(toward);
   let ids=vec3<u32>(u32(dot(selection.tiles[0],vec2(1.0,8.0))),
     u32(dot(selection.tiles[1],vec2(1.0,8.0))),u32(dot(selection.tiles[2],vec2(1.0,8.0))));
@@ -213,7 +214,7 @@ fn projectCanopy(point:vec4<f32>,uv:vec2<f32>,pivot:vec3<f32>,
   }
   let ray=safeNormalize(card-localEye);
   let handoff=select(1.0,clamp((instanceDistance-canopy.cropRange.x)/max(1e-6,canopy.cropRange.y-canopy.cropRange.x),0.0,1.0),
-    canopy.cropRange.y>canopy.cropRange.x);
+    canopy.slodCenter.w==0.0&&canopy.cropRange.y>canopy.cropRange.x);
   let normalMatrix=transpose(mat3x3(cx,cy,cz))*sign(determinant);
   out.world=centerWorld+transform*card;
   out.position=frame.camera*vec4(out.world,1.0);
@@ -244,6 +245,11 @@ fn canopyDepthTap(uv:vec2<f32>,weight:f32)->vec4<f32>{
   if(canopy.cropRange.w>0.0){return textureSampleBias(canopyAtlas,canopySampler,uv,lod);}
   return textureSampleLevel(canopyAtlas,canopySampler,uv,lod);
 }
+fn canopyOrderedThreshold(pixel:vec2<f32>)->f32{
+  let order=array(.1,.8,.5,.7,.4,.3,.6,.2,.9);
+  let xy=vec2<u32>(pixel)%3u;
+  return order[xy.y*3u+xy.x];
+}
 fn shadeCanopy(v:CanopyVertex)->vec4<f32>{
   let side=vec2(.5,0.0);
   let d0=canopyDepthTap(colorAtlasUV(v.views.x,v.uv0.xy)+side,v.weights.x);
@@ -262,17 +268,23 @@ fn shadeCanopy(v:CanopyVertex)->vec4<f32>{
     textureSampleGrad(canopyAtlas,canopySampler,c,dx[2],dy[2])*v.weights.z;
   let pixel=vec2(v.position.x,frame.viewport.y-v.position.y);
   let threshold=fract(${dither.scale}*fract(dot(pixel,vec2(${dither.x},${dither.y}))));
-  if(total<=0.0||(v.coverage.x<1.0&&v.coverage.x<=threshold)){discard;}
-  if(v.crop.x>0.0){
-    let order=array(.1,.8,.5,.7,.4,.3,.6,.2,.9);
-    let xy=vec2<u32>(pixel)%3u;
-    let cover=2.0*v.crop.w*v.coverage.y*v.coverage.x*max(0.0,value.a-v.crop.z);
-    if(cover<order[xy.y*3u+xy.x]){discard;}
-  }else if(value.a<${streetDiffuseCutoutAlpha}){discard;}
+  let regularCoverage=canopy.tintRampAndCoverage.zw;
+  if(total<=0.0){discard;}
+  if(regularCoverage.y>0.0){
+    // The sampled alpha carries the reprojected slot-zero coverage with unit gain.
+    let cover=2.0*regularCoverage.y*v.coverage.x*clamp(value.a-regularCoverage.x,0.0,1.0);
+    if(cover<canopyOrderedThreshold(pixel)){discard;}
+  }else{
+    if(v.coverage.x<1.0&&v.coverage.x<=threshold){discard;}
+    if(v.crop.x>0.0){
+      let cover=2.0*v.crop.w*v.coverage.y*v.coverage.x*max(0.0,value.a-v.crop.z);
+      if(cover<canopyOrderedThreshold(pixel)){discard;}
+    }else if(value.a<${streetDiffuseCutoutAlpha}){discard;}
+  }
   let toEye=frame.eye.xyz-v.world;
   let distance=length(toEye);
   let toward=safeNormalize(toEye);
-  let tint=mix(vec3(1.0),canopy.diffuseTint.xyz,clamp((v.viewDepth-canopy.tintRamp.x)*canopy.tintRamp.y,0.0,1.0));
+  let tint=mix(vec3(1.0),canopy.diffuseTint.xyz,clamp((v.viewDepth-canopy.tintRampAndCoverage.x)*canopy.tintRampAndCoverage.y,0.0,1.0));
   let base=srgbColor(value.rgb/max(value.a,1e-5))*tint;
   var normal=v.facing.xyz;
   if(frame.eye.w<=0.0){
@@ -288,9 +300,9 @@ fn shadeCanopy(v:CanopyVertex)->vec4<f32>{
   let point=v.world+toward*(v.facing.w*shift);
   let incidence=dot(normal,frame.sunDirection.xyz);
   let sunlit=shadowVisibility(point,normal,frame.sunDirection.xyz)*cloudSunVisibility(point);
-  let ambient=mix(frame.groundLight.xyz,frame.skyLight.xyz,normal.z*.5+.5);
+  let ambient=unoccludedAmbientIrradiance(normal);
   let back=max(0.0,-incidence)*smoothstep(${leaf.start},${leaf.end},dot(-toward,frame.sunDirection.xyz));
-  let light=ambient+frame.sunlight.xyz*sunlit*(vec3(max(0.0,incidence))+vec3(${leaf.red},1.0,${leaf.blue})*(${leaf.strength}*back));
+  let light=ambient+surfaceSunlight(point.z)*sunlit*(vec3(max(0.0,incidence))+vec3(${leaf.red},1.0,${leaf.blue})*(${leaf.strength}*back));
   let linear=linearColor(base)*light;
   let haze=mix(frame.horizon.xyz,frame.zenith.xyz,.15*max(0.0,-toward.z));
   return vec4(mix(srgbColor(linear/(1.0+.24*linear)),haze,atmosphereHaze(distance,v.world.z)),1.0);

@@ -34,6 +34,9 @@ import {
   streetWebgpuTerrainTable as terrainTable,
   streetWebgpuOverviewBatch as overviewBatch,
   streetWebgpuOrderedMeshBatch as orderedMesh,
+  streetWebgpuFrameAirExtinctionWord,
+  streetWebgpuFrameSunTransmittanceWord,
+  streetWebgpuFrameSkyIrradianceWord,
 } from "./street-webgpu-constants";
 import type { StreetFocusCutoutDraw } from "./street-webgpu-pipeline-types";
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
@@ -133,6 +136,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
       this.updateInstancePreparationScope(camera, origin, drawable);
     if (!drawable) return;
     this.frame++;
+    this.terrainTableRebuilt = false;
     this.orderedMeshBuilds = 0;
     if (this.overviewBatch && this.frame - this.overviewBatch.frame >= overviewBatch.idleFrames)
       this.releaseOverviewBatch();
@@ -230,6 +234,8 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
       uniform.set(lighting.horizonColor, 36);
       uniform.set(lighting.zenithColor, 40);
       uniform.set(lighting.fogProfile, 44);
+      uniform.set(lighting.hazeAirProfile, streetWebgpuFrameAirExtinctionWord);
+      uniform.set(lighting.solarTransmittance, streetWebgpuFrameSunTransmittanceWord);
       uniform[47] = camera.eye[2] + origin[2];
     }
     uniform.set([width, height], 48);
@@ -280,6 +286,9 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     );
     if (lighting && this.usesFoliageCoverage) this.foliageCoverage?.prepare(encoder, camera.eye);
     this.sky.prepare(encoder, camera, lighting, origin, this.skyMotion);
+    const irradianceBlend = this.sky.copyIrradiance(encoder, this.camera);
+    if (lighting) uniform.set(lighting.ambientSkyGain, streetWebgpuFrameSkyIrradianceWord);
+    uniform[streetWebgpuFrameSkyIrradianceWord + 3] = irradianceBlend;
     uniform[55] = 0;
     if (this.sky.cloudShadowSample && lighting) {
       uniform.set(this.sky.cloudShadowSample, 52);
@@ -648,6 +657,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     this.retiredTerrainTextures = undefined;
     if (this.terrainCellBatch?.invalid) this.releaseTerrainCellBatch();
     if (this.inspection?.active) this.inspection.finish();
+    if (this.terrainTableRebuilt) this.retireUnusedTerrainTables();
     if (this.inspectionImageReaders?.length) {
       const readers = this.inspectionImageReaders;
       this.inspectionImageReaders = undefined;

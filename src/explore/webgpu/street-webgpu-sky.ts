@@ -12,7 +12,11 @@ import {
   streetSkyEnvironment,
 } from "../environment/street-sky-constants";
 import { streetSkyScatteringAltitudes } from "../environment/street-sky-scattering";
-import { streetWebgpuDepthFormat } from "./street-webgpu-constants";
+import { streetWebgpuDepthFormat, streetWebgpuFrameFloats } from "./street-webgpu-constants";
+import {
+  streetWebgpuSkyIrradianceBytes,
+  streetWebgpuSkyIrradianceProjection,
+} from "./street-webgpu-sky-irradiance";
 import type { StreetWebgpuQualityOptions } from "./street-webgpu-quality";
 import type { StreetWebgpuWaterSky } from "./street-webgpu-water";
 import { StreetWebgpuClouds } from "./street-webgpu-clouds";
@@ -38,6 +42,9 @@ type Environment = {
   view: GPUTextureView;
   levels: GPUTextureView[];
   mipGroups: GPUBindGroup[];
+  irradiance: GPUBuffer;
+  irradianceGroup: GPUBindGroup;
+  irradianceRevision: number;
 };
 
 export class StreetWebgpuSky {
@@ -69,12 +76,16 @@ export class StreetWebgpuSky {
   private available = false;
   private previousAmount = 0;
   private hdr = false;
+  private copiedCurrentIrradianceRevision = 0;
+  private copiedPreviousIrradianceRevision = 0;
+  private irradianceRevision = 0;
 
   private constructor(
     private readonly device: GPUDevice,
     private readonly bakePipeline: GPURenderPipeline,
     private readonly screenPipeline: GPURenderPipeline,
     private readonly mipPipeline: GPURenderPipeline,
+    private readonly irradiancePipeline: GPUComputePipeline,
     private readonly clouds: StreetWebgpuClouds,
     private readonly shadowPipeline: GPUComputePipeline,
     private highContrastClouds: boolean,
@@ -145,10 +156,18 @@ export class StreetWebgpuSky {
             : undefined,
       });
     };
-    const [bake, screen, mip, clouds, shadow] = await Promise.all([
+    const [bake, screen, mip, irradiance, clouds, shadow] = await Promise.all([
       pipeline("bake", skyFormat),
       pipeline("screen", format),
       pipeline("mip", skyFormat),
+      device.createComputePipelineAsync({
+        label: "Explore diffuse sky irradiance",
+        layout: "auto",
+        compute: {
+          module: device.createShaderModule({ code: streetWebgpuSkyIrradianceProjection }),
+          entryPoint: "project",
+        },
+      }),
       StreetWebgpuClouds.create(device),
       device.createComputePipelineAsync({
         label: "Explore cloud sunlight bake",
@@ -167,6 +186,7 @@ export class StreetWebgpuSky {
       bake,
       screen,
       mip,
+      irradiance,
       clouds,
       shadow,
       quality?.highContrastClouds === true,
@@ -245,7 +265,28 @@ export class StreetWebgpuSky {
         ],
       }),
     );
-    return { texture, view: texture.createView(), levels, mipGroups };
+    const irradiance = this.device.createBuffer({
+      label: "Explore diffuse sky coefficients",
+      size: streetWebgpuSkyIrradianceBytes,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
+    });
+    const irradianceGroup = this.device.createBindGroup({
+      layout: this.irradiancePipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: levels[0] },
+        { binding: 1, resource: this.linear },
+        { binding: 2, resource: { buffer: irradiance } },
+      ],
+    });
+    return {
+      texture,
+      view: texture.createView(),
+      levels,
+      mipGroups,
+      irradiance,
+      irradianceGroup,
+      irradianceRevision: 0,
+    };
   }
 
   private writeAtmosphere(
@@ -344,17 +385,25 @@ export class StreetWebgpuSky {
     pass.setBindGroup(0, this.bakeGroup);
     pass.draw(3);
     pass.end();
-    if (row + rows === height)
-      for (let i = 1; i < mipLevels; i++) {
-        const mip = encoder.beginRenderPass({
-          label: "Setup · Sky environment mip",
-          colorAttachments: [{ view: target.levels[i], loadOp: "clear", storeOp: "store" }],
-        });
-        mip.setPipeline(this.mipPipeline);
-        mip.setBindGroup(0, target.mipGroups[i - 1]);
-        mip.draw(3);
-        mip.end();
-      }
+    if (row + rows !== height) return;
+    for (let i = 1; i < mipLevels; i++) {
+      const mip = encoder.beginRenderPass({
+        label: "Setup · Sky environment mip",
+        colorAttachments: [{ view: target.levels[i], loadOp: "clear", storeOp: "store" }],
+      });
+      mip.setPipeline(this.mipPipeline);
+      mip.setBindGroup(0, target.mipGroups[i - 1]);
+      mip.draw(3);
+      mip.end();
+    }
+    if (this.hdr) {
+      const project = encoder.beginComputePass({ label: "Setup · Diffuse sky irradiance" });
+      project.setPipeline(this.irradiancePipeline);
+      project.setBindGroup(0, target.irradianceGroup);
+      project.dispatchWorkgroups(1);
+      project.end();
+      target.irradianceRevision = ++this.irradianceRevision;
+    } else target.irradianceRevision = 0;
   }
 
   private updateCloudShadow(
@@ -500,6 +549,35 @@ export class StreetWebgpuSky {
         0,
       ]),
     );
+  }
+
+  copyIrradiance(encoder: GPUCommandEncoder, camera: GPUBuffer) {
+    const current = this.current;
+    if (!this.available || !this.hdr || !current?.irradianceRevision) return -1;
+    const base = streetWebgpuFrameFloats * Float32Array.BYTES_PER_ELEMENT;
+    if (this.copiedCurrentIrradianceRevision !== current.irradianceRevision) {
+      encoder.copyBufferToBuffer(
+        current.irradiance,
+        0,
+        camera,
+        base,
+        streetWebgpuSkyIrradianceBytes,
+      );
+      this.copiedCurrentIrradianceRevision = current.irradianceRevision;
+    }
+    const previous = this.spare;
+    if (!(this.previousAmount > 0) || !previous?.irradianceRevision) return 0;
+    if (this.copiedPreviousIrradianceRevision !== previous.irradianceRevision) {
+      encoder.copyBufferToBuffer(
+        previous.irradiance,
+        0,
+        camera,
+        base + streetWebgpuSkyIrradianceBytes,
+        streetWebgpuSkyIrradianceBytes,
+      );
+      this.copiedPreviousIrradianceRevision = previous.irradianceRevision;
+    }
+    return this.previousAmount;
   }
 
   draw(pass: GPURenderPassEncoder) {

@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
+import { nativeCanopyAtlasPrefix } from "../src/explore/foliage/street-canopy-atlas";
+import type { StreetChunk } from "../src/explore/assets/street-mesh";
 import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
 import {
+  streetWebgpuCanopyResidency,
   streetWebgpuTextureSourceBudgetBytes,
   streetWebgpuTextureUploadBytesPerFrame,
 } from "../src/explore/webgpu/street-webgpu-constants";
@@ -87,4 +90,64 @@ test("the next frame can reclaim an unused reload and hard foreground pressure c
     expect(preview["textureSources"].has(target)).toBeFalse();
     expect(preview["textureSources"].has(arrival)).toBeTrue();
   }
+});
+
+test("only an uncapped packed canopy draw recovers an unplanned visible atlas", () => {
+  const { preview, target } = stagingFixture();
+  preview["forgetTextureSource"](target);
+  const mesh = {
+    packedSlodCenter: [0, 0, 0],
+    instances: { affine: true, poses: new Float32Array(16) },
+  } as StreetChunk;
+  Object.assign(preview, {
+    pass: {},
+    detailedCanopyInputs: new Map(),
+  });
+  const draw = (ranges?: { first: number; count: number }[]) =>
+    preview.drawCanopy(mesh, 0, 6, target, ranges, undefined, 0, 0);
+  expect(draw([])).toBeFalse();
+  expect(preview.wantsVisibleColorTexture(target)).toBeFalse();
+  expect(draw([{ first: 0, count: 1 }])).toBeFalse();
+  expect(preview.wantsVisibleColorTexture(target)).toBeTrue();
+  preview["missingVisibleColorInputs"].clear();
+  Object.assign(preview, {
+    residency: { textureBytes: streetWebgpuCanopyResidency.textureBudgetBytes },
+  });
+  expect(draw()).toBeFalse();
+  expect(preview.wantsVisibleColorTexture(target)).toBeFalse();
+});
+
+test("canopy-only staging pressure keeps this frame's visible reload pending", () => {
+  const { preview, target, arrival } = stagingFixture();
+  const budget = streetWebgpuCanopyResidency.sourceBudgetBytes;
+  const source = preview["textureSources"].get(target)!;
+  Object.assign(preview, {
+    canopyAtlasKeys: new Set(),
+    canopyAtlasSourceBytes: budget,
+    textureSourceBytes: budget,
+    rejectedCanopySources: new WeakMap(),
+  });
+  const sourceKey = nativeCanopyAtlasPrefix + "target";
+  Object.assign(source, { sourceKey, sourceBytes: budget, frame: 0 });
+  preview["missingVisibleColorInputs"].add(target);
+  const install = () =>
+    preview["installTextureSource"](
+      arrival,
+      source.levels,
+      "rgba8unorm",
+      1,
+      4,
+      false,
+      nativeCanopyAtlasPrefix + "arrival",
+    );
+  install();
+  expect(preview["textureSources"].has(target)).toBeTrue();
+  expect(preview["textureSources"].has(arrival)).toBeFalse();
+  expect(preview["canopyAtlasSourceBytes"]).toBe(budget);
+  preview["missingVisibleColorInputs"].clear();
+  preview["frame"]++;
+  install();
+  expect(preview["textureSources"].has(target)).toBeFalse();
+  expect(preview["textureSources"].has(arrival)).toBeTrue();
+  expect(preview["canopyAtlasSourceBytes"]).toBe(source.levels[0].bytes.byteLength);
 });

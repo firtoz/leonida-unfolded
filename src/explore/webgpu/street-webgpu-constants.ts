@@ -1,3 +1,4 @@
+import { streetSkyIrradiance, streetSolarTransmittance } from "../environment/street-sky-constants";
 export const streetWebgpuRendererParameter = "exploreRenderer";
 export const streetWebgpuRendererValue = "webgpu";
 export const streetWebgpuWorkerRendererValue = "webgpu-worker";
@@ -74,7 +75,13 @@ export const streetWebgpuVertexLayout = {
   normalOffsetBytes: 24,
   tintOffsetBytes: 32,
 } as const;
-export const streetWebgpuFrameFloats = 60;
+export const streetWebgpuFrameAirExtinctionWord = 60;
+export const streetWebgpuFrameSunTransmittanceWord = streetWebgpuFrameAirExtinctionWord + 4;
+export const streetWebgpuFrameSkyIrradianceWord =
+  streetWebgpuFrameSunTransmittanceWord + 4 * streetSolarTransmittance.entries;
+export const streetWebgpuFrameFloats = streetWebgpuFrameSkyIrradianceWord + 4;
+export const streetWebgpuFrameGpuFloats =
+  streetWebgpuFrameFloats + 8 * streetSkyIrradiance.coefficients;
 export const streetWebgpuFrameQuality = {
   word: 50,
   foliageCoverage: 1 << 0,
@@ -242,10 +249,12 @@ export const streetWebgpuTerrainSectorPageUniform = {
   active: 8 * 4 + 3, // flags.w
   floats: 9 * 4,
 } as const;
+export const streetWebgpuTerrainProjectionMode = { none: 0, detail: 1, spxStatic: 2 } as const;
 export const streetWebgpuTerrainSectorPageMode = { baked: 1, relief: 2, blend: 3 } as const;
 export const streetWebgpuTerrainReliefTextureSlot = 5;
 export const streetWebgpuTerrainMaterialFloats = 31 * 4;
 export const streetWebgpuDetailNormalStrengthWord = 14 * 4;
+export const streetWebgpuStaticLayerModeWord = streetWebgpuTerrainMaterialFloats + 7;
 export const streetWebgpuStaticMaterialFloats = 38 * 4;
 export const streetWebgpuStaticDirtTextureSlot = 7;
 export const streetWebgpuLayeredMaterialFloats = 39 * 4;

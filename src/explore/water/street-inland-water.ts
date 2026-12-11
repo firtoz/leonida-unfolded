@@ -8,7 +8,12 @@ const materialFields = {
   surface: [joaat("usesurfacemap"), joaat("watersurfacemaptexture")],
 } as const;
 type MapBinding = { enabled: boolean; texture: string | null };
-type InlandWaterMaps = { flow: MapBinding; height: MapBinding; surface: MapBinding };
+type InlandWaterMaps = {
+  flow: MapBinding;
+  height: MapBinding;
+  surface: MapBinding;
+  archiveMedium?: true;
+};
 export type StreetInlandWaterPart = {
   first: number;
   count: number;
@@ -76,7 +81,15 @@ export function readStreetInlandWaterMaps(
   const flow = read(materialFields.flow),
     height = read(materialFields.height),
     surface = read(materialFields.surface);
-  if (flow && height && surface) return { flow, height, surface };
+  if (!(flow && height && surface)) return;
+  const gate = constants.get(streetInlandWater.materialMediumOverride);
+  let archiveMedium: true | undefined;
+  if (surface.enabled && gate !== undefined && gate >>> r.componentShift === 1) {
+    const offset = (gate >>> r.offsetShift) & r.offsetMask;
+    const base = reference(pointers + 8 * buffers.indexOf(gate & r.bufferIndexMask), offset + 4);
+    if (base >= 0 && data.getUint32(base + offset, true) === 0) archiveMedium = true;
+  }
+  return { flow, height, surface, archiveMedium };
 }
 
 export function waterHeightCoverageKey(part: StreetInlandWaterPart) {

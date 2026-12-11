@@ -812,26 +812,32 @@ export function finishStreetWorldFrame(
     const packets = water
       .filter((entry) => !useWaterDepthProof || !entry.coveredByOpaqueDepth)
       .sort((a, b) => Number(a.ocean) - Number(b.ocean))
-      .flatMap(({ mesh, first, count, ranges, ocean, clip }) => {
-        const packet = { mesh, first, count, ranges, ocean, clip };
-        if (
-          !rendererReview.waterHeightCoverage ||
-          ocean ||
-          !mesh.inlandWater?.uv ||
-          first !== 0 ||
-          count !== mesh.indices.length
-        )
+      .flatMap(({ mesh, first, count, ranges, ocean, clip, bounds, nativeWaterOwners }) => {
+        const packet = {
+          mesh,
+          first,
+          count,
+          ranges,
+          ocean,
+          clip,
+          ownership: nativeWaterOwners && { bounds, owners: nativeWaterOwners },
+        };
+        const authored = mesh.inlandWater?.parts;
+        if (ocean || !authored?.length || first !== 0 || count !== mesh.indices.length)
           return [packet];
-        const parts = mesh.inlandWater.parts.map((part) => {
-          const key = waterHeightCoverageKey(part);
+        const coverageEnabled = rendererReview.waterHeightCoverage && Boolean(mesh.inlandWater?.uv);
+        const parts = authored.map((part) => {
+          const key = coverageEnabled ? waterHeightCoverageKey(part) : undefined;
+          const archiveMedium = !clip && !mesh.instances && Boolean(part.maps?.archiveMedium);
           return {
             ...packet,
             first: part.first,
             count: part.count,
+            archiveMedium,
             coverage: key ? this.terrainTextures.get(key) : undefined,
           };
         });
-        return parts.some((part) => part.coverage) ? parts : [packet];
+        return parts.some((part) => part.coverage || part.archiveMedium) ? parts : [packet];
       });
     preview.drawWater(
       packets,

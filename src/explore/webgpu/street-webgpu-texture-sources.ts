@@ -532,7 +532,14 @@ export const streetWebgpuTextureSources: StreetWebgpuTextureSourcesMethods &
           break;
         if (
           nativeCanopySource(source.sourceKey) &&
-          !this.retainCanopyAtlas(oldest, source.sourceKey)
+          !this.retainCanopyAtlas(oldest, source.sourceKey) &&
+          // A visible reload can arrive before its paced upload has a slot.
+          !(
+            this.reloadedTextureInputs.has(oldest) &&
+            !this.textures.has(oldest) &&
+            (source.frame === this.frame ||
+              ("webgl" in oldest && this.missingVisibleColorInputs.has(oldest)))
+          )
         )
           this.forgetTextureSource(oldest);
       }

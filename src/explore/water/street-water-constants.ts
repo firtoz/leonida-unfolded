@@ -1,3 +1,17 @@
+export const streetWaterOpticalDepth = { inlandFallbackMeters: 1.25 } as const;
+
+export const streetWaterRoughness = {
+  bindings: { moments: 17, momentSampler: 18, reflectance: 19 },
+  // Thirteen existing water fragment textures, before coverage and shadows.
+  textureSlots: { smooth: 13, additional: 2 },
+  lutSide: 33,
+  sampleCount: 1024,
+  workgroup: 8,
+  anisotropy: 4,
+  slopeCenter: [0.4713, 0.626],
+  slopeScale: 1.47,
+} as const;
+
 export const streetWaterMaterial = { local: 67, ocean: 71 } as const;
 
 export const streetOceanRenderBatch = {
@@ -39,7 +53,14 @@ export const streetInlandWater = {
     halfOne: 0x3c00,
     coveredByte: 255,
   },
+  materialMediumOverride: 0x7c9d1a97,
   coverageBinding: { group: 1, texture: 0 },
+} as const;
+export const streetWaterOwnership = {
+  binding: 1,
+  cellMeters: 8,
+  headerWords: 5,
+  triangleWords: 6,
 } as const;
 export const streetWaterWave = {
   nearMeters: 35,

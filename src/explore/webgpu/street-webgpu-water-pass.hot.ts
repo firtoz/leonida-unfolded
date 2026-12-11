@@ -94,7 +94,7 @@ export const streetWebgpuWaterPassHot: StreetWebgpuWaterPassHotMethods &
             (texture, count) => this.encodeTextureMips(texture, count, 0, encoder),
           )
         : undefined;
-    this.pass = this.water.draw(
+    const submitted = this.water.draw(
       encoder,
       {
         ...frame,
@@ -112,8 +112,9 @@ export const streetWebgpuWaterPassHot: StreetWebgpuWaterPassHotMethods &
       draws,
       (texture, count, layer) => this.encodeTextureMips(texture, count, layer),
     );
+    this.pass = submitted.pass;
     if (this.sceneDraws)
-      for (const { packet } of draws)
+      for (const { packet } of submitted.draws)
         this.sceneDraws.water += packet.mesh.instances && packet.ranges ? packet.ranges.length : 1;
     this.drewWater = true;
     this.ready = true;

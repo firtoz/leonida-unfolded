@@ -1,5 +1,6 @@
 export const streetSkyEnvironment = {
   legacyScatteringWeight: 0.64,
+  displayRadianceShoulder: 0.58,
   width: 1024,
   height: 256,
   mipLevels: 6,
@@ -38,3 +39,45 @@ export function streetCloudShadowRegion(xKm: number, yKm: number) {
   const bottom = Math.round(yKm / snapKm) * snapKm - spanKm / 2;
   return [left, bottom, spanKm] as const;
 }
+
+// The directional light transmittance LUT stores quartically spaced heights.
+// The preview integrates the authored clear-air layers on the CPU.
+export const streetSolarTransmittance = {
+  entries: 16,
+  maximumHeightMeters: 8000,
+  integrationSteps: 32,
+} as const;
+
+export const streetAerialHaze = {
+  fallbackAirExtinctionPerMeter: 0.000105,
+  minimumLocalFalloffMeters: 0.0001,
+  thinLayerLimit: 0.01,
+} as const;
+
+// Native sky-to-SH samples the upper hemisphere with a 32-point bit-reversed set.
+export const streetSkyIrradianceProjectionBasis = [
+  ".375+1.875*d.z*d.z",
+  "2.0*d.x",
+  "2.0*d.y",
+  "2.0*d.z",
+  "1.875*(d.x*d.x-d.z*d.z)",
+  "1.875*(d.y*d.y-d.z*d.z)",
+  "3.75*d.x*d.y",
+  "3.75*d.x*d.z",
+  "3.75*d.y*d.z",
+] as const;
+export const streetSkyIrradianceSurfaceBasis = [
+  "1.0",
+  "n.x",
+  "n.y",
+  "n.z",
+  "n.x*n.x",
+  "n.y*n.y",
+  "n.x*n.y",
+  "n.x*n.z",
+  "n.y*n.z",
+] as const;
+export const streetSkyIrradiance = {
+  directions: 32,
+  coefficients: streetSkyIrradianceProjectionBasis.length,
+} as const;

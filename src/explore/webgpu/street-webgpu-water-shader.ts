@@ -1,13 +1,19 @@
 import { streetNearPlane } from "../world/street-grid";
+import { streetSkyEnvironment } from "../environment/street-sky-constants";
 import {
   streetInlandWater,
+  streetWaterOpticalDepth,
   streetWaterMaterial as material,
   streetWaterWave as waves,
   streetOceanSpectrum,
+  streetWaterRoughness,
 } from "../water/street-water-constants";
 
+import { streetWebgpuWaterOwnershipShader } from "./street-webgpu-water-ownership-shader";
+import { streetWebgpuWaterRoughnessShader } from "./street-webgpu-water-roughness-shader";
+
 const orderedPair = (values: readonly [number, number]) => values.join(",");
-export const streetWebgpuWaterShader = (coverage: boolean) => `
+export const streetWebgpuWaterShader = (coverage: boolean, moments = false) => `
 struct WaterParameters {
   originTime: vec4<f32>,
   headingFar: vec4<f32>,
@@ -46,6 +52,9 @@ override inlandWaterCoverageEnabled: bool = false;`
     : ""
 }
 
+${streetWebgpuWaterOwnershipShader}
+override archivedInlandMedium: bool = false;
+override pauseMapOpticalDepth: bool = false;
 const waveA=vec2(${orderedPair(waves.primary)});
 const waveB=vec2(${orderedPair(waves.secondary)});
 struct WaterVertex {
@@ -86,7 +95,7 @@ fn waterNoise(p: vec2<f32>) -> f32 {
     mix(grain(vec3(cell+vec2(0,1),0.0)),grain(vec3(cell+vec2(1,1),0.0)),f.x),f.y);
 }
 fn unpackSlope(value: vec4<f32>) -> vec2<f32> {
-  return select((value.rg*255.0-128.0)/127.0,(value.ag-vec2(.4713,.6260))*1.47,water.flags.z>0.0);
+  return select((value.rg*255.0-128.0)/127.0,(value.ag-vec2(${streetWaterRoughness.slopeCenter.join(",")}))*${streetWaterRoughness.slopeScale},water.flags.z>0.0);
 }
 fn waterDistance(depth:f32) -> f32 {
   return ${streetNearPlane}/max(.000001,1.0-depth+${streetNearPlane}/water.headingFar.z);
@@ -95,10 +104,17 @@ fn waterSky(direction: vec3<f32>) -> vec3<f32> {
   let uv=vec2(atan2(direction.y,direction.x)*(.5/3.14159265)+.5,sqrt(max(0.0,direction.z)));
   var value=textureSampleLevel(waterEnvironment,waterSkySampler,uv,2.0).rgb;
   if(water.flags.y>0.0) { value=mix(value,textureSampleLevel(waterPrevious,waterSkySampler,uv,2.0).rgb,water.flags.y); }
-  return select(linearColor(value),value,water.flags.x>0.0);
+  // Match the visible sky's HDR display curve. Legacy sky data is already display mapped.
+  return select(
+    linearColor(value),
+    value/(1.0+${streetSkyEnvironment.displayRadianceShoulder}*value),
+    water.flags.x>0.0
+  );
 }
+${moments ? streetWebgpuWaterRoughnessShader : ""}
 fn shadeWater(v:WaterVertex) -> vec4<f32> {
   let ocean=v.ocean!=0u;
+  let useInlandAtlas=archivedInlandMedium&&!ocean;
   let lit=frame.eye.w>0.0;
   let time=water.originTime.z;
   let p=v.world.xy+water.originTime.xy;
@@ -166,7 +182,8 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
   let reflected=reflect(-view,normal);
   let cosine=clamp(dot(normal,view),0.0,1.0);
   let fresnel=pow(1.0-cosine,4.0);
-  var depth=select(1.25,v.uv.x,ocean);
+  let previewBed=pauseMapOpticalDepth&&v.uv.y>0.0;
+  var depth=select(select(${streetWaterOpticalDepth.inlandFallbackMeters},max(v.uv.x,0.0),previewBed),v.uv.x,ocean);
   let hasBackdrop=water.viewport.z>0.0;
   var waterHasBottom=water.viewport.w==0.0;
   let plane=waterDistance(v.position.z);
@@ -190,12 +207,12 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
     let opticalDepth=depth/max(.28,-ray.z);
     let absorption=1.0-exp(-opticalDepth*.163);
     let shelf=1.0-smoothstep(3.0,25.0,depth);
-    var tint=mix(vec3(.008,.070,.196),vec3(.019,.277,.145),shelf);
+    var integratedScatter=mix(vec3(.008,.070,.196),vec3(.019,.277,.145),shelf)*absorption;
     var extinction=mix(vec3(.218,.145,.121),vec3(.335,.123,.181),shelf);
     var nativeOptics=0.0;
-    var nativeAbsorption=vec3(absorption);
+    ${moments ? "var previewRoughnessWeight=0.0;" : ""}
     let opticsUV=vec2(p.x-water.opticsBounds.x,water.opticsBounds.y-p.y)/max(water.opticsBounds.zw,vec2(1.0));
-    if(water.opticsFlags.x>0.0&&ocean&&all(opticsUV>=vec2(0.0))&&all(opticsUV<=vec2(1.0))){
+    if(water.opticsFlags.x>0.0&&(ocean||useInlandAtlas${moments ? "||(previewBed&&depth>0.0)" : ""})&&all(opticsUV>=vec2(0.0))&&all(opticsUV<=vec2(1.0))){
       var spectralExtinction=textureSampleLevel(waterExtinction,waterClamp,opticsUV,0.0).rgb;
       var spectralScatter=textureSampleLevel(waterScatter,waterClamp,opticsUV,0.0).rgb;
       if(water.opticsFlags.y>0.0){
@@ -211,20 +228,43 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
       }
       if(min(spectralExtinction.r,min(spectralExtinction.g,spectralExtinction.b))>.0005){
         let edge=min(opticsUV,1.0-opticsUV);
-        nativeOptics=smoothstep(0.0,64.0,min(edge.x*water.opticsBounds.z,edge.y*water.opticsBounds.w));
+        let atlasCoverage=smoothstep(0.0,64.0,min(edge.x*water.opticsBounds.z,edge.y*water.opticsBounds.w));
+        ${moments ? "if(previewBed&&depth>0.0){previewRoughnessWeight=atlasCoverage;}" : ""}
+        nativeOptics=select(0.0,atlasCoverage,ocean||useInlandAtlas);
         let density=dot(spectralExtinction,vec3(.2126,.7152,.0722));
         let coastal=max(extinction*.72,spectralExtinction*max(1.0,.162/density));
-        let authoredTint=nativeOptics*mix(.40,.92,smoothstep(1.0,8.0,depth));
-        let sourceTint=clamp(spectralScatter/spectralExtinction,vec3(0.0),vec3(1.0));
-        tint=mix(tint,sourceTint*(1.0+.66*smoothstep(8.0,18.0,depth)),authoredTint);
-        nativeAbsorption=mix(nativeAbsorption,1.0-exp(-opticalDepth*coastal),nativeOptics);
-        extinction=mix(extinction,coastal,nativeOptics);
+        // Integrate the authored scattering and extinction coefficients together.
+        let atlasScatter=min(spectralScatter/spectralExtinction,vec3(1.0))*(1.0-exp(-opticalDepth*spectralExtinction));
+        if(ocean||useInlandAtlas){
+          integratedScatter=mix(integratedScatter,atlasScatter,nativeOptics);
+          extinction=mix(extinction,select(spectralExtinction,coastal,ocean),nativeOptics);
+        }
       }
     }
-    let reflection=min((.0204+.9796*pow(1.0-cosine,5.0))*mix(.37,1.0,smoothstep(-.25,.05,reflected.z)),.86);
+    var interfaceReflection=.0204+.9796*pow(1.0-cosine,5.0);
+    ${
+      moments
+        ? `
+    let momentWeight=previewRoughnessWeight;
+    if (!ocean && momentWeight > 0.0 && water.skyLight.w > 0.0 && water.flags.z > 0.0) {
+      let roughReflection=inlandWaterReflectance(
+        interfaceReflection, cosine, view.xy, rotation, detail, wavePatch,
+        pointDx, pointDy, offshore, offshoreDx, offshoreDy,
+        wide, wideDx, wideDy, fine, fineDx, fineDy,
+      );
+      interfaceReflection=mix(interfaceReflection,roughReflection,momentWeight);
+    }`
+        : ""
+    }
+    let reflection=min(interfaceReflection*mix(.37,1.0,smoothstep(-.25,.05,reflected.z)),.86);
     let sunlit=shadowVisibility(v.world,vec3(0.0,0.0,1.0),sun)*cloudSunVisibility(v.world);
-    var scatter=tint*(water.skyLight.xyz*.70+frame.sunlight.xyz*.59*mix(.46,1.0,sunlit));
-    scatter+=frame.sunlight.xyz*sunlit*shelf*(1.0-cosine)*(1.0-cosine)*.042*(1.0-nativeOptics);
+    var skyIncident=water.skyLight.xyz;
+    if(frame.ambientSkyControl.w>=0.0){
+      skyIncident=bakedDiffuseSky(vec3(0.0,0.0,1.0));
+    }
+    let incidentSunlight=surfaceSunlight(v.world.z);
+    var scatter=integratedScatter*(skyIncident*.70+incidentSunlight*.59*mix(.46,1.0,sunlit));
+    scatter+=incidentSunlight*sunlit*shelf*(1.0-cosine)*(1.0-cosine)*.042*absorption*(1.0-nativeOptics);
     let bounced=normalize(mix(reflected,reflect(-view,vec3(0.0,0.0,1.0)),.36));
     var reflectedSky=waterSky(bounced);
     let mirror=water.reflectionCamera*vec4(v.world.xy,water.reflection.x,1.0);
@@ -245,14 +285,14 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
     let glitter=(pow(lobe,20.0)*mix(.067,.033,shelf)+pow(lobe,52.0)*mix(.175,.125,shelf)+
       pow(lobe,180.0)*mix(.25,.57,wavePatch)*fineGlint)*sunlit*max(0.0,sun.z);
     opacity=1.0-(1.0-absorption)*(1.0-reflection);
-    var added=scatter*nativeAbsorption*(1.0-reflection)+reflectedSky*reflection+frame.sunlight.xyz*glitter;
+    var added=scatter*(1.0-reflection)+reflectedSky*reflection+incidentSunlight*glitter;
     if(ocean&&detail>.01&&depth>.13&&depth<7.0&&sun.z>.15){
       let projected=p+sun.xy*depth/max(.33,sun.z);
       let a=dot(projected,vec2(1.28,1.61))-time*2.1;
       let b=dot(projected,vec2(-1.55,1.11))+time*1.9;
       let caustic=pow(.5+.5*cos(a+sin(b)*1.5)*cos(b+sin(a)*1.3),8.0);
       let visible=(1.0-smoothstep(.3,2.0,length(footprint)))*smoothstep(.13,.55,depth)*exp(-depth*.48);
-      added+=frame.sunlight.xyz*caustic*visible*sunlit*(1.0-reflection)*.028;
+      added+=incidentSunlight*caustic*visible*sunlit*(1.0-reflection)*.028;
     }
     if(hasBackdrop&&waterHasBottom&&ocean&&depth<20.0){
       let heading=water.headingFar.xy;
@@ -294,12 +334,15 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
   color=mix(color,vec3(.81,.93,.89),foam);
   let haze=select(smoothstep(900.0,3700.0,distance),atmosphereHaze(distance,v.world.z),lit);
   let opacityBoost=select(max(max(.92*fresnel,glint*.65),foam),foam,lit);
-  opacity=mix(opacity,1.0,max(opacityBoost,haze));
+  // The opaque destination already includes haze along the view ray.
+  let opacityHaze=select(haze,0.0,lit&&!ocean);
+  opacity=mix(opacity,1.0,max(opacityBoost,opacityHaze));
   let horizon=select(vec3(.54,.67,.75),frame.horizon.xyz,lit);
   return vec4(mix(color,horizon,haze),opacity);
 }
 fn rejectsWater(v:WaterVertex) -> bool {
   if(interiorPortalEnabled&&!insideInteriorPortal(v.position.xy,frame.viewport.xy)){return true;}
+  if(authoredWaterAt(v.world.xy)){return true;}
   ${
     coverage
       ? `

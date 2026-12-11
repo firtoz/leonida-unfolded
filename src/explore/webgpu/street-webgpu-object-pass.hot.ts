@@ -618,7 +618,8 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       poses = instances?.poses,
       tangents = prop?.normal ? mesh.terrainTangents : undefined;
     if (prop?.normal && !tangents) return false;
-    const usesPackedTint = surface === "object" && prop && mesh.packedVegetationTint;
+    const usesPackedTint =
+      surface === "object" && prop && (mesh.packedVegetationTint || mesh.instanceBaseColor);
     const packedTint = usesPackedTint ? mesh.terrainTintUV : undefined;
     if (
       usesPackedTint &&
@@ -871,7 +872,9 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       this.ready = true;
       return true;
     }
-    const filterVegetation = Boolean(usesPackedTint || (mesh.kind === "foliage" && cutout));
+    const filterVegetation = Boolean(
+      (usesPackedTint && mesh.packedVegetationTint) || (mesh.kind === "foliage" && cutout),
+    );
     const customProp =
       prop &&
       (filterVegetation ||
@@ -1323,8 +1326,14 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     if (detailInput && !this.hasTextureInput(detailInput))
       this.missingDetailedCanopyInputs.add(texture);
     const detail = detailInput && this.textureForDraw(detailInput);
-    const material =
-      detail ?? (this.useTextureInput(texture) ? this.textureForDraw(texture) : undefined);
+    if (!detail && !this.useTextureInput(texture)) {
+      // The packed card has a visible draw, but its atlas may be outside the
+      // planned set. In uncapped mode, recover it through the existing queue.
+      if (mesh.packedSlodCenter && !Number.isFinite(this.residency.textureBytes))
+        this.missingVisibleColorInputs.add(texture);
+      return false;
+    }
+    const material = detail ?? this.textureForDraw(texture);
     const geometry = material && this.mesh(mesh, true);
     if (
       !material ||
@@ -1349,13 +1358,17 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
         : streetImposterShapeMode.full;
     const environment = this.canopyEnvironment;
     const tint = this.waterFrame?.lighting ? environment?.octaDiffuseTint : undefined;
+    const coverage = mesh.cropCanopy || mesh.packedSlodCenter ? undefined : mesh.canopyCoverage;
+    // The packed route does not have a regular crop handoff. The same
+    // uniform lanes hold its per-tag projection spans.
+    const packedProjection = mesh.packedSlodProjection;
     const values = [
       ...(mesh.packedSlodCenter ?? [0, 0, 0]),
       Number(Boolean(mesh.packedSlodCenter)),
       ...(fade ?? [0, 0, 0]),
       0,
-      cropStart,
-      cropEnd,
+      mesh.packedSlodCenter ? (packedProjection?.[0] ?? 1) : cropStart,
+      mesh.packedSlodCenter ? (packedProjection?.[1] ?? 1) : cropEnd,
       mode,
       Number(Boolean(detail)),
       ...(environment?.octaViewWeights ?? [0, 0, 0, 0]),
@@ -1363,8 +1376,8 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       0,
       tint?.start ?? 0,
       tint ? 1 / tint.range : 0,
-      0,
-      0,
+      coverage?.[0] ?? 0,
+      coverage?.[1] ?? 0,
     ];
     const signature = values.join(",");
     let parameters = this.canopyParameters.get(mesh);

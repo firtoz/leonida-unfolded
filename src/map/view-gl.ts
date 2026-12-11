@@ -37,7 +37,12 @@ vec4 mapSample(vec2 world) {
 }
 `;
 
-export function makeProgram(gl: WebGL2RenderingContext, vertex: string, fragment: string) {
+export function makeProgram(
+  gl: WebGL2RenderingContext,
+  vertex: string,
+  fragment: string,
+  transformFeedbackVaryings?: string[],
+) {
   const program = gl.createProgram();
   for (const [type, source] of [
     [gl.VERTEX_SHADER, vertex],
@@ -59,6 +64,8 @@ export function makeProgram(gl: WebGL2RenderingContext, vertex: string, fragment
       throw new Error(error ?? "Could not compile the terrain shader.");
     }
   }
+  if (program && transformFeedbackVaryings)
+    gl.transformFeedbackVaryings(program, transformFeedbackVaryings, gl.INTERLEAVED_ATTRIBS);
   gl.linkProgram(program);
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
     const message = gl.getProgramInfoLog(program);

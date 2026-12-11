@@ -633,7 +633,18 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
         }
         if (span.vertexPalette) {
           flush();
-          draw(span.first, span.count, null, false, false, false, undefined, true);
+          draw(
+            span.first,
+            span.count,
+            null,
+            false,
+            false,
+            false,
+            undefined,
+            true,
+            undefined,
+            Boolean(chunk.mesh.instanceBaseColor),
+          );
           continue;
         }
         if (span.water) {
@@ -641,8 +652,10 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
           queueWater(chunk, gpu, span.first, span.count, ranges);
           continue;
         }
-        if (span.terrain) {
+        layeredTerrain: if (span.terrain) {
           const material = span.terrain;
+          const fixedPrimaryPreview = material.parallax?.fixedPrimary === true;
+          if (fixedPrimaryPreview && !previewChunk) break layeredTerrain;
           const sectorBounds = this.sectorTerrainDetail && span.textureBounds;
           const sectorPage =
             sectorBounds && material.sectorPage && this.textures.get(material.sectorPage);
@@ -683,21 +696,25 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
             tintTexture = tint && this.terrainTextures.get(tint.texture);
           const parallaxControl =
             material.parallax && this.terrainTextures.get(material.parallax.control);
-          const atlas =
-            material.projectedDetail && span.fallback && this.groundTextures.get(span.fallback);
+          const needsAtlas = material.projectedDetail || material.spxStatic || fixedPrimaryPreview;
+          const atlas = needsAtlas && span.fallback && this.groundTextures.get(span.fallback);
           if (
             (!material.sectorBlendPage || sectorBlend) &&
             (!material.parallax || (parallaxControl && tintTexture)) &&
-            (!material.projectedDetail || atlas) &&
+            (!needsAtlas || atlas) &&
             layers.every((layer) => layer) &&
-            (!(material.vertexWeightUV || material.nativeLocalBlend) || !tint || tintTexture)
+            (!(material.vertexWeightUV || material.nativeLocalBlend || material.standaloneDpm) ||
+              !tint ||
+              tintTexture)
           ) {
             flush();
             const vertexWeightUV = material.vertexWeightUV;
             const firstLayer = vertexWeightUV ? 0 : 1;
             const hasHeights = layers.length === firstLayer + 8;
             const nativeBlend = Boolean(material.nativeLocalBlend);
-            const wrapMask = (nativeBlend || material.parallax) && material.maskUV === 3;
+            const wrapMask =
+              material.standaloneDpm ||
+              ((nativeBlend || material.parallax) && material.maskUV === 3);
             const detail = material.detail;
             const maps = this.terrainDetailSupported
               ? detail?.textures.map((id) => this.terrainTextures.get(id))
@@ -710,8 +727,12 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
                 normal.strength[i] > 0 ? this.terrainTextures.get(id) : undefined,
               );
             const hasNormalMaps = Boolean(normalMaps && normalMaps.some(Boolean));
+            const readySpxNormals =
+              !material.spxStatic ||
+              (normalMaps && normal?.strength.every((gain, i) => gain === 0 || normalMaps[i]));
             const vertexTint = material.vertexTint;
             if (
+              readySpxNormals &&
               previewChunk?.drawLayeredTerrain(
                 chunk.mesh,
                 span.first,
@@ -745,6 +766,8 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
               }
               continue;
             }
+            if (material.spxStatic || fixedPrimaryPreview || (material.standaloneDpm && preview))
+              break layeredTerrain;
             if (!drawLegacyOpaque) continue;
             useDetailNormal();
             for (const [i, layer] of layers.entries()) {
@@ -1113,6 +1136,28 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
           colorRoute === streetDrawColorRoute.preferredRefinement
             ? previewProp.preferRefinedColor(baseColor, refinedColor)
             : (refinedColor ?? baseColor ?? null);
+        if (span.terrainLodDiffuse && primary && previewChunk) {
+          const secondary = this.groundTextures.get(span.terrainLodDiffuse.secondary);
+          if (secondary) {
+            flush();
+            if (
+              previewChunk.drawTerrainLodDiffuse(
+                chunk.mesh,
+                span.first,
+                span.count,
+                Boolean(span.singleSided),
+                nativeSurface,
+                span.terrainLodDiffuse,
+                primary,
+                secondary,
+              )
+            ) {
+              drawnOpaque = true;
+              frameVariables.groundDraws++;
+              continue;
+            }
+          }
+        }
         if (roomState && span.room && !span.overlay) {
           const cube = this.terrainTextures.get(streetInteriorCubePrefix + span.room.colorCube);
           const projection = this.terrainTextures.get(
@@ -1684,6 +1729,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
             span.count > 0 &&
             (!span.texture || primary) &&
             !span.fallback &&
+            !span.terrain &&
             !span.staticLayers &&
             !span.propLayers &&
             !span.surfacePalette &&

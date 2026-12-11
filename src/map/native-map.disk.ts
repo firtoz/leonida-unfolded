@@ -23,11 +23,11 @@ const pageLimit = 1024 * 1024;
 const nextPage = (at: number, stored: number) => Math.ceil((at + stored) / 16) * 16;
 const decoderName = /maptile_3d01_[a-z_]+\.#dr\0/;
 
-export async function loadNativeMap(
+export async function loadPauseMapParts(
   archive: Archive,
   progress: (done: number, total: number) => void,
-  buildingPart?: (part: NativePart, firstVertex: number) => void,
-): Promise<NativeScene> {
+  include: (resourceName: string) => boolean,
+) {
   const header = await archive.read(pauseMapMountOffset, 64);
   const layout = readRpf9DirectoryLayout(header, archive.file.size - pauseMapMountOffset);
   const bytes = await archive.read(
@@ -51,14 +51,14 @@ export async function loadNativeMap(
   }
   const mount = bytes.subarray(0, end);
   const parts: NativePart[] = [];
-  let vertexCount = 0,
-    indexCount = 0,
-    groups = 0;
+  let groups = 0;
   for (let at = nextPage(layout.wideEnd, 16); at + 7 < mount.length; at += 16) {
     if (bytes[at] !== 0x78 || (0x7800 + bytes[at + 1]) % 31) continue;
     if (data.getBigUint64(at - 16) || data.getBigUint64(at - 8)) continue;
     const metadata = readCarvedZlib(mount.subarray(at, at + pageLimit), pageLimit);
-    if (!metadata || !decoderName.test(text.decode(metadata.bytes))) continue;
+    if (!metadata) continue;
+    const name = text.decode(metadata.bytes).match(decoderName)?.[0];
+    if (!name || !include(name)) continue;
 
     let graphics = nextPage(at, metadata.stored);
     let graphicsBytes = new Uint8Array(0);
@@ -78,17 +78,28 @@ export async function loadNativeMap(
       }
     } while (!decoded && graphicsBytes.length < 8 * pageLimit);
     if (!decoded) throw new Error("Pause-map geometry is incomplete.");
-    for (const part of decoded) {
-      parts.push(part);
-      vertexCount += part.vertices.length / 4;
-      indexCount += part.indices.length;
-    }
+    parts.push(...decoded);
     at = graphics - 16;
     groups++;
     if (groups % 32 === 0) progress(groups, layout.entryCount);
   }
-  if (!parts.length) throw new Error("Pause-map geometry is unavailable.");
   progress(groups, groups);
+  return parts;
+}
+
+export async function loadNativeMap(
+  archive: Archive,
+  progress: (done: number, total: number) => void,
+  buildingPart?: (part: NativePart, firstVertex: number) => void,
+): Promise<NativeScene> {
+  const parts = await loadPauseMapParts(archive, progress, () => true);
+  if (!parts.length) throw new Error("Pause-map geometry is unavailable.");
+  let vertexCount = 0,
+    indexCount = 0;
+  for (const part of parts) {
+    vertexCount += part.vertices.length / 4;
+    indexCount += part.indices.length;
+  }
   groundHelipads(parts);
   const buckets = new Map<string, NativePart[]>();
   for (const part of parts) {

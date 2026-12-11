@@ -1,3 +1,4 @@
+import type { Placement } from "../src/explore/assets/street-placement";
 import assert from "node:assert/strict";
 import { test } from "bun:test";
 import {
@@ -14,7 +15,21 @@ import {
   isolatedCenterTerrainPage,
   streetTexturePlanning,
 } from "../src/explore/streaming/street-streaming-constants";
-import { terrainTexturePrefix } from "../src/explore/terrain/street-terrain-material";
+import {
+  terrainTexturePrefix,
+  terrainWeightPrefix,
+  terrainRgbWeightPrefix,
+} from "../src/explore/terrain/street-terrain-material";
+import { dpmUv3WeightMask, terrainLayers } from "../src/explore/assets/street-mesh-layer-materials";
+import { system } from "../src/explore/assets/street-drawable-pointers";
+import {
+  dpmTerrainControls,
+  dpmDfmUv3GroundEffect,
+  vertexBlendedUv3GroundEffect,
+  vertexBlendedGroundEffect,
+  layerProjectionBindingSlots,
+  layerWeightMaskBindingHash,
+} from "../src/explore/materials/street-material-constants";
 import {
   composedShadeSplit,
   mergeComposedTerrainPixels,
@@ -117,6 +132,44 @@ test("local DPM triangles preserve order and leave auxiliary triangles in their 
   const indices = [0, 1, 2, 11, 12, 13, 10, 11, 13, 10, 13, 14, 10, 11, 14];
   assert.equal(packLocalDpmTriangles(indices, 3, 10, Uint8Array.of(1, 1, 0, 1, 1)), 9);
   assert.deepEqual(indices, [0, 1, 2, 10, 11, 13, 10, 13, 14, 10, 11, 14, 11, 12, 13]);
+});
+
+test("DPM reads the reflected repeating UV3 weight mask and keeps unsupported samplers on fallback", () => {
+  const data = new DataView(new ArrayBuffer(0x230));
+  const material = 0x10;
+  const table = 0x40;
+  const constants = 0x80;
+  const reflection = 0x100;
+  const textureSlots = 0x140;
+  const weightSlot = 2;
+  const texture = 0x180;
+  const entry = 0x200;
+  const maskSelector = constants + dpmTerrainControls.maskAndTintSampling;
+  const reference = (at: number, offset: number) => data.setUint32(at, system + offset, true);
+  reference(material + 8, table);
+  reference(table + 8, constants);
+  reference(material + 0x20, reflection);
+  data.setUint8(reflection + 1, 1);
+  data.setUint32(reflection + 8, layerWeightMaskBindingHash, true);
+  data.setUint32(reflection + 12, weightSlot * 4, true);
+  reference(material + 0x10, textureSlots);
+  reference(textureSlots + weightSlot * 8, texture);
+  reference(texture + 0x30, entry + 16);
+  data.setBigUint64(entry, 6n, true);
+  reference(entry + 16, entry + 5);
+  data.setBigUint64(entry + 24, 0x1234n, true);
+  data.setFloat32(maskSelector, dpmTerrainControls.tertiaryUv, true);
+  data.setFloat32(maskSelector + 4, dpmTerrainControls.repeatMaskSampling, true);
+  assert.equal(dpmUv3WeightMask(data, material), terrainWeightPrefix + "0x0000000000001234");
+
+  data.setFloat32(maskSelector + 4, 1, true);
+  assert.equal(dpmUv3WeightMask(data, material), undefined);
+  data.setFloat32(maskSelector + 4, dpmTerrainControls.repeatMaskSampling, true);
+  data.setFloat32(maskSelector, dpmTerrainControls.primaryUv, true);
+  assert.equal(dpmUv3WeightMask(data, material), undefined);
+  data.setFloat32(maskSelector, dpmTerrainControls.tertiaryUv, true);
+  data.setUint8(reflection + 1, 0);
+  assert.equal(dpmUv3WeightMask(data, material), undefined);
 });
 
 test("terrain bake multiplies color by the tint at the third UV", async () => {
@@ -421,4 +474,96 @@ test("automatic shared terrain work needs isolation and machine capacity", () =>
   assert.equal(supportsSharedTerrainWork(fast, false), false);
   assert.equal(supportsSharedTerrainWork({ ...fast, hardwareConcurrency: 4 }, true), false);
   assert.equal(supportsSharedTerrainWork({ ...fast, deviceMemory: 2 }, true), false);
+});
+
+test("standalone DPM materials use reflected UV3 weights and separate packed heights", () => {
+  const data = new DataView(new ArrayBuffer(0x1800));
+  const material = 0x20;
+  const table = 0x60;
+  const constants = 0x100;
+  const reflection = 0x480;
+  const textureSlots = 0x600;
+  const reference = (at: number, offset: number) => data.setUint32(at, system + offset, true);
+  const vector = (offset: number, values: readonly number[]) =>
+    values.forEach((value, lane) => data.setFloat32(constants + offset + lane * 4, value, true));
+  const key = (slot: number) => `0x${(slot + 1).toString(16).padStart(16, "0")}`;
+
+  data.setUint32(material, dpmDfmUv3GroundEffect, true);
+  reference(material + 8, table);
+  reference(table + 8, constants);
+  reference(material + 0x20, reflection);
+  reference(material + 0x10, textureSlots);
+  data.setUint8(reflection + 1, 17);
+  for (const [slot, hash] of layerProjectionBindingSlots) {
+    data.setUint32(reflection + 8 + slot * 8, hash, true);
+    data.setUint32(reflection + 12 + slot * 8, slot * 4, true);
+  }
+  for (let slot = 0; slot < 17; slot++) {
+    const texture = 0x800 + slot * 0x80;
+    const entry = texture + 0x40;
+    reference(textureSlots + slot * 8, texture);
+    reference(texture + 0x30, entry + 16);
+    data.setBigUint64(entry, 6n, true);
+    reference(entry + 16, entry + 5);
+    data.setBigUint64(entry + 24, BigInt(slot + 1), true);
+  }
+  vector(dpmTerrainControls.primaryTransform, [128, 96, 0.25, -0.25]);
+  vector(dpmTerrainControls.secondaryTransform, [2, 3, 0.1, 0.2]);
+  vector(dpmTerrainControls.layerUv, [1, 1, 2, 1]);
+  vector(dpmTerrainControls.maskAndTintSampling, [3, 0, 3, 0]);
+  vector(dpmTerrainControls.tintMode, [1, 1, 1, 1]);
+  vector(dpmTerrainControls.tintAmount, [0, 0.13, 0.13, 0.13]);
+
+  assert.equal(terrainLayers(data, material, false, false, {} as Placement), undefined);
+  const read = () => terrainLayers(data, material, false, false, {} as Placement, "standalone-dpm");
+  const layers = read();
+  assert.ok(layers);
+  assert.equal(layers.maskUV, 3);
+  assert.equal(layers.standaloneDpm, true);
+  assert.equal(layers.vertexBlend, true);
+  assert.deepEqual(layers.layerUV, [0, 0, 1, 0]);
+  assert.deepEqual(layers.primary, [128, 96, 0.25, -0.25]);
+  assert.ok(layers.secondaryTransform);
+  assert.deepEqual(layers.secondaryTransform.slice(0, 2), [2, 3]);
+  assert.equal(layers.tint?.texture, terrainTexturePrefix + "tint:" + key(16));
+  assert.equal(layers.tint?.repeat, true);
+  assert.deepEqual(layers.textures, [
+    terrainRgbWeightPrefix + key(2),
+    ...[14, 12, 9, 13].map((slot) => terrainTexturePrefix + "color:" + key(slot)),
+    ...[4, 0, 5, 1].map((slot) => terrainTexturePrefix + "height:" + key(slot)),
+  ]);
+
+  data.setUint32(material, vertexBlendedUv3GroundEffect, true);
+  vector(dpmTerrainControls.maskAndTintSampling, [3, 0, 1, 1]);
+  const primaryTint = read();
+  assert.ok(primaryTint?.standaloneDpm && primaryTint.tint);
+  assert.equal(primaryTint.tint.uv, undefined);
+  assert.equal(primaryTint.tint.repeat, undefined);
+  assert.equal(primaryTint.tint.inset, false);
+
+  vector(dpmTerrainControls.maskAndTintSampling, [3, 0, 2, 1]);
+  assert.equal(read(), undefined);
+  vector(dpmTerrainControls.tintAmount, [0, 0, 0, 0]);
+  assert.equal(read()?.standaloneDpm, true);
+  assert.equal(read()?.tint, undefined);
+
+  data.setUint32(reflection + 8 + 2 * 8, 0, true);
+  assert.equal(read(), undefined);
+  const maskBinding = layerProjectionBindingSlots.find(([slot]) => slot === 2);
+  assert.ok(maskBinding);
+  data.setUint32(reflection + 8 + 2 * 8, maskBinding[1], true);
+  assert.equal(read()?.standaloneDpm, true);
+
+  data.setUint32(material, vertexBlendedGroundEffect, true);
+  vector(dpmTerrainControls.layerUv, [1, 1, 1, 1]);
+  vector(dpmTerrainControls.maskAndTintSampling, [3, 0, 3, 0]);
+  vector(dpmTerrainControls.tintAmount, [0, 0.3, 0.3, 0.3]);
+  assert.equal(read()?.tint?.repeat, true);
+  assert.deepEqual(read()?.layerUV, [0, 0, 0, 0]);
+
+  vector(dpmTerrainControls.sectorReroute, [0, 0.25, 0, 0]);
+  assert.equal(read(), undefined);
+  vector(dpmTerrainControls.sectorReroute, [0, 0, 0, 0]);
+  vector(dpmTerrainControls.maskAndTintSampling, [3, 1, 3, 0]);
+  assert.equal(read(), undefined);
 });

@@ -111,6 +111,10 @@ test("terrain textures locate standalone and packed-tail BC1 mips in a shared st
   const image = await textures.image(texture.id, true);
   expect([image?.width, image?.height]).toEqual([128, 96]);
   expect([...image!.rgba.slice(0, 4)]).toEqual([255, 0, 0, 255]);
+  const tint = await textures.image(`terrain-layer:tint:${texture.id}`, false);
+  expect([tint?.width, tint?.height]).toEqual([128, 96]);
+  expect([...tint!.rgba.slice(0, 4)]).toEqual([255, 0, 0, 255]);
+  expect(tint?.baseLevelOnly).toBeUndefined();
   const { readPoolBc1 } = await import("../src/textures/texture-pool-blocks");
   const tail = await readPoolBc1(pack, texture, 64, false);
   expect([tail?.width, tail?.height]).toEqual([64, 48]);
@@ -163,6 +167,8 @@ test("single-mip BC1 material reads its first block rather than the packed tail"
   const key = "terrain-layer:color:" + id;
   const image = await loader.image(key, false);
   expect(image?.rgba.every((value) => value === 255)).toBeTrue();
+  const tint = await loader.image(`terrain-layer:tint:${id}`, false);
+  expect(tint).toEqual({ ...image, baseLevelOnly: true });
 
   const alias = "0x0000000000000002";
   const aliasBytes = bytes.slice();
@@ -199,6 +205,92 @@ test("single-mip BC1 material reads its first block rather than the packed tail"
   directPresent = false;
   const fallback = await resolver.image(key, false);
   expect([...fallback!.rgba.slice(0, 4)]).toEqual([255, 0, 0, 255]);
+});
+
+test("terrain tint uses the RGB and alpha components of an authored A8 view", async () => {
+  const path = "data/ttdb/weapons/ttdb_weapons.ttpf",
+    id = "0x3fb347dace547ef9";
+  const bytes = new Uint8Array(4096);
+  bytes[0] = 53;
+  bytes[1] = 181;
+  const source = new Archive(path, new Blob([bytes]));
+  const texture: Texture = {
+    id,
+    pack: path,
+    index: 0,
+    descriptorOffset: 0,
+    width: 4,
+    height: 4,
+    mode: 0x208,
+    start: 0,
+    end: 1,
+    mipCount: 2,
+    tileMode: 1,
+    surface: { format: 65, dimension: 1, depth: 1, mipLevels: 1 },
+  };
+  const pack: Pack = {
+    source,
+    descriptors: [texture],
+    offsets: [0, bytes.length],
+    addresses: [0],
+    eofAddress: bytes.length,
+    codecs: new Uint8Array(1),
+    padding: new Uint16Array(1),
+  };
+  const textures = new StreetTextures(new Map([[path, source]]), new Map());
+  textures["sourcePacks"].set(source, Promise.resolve(pack));
+  const tint = await textures.image(`terrain-layer:tint:${id}`, false);
+  expect([tint?.width, tint?.height, tint?.baseLevelOnly]).toEqual([4, 4, true]);
+  expect([...tint!.rgba.slice(0, 8)]).toEqual([0, 0, 0, 53, 0, 0, 0, 181]);
+  const weights = await textures.image(`terrain-layer:weights:rgb:${id}`, false);
+  expect(weights?.baseLevelOnly).toBe(true);
+  expect([...weights!.rgba.slice(0, 8)]).toEqual([0, 0, 0, 53, 0, 0, 0, 181]);
+  const scalarWeights = await textures.image(`terrain-layer:weights:${id}`, false);
+  expect([...scalarWeights!.rgba.slice(0, 8)]).toEqual([53, 0, 0, 255, 181, 0, 0, 255]);
+  const control = await textures.image(`terrain-layer:layer-control:${id}`, false);
+  expect(control?.baseLevelOnly).toBeUndefined();
+  expect([...control!.rgba.slice(0, 8)]).toEqual([0, 0, 0, 53, 0, 0, 0, 181]);
+});
+
+test("single-mip rectangular BC1 terrain tint preserves both axes and authored mip count", async () => {
+  const path = "data/ttdb/terrain/fixture.ttpf";
+  const width = 512;
+  const height = 1024;
+  const bytes = new Uint8Array((width * height) / 2);
+  const blocks = view(bytes);
+  for (let at = 0; at < bytes.length; at += 8)
+    blocks.setUint16(at, at < bytes.length / 2 ? 0xf800 : 0x07e0, true);
+
+  const id = "0x0000000000000016";
+  const source = new Archive(path, new Blob([bytes]));
+  const texture: Texture = {
+    id,
+    pack: path,
+    index: 0,
+    descriptorOffset: 0,
+    width,
+    height,
+    mode: 0x241,
+    start: 0,
+    end: 1,
+    mipCount: 1,
+    tileMode: 0,
+    surface: { format: 72, dimension: 1, depth: 1, mipLevels: 1 },
+  };
+  const pack: Pack = {
+    source,
+    descriptors: [texture],
+    offsets: [0, bytes.length],
+    addresses: [0],
+    eofAddress: bytes.length,
+    codecs: new Uint8Array(1),
+    padding: new Uint16Array(1),
+  };
+  const textures = new StreetTextures(new Map(), new Map([[path, pack]]));
+  const image = await textures.image(`terrain-layer:tint:${id}`, false);
+  expect([image?.width, image?.height, image?.baseLevelOnly]).toEqual([width, height, true]);
+  expect([...image!.rgba.slice(0, 4)]).toEqual([255, 0, 0, 255]);
+  expect([...image!.rgba.slice(-4)]).toEqual([0, 255, 0, 255]);
 });
 
 test("a BCPack top level can use a lower BC1 level in a readable chunk", async () => {

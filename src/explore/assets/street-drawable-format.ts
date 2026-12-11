@@ -74,7 +74,7 @@ export function drawableWaterMaterials(
     materials = systemReference(data, reference - 0x98, 28);
   if (materials < 0) return;
   const count = data.getUint16(materials + 24, true);
-  if (!count || count > 512 || (count > 1 && !inspectMixed)) return;
+  if (!count || count > 512) return;
   const slots = systemReference(data, materials + 16, count * 8);
   if (slots < 0) return;
   let binding = -1,
@@ -85,6 +85,9 @@ export function drawableWaterMaterials(
     if (authoredWaterEffects.has(data.getUint32(slot, true))) {
       if (binding < 0) binding = slot;
       matched++;
+    } else if (count > 1 && !inspectMixed) {
+      // Uniform water tables are definitive even on drawables with generic names.
+      return;
     }
   }
   // Water-named stations, pipes and decals can use ordinary surface effects.

@@ -12,6 +12,13 @@ export const terrainParallaxControls = {
   uvStepReduction: 7,
   layerWeightScale: 0.02,
   minimumViewZ: -0.5,
+  fixedPrimaryMode: 2,
+  fixedPrimaryFadeComponent: 0,
+  fadeStartMeters: 3,
+  fadeSpanMeters: 15,
+  baseStepControl: 0.2,
+  distanceStepControl: 0.8,
+  initialHeightEpsilon: 0.000001,
 } as const;
 export const terrainTertiaryUvDescriptor = 0x38;
 // Material b10 fields read by the ordinary deferred DPM shader family.
@@ -26,6 +33,7 @@ export const dpmTerrainControls = {
   primaryUv: 1,
   secondaryUv: 2,
   tertiaryUv: 3,
+  repeatMaskSampling: 0,
   multiplyTint: 1,
 } as const;
 export const terrainSectorWeightChannel = {
@@ -51,6 +59,12 @@ export const terrainAuxiliaryBlend = {
 export const sectorBlendedGroundEffect = 0x388f8fb6;
 export const uberGroundEffect = 0x4a579bbf;
 export const dpmUberGroundEffect = 0x61fad45c;
+export const dpmDfmUv3GroundEffect = 0x40497278;
+export const standaloneDpmGroundEffects = new Set([
+  vertexBlendedGroundEffect,
+  vertexBlendedUv3GroundEffect,
+  dpmDfmUv3GroundEffect,
+]);
 export const layerOneMaterialABindingHash = 0x2bb2ede8;
 export const layerTwoMaterialABindingHash = 0x4d56d7fe;
 export const dirtBindingHash = 0x7485dafb;
@@ -92,6 +106,7 @@ export const vehiclePropPaintEffects: ReadonlySet<number> = new Set([
 export const emissiveLightmapEffect = 0xf5ba53da;
 export const emissivePaletteEffect = 0xf119f925;
 export const windDecalEffect = 0x8d44f1d6;
+export const propBatchRegionTint = { effect: 0xf3d0a43a, bucket: 128 } as const;
 export const standardPaletteEffect = 0xbcf03fc1;
 export const groundSurfaceDecalEffect = 0x42c64b5e;
 export const diffuseBindingHash = 0xc8e8c282;
@@ -162,7 +177,19 @@ export const streetStaticDirtMode = {
   pavement: 3,
   overlayUv1: 4,
 } as const;
-export const streetStaticLayerMode = { standard: 0, pavement: 1, authoredProp: 2 } as const;
+export const streetStaticLayerMode = {
+  standard: 0,
+  pavement: 1,
+  authoredProp: 2,
+  terrainLodDiffuse: 3,
+} as const;
+export const terrainLodTwoLayerDiffuse = {
+  effect: 0x31873a26,
+  secondarySlot: 7,
+  secondaryUvDescriptor: 0x10,
+  colorDescriptor: 0x30,
+  blendComponent: 1,
+} as const;
 export const staticPropMaterialLayout = {
   opaqueBucket: 128,
   fullPlacementByte: 255,
@@ -228,6 +255,46 @@ export const layeredGroundEffects = new Set([
 export const mixedProjectedGroundEffect = 0x6f968246;
 export const uv3LandscapeEffect = 0x27e5c49d; // standard_uber_4lyr_pxm_hbb_uv3
 export const spxUV3LandscapeEffect = 0x76fcff28; // standard_uber_4lyr_spx_dm_hbb_uv3
+export const spxUv3StaticLayout = {
+  minimumConstantsBytes: 0x250,
+  primaryTransform: 0x00,
+  secondaryTransform: 0x10,
+  layerFrame: 0x20,
+  sectorReroute: 0x30,
+  normalStrength: 0x60,
+  maskAndTintUv: 0x70,
+  displacementStrength: 0xc0,
+  displacementCenter: 0xd0,
+  displacementRefine: 0xe0,
+  heightGain: 0xf0,
+  heightCutoff: 0x100,
+  heightPower: 0x110,
+  sectorTintMode: 0x120,
+  sectorTintScale: 0x130,
+  sectorTintAmount: 0x140,
+  vertexTintMode: 0x150,
+  vertexTintScale: 0x160,
+  vertexTintAmount: 0x170,
+  tintOrder: 0x180,
+  tintCoverage: 0x190,
+  detailSlices: 0x200,
+  detailLayer: 0x210,
+  detailDefaultSlot: 6,
+  detailAtlasSliceCount: 32,
+  detailSmallBufferBytes: 0x70,
+  detailFadeStartDepthMeters: 10,
+  displacementStartMeters: 3,
+  displacementEndMeters: 18,
+  detailFadeEndDepthMeters: 15,
+  tertiaryUv: 3,
+  maskSamplerSelector: 0,
+  weightSlot: 2,
+  displacementControlSlot: 3,
+  tintSlot: 16,
+  diffuseSlots: [14, 12, 9, 13],
+  packedSlots: [4, 0, 5, 1],
+  normalSlots: [15, 10, 11, 7],
+} as const;
 export const fixedUVLandscapeEffect = 0xb21f1ba5; // standard_uber_4lyr_pxm_hbb_fixuv1
 export const singleSidedLandscapeEffects = new Set([
   projectedRoadEffect,
@@ -241,7 +308,7 @@ export const uberGroundEffects = new Set([
   fixedUVLandscapeEffect,
   dpmUberGroundEffect, // standard_uber_4lyr_dpm_dfm_dm_hbb
   0xf8e1f225, // standard_uber_4lyr_dfm_dm_hbb_uv3
-  0x40497278, // standard_uber_4lyr_dpm_dfm_dm_hbb_uv3
+  dpmDfmUv3GroundEffect, // standard_uber_4lyr_dpm_dfm_dm_hbb_uv3
 ]);
 export const reflectedGroundDecals = new Set([0xde6b843d, groundSurfaceDecalEffect]);
 // These road decals have a readable DiffuseTex and a verified COLOR0 opacity channel.
@@ -269,8 +336,9 @@ export const groundBlendDecalLayout = {
   disabledDetailSlice: 24,
 } as const;
 
+export const layerWeightMaskBindingHash = 0xc075f9b6;
 export const layerProjectionBindingSlots = [
-  [2, 0xc075f9b6],
+  [2, layerWeightMaskBindingHash],
   [9, 0x32b9df09],
   [12, 0xd883aa9e],
   [13, 0x3d10f3b7],
@@ -318,6 +386,8 @@ export const streetStaticLayerPowerFloor = 0.001;
 export const streetSkylineMaterial = { distant: 70, aggregate: 75 } as const;
 
 export const streetOverviewLandMaterial = 74;
+// The overview material's untinted vertex defaults to alpha 255 in both renderers.
+export const streetOverviewAlbedoColorMarker = 0;
 export const streetOverviewSeabedMaterial = 76;
 
 // Stable color-source choices for a bound draw span.

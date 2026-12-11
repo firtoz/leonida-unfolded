@@ -20,5 +20,6 @@ export const streetAffineInstanceLayout = {
 export const nativeWoodyInstanceLayout = {
   strideBytes: 64,
   positionOffsetsBytes: [12, 28, 44],
+  regionTintRgbOffsetBytes: 0x34,
   basisRowOffsetsBytes: [0, 16, 32, 4, 20, 36, 8, 24, 40],
 } as const;

@@ -604,3 +604,21 @@ test("terrain table reclamation keeps texture banks referenced by another ordere
   expect(state.terrainTableTextureBytes).toBe(0);
   expect(state.geometryBytes).toBe(0);
 });
+
+test("a submitted terrain rebuild retires unmatched old runs and preserves the handoff", () => {
+  const current = { frame: 12 };
+  const previous = { frame: 11 };
+  const old = { frame: 10 };
+  const state = {
+    frame: 12,
+    terrainTableRebuilt: true,
+    terrainTableBatches: new Set([old, previous, current]),
+    releaseTerrainTable(batch: typeof current) {
+      this.terrainTableBatches.delete(batch);
+    },
+  };
+  const preview: StreetWebgpuPreview = Object.setPrototypeOf(state, StreetWebgpuPreview.prototype);
+  preview.retireUnusedTerrainTables();
+  expect([...state.terrainTableBatches]).toEqual([previous, current]);
+  expect(state.terrainTableRebuilt).toBe(false);
+});

@@ -185,6 +185,7 @@ export class StreetWebgpuPreview {
     draw?: { meshes: readonly StreetChunk[]; masks: readonly number[]; count: number };
   };
   readonly terrainTableBatches = new Set<ResidentTerrainTable>();
+  terrainTableRebuilt = false;
   terrainTableTextureBytes = 0;
   readonly terrainTableTextures = new Map<GPUTexture, { references: number; bytes: number }>();
   terrainTableSurface?: GPUBindGroup;

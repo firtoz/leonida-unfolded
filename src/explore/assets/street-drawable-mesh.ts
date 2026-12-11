@@ -18,6 +18,7 @@ import {
   treeWindCutout,
   grassBatchWindEffect,
   standardPaletteEffect,
+  propBatchRegionTint,
   groundSurfaceDecalEffect,
   diffuseBindingHash,
   materialBBindingHash,
@@ -63,6 +64,7 @@ import {
   uv3LandscapeEffect,
   spxUV3LandscapeEffect,
   fixedUVLandscapeEffect,
+  terrainLodTwoLayerDiffuse,
   singleSidedLandscapeEffects,
   uberGroundEffects,
   reflectedGroundDecals,
@@ -71,8 +73,10 @@ import {
   vertexBlendedUv3GroundEffect,
   parallaxUv3GroundEffect,
   terrainSectorWeightChannel,
+  terrainParallaxControls,
   sectorBlendedGroundEffect,
   dpmUberGroundEffect,
+  standaloneDpmGroundEffects,
   layerOneMaterialABindingHash,
   layerTwoMaterialABindingHash,
   normalBindingHash,
@@ -87,11 +91,16 @@ import {
   signGlyphPrefix,
   standardPaletteMaterial,
   terrainTexturePrefix,
+  type TerrainLayers,
 } from "../terrain/street-terrain-material";
 import { packLocalDpmTriangles, sectorTerrainPage } from "../terrain/street-dynamic-terrain";
 import type { Placement } from "./street-placement";
 import { streetSignQuads, type StreetSignFont } from "../materials/street-sign-font";
-import { nativePackedTintMaterial, nativePaletteMaterial } from "../foliage/street-vegetation";
+import {
+  nativePackedTintMaterial,
+  nativePaletteMaterial,
+  nativeRegionTintMaterial,
+} from "../foliage/street-vegetation";
 import { drawableBlocks } from "./street-drawable-resource.disk";
 import {
   type DrawableName,
@@ -109,6 +118,7 @@ import {
   colorBinding,
   reflectedColorBinding,
   sharedDecalDiffuse,
+  dpmUv3WeightMask,
   terrainLayers,
   twoLayerDecal,
   structureDecals,
@@ -136,6 +146,7 @@ import {
   fullTerrainSectorProjection,
 } from "./street-drawable-terrain";
 import {
+  appendTerrainLodDiffuse,
   vertexPaletteColors,
   colorChannel,
   readStaticPropMaterial,
@@ -152,6 +163,7 @@ import {
   hasZeroDecalColorOpacity,
 } from "./street-drawable-materials";
 import { uvStream, packedVertexColor } from "./street-drawable-vertices";
+import { readSpxUv3Static, spxUv3SharedLayers } from "./street-spx-uv3-static";
 
 export function appendDrawable(
   { metadata, gpu }: Awaited<ReturnType<typeof drawableBlocks>>,
@@ -376,6 +388,27 @@ export function appendDrawable(
           continue;
       }
       let uv = uvStream(gpu, v, vertexCount);
+      // The region-tint variant reads its base color from each woody instance.
+      if (
+        withColors &&
+        appearance.foliage &&
+        !uv &&
+        effect === propBatchRegionTint.effect &&
+        bucket === propBatchRegionTint.bucket
+      ) {
+        for (let j = 0; j < vertexCount; j++) {
+          vertices[(base + j) * 4 + 3] = nativeRegionTintMaterial;
+          appearance.uv.push(0, 0);
+        }
+        appearance.instanceBaseColor = true;
+        appearance.spans.push({
+          first,
+          count: indices.length - first,
+          texture: null,
+          vertexPalette: true,
+        });
+        continue;
+      }
       // prop_batch_slod can resolve opaque diffuse entirely from COLOR0.
       if (withColors && appearance.foliage && !uv && effect === 0x6585e65d && bucket === 128) {
         const palette = vertexPaletteColors(data, gpu, model, binding, v, vertexCount);
@@ -885,27 +918,85 @@ export function appendDrawable(
       const sharedUV = shared ? uvStream(gpu, v, vertexCount, 0x0c) : null;
       const localDpm = ground === false && effect === vertexBlendedUv3GroundEffect;
       const localPxm = ground === false && effect === parallaxUv3GroundEffect;
+      const standaloneDpm = ground === undefined && standaloneDpmGroundEffects.has(effect);
       let localDpmCount: number | undefined;
+      let mixedDpmCount = 0;
       let sectorBlendWeights: Uint8Array | undefined;
       let terrain =
         withColors && bucket === 0 && primaryUV && ground !== true
           ? terrainLayers(
               data,
               binding,
-              localDpm || (ground === undefined && effect !== uv3LandscapeEffect),
+              localDpm || (ground === undefined && effect !== uv3LandscapeEffect && !standaloneDpm),
               Boolean(groundFallback),
               placement,
-              localDpm,
+              localDpm ? "local-dpm" : standaloneDpm ? "standalone-dpm" : undefined,
             )
           : undefined;
+      let spxStreams:
+        | {
+            weights: NonNullable<ReturnType<typeof materialVertexChannels>>;
+            uv3: Float32Array;
+            primary: Int16Array;
+            secondary: Int16Array;
+          }
+        | undefined;
+      if (
+        !terrain &&
+        effect === spxUV3LandscapeEffect &&
+        withColors &&
+        ground === false &&
+        bucket === 0 &&
+        primaryUV &&
+        groundFallback
+      ) {
+        const candidate = readSpxUv3Static(data, binding, placement);
+        if (candidate?.tintSampler === "base") {
+          const { vertexDescriptor, packedColorBytes, blueByte, nibbleShift } =
+            terrainSectorWeightChannel;
+          const extra = packedVertexColor(gpu, v, vertexCount, vertexDescriptor);
+          const weightChannels = materialVertexChannels(gpu, v, vertexCount);
+          const uv3 = materialUVCoordinates(gpu, v, vertexCount, 0x38);
+          const primaryFrame = normals && terrainTangentStream(gpu, v, vertexCount, placement);
+          const secondaryFrame = normals && dynamicTangentStream(gpu, v, vertexCount, placement);
+          if (
+            extra !== undefined &&
+            weightChannels &&
+            uv3 &&
+            primaryFrame &&
+            secondaryFrame &&
+            packedVertexColor(gpu, v, vertexCount, 4) !== undefined &&
+            !weightChannels.weights.some(
+              (_, i) => i % packedColorBytes === blueByte && gpu.getUint8(extra + i) >> nibbleShift,
+            )
+          ) {
+            spxStreams = {
+              weights: weightChannels,
+              uv3,
+              primary: primaryFrame,
+              secondary: secondaryFrame,
+            };
+            terrain = spxUv3SharedLayers(candidate);
+            const canDisplace = candidate.displacementRefine.some((value) => value !== 0);
+            const eligibility = Uint8Array.from({ length: vertexCount }, (_, i) =>
+              canDisplace ? 255 - gpu.getUint8(extra + i * packedColorBytes) : 0,
+            );
+            (appearance.decalBlend ??= []).push({ first: base, values: eligibility });
+          }
+        }
+      }
       const terrainChannels =
-        terrain?.vertexWeightUV || terrain?.vertexBlend
+        spxStreams?.weights ??
+        (terrain?.vertexWeightUV || terrain?.vertexBlend
           ? materialVertexChannels(gpu, v, vertexCount)
-          : undefined;
+          : undefined);
+      const localDpmMask =
+        localDpm && terrain?.vertexWeightUV ? dpmUv3WeightMask(data, binding) : undefined;
       const tintCoordinates =
-        terrain?.tint?.uv === 3 || terrain?.maskUV === 3
+        spxStreams?.uv3 ??
+        (terrain?.tint?.uv === 3 || terrain?.maskUV === 3 || localDpmMask
           ? materialUVCoordinates(gpu, v, vertexCount, 0x38)
-          : undefined;
+          : undefined);
       if (
         terrain?.sectorHeightBlend &&
         groundFallback &&
@@ -923,9 +1014,10 @@ export function appendDrawable(
           terrainSectorWeightChannel;
         const extra = packedVertexColor(gpu, v, vertexCount, vertexDescriptor);
         if (
-          !localPxm ||
+          (!localPxm && !terrain.parallax.fixedPrimary) ||
           extra === undefined ||
-          packedVertexColor(gpu, v, vertexCount, 4) === undefined
+          packedVertexColor(gpu, v, vertexCount, 4) === undefined ||
+          (terrain.parallax.fixedPrimary && hasTerrainSectorWeight(gpu, v, vertexCount))
         )
           terrain = undefined;
         else {
@@ -935,8 +1027,12 @@ export function appendDrawable(
               ((gpu.getUint8(extra + i * packedColorBytes + blueByte) >>> nibbleShift) * 255) /
               fullWeight,
           );
+          // Fixed-primary MS 0x2112 uses COLOR2.R for its per-corner fade.
+          const component = terrain.parallax.fixedPrimary
+            ? terrainParallaxControls.fixedPrimaryFadeComponent
+            : 3;
           const coverage = Uint8Array.from({ length: vertexCount }, (_, i) =>
-            gpu.getUint8(extra + i * packedColorBytes + 3),
+            gpu.getUint8(extra + i * packedColorBytes + component),
           );
           (appearance.decalBlend ??= []).push({ first: base, values: auxiliary });
           (appearance.decalOpacity ??= []).push({ first: base, values: coverage });
@@ -955,6 +1051,24 @@ export function appendDrawable(
           terrain.tint = undefined;
           terrain.vertexTint = undefined;
           terrain.detail = undefined;
+        }
+      }
+      if (terrain?.vertexBlend && standaloneDpm) {
+        const transform = terrain.secondaryTransform;
+        if (
+          !terrainChannels ||
+          !transform ||
+          packedVertexColor(gpu, v, vertexCount, terrainSectorWeightChannel.vertexDescriptor) ===
+            undefined ||
+          hasTerrainSectorWeight(gpu, v, vertexCount)
+        )
+          terrain = undefined;
+        else {
+          const [sx, sy, ox, oy] = transform;
+          for (let i = 0; i < terrainChannels.coordinates.length; i += 2) {
+            terrainChannels.coordinates[i] = terrainChannels.coordinates[i] * sx + ox;
+            terrainChannels.coordinates[i + 1] = terrainChannels.coordinates[i + 1] * sy + oy;
+          }
         }
       }
       if (terrain?.vertexBlend && effect === vertexBlendedGroundEffect) {
@@ -1004,7 +1118,17 @@ export function appendDrawable(
             terrainChannels.weights.every((value, i) => i % 4 !== 3 || value === 255)
           )
             sectorBlendWeights = auxiliary.map((value) => (value * 255) / fullWeight);
-          if (!localDpmCount && !sectorBlendWeights) terrain = undefined;
+          // Keep fully opaque triangles on the original mask-free path.
+          // A partial mask is independent of the sector page only when all corners
+          // have zero auxiliary weight.
+          if (localDpmMask && tintCoordinates && localDpmCount < indices.length - first)
+            mixedDpmCount = packLocalDpmTriangles(
+              indices,
+              first + localDpmCount,
+              base,
+              auxiliary.map((weight) => Number(weight === 0)),
+            );
+          if (!localDpmCount && !mixedDpmCount && !sectorBlendWeights) terrain = undefined;
           else
             for (let i = 0; i < terrainChannels.coordinates.length; i += 2) {
               terrainChannels.coordinates[i] = terrainChannels.coordinates[i] * sx + ox;
@@ -1031,7 +1155,7 @@ export function appendDrawable(
       if (
         bucket === 0 &&
         ((ground === false && uberGroundEffects.has(effect)) ||
-          (ground === undefined && effect === uv3LandscapeEffect))
+          (ground === undefined && (effect === uv3LandscapeEffect || standaloneDpm)))
       )
         texture = null;
       // Slot zero is Lyr1MaterialATex in these passes. The packed
@@ -1293,8 +1417,11 @@ export function appendDrawable(
       if (ground !== true && bucket === 0 && roadEffect) {
         // Slot zero is a height channel even if this material variant is unsupported.
         texture = null;
-        if (road) uv = primaryUV;
+        if (road || terrain?.spxStatic) uv = primaryUV;
       }
+      const twoLayerGroundLod =
+        ground === true && bucket === 0 && effect === terrainLodTwoLayerDiffuse.effect;
+      if (twoLayerGroundLod && primaryUV) uv = primaryUV;
       const uvStart = appearance.uv.length;
       for (let j = 0; j < vertexCount; j++) {
         if (!uv || (!texture && !road && !terrain)) {
@@ -1317,8 +1444,16 @@ export function appendDrawable(
         appearance.uv.length = uvStart;
         for (let j = 0; j < vertexCount; j++) appearance.uv.push(0, 0);
       }
+      const terrainLodDiffuse =
+        twoLayerGroundLod && texture && primaryUV
+          ? appendTerrainLodDiffuse(data, binding, gpu, v, vertexCount, base, appearance)
+          : undefined;
       if (decal && texture) (appearance.decalOpacity ??= []).push({ first: base, values: decal });
-      if ((terrain?.tint?.uv === 3 || terrain?.maskUV === 3) && tintCoordinates)
+      if (
+        terrain &&
+        (terrain.tint?.uv === 3 || terrain.maskUV === 3 || mixedDpmCount) &&
+        tintCoordinates
+      )
         (appearance.terrainTintUV ??= []).push({ first: base, values: tintCoordinates });
       if (road && roadMaskUV)
         (appearance.terrainTintUV ??= []).push({ first: base, values: roadMaskUV });
@@ -1377,12 +1512,14 @@ export function appendDrawable(
         });
       }
       if (terrain?.normals || terrain?.parallax) {
-        const primaryTangent = terrainTangentStream(gpu, v, vertexCount, placement);
+        const primaryTangent =
+          spxStreams?.primary ?? terrainTangentStream(gpu, v, vertexCount, placement);
         const usesSecondary = (terrain.vertexWeightUV ?? terrain.layerUV)?.some(Boolean);
         const secondaryTangent =
-          usesSecondary && primaryTangent && normals
+          spxStreams?.secondary ??
+          (usesSecondary && primaryTangent && normals
             ? dynamicTangentStream(gpu, v, vertexCount, placement)
-            : undefined;
+            : undefined);
         if (
           primaryTangent &&
           ((!terrain.vertexWeightUV && !usesSecondary) ||
@@ -1512,8 +1649,14 @@ export function appendDrawable(
                 );
           if (page) {
             terrain.parallax.origin = page.control.sector.origin;
-            terrain.sectorBlendPage = page.control.id;
-            (appearance.dynamic ??= []).push(page);
+            if (terrain.parallax.fixedPrimary) {
+              // The fixed-primary admission proves zero fifth weight and reroute.
+              // Retain the native denominator without binding a sector color page.
+              terrain.sectorHeightBlend = true;
+            } else {
+              terrain.sectorBlendPage = page.control.id;
+              (appearance.dynamic ??= []).push(page);
+            }
           } else terrain = undefined;
         }
         if (
@@ -1584,6 +1727,7 @@ export function appendDrawable(
         !span.staticLayers &&
         !span.room &&
         span.texture === texture &&
+        span.terrainLodDiffuse?.secondary === terrainLodDiffuse?.secondary &&
         span.unsupportedEffect === unsupportedEffect &&
         span.decalTintMask === decalTintMask &&
         span.surfacePalette === surfacePalette &&
@@ -1642,6 +1786,7 @@ export function appendDrawable(
           textureBounds,
           road,
           terrain,
+          terrainLodDiffuse,
           decalLayers,
           retroBlend: decalLayers ? two?.retroBlend : undefined,
           retroPrimaryUV0: decalLayers ? two?.retroPrimaryUV0 : undefined,
@@ -1658,8 +1803,32 @@ export function appendDrawable(
           staticLayers,
           room,
         });
-      if (localDpmCount !== undefined && first + localDpmCount < indices.length) {
-        const tail = first + localDpmCount;
+      if (localDpmCount !== undefined) {
+        const mixedFirst = first + localDpmCount;
+        if (mixedDpmCount && terrain && localDpmMask) {
+          const mixed: TerrainLayers = {
+            ...terrain,
+            textures: [localDpmMask, ...terrain.textures],
+            layerUV: terrain.vertexWeightUV,
+            vertexWeightUV: undefined,
+            vertexBlend: true,
+            nativeLocalBlend: true,
+            maskUV: 3,
+          };
+          appearance.spans.push({
+            first: mixedFirst,
+            count: mixedDpmCount,
+            texture: null,
+            ground,
+            singleSided: singleSided || undefined,
+            fallback,
+            textureBounds,
+            terrain: mixed,
+          });
+        } else mixedDpmCount = 0;
+      }
+      if (localDpmCount !== undefined && first + localDpmCount + mixedDpmCount < indices.length) {
+        const tail = first + localDpmCount + mixedDpmCount;
         const flatNormals =
           !placement.linear && placement.scale[0] === placement.scale[1] ? normals : undefined;
         const composed =

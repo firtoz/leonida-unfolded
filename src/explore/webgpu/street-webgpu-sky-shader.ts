@@ -21,10 +21,10 @@ fn srgbColor(c: vec3<f32>) -> vec3<f32> {
 }
 fn encodeSkyRadiance(color: vec3<f32>) -> vec3<f32> {
   let linear=linearColor(color);
-  return linear/max(vec3(.11),1.0-.58*linear);
+  return linear/max(vec3(.11),1.0-${streetSkyEnvironment.displayRadianceShoulder}*linear);
 }
 fn displaySkyRadiance(radiance: vec3<f32>) -> vec3<f32> {
-  return srgbColor(radiance/(1.0+.58*radiance));
+  return srgbColor(radiance/(1.0+${streetSkyEnvironment.displayRadianceShoulder}*radiance));
 }
 `;
 

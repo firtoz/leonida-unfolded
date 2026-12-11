@@ -47,6 +47,7 @@ export function textureSurface(
   graphics: Uint8Array,
   name: string,
   format: number,
+  dimensionLimit = 2048,
 ) {
   const {
     width,
@@ -67,8 +68,8 @@ export function textureSurface(
     layout !== 5 ||
     !width ||
     !height ||
-    width > 2048 ||
-    height > 2048
+    width > dimensionLimit ||
+    height > dimensionLimit
   )
     throw new Error(`textures.rpf: unexpected layout for ${name}`);
   const tw = size === 2 ? 64 : size === 8 ? 32 : 16,
@@ -81,7 +82,7 @@ export function textureSurface(
 }
 type Surface = ReturnType<typeof textureSurface>;
 
-function r16(surface: Surface) {
+export function decodeR16Surface(surface: Surface) {
   const { width, height, bytes } = surface,
     data = view(bytes);
   const samples = new Uint16Array(width * height);
@@ -330,7 +331,7 @@ async function readHeightSurface(archive: Archive, index: number) {
 
 export async function readOverviewElevation(archive: Archive) {
   const surface = await readHeightSurface(archive, 0);
-  return { elevation: r16(surface), width: surface.width, height: surface.height };
+  return { elevation: decodeR16Surface(surface), width: surface.width, height: surface.height };
 }
 
 export function overviewLayers(archive: Archive, world: Rect) {
@@ -402,7 +403,7 @@ export function overviewLayers(archive: Archive, world: Rect) {
       throw new Error("textures.rpf: surface layer extent differs");
     return {
       name,
-      image: await bitmap(surfaceDetail(elevation, r16(detail), ground)),
+      image: await bitmap(surfaceDetail(elevation, decodeR16Surface(detail), ground)),
       rect: world,
     };
   };

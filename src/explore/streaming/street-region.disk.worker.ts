@@ -133,6 +133,15 @@ export async function loadStreetRegion(
   terrainObserver?: {
     plan: (tiles: StreetPendingBox[]) => void;
     watch: (refresh: () => void) => () => void;
+    flightDetail?: {
+      discover: (
+        cell: DetailCell,
+        parents: readonly StreetAsset[],
+        current: () => boolean,
+      ) => Promise<StreetAsset[]>;
+      defer: (refresh: (current: () => boolean) => void) => void;
+      publish: (mesh: StreetChunk) => void;
+    };
     reportRead?: (
       tiles: ReadonlyMap<string, StreetPendingBox>,
       failures: ReadonlySet<string>,
@@ -263,10 +272,18 @@ export async function loadStreetRegion(
       report(terrainReads, terrainFailures);
     }
   }
-  function decodeTerrainCell(col: number, row: number, source: RegionCell, detail: boolean) {
+  function decodeTerrainCell(
+    col: number,
+    row: number,
+    source: RegionCell,
+    detail: boolean,
+    profile = detailProfile,
+    current?: () => boolean,
+  ) {
     return decodeStreetTerrainCell(col, row, source, detail, {
       archive,
-      detailProfile,
+      detailProfile: profile,
+      active: current,
       withMaterials,
       baseDrawable,
       instanceTable,
@@ -1912,6 +1929,66 @@ export async function loadStreetRegion(
         }),
       );
     }
+  }
+  const flightDetail = terrainObserver?.flightDetail;
+  if (flightDetail && !surfaceOnly) {
+    // The near path has already published. Keep admitted extra cells while
+    // their coarse owners survive, and discover additional detail off the tail.
+    const nearIds = new Set(near.map(cellId));
+    const coarseWanted = new Set(wanted);
+    const candidates = cells.filter((cell) => {
+      const id = cellId(cell);
+      return !nearIds.has(id) && coarseWanted.has(id) && tileBounds.has(id);
+    });
+    const details = new Set<string>();
+    for (const cell of candidates) {
+      const id = `${cellId(cell)}:detail`;
+      if (!view?.flightTerrain || !cached.has(id)) continue;
+      wanted.push(id);
+      details.add(id);
+    }
+    let running: Promise<void> | undefined;
+    let previousView: StreetStreamView | undefined;
+    flightDetail.defer((current) => {
+      const view = getCamera?.();
+      if (!view?.flightTerrain || view === previousView || running || !current()) return;
+      previousView = view;
+      running = (async () => {
+        while (current()) {
+          refreshTerrainView();
+          if (!baseView?.flightTerrain) break;
+          const cell = candidates
+            .filter((cell) => !details.has(`${cellId(cell)}:detail`) && baseVisible(cell))
+            .sort((a, b) => terrainCellPriority(a) - terrainCellPriority(b))[0];
+          if (!cell) break;
+          const id = `${cellId(cell)}:detail`;
+          const source = sources.get(cellId(cell))!;
+          let mesh: StreetChunk | undefined;
+          try {
+            const high = await flightDetail.discover(cell, source.assets, current);
+            if (!current()) break;
+            refreshTerrainView();
+            if (!baseView?.flightTerrain || !baseVisible(cell)) continue;
+            const { detail } = nativeTerrainCells([...source.assets, ...high]);
+            if (Object.keys(detail).length)
+              mesh = await decodeTerrainCell(...cell, source, true, detail, current);
+          } catch {
+            // Keep the complete coarse cell if the optional detail read fails.
+          }
+          if (!current()) break;
+          refreshTerrainView();
+          if (!baseView?.flightTerrain || !baseVisible(cell)) continue;
+          details.add(id);
+          if (mesh) flightDetail.publish(mesh);
+          // Let a newly requested foreground region cancel this worker tail.
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        }
+      })().finally(() => {
+        previousView = baseView;
+        running = undefined;
+      });
+      void running.catch(() => {});
+    });
   }
   return { wanted, meshes, skipped };
 }

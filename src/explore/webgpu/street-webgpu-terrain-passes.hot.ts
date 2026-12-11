@@ -74,6 +74,7 @@ export interface StreetWebgpuTerrainPassesHotMethods {
     inputs: readonly TerrainTableInput[],
   ): true | undefined;
   releaseTerrainTable(batch: ResidentTerrainTable): void;
+  retireUnusedTerrainTables(): void;
   submitPreparedLayeredTerrain(input: PreparedLayeredTerrain): void;
   submitTerrainCellBatch(batch: ResidentTerrainBatch): void;
   canReuseTerrainCellBatch(batch: ResidentTerrainBatch): boolean;
@@ -638,6 +639,7 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       for (const entry of retire) this.releaseTerrainTable(entry);
       this.geometryBytes += plan.geometryBytes;
       this.geometryUploadBytes += plan.geometryBytes;
+      this.terrainTableRebuilt = true;
       batch = {
         frame: this.frame,
         ...resources,
@@ -758,6 +760,14 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       this.terrainTableTextureBytes -= resident.bytes;
     }
     this.geometryBytes -= batch.geometryBytes;
+  },
+
+  retireUnusedTerrainTables() {
+    this.terrainTableRebuilt = false;
+    // The new ordered runs are submitted. Retain their banks and the previous
+    // frame's runs for a handoff, then release older unmatched copies.
+    for (const batch of this.terrainTableBatches)
+      if (batch.frame < this.frame - 1) this.releaseTerrainTable(batch);
   },
 
   submitPreparedLayeredTerrain(input: PreparedLayeredTerrain) {

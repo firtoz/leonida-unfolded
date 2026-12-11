@@ -22,8 +22,10 @@ import {
   sectorBlendedGroundEffect,
   uberGroundEffect,
   dpmUberGroundEffect,
+  standaloneDpmGroundEffects,
   layerTwoMaterialABindingHash,
   layerProjectionBindingSlots,
+  layerWeightMaskBindingHash,
 } from "../materials/street-material-constants";
 import { emptyBounds } from "../../map/native-spatial";
 import {
@@ -45,6 +47,8 @@ import {
 import {
   detailAtlasSlicePrefix,
   terrainTexturePrefix,
+  terrainWeightPrefix,
+  terrainRgbWeightPrefix,
   terrainParallaxControlPrefix,
   type TerrainLayers,
 } from "../terrain/street-terrain-material";
@@ -200,20 +204,58 @@ export function reflectedColorBinding(
   return fallback === undefined ? null : colorBinding(data, material, fallback);
 }
 
+export function dpmUv3WeightMask(data: DataView, material: number) {
+  const buffers = systemReference(data, material + 8, 16);
+  const constants =
+    buffers < 0 ? -1 : systemReference(data, buffers + 8, dpm.maskAndTintSampling + 8);
+  if (
+    constants < 0 ||
+    data.getFloat32(constants + dpm.maskAndTintSampling, true) !== dpm.tertiaryUv ||
+    data.getFloat32(constants + dpm.maskAndTintSampling + 4, true) !== dpm.repeatMaskSampling
+  )
+    return;
+  const mask = reflectedColorBinding(data, material, layerWeightMaskBindingHash);
+  if (mask) return terrainWeightPrefix + mask;
+}
+
 export function terrainLayers(
   data: DataView,
   material: number,
   vertexWeights: boolean,
   hasGroundAtlas: boolean,
   placement: Placement,
-  localDpm = false,
+  mode?: "local-dpm" | "standalone-dpm",
 ): TerrainLayers | undefined {
   if (material < 0) return;
   const effect = data.getUint32(material, true);
   const mixedProjected = effect === mixedProjectedGroundEffect && hasGroundAtlas;
   const spx = effect === spxUV3LandscapeEffect;
-  const pxm = effect === parallaxUv3GroundEffect;
-  if (uberGroundEffects.has(effect) || mixedProjected || spx || pxm) {
+  const localDpm = mode === "local-dpm";
+  const standaloneDpm =
+    mode === "standalone-dpm" && !hasGroundAtlas && standaloneDpmGroundEffects.has(effect);
+  const buffers = systemReference(data, material + 8, 16);
+  const constants = buffers < 0 ? -1 : systemReference(data, buffers + 8, 0x120);
+  if (constants < 0) return;
+  const vec = (offset: number): TerrainLayers["primary"] => [
+    data.getFloat32(constants + offset, true),
+    data.getFloat32(constants + offset + 4, true),
+    data.getFloat32(constants + offset + 8, true),
+    data.getFloat32(constants + offset + 12, true),
+  ];
+  const selectors = vec(dpm.layerUv);
+  const [maskUV, maskSampling, tintUV, tintSampling] = vec(dpm.maskAndTintSampling);
+  const channels = vec(dpm.sectorReroute);
+  // The fixed-UV stage uses primary UVs for all four local layers. Its mask
+  // selector still accepts UV3, which can share the layered parallax path.
+  const fixedPrimaryPxm =
+    effect === fixedUVLandscapeEffect &&
+    hasGroundAtlas &&
+    !vertexWeights &&
+    maskUV === dpm.tertiaryUv &&
+    selectors.every((value) => value === dpm.primaryUv) &&
+    channels.every((value) => value === 0);
+  const pxm = effect === parallaxUv3GroundEffect || fixedPrimaryPxm;
+  if (uberGroundEffects.has(effect) || mixedProjected || spx || pxm || standaloneDpm) {
     const parameters = systemReference(data, material + 0x20, 8 + 17 * 8);
     if (vertexWeights || parameters < 0 || data.getUint8(parameters + 1) < 17) return;
     // These terrain passes bind the same layer layout despite the extra
@@ -227,26 +269,25 @@ export function terrainLayers(
     (vertexWeights && effect === sectorBlendedGroundEffect)
   )
     return;
-  const buffers = systemReference(data, material + 8, 16);
-  const constants = buffers < 0 ? -1 : systemReference(data, buffers + 8, 0x120);
-  if (constants < 0) return;
-  const vec = (offset: number): TerrainLayers["primary"] => [
-    data.getFloat32(constants + offset, true),
-    data.getFloat32(constants + offset + 4, true),
-    data.getFloat32(constants + offset + 8, true),
-    data.getFloat32(constants + offset + 12, true),
-  ];
-  const channels = vec(0x30);
   if (
     !pxm &&
     channels.some((value) => value !== 0) &&
     (!mixedProjected || channels.some((value) => value !== 0 && value !== 1))
   )
     return;
-  const primary = vec(0),
-    selectors = vec(0x20);
-  const [maskUV, maskSampling, tintUV, tintSampling] = vec(0x70);
-  const dpmFields = localDpm || pxm ? readDpmTerrainFields(vec) : undefined;
+  const primary = vec(dpm.primaryTransform);
+  const dpmFields = localDpm || pxm || standaloneDpm ? readDpmTerrainFields(vec) : undefined;
+  if (
+    standaloneDpm &&
+    (!dpmFields ||
+      dpmFields.reroute.some((weight) => weight !== 0) ||
+      maskUV !== dpm.tertiaryUv ||
+      maskSampling !== dpm.repeatMaskSampling ||
+      (vec(dpm.tintAmount).some((weight) => weight !== 0) &&
+        ((tintUV !== dpm.primaryUv && tintUV !== dpm.tertiaryUv) ||
+          (tintSampling !== 0 && tintSampling !== 1))))
+  )
+    return;
   if (
     localDpm &&
     (!dpmFields ||
@@ -320,6 +361,7 @@ export function terrainLayers(
       mixedLocal ||
       effect === uberGroundEffect ||
       effect === dpmUberGroundEffect ||
+      standaloneDpm ||
       effect === uv3LandscapeEffect);
   if (vertexWeights) {
     // Both tunnel variants share this vertex-weighted local blend.
@@ -345,7 +387,9 @@ export function terrainLayers(
     if (
       (maskSampling !== 0 && !fixedMask) ||
       (maskUV !== 1 && maskUV !== 3) ||
-      (!pxm && (selectors.some((v) => v !== 1 && v !== 2) || vec(0x10).join() !== "1,1,0,0"))
+      (!pxm &&
+        !standaloneDpm &&
+        (selectors.some((v) => v !== 1 && v !== 2) || vec(0x10).join() !== "1,1,0,0"))
     )
       return;
   } else if (maskUV !== 1 || selectors.some((v) => v !== 1)) return;
@@ -371,20 +415,21 @@ export function terrainLayers(
     return;
   for (let i = 0; i < 4; i++)
     powers[i] = 20 - 19 * Math.min(1, Math.max(0, (powers[i] - 0.2) / 0.57));
-  const textures = ids.map(
-    (id, i) =>
-      terrainTexturePrefix +
-      (vertexWeights
-        ? i < 4
-          ? "diffuse"
-          : "height"
-        : i === 0
-          ? "weights"
-          : i < 5
-            ? "color"
-            : "height") +
-      ":" +
-      id,
+  const textures = ids.map((id, i) =>
+    standaloneDpm && i === 0
+      ? terrainRgbWeightPrefix + id
+      : terrainTexturePrefix +
+        (vertexWeights
+          ? i < 4
+            ? "diffuse"
+            : "height"
+          : i === 0
+            ? "weights"
+            : i < 5
+              ? "color"
+              : "height") +
+        ":" +
+        id,
   );
   const strength = vec(0x60);
   const normalKeys = [15, 10, 11, 7].map((slot) => colorBinding(data, material, slot));
@@ -396,8 +441,8 @@ export function terrainLayers(
       : undefined;
   let tint: TerrainLayers["tint"];
   const authoredTint =
-    (vertexWeights || pxm) &&
-    (tintSampling === 1 || ((localDpm || pxm) && tintSampling === 0)) &&
+    (vertexWeights || pxm || standaloneDpm) &&
+    (tintSampling === 1 || ((localDpm || pxm || standaloneDpm) && tintSampling === 0)) &&
     (tintUV === 1 || tintUV === 2 || tintUV === 3);
   if (
     !nativeBlend &&
@@ -426,7 +471,7 @@ export function terrainLayers(
     )
       tint = {
         texture: terrainTexturePrefix + "tint:" + key,
-        repeat: (localDpm || pxm) && tintSampling === 0 ? true : undefined,
+        repeat: (localDpm || pxm || standaloneDpm) && tintSampling === 0 ? true : undefined,
         uv: tintUV === 2 || tintUV === 3 ? tintUV : undefined,
         inset: tintSampling === 2,
         maskAlpha: maskAlpha === 1,
@@ -553,7 +598,7 @@ export function terrainLayers(
   }
   if (
     ((mixedLocal || vertexWeights) && !vertexTint) ||
-    (vertexWeights && !tint && vec(dpm.tintAmount).some((v) => v !== 0))
+    ((vertexWeights || standaloneDpm) && !tint && vec(dpm.tintAmount).some((v) => v !== 0))
   )
     return;
   const secondary = selectors.map((value, layer) =>
@@ -574,7 +619,12 @@ export function terrainLayers(
       ![...center, ...depthScale].every(Number.isFinite)
     )
       return;
-    parallax = { control: terrainParallaxControlPrefix + control, center, depthScale };
+    parallax = {
+      control: terrainParallaxControlPrefix + control,
+      center,
+      depthScale,
+      fixedPrimary: fixedPrimaryPxm ? true : undefined,
+    };
   }
   return {
     textures,
@@ -596,6 +646,7 @@ export function terrainLayers(
     detail,
     vertexBlend: vertexBlend ? true : undefined,
     maskUV: vertexBlend && maskUV === 3 ? 3 : undefined,
+    standaloneDpm: standaloneDpm ? true : undefined,
   };
 }
 
@@ -771,13 +822,12 @@ export function roadLayers(
     // sector-normal UV inset and sampler. The atlas color route does not read
     // that normal, so changing either normal test leaves its color inputs valid.
     ((effect === projectedRoadEffect &&
-      projection === "3,0,1,1" &&
+      (projection === "3,0,1,1" || projection === "3,0,1,2") &&
       colorUV === 1 &&
       Number.isFinite(sectorNormalSampling) &&
       sampleZ === 0 &&
       sampleW === 0) ||
-      (projection === "3,0,1,2" &&
-        sampling === (effect === spxUV3LandscapeEffect ? "3,0,0,0" : "1,2,0,0")));
+      (effect === spxUV3LandscapeEffect && projection === "3,0,1,2" && sampling === "3,0,0,0"));
   // Local roads with an active sector tint can use the atlas for paint and
   // the authored four layers for detail. This variant samples its mask on UV0.
   const projectedUV0 =

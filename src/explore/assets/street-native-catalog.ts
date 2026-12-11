@@ -7,6 +7,7 @@ import { readDrawableAliases } from "./street-archetypes";
 import {
   batchPlant,
   decodeIndexedPlacements,
+  indexedTerrainTile,
   streetAsset,
   type IndexedPlacement,
 } from "../index/street-index-placement";
@@ -44,7 +45,7 @@ import {
   terrainMounts,
   terrainViewFootprint,
 } from "../terrain/street-native-terrain";
-import type { DetailCell } from "../world/street-grid";
+import { streetTerrainTileSize, type DetailCell } from "../world/street-grid";
 import {
   readInteriorRoomVolumes,
   readStreetInteriorInstances,
@@ -882,18 +883,42 @@ export class StreetNativeCatalog {
     return { interiors: active() ? interiors : [], bytes: this.archive.bytesRead - before };
   }
 
+  async queryTerrainDetail(
+    cell: DetailCell,
+    parents: readonly StreetAsset[],
+    active: () => boolean,
+  ) {
+    const [col, row] = cell;
+    return this.queryTerrain(
+      [(col + 0.5) * streetTerrainTileSize, (row + 0.5) * streetTerrainTileSize],
+      0,
+      0,
+      active,
+      [cell],
+      parents,
+    );
+  }
+
   async queryTerrain(
     point: readonly [number, number],
     reach: number,
     detailReach: number,
     active: () => boolean,
     cells?: readonly DetailCell[],
+    detailParents?: readonly StreetAsset[],
   ) {
     if (!this.common) return { assets: [], bytes: 0 };
     const before = this.archive.bytesRead;
     const base = terrainViewFootprint(point, reach),
       detail = detailReach >= 0 ? terrainViewFootprint(point, detailReach) : undefined;
     const selectedCells = cells && new Set(cells.map((cell) => cell.join(",")));
+    const parentKeys = detailParents && new Set<string>();
+    const detailNames = detailParents && new Set<number>();
+    for (const { name, terrainLink } of detailParents ?? []) {
+      if (terrainLink) parentKeys!.add(`${terrainLink.map}:${terrainLink.ordinal}`);
+      const match = indexedTerrainTile.exec(name);
+      if (match?.[2] === "lod") detailNames!.add(joaat(match[1] + "_hd"));
+    }
     const cellBounds = cells?.map(
       ([col, row]) => [col * 128, row * 128, (col + 1) * 128, (row + 1) * 128] as const,
     );
@@ -917,6 +942,7 @@ export class StreetNativeCatalog {
             if (!bounds || !footprint) continue;
             const area = [bounds[0], bounds[1], bounds[3], bounds[4]] as const;
             if (
+              (!detailParents || member.mapClass === 3) &&
               intersectsTerrain(footprint, area) &&
               (!cellBounds || cellBounds.some((cell) => intersectsTerrain(cell, area)))
             )
@@ -938,6 +964,9 @@ export class StreetNativeCatalog {
     const { assets } = await this.resolve(
       scenes,
       (row, map) => {
+        const parent = row.terrainLink?.parent;
+        if (parent && parentKeys?.has(parent.join(":"))) return true;
+        if (detailNames && !detailNames.has(row.hash)) return false;
         const [x, y] = row.placement.position;
         const [left, bottom, right, top] = map.mapClass === 3 && detail ? detail : base;
         return (

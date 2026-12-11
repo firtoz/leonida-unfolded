@@ -307,8 +307,12 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
     for (const { terrain, focus } of ordered) {
       const tint = terrain.tint?.texture;
       const required = [...terrain.textures];
-      if ((terrain.vertexWeightUV || terrain.nativeLocalBlend || terrain.parallax) && tint)
-        required.push(tint);
+      const requiredTint =
+        terrain.vertexWeightUV ||
+        terrain.nativeLocalBlend ||
+        terrain.parallax ||
+        terrain.standaloneDpm;
+      if (requiredTint && tint) required.push(tint);
       if (terrain.parallax) required.push(terrain.parallax.control);
       if (required.some((id) => this.terrainMissing.has(id))) continue;
       const mask = terrain.vertexWeightUV ? undefined : terrain.textures[0];
@@ -336,6 +340,7 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
       if (
         tint &&
         !terrain.vertexWeightUV &&
+        !terrain.standaloneDpm &&
         (!this.loading || tints.size < terrainTintLimit) &&
         !this.terrainMissing.has(tint)
       ) {
@@ -567,13 +572,16 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
       }
       for (const id of foliageMaterials) wanted.add(id);
     }
+    const webgpu = Boolean(this.webgpuPreview);
     let terrainOverlays = 0,
       objectOverlays = 0;
     for (const { mesh, textureDemand } of ordered) {
       if (bounded && mesh.replaces && hasStructures && detailTextures.size >= 64) continue;
       const terrain = mesh.kind === "terrain";
-      for (const { id, overlay } of (ground ? textureDemand?.ground : textureDemand?.material) ??
-        []) {
+      for (const { id, overlay, webgpuOnly } of (ground
+        ? textureDemand?.ground
+        : textureDemand?.material) ?? []) {
+        if (webgpuOnly && !webgpu) continue;
         // A detailed ground cell can have dozens of overlays. Keep a separate
         // allowance so its materials don't crowd out nearby structure decals.
         if (bounded && overlay && (terrain ? terrainOverlays >= 24 : objectOverlays >= 24))

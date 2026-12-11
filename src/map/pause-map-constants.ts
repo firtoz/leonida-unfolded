@@ -11,3 +11,16 @@ export const pauseMapEntryMatching = {
   insetMeters: 1,
   roofHeightToleranceMeters: 0.5,
 } as const;
+
+export const pauseMapWater = {
+  baseSurfaceMaterial: "water_std",
+  baseSurfaceResource: "maptile_3d01_water_std.#dr\0",
+  routeSurfaceMaterial: "water_routes_std",
+  shallowsMaterial: "water_shallows_std",
+  routeSurfaceResource: "maptile_3d01_water_routes_std.#dr\0",
+  shallowsResource: "maptile_3d01_water_shallows_std.#dr\0",
+  // Skip the nearly sea-level presentation layers. Explore already has ocean.
+  minimumRaisedSurfaceMeters: 0.5,
+  // Pause Map can offset its overlapping deep and shallow layers by centimeters.
+  adjoiningAltitudeToleranceMeters: 0.15,
+} as const;

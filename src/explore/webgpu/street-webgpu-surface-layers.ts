@@ -88,6 +88,13 @@ fn pavementDirtShift(primary: vec2<f32>, secondary: vec2<f32>, weight: f32, gree
 }
 
 @fragment fn fragmentStaticLayers(v: Vertex) -> @location(0) vec4<f32> {
+  if (road.staticFlags.w==${streetStaticLayerMode.terrainLodDiffuse}.0) {
+    // Ground atlases use unorm views, with the authored colors still encoded as sRGB.
+    let primary=textureSample(roadMask,roadSurfaceSampler,v.uv).rgb;
+    let secondary=textureSample(roadColor0,roadSurfaceSampler,v.thirdUv).rgb;
+    let color=srgbColor(mix(linearColor(primary),linearColor(secondary),v.decalBlend));
+    return shadeSurface(v,vec4(color,1.0),true,false,vec3(0.0),false);
+  }
   var uv0=v.uv;
   var uv1=select(v.thirdUv,v.uv,road.staticSurface.z==${streetStaticDirtMode.direct}.0);
   var primaryShift=vec2(0.0);
@@ -147,15 +154,15 @@ fn pavementDirtShift(primary: vec2<f32>, secondary: vec2<f32>, weight: f32, gree
   if (road.staticSurface.z==${streetStaticDirtMode.pavement}.0) {
     let dirtShift=pavementDirtShift(primaryShift,secondaryShift,weight,v.roadWeights.g);
     let dirt=textureSample(roadHeight2,roadSurfaceSampler,v.secondaryUv+dirtShift);
-    let opacity=clamp(dirt.a*v.decalOpacity*road.staticSurface.w,0.0,1.0);
+    let opacity=clamp(dirt.a*v.bitangentAndOpacity.w*road.staticSurface.w,0.0,1.0);
     color=mix(color,dirt.rgb,opacity);
   } else if (road.staticSurface.z!=${streetStaticDirtMode.disabled}.0) {
     let direct=road.staticSurface.z==${streetStaticDirtMode.direct}.0;
     let dirtUv=select(select(v.uv,v.thirdUv,direct),v.secondaryUv,road.staticSurface.z==${streetStaticDirtMode.overlayUv1}.0);
     let dirt=textureSample(roadHeight2,baseSampler,dirtUv);
-    let faded=mix(color,vec3(dot(color,vec3(.2125,.7154,.0721))),dirt.a*v.decalOpacity);
+    let faded=mix(color,vec3(dot(color,vec3(.2125,.7154,.0721))),dirt.a*v.bitangentAndOpacity.w);
     let overlay=select(2.0*faded*dirt.rgb,1.0-2.0*(1.0-faded)*(1.0-dirt.rgb),dirt.rgb>vec3(.5));
-    color=mix(color,select(overlay,dirt.rgb,direct),v.decalOpacity*dirt.a);
+    color=mix(color,select(overlay,dirt.rgb,direct),v.bitangentAndOpacity.w*dirt.a);
   }
   return shadeSurface(v,vec4(srgbColor(color),1.0),true,true,normal,false);
 }

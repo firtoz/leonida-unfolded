@@ -2,7 +2,7 @@ import { canopyAtlasPrefix } from "../foliage/street-canopy-atlas";
 import type { StreetChunk } from "../assets/street-mesh";
 import { dynamicTerrainPrefix } from "../terrain/street-terrain-material";
 
-type TextureCandidate = { id: string; overlay?: boolean };
+type TextureCandidate = { id: string; overlay?: boolean; webgpuOnly?: true };
 
 export type StreetTextureDemand = {
   ground?: TextureCandidate[];
@@ -35,6 +35,8 @@ export function prepareStreetTextureDemand(mesh: StreetChunk): StreetTextureDema
       !groundId.startsWith(canopyAtlasPrefix)
     )
       (demand.ground ??= []).push({ id: groundId, overlay });
+    if (ground && span.terrainLodDiffuse)
+      (demand.ground ??= []).push({ id: span.terrainLodDiffuse.secondary, webgpuOnly: true });
     if (!ground && texture && !atlas && !texture.startsWith(dynamicTerrainPrefix))
       (demand.material ??= []).push({ id: texture, overlay });
     if (texture && (mesh.vegetation !== undefined || mesh.packedSlodCenter)) {

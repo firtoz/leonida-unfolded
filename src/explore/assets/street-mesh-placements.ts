@@ -492,7 +492,7 @@ function decodeStreetAsset(
     data.getUint32(water.binding, true) === streetInlandWater.effect;
   const scum = withMaterials && scumMesh ? colorBinding(data, water.binding, 1) : null;
   const inlandWater: { parts: StreetInlandWaterPart[]; uv: number[] } | undefined =
-    waterHint && water?.allWater && !scumMesh ? { parts: [], uv: [] } : undefined;
+    water?.allWater && !scumMesh ? { parts: [], uv: [] } : undefined;
   const appearance: AppearanceBuilder | undefined = scum
     ? { uv: [], spans: [], waterScum: waterScumTexturePrefix + scum }
     : (withMaterials || mixedWater) && kind !== "water"
@@ -666,6 +666,8 @@ export function chunk(
       decalBlend.set(values, first);
   }
   // Keep the fixed restart index out of compact WebGL2 index buffers.
+  if (appearance?.instanceBaseColor && !terrainTintUV)
+    terrainTintUV = new Float32Array((vertices.length / 4) * 2);
   const indexFormat = vertices.length <= 0xffff * 4 ? Uint16Array : Uint32Array;
   return {
     id,
@@ -684,6 +686,7 @@ export function chunk(
     decalBlend,
     dynamic: appearance?.dynamic,
     packedVegetationTint: appearance?.packedVegetationTint,
+    instanceBaseColor: appearance?.instanceBaseColor,
     appearance: appearance?.spans.some(
       (span) =>
         span.texture ||

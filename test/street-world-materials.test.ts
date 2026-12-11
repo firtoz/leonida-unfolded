@@ -581,6 +581,57 @@ test("an authored skyline needs all sibling identities and every selected child"
   expect(selected()).toEqual([]);
 });
 
+test("the distant terrain parent fills uncovered pixels in complete WebGPU families", () => {
+  const camera = { eye: [0, 0, 10] as const, yaw: 0, pitch: 0, aspect: 1, fov: 55 };
+  const parent: StreetChunk = {
+    id: "parent",
+    kind: "skyline",
+    modelName: "n09_w07_n10_w08_slod3",
+    origin: [0, 0, 0],
+    bounds: [500, -800, 0, 600, 100, 20],
+    vertices: new Float32Array(),
+    indices: new Uint32Array(),
+    drawDistance: 1200,
+    placementLod: { map: 1, ordinal: 1, level: 3, children: 2 },
+  };
+  const child: StreetChunk = {
+    ...parent,
+    id: "child",
+    modelName: "n10_w07_slod2",
+    bounds: [520, 0, 0, 560, 30, 20],
+    placementLod: { map: 2, ordinal: 1, level: 2, children: 0, parent: [1, 1], distance: 1000 },
+  };
+  const sibling: StreetChunk = {
+    ...child,
+    id: "sibling",
+    modelName: "n10_w08_slod2",
+    bounds: [520, -800, 0, 560, -760, 20],
+    placementLod: { ...child.placementLod!, ordinal: 2 },
+  };
+  const fill = (meshes: StreetChunk[], webgpu = true) => {
+    const gl = { getExtension: () => null } as unknown as WebGL2RenderingContext;
+    const world = new StreetWorld(
+      gl,
+      [0, 0, 0],
+      () => {},
+      () => {},
+    );
+    world.install(null, meshes);
+    if (webgpu) Object.assign(world, { webgpuPreview: {} });
+    const plan = world.visibleChunks(camera, streetFrustum(camera), true);
+    return [...(plan.terrainFillParents ?? [])].map(({ mesh }) => mesh.id);
+  };
+  expect(fill([parent, child, sibling])).toEqual(["parent"]);
+  expect(fill([parent, child])).toEqual([]);
+  expect(fill([parent, child, sibling], false)).toEqual([]);
+  expect(
+    fill([parent, { ...child, placementLod: { ...child.placementLod!, distance: 400 } }, sibling]),
+  ).toEqual([]);
+  expect(
+    fill([parent, child, { ...sibling, bounds: [520, -30, 0, 560, -10, 20], drawDistance: 200 }]),
+  ).toEqual([]);
+});
+
 test("skyline stencil bits can be shared only by separated branch footprints", () => {
   const gl = { getExtension: () => null } as unknown as WebGL2RenderingContext;
   const camera = { eye: [0, 0, 10] as const, yaw: 0, pitch: 0, aspect: 1, fov: 55 };

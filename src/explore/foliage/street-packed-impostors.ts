@@ -8,7 +8,7 @@ import type { readVegetationBatch, VegetationBatch } from "./street-vegetation";
 type Tile = { poses: number[]; bounds: Bounds };
 type Group = {
   key: bigint;
-  center: PackedSlodModel["center"];
+  model: PackedSlodModel;
   radius: number;
   coverage: number;
   tiles: Map<string, Tile>;
@@ -196,7 +196,7 @@ export function packedImpostorView(
       const nearRadius = covered(model, px, py, pz, tolerance);
       let group = groups.get(tag);
       if (!group) {
-        group = { key: model, center: slod.center, radius, coverage: 0, tiles: new Map() };
+        group = { key: model, model: slod, radius, coverage: 0, tiles: new Map() };
         groups.set(tag, group);
       }
       group.radius = Math.max(group.radius, radius);
@@ -283,7 +283,8 @@ export function packedImpostorView(
       origin,
       bounds,
       vegetation: group.radius,
-      packedSlodCenter: group.center,
+      packedSlodCenter: group.model.center,
+      packedSlodProjection: useGeometryBounds ? undefined : group.model.projection,
       instances: { poses, affine: true, tiles },
     };
   }

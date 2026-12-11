@@ -23,6 +23,7 @@ export async function decodeStreetTerrainCell(
     baseDrawable,
     instanceTable,
     noteSkipped,
+    active,
   }: {
     archive: Archive;
     detailProfile: DetailProfile | undefined;
@@ -35,6 +36,7 @@ export async function decodeStreetTerrainCell(
     >;
     instanceTable: (range: number[]) => Promise<DataView>;
     noteSkipped: () => void;
+    active?: () => boolean;
   },
 ) {
   const id = `${col},${row}`;
@@ -51,6 +53,7 @@ export async function decodeStreetTerrainCell(
   };
   let incomplete = false;
   for (const entry of source.assets) {
+    if (active?.() === false) return;
     const { name } = entry;
     const v = vertices.length,
       i = indices.length;
@@ -58,12 +61,16 @@ export async function decodeStreetTerrainCell(
       last = appearance.spans.at(-1),
       lastCount = last?.count;
     const normalCount = appearance.normals?.length ?? 0;
+    const tintUvCount = appearance.terrainTintUV?.length ?? 0;
+    const blendCount = appearance.decalBlend?.length ?? 0;
     const restoreBase = () => {
       vertices.length = v;
       indices.length = i;
       appearance.uv.length = v / 2;
       appearance.spans.length = spanCount;
       if (appearance.normals) appearance.normals.length = normalCount;
+      if (appearance.terrainTintUV) appearance.terrainTintUV.length = tintUvCount;
+      if (appearance.decalBlend) appearance.decalBlend.length = blendCount;
       if (last && lastCount !== undefined) last.count = lastCount;
     };
     try {
@@ -72,6 +79,7 @@ export async function decodeStreetTerrainCell(
         let fallback: string | undefined;
         try {
           const [transform, blocks] = await baseDrawable(entry);
+          if (active?.() === false) return;
           const lowVertices: number[] = [],
             lowAppearance: AppearanceBuilder = { uv: [], spans: [] };
           appendDrawable(
@@ -102,6 +110,7 @@ export async function decodeStreetTerrainCell(
                 ),
                 drawableBlocks(archive, part.streams, part.system),
               ]);
+          if (active?.() === false) return;
           appendDrawable(
             blocks,
             part.indexed ? part : part.name,
@@ -123,6 +132,7 @@ export async function decodeStreetTerrainCell(
         }
       } else {
         const [transform, blocks] = await baseDrawable(entry);
+        if (active?.() === false) return;
         appendDrawable(
           blocks,
           entry,

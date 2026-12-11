@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { drawableWaterMaterials } from "../src/explore/assets/street-drawable-format";
 import {
   decodeInlandWaterHeightCoverage,
   readStreetInlandWaterMaps,
@@ -31,6 +32,7 @@ test("inland water bindings respect reflected roles and independent flags", () =
   const references = new Map([
     [0x20, table],
     [8, 128],
+    [128, 160],
     [136, 192],
   ]);
   const parse = () =>
@@ -49,6 +51,15 @@ test("inland water bindings respect reflected roles and independent flags", () =
   expect(
     waterHeightCoverageKey({ first: 0, count: 3, maps: lod, hasHeightUV: true }),
   ).toBeUndefined();
+  expect(lod?.archiveMedium).toBeUndefined();
+  data.setUint32(table + 56, streetInlandWater.materialMediumOverride, true);
+  expect(parse()?.archiveMedium).toBe(true);
+  data.setUint32(160, 1, true);
+  expect(parse()?.archiveMedium).toBeUndefined();
+  data.setUint32(160, 0, true);
+  data.setUint32(192 + 40, 0, true);
+  expect(parse()?.archiveMedium).toBeUndefined();
+  data.setUint32(192 + 40, 1, true);
   data.setUint32(192 + 28, 1, true);
   const maps = parse();
   expect(waterHeightCoverageKey({ first: 0, count: 3, maps })).toBeUndefined();
@@ -99,4 +110,35 @@ test("inland water coverage preserves native UV order and masks only zero height
   expect(decodeInlandWaterHeightCoverage(texture, source.subarray(1))).toBeUndefined();
   write(90, 81, 0x7e00);
   expect(decodeInlandWaterHeightCoverage(texture, source)).toBeUndefined();
+});
+
+test("an unlabelled drawable with an all-water table is recognized", () => {
+  const metadata = new Uint8Array(0x190);
+  const data = new DataView(metadata.buffer);
+  const point = (address: number, offset: number) =>
+    data.setUint32(address, 0x50000000 + offset, true);
+  const materials = 0xb0,
+    rows = 0xe0,
+    first = 0x100,
+    second = 0x150;
+  const drawable = { name: "fixture", drawable: 0 };
+  point(0x10, materials);
+  point(materials + 16, rows);
+  data.setUint16(materials + 24, 2, true);
+  point(rows, first);
+  point(rows + 8, second);
+  data.setUint32(first, streetInlandWater.effect, true);
+  data.setUint32(second, streetInlandWater.effect, true);
+  expect(drawableWaterMaterials(metadata, drawable, false)).toEqual({
+    binding: first,
+    count: 2,
+    allWater: true,
+  });
+  data.setUint32(second, 0, true);
+  expect(drawableWaterMaterials(metadata, drawable, false)).toBeUndefined();
+  expect(drawableWaterMaterials(metadata, drawable, true)).toEqual({
+    binding: first,
+    count: 2,
+    allWater: false,
+  });
 });

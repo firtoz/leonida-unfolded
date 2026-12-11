@@ -33,6 +33,8 @@ import {
 import { streetDirectionalAmbient, streetLocalShadow } from "../lighting/street-shadow-constants";
 import { StreetWebgpuSky } from "./street-webgpu-sky";
 import { StreetWebgpuWater } from "./street-webgpu-water";
+import { StreetWebgpuWaterMoments } from "./street-webgpu-water-moments";
+import { streetWaterRoughness } from "../water/street-water-constants";
 import { streetWebgpuTerrainTableShader, terrainTableArrayBindings } from "./street-webgpu-terrain";
 import { streetWebgpuRoadBatchShader } from "./street-webgpu-road";
 import { streetSkylineDepthBias } from "../world/street-stencil-constants";
@@ -43,7 +45,7 @@ import {
   streetWebgpuDepthFormat,
   streetWebgpuResidency,
   type StreetWebgpuResidency,
-  streetWebgpuFrameFloats,
+  streetWebgpuFrameGpuFloats,
   streetWebgpuInstancePaletteLayout,
   streetWebgpuRoadDetailArrayBinding,
   streetWebgpuRoadSurfaceAnisotropy,
@@ -171,7 +173,7 @@ export async function prepareStreetWebgpu(
       code: opaqueCode,
     }));
     const camera = device.createBuffer({
-      size: streetWebgpuFrameFloats * Float32Array.BYTES_PER_ELEMENT,
+      size: streetWebgpuFrameGpuFloats * Float32Array.BYTES_PER_ELEMENT,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     const cameraLayout = device.createBindGroupLayout({
@@ -1363,7 +1365,7 @@ ${bindings
     ] = await Promise.all([
       Promise.all(surfacePromises),
       layeredPipelines([...roadSurfaces, "object"], "road"),
-      layeredPipelines(roadSurfaces, "terrain"),
+      layeredPipelines([...roadSurfaces, "object"], "terrain"),
       layeredPipelines([...roadSurfaces, "object"], "static"),
       layeredPipelines(["groundDecal", "decal", "frontDecal"], "decal"),
       layeredPipelines(["decal", "frontDecal"], "compactDecal"),
@@ -1384,17 +1386,33 @@ ${bindings
             ] as const,
         ),
       ),
-      StreetWebgpuWater.create(
-        device,
-        format,
-        device.createShaderModule({
-          label: "Explore water",
-          code: waterShader(receiveShadows, localShadows),
-        }),
-        cameraLayout,
-        shadows?.samplingLayout,
-        rendererReview.waterHeightCoverage,
-      ),
+      (async () => {
+        const coverage = rendererReview.waterHeightCoverage;
+        const shadowsInLayout = shadows
+          ? streetWebgpuShadowMapTextureCount +
+            Number(localShadows) +
+            Number(overheadOcclusion) +
+            Number(supportsTerrainLipShadows)
+          : 0;
+        const { smooth, additional } = streetWaterRoughness.textureSlots;
+        const required = smooth + additional + Number(coverage) + shadowsInLayout;
+        const moments =
+          device.limits.maxSampledTexturesPerShaderStage >= required
+            ? await StreetWebgpuWaterMoments.create(device).catch(() => undefined)
+            : undefined;
+        return StreetWebgpuWater.create(
+          device,
+          format,
+          device.createShaderModule({
+            label: "Explore water",
+            code: waterShader(receiveShadows, localShadows, Boolean(moments)),
+          }),
+          cameraLayout,
+          shadows?.samplingLayout,
+          coverage,
+          moments,
+        );
+      })(),
       StreetWebgpuWaterReflection.create(
         device,
         device.createShaderModule({

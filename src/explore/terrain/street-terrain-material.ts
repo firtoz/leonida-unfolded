@@ -70,6 +70,7 @@ export type TerrainLayers = {
   vertexBlend?: true;
   projectedDetail?: true;
   nativeLocalBlend?: true;
+  spxStatic?: true;
   sectorHeightBlend?: true;
   sectorPage?: string;
   sectorBlendPage?: string;
@@ -79,9 +80,11 @@ export type TerrainLayers = {
     origin?: readonly [number, number];
     center: Vec4;
     depthScale: Vec4;
+    fixedPrimary?: true;
   };
   detail?: RoadLayers["detail"];
   maskUV?: 3;
+  standaloneDpm?: true;
   heightGain: Vec4;
   heightBias: Vec4;
   powers: Vec4;
@@ -119,6 +122,7 @@ export const authoredDiffusePrefix = terrainTexturePrefix + "diffuse-chain:";
 export const terrainNormalPrefix = terrainTexturePrefix + "normal:";
 export const terrainHeightPrefix = terrainTexturePrefix + "height:";
 export const terrainWeightPrefix = terrainTexturePrefix + "weights:";
+export const terrainRgbWeightPrefix = terrainWeightPrefix + "rgb:";
 export const terrainParallaxControlPrefix = terrainTexturePrefix + "parallax-control:";
 export const isTerrainBlockChain = (id: string) =>
   id.startsWith(authoredDiffusePrefix) ||

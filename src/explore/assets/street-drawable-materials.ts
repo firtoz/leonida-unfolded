@@ -24,13 +24,19 @@ import {
   layerTwoMaterialABindingHash,
   dirtBindingHash,
   detailArrayBindingHash,
+  terrainLodTwoLayerDiffuse,
 } from "../materials/street-material-constants";
 import { materialMaskChainPrefix, terrainTexturePrefix } from "../terrain/street-terrain-material";
 import type { Placement } from "./street-placement";
-import { textureDescriptorKey, reflectedColorBinding } from "./street-mesh-layer-materials";
+import {
+  colorBinding,
+  textureDescriptorKey,
+  reflectedColorBinding,
+} from "./street-mesh-layer-materials";
 import { systemReference, graphics } from "./street-drawable-pointers";
 import type {
   AppearanceBuilder,
+  TerrainLodDiffuse,
   SurfaceDecalBlend,
   SurfaceInstancePalette,
   StreetRoomMaterial,
@@ -52,6 +58,28 @@ export function colorChannel(
   const offset = packedVertexColor(gpu, vertex, count, descriptor);
   if (offset !== undefined)
     return Uint8Array.from({ length: count }, (_, i) => gpu.getUint8(offset + i * 4 + component));
+}
+
+export function appendTerrainLodDiffuse(
+  data: DataView,
+  material: number,
+  gpu: DataView,
+  vertex: number,
+  count: number,
+  first: number,
+  appearance: AppearanceBuilder,
+): TerrainLodDiffuse | undefined {
+  const { secondarySlot, colorDescriptor, blendComponent, secondaryUvDescriptor } =
+    terrainLodTwoLayerDiffuse;
+  const weights = colorChannel(gpu, vertex, count, colorDescriptor, blendComponent);
+  if (!weights?.some((weight) => weight !== 0)) return;
+  const secondary = colorBinding(data, material, secondarySlot);
+  if (!secondary) return;
+  const coordinates = materialUVCoordinates(gpu, vertex, count, secondaryUvDescriptor);
+  if (!coordinates) return;
+  (appearance.terrainTintUV ??= []).push({ first, values: coordinates });
+  (appearance.decalBlend ??= []).push({ first, values: weights });
+  return { secondary };
 }
 
 function localTintPalette(data: DataView, gpu: DataView, group: number, key: string) {

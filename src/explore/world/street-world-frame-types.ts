@@ -1,3 +1,4 @@
+import type { Bounds } from "../../map/native-spatial";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import type { StreetChunk } from "../assets/street-mesh";
 import type { Chunk, InstanceRange, Resident } from "./street-world-types";
@@ -54,6 +55,9 @@ export type StreetFrameWaterDraw = {
   count: number;
   ranges?: InstanceRange[];
   ocean: boolean;
+  directWaterPreview?: boolean;
+  nativeWaterOwners?: readonly StreetChunk[];
+  bounds: Bounds;
   clip?: Float32Array;
   coveredByOpaqueDepth: boolean;
 };

@@ -3,10 +3,27 @@ import type {
   StreetCloudLayer,
   StreetEnvironment,
 } from "../environment/street-environment";
+import { streetSolarTransmittanceTable } from "../environment/street-solar-transmittance";
 import { sampleStreetSkyScattering } from "../environment/street-sky-scattering";
 import { streetFarPlane } from "../world/street-grid";
 
 type RGB = readonly [number, number, number];
+
+function hazeAirProfile(
+  atmosphere: StreetAtmosphere | undefined,
+): [number, number, number, number] {
+  if (!atmosphere) return [0, 0, 0, 0];
+  const { rayleigh, mie, absorption } = atmosphere;
+  // The forward preview uses one haze opacity. Convert RGB extinction per
+  // kilometre to luminance extinction per metre and preserve both scale heights.
+  const luminance = (rgb: readonly number[]) => rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+  return [
+    luminance(rayleigh) / 1000,
+    rayleigh[3] * 1000,
+    (luminance(mie) + luminance(absorption)) / 1000,
+    mie[3] * 1000,
+  ];
+}
 
 function blend(a: RGB, b: RGB, t: number): RGB {
   return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
@@ -207,8 +224,10 @@ export function streetLighting(minute: number, cloudCover = 0.55, environment?: 
     cloudShadowAlpha,
     contactShadow,
     fogProfile,
+    hazeAirProfile: hazeAirProfile(atmosphere),
     atmosphere,
     skyScatter,
+    solarTransmittance: streetSolarTransmittanceTable(atmosphere, cloudLayer[3], z),
     waveStrength,
     rippleSpeed,
     oceanBeaufort,

@@ -29,6 +29,7 @@ export type PackedSlodModel = {
   center: readonly [number, number, number];
   minimum: number;
   maximum: number;
+  projection?: readonly [horizontal: number, vertical: number];
 };
 
 export function readImposterAtlasTable(bytes: Uint8Array) {
@@ -130,6 +131,10 @@ export function readImposterTreeTags(bytes: Uint8Array) {
   return readImposterTreeRegistry(bytes).tags;
 }
 
+const packedSlodAppearance = {
+  projectionOffsets: [0x1c, 0x20],
+} as const;
+
 export function readPackedSlodModels(bytes: Uint8Array) {
   const data = view(bytes),
     header = 0x40,
@@ -155,13 +160,25 @@ export function readPackedSlodModels(bytes: Uint8Array) {
     ] as const;
     const minimum = data.getFloat32(at + 0x10, true),
       maximum = data.getFloat32(at + 0x14, true);
+    const [horizontal, vertical] = packedSlodAppearance.projectionOffsets.map((offset) =>
+      data.getFloat32(at + offset, true),
+    );
+    const projection: PackedSlodModel["projection"] =
+      horizontal > 0 && horizontal <= 1 && vertical > 0 && vertical <= 1
+        ? [horizontal, vertical]
+        : undefined;
     if (
       center.every(Number.isFinite) &&
       Number.isFinite(maximum) &&
       minimum >= 0 &&
       maximum > minimum
     )
-      models.set(tag, { center, minimum, maximum });
+      models.set(tag, {
+        center,
+        minimum,
+        maximum,
+        ...(projection && { projection }),
+      });
   }
   return models;
 }

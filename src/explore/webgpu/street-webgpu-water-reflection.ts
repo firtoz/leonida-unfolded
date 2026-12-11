@@ -73,7 +73,7 @@ override reflectionCutout:bool=false;
   if(v.world.z<reflection.plane.x || (reflectionCutout&&diffuse.a<${settings.alphaCutout})){discard;}
   let n=safeNormalize(select(face,v.normal,dot(v.normal,v.normal)>.001));
   let sun=max(0.0,dot(n,frame.sunDirection.xyz))*cloudSunVisibility(v.world);
-  let light=mix(frame.groundLight.xyz,frame.skyLight.xyz,.5+.5*n.z)+frame.sunlight.xyz*sun;
+  let light=unoccludedAmbientIrradiance(n)+frame.sunlight.xyz*sun;
   let linear=linearColor(diffuse.rgb)*light;
   let color=srgbColor(linear/(1.0+.24*linear));
   let fog=atmosphereHaze(length(frame.eye.xyz-v.world),v.world.z);

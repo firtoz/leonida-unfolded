@@ -28,6 +28,7 @@ import {
   terrainParallaxControlPrefix,
   terrainTexturePrefix,
   terrainWeightPrefix,
+  terrainRgbWeightPrefix,
   waterScumTexturePrefix,
   type StreetBlockTexture,
   type StreetTextureImage,
@@ -88,6 +89,9 @@ import {
 import { isStreetTexturePack, isVehicleTexturePack } from "./street-texture-pack-path";
 
 const compactMaskPackPath = "data/ttdb/weapons/ttdb_weapons.ttpf";
+const alphaOnlyDxgiFormat = 65;
+const srgbBc1DxgiFormat = 72;
+const terrainTintMipSide = 512;
 const compactMaskKeys = new Set([
   "0x3fb347dace547ef9",
   "0xa73870c6f65968be",
@@ -342,7 +346,9 @@ export class StreetTextures {
       : normal
         ? terrainNormalPrefix
         : weights
-          ? terrainWeightPrefix
+          ? id.startsWith(terrainRgbWeightPrefix)
+            ? terrainRgbWeightPrefix
+            : terrainWeightPrefix
           : materialMaskChainPrefix;
     const key = id.slice(prefix.length);
     const source =
@@ -587,9 +593,12 @@ export class StreetTextures {
         : projectedWeight
           ? projectedRoadWeightPrefix
           : roadWeightPrefix;
+      const rgbWeights = id.startsWith(terrainRgbWeightPrefix);
       const [role, key] = roadWeight
         ? ["weights", id.slice(weightPrefix.length)]
-        : id.slice(terrainTexturePrefix.length).split(":");
+        : rgbWeights
+          ? ["weights", id.slice(terrainRgbWeightPrefix.length)]
+          : id.slice(terrainTexturePrefix.length).split(":");
       const maskChain = role === "material-mask-chain";
       const materialMask = maskChain || role === "material-mask";
       const direct = this.findSource(key);
@@ -610,7 +619,7 @@ export class StreetTextures {
       }
       if (
         !source &&
-        (((role === "weights" || materialMask || role === "layer-control") &&
+        (((role === "weights" || materialMask || role === "layer-control" || role === "tint") &&
           compactMaskKeys.has(resolvedKey)) ||
           (role === "normal" && resolvedKey === neutralSurfaceNormalTexture))
       ) {
@@ -655,9 +664,12 @@ export class StreetTextures {
           if (image) return image;
         }
       }
-      if (role === "layer-control") {
+      if (
+        role === "layer-control" ||
+        ((role === "tint" || rgbWeights) && source.texture.surface?.format === alphaOnlyDxgiFormat)
+      ) {
         const { pack, texture } = source;
-        if (texture.surface?.format !== 65) return readColor(pack, texture);
+        if (texture.surface?.format !== alphaOnlyDxgiFormat) return readColor(pack, texture);
         const image = await readTerrainLayerInput(pack, texture, "weights");
         if (!image) return null;
         // An A8 view exposes zero in RGB and the authored byte in alpha.
@@ -665,7 +677,7 @@ export class StreetTextures {
           image.rgba[i + 3] = image.rgba[i];
           image.rgba[i] = 0;
         }
-        return image;
+        return role === "layer-control" ? image : { ...image, baseLevelOnly: true };
       }
       if (role === "color" || role === "native-color") {
         const { pack, texture } = source;
@@ -769,17 +781,20 @@ export class StreetTextures {
         if (
           mode === 0x241 &&
           tileMode === 0 &&
-          width === height &&
           mipCount === 1 &&
-          (width === 512 || width === 1024)
+          [width, height].every((side) => side === terrainTintMipSide || side === 1024) &&
+          (width === height || source.texture.surface?.format === srgbBc1DxgiFormat)
         ) {
           const { start, end } = source.texture,
             size = (width * height) / 2;
           if (end !== start + 1 || textureChunkSize(source.pack, start) !== size) return null;
-          const bytes = await readTextureChunk(source.pack, start, size);
+          const packed =
+            source.texture.surface?.format === srgbBc1DxgiFormat ? decodeBcpackBc1 : undefined;
+          const bytes = await readTextureChunk(source.pack, start, size, packed);
           if (!bytes) return null;
           const image = bc1Tiles64K(bytes, width, height, true);
-          return width === 512 ? image : halfStreetColor(image);
+          if (width !== height) return { ...image, baseLevelOnly: true };
+          return width === terrainTintMipSide ? image : halfStreetColor(image);
         }
         if (
           mode === 0x243 &&
@@ -788,18 +803,24 @@ export class StreetTextures {
           height === 1024 &&
           mipCount === 7
         ) {
-          const mip = await readMip(source.pack, source.texture, 512);
-          if (mip?.side === 512) return bc1(mip.data, 512, 512, true);
+          const mip = await readMip(source.pack, source.texture, terrainTintMipSide);
+          if (mip?.side === terrainTintMipSide)
+            return bc1(mip.data, terrainTintMipSide, terrainTintMipSide, true);
         }
         if (
           mode === 0x243 &&
           tileMode === 2 &&
           mipCount === 6 &&
-          Math.min(width, height) === 512 &&
+          Math.min(width, height) === terrainTintMipSide &&
           Math.max(width, height) === 1024
         )
-          return readPoolBc1(source.pack, source.texture, 512, true);
-        return null;
+          return readPoolBc1(source.pack, source.texture, terrainTintMipSide, true);
+        // Other BC1 sRGB layouts, including small authored tints, use the same
+        // pool decoder. Select the largest authored mip within the tint size.
+        const { surface } = source.texture;
+        if (surface?.format !== srgbBc1DxgiFormat) return null;
+        const image = await readPoolBc1(source.pack, source.texture, terrainTintMipSide, true);
+        return image && surface.mipLevels === 1 ? { ...image, baseLevelOnly: true } : image;
       }
       if (role === "tint-correction") {
         const { mode, tileMode, width, height, mipCount, start, end } = source.texture;
