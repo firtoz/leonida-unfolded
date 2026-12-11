@@ -590,6 +590,7 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
                 this.locations,
                 (center, inside, axes, target) =>
                   this.paintShadowCascade(center, inside, axes, false, target, camera),
+                this.world.usesNativeRenderer && this.flying && moving && !this.world.loading,
               )
             : undefined;
         const shadowDelay =

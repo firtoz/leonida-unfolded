@@ -56,7 +56,7 @@ import {
 } from "../src/explore/water/street-water-optics";
 import { inferWaterTileOrder } from "../src/explore/water/street-water-tiles";
 import { streetLighting, streetProjectionFarPlane } from "../src/explore/lighting/street-lighting";
-import { streetShadowCenter } from "../src/explore/lighting/street-shadows";
+import { StreetShadows, streetShadowCenter } from "../src/explore/lighting/street-shadows";
 import type { Bounds } from "../src/map/native-spatial";
 
 test("canopy shadow mips retain only the right-half depth and coverage bytes", () => {
@@ -380,6 +380,40 @@ test("shadow cascades snap to the same world cells from different scene origins"
     for (const [axis, value] of [2280, 1064, 24].entries())
       expect(center[axis] + origin[axis]).toBeCloseTo(value, 8);
   }
+});
+
+test("distant shadows follow flight beyond the cached projection", () => {
+  const shadows = new StreetShadows(null, true);
+  const centers: number[] = [];
+  const update = (x: number, now: number, recenterInFlight: boolean) => {
+    shadows.update(
+      [x, 0, 250],
+      [0, 0, 0],
+      [0.6, 0, 0.8],
+      1,
+      0,
+      now,
+      false,
+      0,
+      250,
+      () => null,
+      (center) => centers.push(center[0]),
+      recenterInFlight,
+    );
+  };
+
+  update(0, 0, false);
+  expect(shadows.sample).toBeUndefined();
+  update(0, 1, true);
+  const start = shadows.sample?.axes;
+  expect(start).toBeDefined();
+  update(32, 2000, true);
+  update(256, 3000, false);
+  expect(shadows.sample?.axes).toBe(start);
+  update(256, 3001, true);
+  expect(shadows.sample?.axes).not.toBe(start);
+  expect(centers).toHaveLength(2);
+  expect(centers[1] - centers[0]).toBe(256);
 });
 
 test("lighting follows the authored solar phase knots and roll", () => {

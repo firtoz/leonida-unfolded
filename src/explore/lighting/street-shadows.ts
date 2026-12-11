@@ -155,6 +155,7 @@ export class StreetShadows {
       axes: number[][],
       target: StreetShadowTarget,
     ) => void,
+    recenterInFlight = false,
   ) {
     const { gl } = this;
     const enabled = gl ? uniform(this.distant ? "sunDistantShadows" : "sunShadows") : null;
@@ -162,7 +163,7 @@ export class StreetShadows {
     if (gl && !enabled) return;
     gl?.uniform1i(enabled, 0);
     if (!this.mayCast(sun, sunIntensity, altitude)) return;
-    if (this.distant && !settled && !this.target && !this.frame) return;
+    if (this.distant && !settled && !recenterInFlight && !this.target && !this.frame) return;
     if (gl && !this.target && !this.allocate(gl)) {
       if (this.distant || this.size <= streetShadowMap.nearDefaultSize) return;
       this.size = streetShadowMap.nearDefaultSize;
@@ -225,9 +226,11 @@ export class StreetShadows {
     // footprint. During flight, preserve the cached projection across steps.
     const reproject = settled ? key !== this.key : drift > extent * 0.09;
     const pending = changed && (reproject || revision !== this.revision || jump);
+    // Refresh distant shadows when flight leaves the cached projection's reuse range.
+    const refreshFlightCoverage = recenterInFlight && jump;
     if (
       pending &&
-      (!this.distant || settled) &&
+      (!this.distant || settled || refreshFlightCoverage) &&
       (jump || elapsed >= updateInterval || (!this.distant && settled && reproject))
     ) {
       const length = Math.hypot(sun[0], sun[1]);
