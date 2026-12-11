@@ -6,4 +6,6 @@ Use the [leonida-constants skill](.agents/skills/leonida-constants/SKILL.md) whe
 
 Use the [leonida-renderer-structure skill](.agents/skills/leonida-renderer-structure/SKILL.md) when organizing renderer modules or changing Explore frame, streaming, cache, or worker paths.
 
+Develop and validate renderer improvements on WebGPU. Keep the existing WebGL renderer available. Only pursue WebGL changes or browser comparisons when explicitly requested. Keep shared code compatible with both backends.
+
 Follow the [contribution guidelines](CONTRIBUTING.md). Keep game files and private evidence local. Use TypeScript for viewer changes and keep game inputs read-only.
