@@ -1007,7 +1007,31 @@ export function finishStreetWorldFrame(
     legacyGl?.enable(legacyGl.BLEND);
     legacyGl?.blendFunc(legacyGl.SRC_ALPHA, legacyGl.ONE_MINUS_SRC_ALPHA);
     const checking = this.beginWaterVisibility(waterView);
-    for (const entry of water) if (!entry.ocean) drawWater(entry);
+    const archiveMedium = uniform("archivedInlandMedium");
+    const pauseMapOpticalDepth = uniform("pauseMapOpticalDepth");
+    for (const entry of water) {
+      if (entry.ocean) continue;
+      legacyGl?.uniform1i(
+        pauseMapOpticalDepth,
+        Number(Boolean(entry.mesh.pauseMapWater && entry.mesh.appearance)),
+      );
+      const { mesh, first, count, clip } = entry,
+        parts =
+          !clip && !mesh.instances && first === 0 && count === mesh.indices.length
+            ? mesh.inlandWater?.parts
+            : undefined;
+      if (!parts?.some((part) => part.maps?.archiveMedium)) {
+        legacyGl?.uniform1i(archiveMedium, 0);
+        drawWater(entry);
+        continue;
+      }
+      for (const part of parts) {
+        legacyGl?.uniform1i(archiveMedium, Number(Boolean(part.maps?.archiveMedium)));
+        drawWater({ ...entry, first: part.first, count: part.count });
+      }
+    }
+    legacyGl?.uniform1i(archiveMedium, 0);
+    legacyGl?.uniform1i(pauseMapOpticalDepth, 0);
     for (const entry of water) if (entry.ocean) drawWater(entry);
     useInteriorClip();
     if (legacyGl && checking) legacyGl.endQuery(legacyGl.ANY_SAMPLES_PASSED_CONSERVATIVE);

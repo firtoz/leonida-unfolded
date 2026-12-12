@@ -229,8 +229,10 @@ export class StreetView {
       this.nativeClouds = new StreetNativeClouds(gl);
       this.edgeAA = new StreetEdgeAA(gl);
       this.frameBudget = new StreetFrameBudget(gl);
-      this.program = streetProgram(gl);
-      if (rendererReview.opaque) installOpaque(gl, this.program, (mode) => streetProgram(gl, mode));
+      const skyIrradiance = this.sky.supportsIrradiance;
+      this.program = streetProgram(gl, 0, skyIrradiance);
+      if (rendererReview.opaque)
+        installOpaque(gl, this.program, (mode) => streetProgram(gl, mode, skyIrradiance));
       this.locations = uniforms(gl, this.program);
       bindStreetWebglSamplers(
         this.gl,
@@ -641,17 +643,20 @@ export class StreetView {
         !this.world?.usesNativeRenderer &&
         (this.shaderSource[0] !== vertex || this.shaderSource[1] !== fragment)
       ) {
-        const next = streetProgram(gl);
+        const sky = new StreetSky(gl);
+        const skyIrradiance = sky.supportsIrradiance;
+        const next = streetProgram(gl, 0, skyIrradiance);
         disposeOpaque(gl);
         gl.deleteProgram(this.program);
         this.program = next;
-        if (rendererReview.opaque) installOpaque(gl, next, (mode) => streetProgram(gl, mode));
+        if (rendererReview.opaque)
+          installOpaque(gl, next, (mode) => streetProgram(gl, mode, skyIrradiance));
         this.locations = uniforms(gl, next);
         this.shaderSource = [vertex, fragment];
         if (this.world) this.world.shadowRevision++;
         const noise = this.sky.cloudNoiseSource;
         this.sky.dispose();
-        this.sky = new StreetSky(gl);
+        this.sky = sky;
         if (noise) this.sky.setCloudNoise(noise);
       }
       if (this.shadowPass?.refresh(gl) && this.world) this.world.shadowRevision++;

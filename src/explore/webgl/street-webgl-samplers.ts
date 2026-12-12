@@ -37,6 +37,7 @@ export function bindStreetWebglSamplers(
   distantShadows?.bindSampler(locations("distantShadowDepth"));
   sky.bindSampler(locations("skyEnvironment"));
   gl.uniform1i(locations("previousSkyEnvironment"), streetPreviousSkyUnit);
+  if (sky.supportsIrradiance) gl.uniform1i(locations("skyIrradianceOffset"), -1);
   sky.bindCloudShadowSampler(locations("cloudShadowMask"));
   sky.bindCloudNoiseSampler(locations("cloudNoiseVolume"));
   gl.uniform1i(locations("nativeCloudDensity"), streetCloudDensityUnit);

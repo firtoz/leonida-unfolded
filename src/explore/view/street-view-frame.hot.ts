@@ -512,9 +512,10 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
               gl.uniform1i(this.locations("skyPass"), 0);
             }
           : undefined;
-      if (legacy && this.sky && this.lighting)
+      if (legacy && this.sky && this.lighting && this.program)
         drawStreetWebglSky(
           gl,
+          this.program,
           this.locations,
           this.sky,
           this.lighting,

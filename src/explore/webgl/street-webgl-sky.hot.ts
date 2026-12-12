@@ -6,6 +6,7 @@ import type { uniforms } from "../../map/view-gl";
 
 export function drawStreetWebglSky(
   gl: WebGL2RenderingContext,
+  program: WebGLProgram,
   locations: ReturnType<typeof uniforms>,
   sky: StreetSky,
   lighting: StreetLighting,
@@ -24,6 +25,7 @@ export function drawStreetWebglSky(
   const {
     sunDirection,
     sunlight,
+    solarTransmittance,
     skyLight,
     groundLight,
     ambientSkyGain,
@@ -35,11 +37,13 @@ export function drawStreetWebglSky(
     shapeNoise,
     cloudShadowAlpha,
     fogProfile,
+    hazeAirProfile,
     atmosphere,
     skyScatter,
   } = lighting;
   gl.uniform3f(locations("sunDirection"), ...sunDirection);
   gl.uniform3f(locations("sunlight"), ...sunlight);
+  gl.uniform4fv(locations("sunTransmittance[0]"), solarTransmittance);
   gl.uniform3f(locations("skyLight"), ...skyLight);
   gl.uniform3f(locations("groundLight"), ...groundLight);
   gl.uniform3f(locations("ambientSkyGain"), ...ambientSkyGain);
@@ -70,6 +74,7 @@ export function drawStreetWebglSky(
     gl.uniform4fv(locations("mieAbsorption"), atmosphere.absorption);
   }
   gl.uniform3fv(locations("fogProfile"), fogProfile);
+  gl.uniform4fv(locations("hazeAirProfile"), hazeAirProfile);
   gl.uniform1f(locations("cameraAltitude"), origin[2] + z + 1.62);
   gl.uniform1i(locations("skyPass"), 1);
   gl.disable(gl.DEPTH_TEST);
@@ -101,8 +106,10 @@ export function drawStreetWebglSky(
       if (bakeObserver) gl.uniform3f(locations("cloudObserver"), ...observer);
     },
     nativeClouds && cloudCover > 0 ? { observer, now, moving } : undefined,
+    skyScatter ? program : undefined,
   );
   gl.uniform1f(locations("previousSkyAmount"), sky.previousAmount);
+  if (sky.supportsIrradiance) gl.uniform1i(locations("skyIrradianceOffset"), sky.irradianceOffset);
   if (sky.needsFrame) requestFrame();
   gl.uniform1i(locations("skyHdr"), Number(skyReady && sky.supportsHdr && Boolean(skyScatter)));
   gl.uniform1i(locations("hasSkyEnvironment"), Number(skyReady));

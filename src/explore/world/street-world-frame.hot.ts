@@ -264,7 +264,9 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
     let drawBatch = 0;
     const vegetationRange = uniform("vegetationRange");
     const packedSlodUniform = uniform("packedSlodCenter");
+    const packedSlodProjectionUniform = legacyGl ? uniform("packedSlodProjection") : null;
     let packedSlodCenter: StreetChunk["packedSlodCenter"];
+    let packedSlodProjection: StreetChunk["packedSlodProjection"] | null = null;
     let fadeStart = 0,
       fadeEnd = 0,
       linearFade = 0;
@@ -1696,6 +1698,18 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         packedSlodCenter = chunk.mesh.packedSlodCenter;
         if (packedSlodCenter) legacyGl?.uniform4f(packedSlodUniform, ...packedSlodCenter, 1);
         else legacyGl?.uniform4f(packedSlodUniform, 0, 0, 0, 0);
+      }
+      if (
+        legacyGl &&
+        packedSlodCenter &&
+        packedSlodProjection !== chunk.mesh.packedSlodProjection
+      ) {
+        packedSlodProjection = chunk.mesh.packedSlodProjection;
+        legacyGl.uniform2f(
+          packedSlodProjectionUniform,
+          packedSlodProjection?.[0] ?? 1,
+          packedSlodProjection?.[1] ?? 1,
+        );
       }
       const scale = chunk.mesh.vegetationLod?.fallback
         ? 1

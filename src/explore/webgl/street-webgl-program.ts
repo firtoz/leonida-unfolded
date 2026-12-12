@@ -1,3 +1,5 @@
+import { streetSolarTransmittanceShader } from "../environment/street-solar-transmittance";
+import { streetAerialHazeShader } from "../environment/street-aerial-haze";
 import {
   streetDecalControlSharpness,
   streetDecalPrimaryAlphaFloor,
@@ -6,6 +8,7 @@ import {
   streetFrontDecalNormalOffsetMeters,
   streetLeafBacklight,
   streetNavigationStyle,
+  streetOverviewAlbedoColorMarker,
   streetOverviewLandMaterial,
   streetOverviewSeabedMaterial,
   streetSkylineMaterial,
@@ -17,6 +20,8 @@ import {
 import { streetShadowReceiver } from "../lighting/street-shadow-constants";
 import {
   nativePackedTintInstanceTag,
+  nativeRegionTintInstanceTag,
+  nativeRegionTintMaterial,
   nativePackedTintMaterial,
   nativePaletteMaterial,
 } from "../foliage/street-vegetation";
@@ -54,6 +59,7 @@ import {
 } from "../materials/street-prop-parallax";
 import {
   streetOceanSpectrum,
+  streetWaterOpticalDepth,
   streetWaterMaterial,
   streetWaterWave,
   streetWaterReflection as reflectionSettings,
@@ -72,8 +78,12 @@ import {
 } from "../environment/street-native-clouds";
 import { streetWaterReflectionUnit } from "../water/street-water-reflection";
 import { atmosphericScattering } from "../environment/street-atmosphere";
-import { streetCloudShadow } from "../environment/street-sky-constants";
+import { streetCloudShadow, streetSolarTransmittance } from "../environment/street-sky-constants";
 import { nativeCanopyMaterial, streetCanopySampling } from "../foliage/street-canopy-atlas";
+import {
+  bindStreetWebglSkyIrradianceBlock,
+  streetWebglSkyIrradianceSampling,
+} from "./street-webgl-sky-irradiance";
 
 const oceanWaterMaterial = `${streetWaterMaterial.ocean}.0`;
 const localWaterMaterial = `${streetWaterMaterial.local}.0`;
@@ -136,6 +146,7 @@ uniform highp vec4 propParallaxMarch;
 uniform vec2 staticLayerState;
 uniform highp sampler2D propPalette;
 uniform vec4 packedSlodCenter;
+uniform vec2 packedSlodProjection;
 uniform vec4 octaViewWeights;
 uniform bool frontOnlyDecal;
 uniform vec3 vegetationRange;
@@ -252,9 +263,11 @@ void main(){
       vec3 right=canopyRight(axis,toward);
       materialUV=vec2(float(gl_VertexID==1||gl_VertexID==2),float(gl_VertexID>=2));
       cropImpostor=vertexTerrainTangent;
-      vec2 canopyAspect=cropImpostor.x>0.0?cropImpostor.xy:vec2(1.0);
+      bool packedCanopy=packedSlodCenter.w>0.0;
+      vec2 regularAspect=cropImpostor.x>0.0?cropImpostor.xy:vec2(1.0);
+      vec2 canopyAspect=packedCanopy?packedSlodProjection:regularAspect;
       cropHandoff=1.0;
-      if(cropChildRange.y>cropChildRange.x){
+      if(!packedCanopy&&cropChildRange.y>cropChildRange.x){
         cropHandoff=clamp((length(instancePosition-eye)-cropChildRange.x)/(cropChildRange.y-cropChildRange.x),0.0,1.0);
       }
       vec2 corner=(materialUV*2.0-1.0)*canopyAspect;
@@ -346,6 +359,8 @@ void main(){
       terrainVertexColor=vec4(mix(vec3(1.0),rgb*rgb,vertexTintUV.x),vertexTintUV.y);
     }
   }
+  if(mesh.w==${nativeRegionTintMaterial}.0&&instanced==2&&instanceExtras.w==${nativeRegionTintInstanceTag}.0)
+    terrainVertexColor=vec4(instanceExtras.rgb,1.0);
   terrainTangent=vec4(tangent,vertexTerrainTangent.w*(mirroredInstance==0?1.0:-1.0));
   terrainSecondaryTangent=vertexSecondaryTangent;
   if(mesh.w==${nativeCanopyMaterial}.0&&instanced==2){
@@ -528,6 +543,7 @@ uniform vec4 distantShadowX,distantShadowY,distantShadowZ;
 uniform bool lightingEnabled;
 uniform vec3 sunDirection;
 uniform vec3 sunlight;
+uniform vec4 sunTransmittance[${streetSolarTransmittance.entries}];
 uniform vec3 skyLight;
 uniform vec3 groundLight;
 uniform vec3 ambientSkyGain;
@@ -553,6 +569,7 @@ uniform bool cloudShadowBake;
 uniform bool hasCloudShadows;
 #endif
 uniform vec3 fogProfile;
+uniform vec4 hazeAirProfile;
 uniform float cameraAltitude;
 uniform sampler2D aerial;
 uniform float waterTime;
@@ -570,6 +587,8 @@ uniform bool hasWaveTexture;
 uniform bool hasAuthoredWaterBump;
 uniform bool hasWaterFoam;
 uniform bool hasWaterOptics;
+uniform bool archivedInlandMedium;
+uniform bool pauseMapOpticalDepth;
 uniform vec4 waterOpticsBounds;
 uniform bool hasWaterTileRegion;
 uniform vec4 waterTileBounds;
@@ -1249,19 +1268,16 @@ vec3 environmentColor(vec3 direction,float mip){
   vec3 sky=filteredSky(direction,mip);
   return skyHdr?displaySkyRadiance(sky):sky;
 }
+${streetWebglSkyIrradianceSampling}
 vec2 unpackWaterSlope(vec4 field){
   // The original BC3 normal field stores its components in alpha and green.
   return hasAuthoredWaterBump?(field.ag-vec2(.4713,.6260))*1.47:(field.rg*255.0-128.0)/127.0;
 }
+${streetAerialHazeShader("glsl")}
+${streetSolarTransmittanceShader("glsl")}
 float atmosphereHaze(float distance){
-  // Sample the outdoor layer at the midpoint of the segment. The water
-  // shader accounts for extinction along the submerged part of the light path.
-  float base=max(0.0,fogProfile.y),fade=max(1.0,fogProfile.z);
-  float altitude=max(0.0,cameraAltitude+(world.z-eye.z)*.5-base)/fade;
-  float localDensity=fogProfile.x*exp(-altitude);
-  // The planetary atmosphere is still visible well above the local layer.
-  float opticalDepth=distance*(localDensity+.000105)+distance*distance*.000000062;
-  return 1.0-exp(-opticalDepth);
+  float surfaceZ=cameraAltitude+(world.z-eye.z);
+  return aerialHaze(distance,cameraAltitude,surfaceZ,fogProfile,hazeAirProfile);
 }
 vec3 surfaceAlbedo(vec3 diffuse){
   if(material!=${nativeCanopyMaterial}.0)return diffuse;
@@ -1352,7 +1368,7 @@ void main(){
     if(alphaLayer==2&&diffuse.a<${reflectionSettings.alphaCutout})discard;
     vec3 face=cross(dFdx(world),dFdy(world));
     vec3 n=normalize(dot(surfaceNormal,surfaceNormal)>.001?surfaceNormal:face);
-    vec3 light=mix(groundLight,skyLight*ambientSkyGain,.5+.5*n.z)+sunlight*(max(0.0,dot(n,sunDirection))*cloudSunVisibility(world));
+    vec3 light=surfaceAmbient(n)+surfaceSunlight(world.z)*(max(0.0,dot(n,sunDirection))*cloudSunVisibility(world));
     vec3 radiance=linearColor(surfaceAlbedo(diffuse.rgb))*light;
     radiance=srgbColor(radiance/(1.0+.24*radiance));
     color=vec4(mix(radiance,horizonColor,atmosphereHaze(length(eye-world))),1.0);
@@ -1470,7 +1486,9 @@ void main(){
     vec3 view=normalize(eye-world);
     vec3 reflected=reflect(-view,normal);
     float fresnel=pow(1.0-clamp(dot(normal,view),0.0,1.0),4.0);
-    float depth=material==${oceanWaterMaterial}?materialUV.x:1.25;
+    bool previewBed=pauseMapOpticalDepth&&materialUV.y>0.0;
+    float depth=material==${oceanWaterMaterial}?materialUV.x
+      :(previewBed?max(materialUV.x,0.0):${streetWaterOpticalDepth.inlandFallbackMeters});
 #if STREET_REFRACTION
     bool waterHasBottom=!waterBackdropNeedsBottom;
     if(hasWaterSceneDepth&&material==${oceanWaterMaterial}&&depth<26.0&&gl_FragCoord.y<waterViewport.y){
@@ -1501,8 +1519,10 @@ void main(){
       vec3 extinction=mix(vec3(.218,.145,.121),vec3(.335,.123,.181),shelf);
       float nativeOptics=0.0;
       vec3 nativeAbsorption=vec3(absorption);
+      vec3 inlandScatter=vec3(0.0);
       vec2 opticsUV=vec2(p.x-waterOpticsBounds.x,waterOpticsBounds.y-p.y)/max(waterOpticsBounds.zw,vec2(1.0));
-      if(hasWaterOptics&&material==${oceanWaterMaterial}&&all(greaterThanEqual(opticsUV,vec2(0.0)))&&all(lessThanEqual(opticsUV,vec2(1.0)))){
+      bool useInlandAtlas=archivedInlandMedium&&material==${localWaterMaterial};
+      if(hasWaterOptics&&(material==${oceanWaterMaterial}||useInlandAtlas)&&all(greaterThanEqual(opticsUV,vec2(0.0)))&&all(lessThanEqual(opticsUV,vec2(1.0)))){
         // These original atlases carry per-metre spectral coefficients.
         vec3 nativeExtinction=textureLod(roadColors[0],opticsUV,0.0).rgb;
         vec3 nativeScattering=textureLod(roadMask,opticsUV,0.0).rgb;
@@ -1530,9 +1550,13 @@ void main(){
           float authoredTint=nativeOptics*mix(.40,.92,smoothstep(1.0,8.0,depth));
           vec3 sourceTint=clamp(nativeScattering/nativeExtinction,0.0,1.0);
           float diffuseGain=1.0+.66*smoothstep(8.0,18.0,depth);
-          tint=mix(tint,sourceTint*diffuseGain,authoredTint);
-          nativeAbsorption=mix(nativeAbsorption,1.0-exp(-opticalDepth*coastalExtinction),nativeOptics);
-          extinction=mix(extinction,coastalExtinction,nativeOptics);
+          if(useInlandAtlas){
+            inlandScatter=sourceTint*(1.0-exp(-opticalDepth*nativeExtinction));
+          }else{
+            tint=mix(tint,sourceTint*diffuseGain,authoredTint);
+            nativeAbsorption=mix(nativeAbsorption,1.0-exp(-opticalDepth*coastalExtinction),nativeOptics);
+            extinction=mix(extinction,coastalExtinction,nativeOptics);
+          }
         }
       }
       float cosine=clamp(dot(normal,view),0.0,1.0);
@@ -1540,9 +1564,19 @@ void main(){
       reflection*=mix(.37,1.0,smoothstep(-.25,.05,reflected.z));
       reflection=min(reflection,.86);
       float sunlit=sunVisibility(world,vec3(0.0,0.0,1.0));
-      vec3 scatter=tint*(skyLight*.70+sunlight*.59*mix(.46,1.0,sunlit));
+      vec3 incidentSunlight=surfaceSunlight(world.z);
+      vec3 skyIncident=skyLight;
+#if STREET_SKY_IRRADIANCE
+      if(skyIrradianceOffset>=0)skyIncident=bakedDiffuseSky(vec3(0.0,0.0,1.0));
+#endif
+      vec3 incident=skyIncident*.70+incidentSunlight*.59*mix(.46,1.0,sunlit);
+      vec3 scatter=tint*incident;
       // Grazing transmission lights suspended material across the coastal shelf.
-      scatter+=sunlight*sunlit*shelf*(1.0-cosine)*(1.0-cosine)*.042*(1.0-nativeOptics);
+      vec3 grazing=incidentSunlight*sunlit*shelf*(1.0-cosine)*(1.0-cosine)*.042*(1.0-nativeOptics);
+      scatter+=grazing;
+      vec3 medium=scatter*nativeAbsorption;
+      if(useInlandAtlas&&nativeOptics>0.0)
+        medium=mix(tint*absorption,inlandScatter,nativeOptics)*incident+grazing*absorption;
       vec3 bounced=normalize(mix(reflected,reflect(-view,vec3(0.0,0.0,1.0)),.36));
       vec3 skyReflection=filteredSky(bounced,2.0);
       vec3 reflectedSky=skyHdr?skyReflection:linearColor(skyReflection);
@@ -1573,14 +1607,14 @@ void main(){
         pow(lobe,180.0)*mix(.25,.57,wavePatch)*fineGlint)*
         sunlit*max(0.0,sunDirection.z);
       opacity=1.0-(1.0-absorption)*(1.0-reflection);
-      vec3 added=scatter*nativeAbsorption*(1.0-reflection)+reflectedSky*reflection+sunlight*glitter;
+      vec3 added=medium*(1.0-reflection)+reflectedSky*reflection+incidentSunlight*glitter;
       if(material==${oceanWaterMaterial}&&detail>.01&&depth>.13&&depth<7.0&&sunDirection.z>.15){
         vec2 projected=p+sunDirection.xy*depth/max(.33,sunDirection.z);
         float a=dot(projected,vec2(1.28,1.61))-waterTime*2.1;
         float b=dot(projected,vec2(-1.55,1.11))+waterTime*1.9;
         float caustic=pow(.5+.5*cos(a+sin(b)*1.5)*cos(b+sin(a)*1.3),8.0);
         float visible=(1.0-smoothstep(.3,2.0,length(footprint)))*smoothstep(.13,.55,depth)*exp(-depth*.48);
-        added+=sunlight*caustic*visible*sunlit*(1.0-reflection)*.028;
+        added+=incidentSunlight*caustic*visible*sunlit*(1.0-reflection)*.028;
       }
 #if STREET_REFRACTION
       if(hasWaterBackdrop&&waterHasBottom&&material==${oceanWaterMaterial}&&depth<20.0&&gl_FragCoord.y<waterViewport.y){
@@ -1638,7 +1672,9 @@ void main(){
     water=mix(water,vec3(.81,.93,.89),foam);
     float haze=lightingEnabled?atmosphereHaze(distance):smoothstep(900.0,3700.0,distance);
     float opacityBoost=lightingEnabled?foam:max(max(.92*fresnel,glint*.65),foam);
-    opacity=mix(opacity,1.0,max(opacityBoost,haze));
+    // The opaque destination already includes haze along the view ray.
+    float opacityHaze=lightingEnabled&&material!=${oceanWaterMaterial}?0.0:haze;
+    opacity=mix(opacity,1.0,max(opacityBoost,opacityHaze));
     color=vec4(mix(water,lightingEnabled?horizonColor:vec3(.54,.67,.75),haze),opacity);
     return;
   }
@@ -1658,11 +1694,12 @@ void main(){
       ivec2 cell=ivec2(floor((world.xy+waterOrigin)/${CELL}.0))&ivec2(side-1);
       if((overviewCoveredCells&(1u<<uint(cell.y*side+cell.x)))!=0u)discard;
     }
-    base=mix(vec3(0.53,0.49,0.39),vec3(0.43,0.49,0.34),abs(n.z));
+    base=terrainVertexColor.a==${streetOverviewAlbedoColorMarker}.0?srgbColor(terrainVertexColor.rgb)
+      :mix(vec3(0.53,0.49,0.39),vec3(0.43,0.49,0.34),abs(n.z));
   }
   else if(material==77.0)base=vec3(.17,.22,.24);
   else if(material==78.0)base=vec3(.48,.46,.43);
-  else if(material==${nativePaletteMaterial}.0)base=srgbColor(terrainVertexColor.rgb);
+  else if(material==${nativePaletteMaterial}.0||material==${nativeRegionTintMaterial}.0)base=srgbColor(terrainVertexColor.rgb);
   else if(material==${streetOverviewSeabedMaterial}.0){
     float grainWeight=1.0-smoothstep(8.0,65.0,length(world-eye));
     base=vec3(.53,.51,.39)+(grain(floor(world*5.0))-.5)*.12*grainWeight;
@@ -1854,17 +1891,18 @@ void main(){
   if(lightingEnabled){
     // Atlas normals describe the foliage volume, not the camera-facing card.
     if(!hasCanopyNormal&&dot(n,toward)<0.0)n=-n;
-    vec3 ambient=mix(groundLight,skyLight*ambientSkyGain,n.z*.5+.5);
+    vec3 ambient=surfaceAmbient(n);
     // Receive shadows at the sampled point on the canopy ray.
     float incidence=dot(n,sunDirection),sunlit=sunVisibility(world+toward*atlasDisplacement,n);
-    vec3 light=ambient+sunlight*(max(0.0,incidence)*sunlit);
+    vec3 incidentSunlight=surfaceSunlight(world.z);
+    vec3 light=ambient+incidentSunlight*(max(0.0,incidence)*sunlit);
     if(foliageLighting&&alphaLayer==2){
       // Leaf cards pass a small amount of sunlight through their thin side.
       // Opaque wood still uses the ordinary material lighting.
       float backlight=max(0.0,-incidence)*smoothstep(${streetLeafBacklight.start},${streetLeafBacklight.end},dot(-toward,sunDirection));
-      light+=sunlight*vec3(${streetLeafBacklight.red},1.0,${streetLeafBacklight.blue})*(${streetLeafBacklight.strength}*backlight*sunlit);
+      light+=incidentSunlight*vec3(${streetLeafBacklight.red},1.0,${streetLeafBacklight.blue})*(${streetLeafBacklight.strength}*backlight*sunlit);
     }
-    vec3 lit=(material==${nativePaletteMaterial}.0?terrainVertexColor.rgb:linearColor(base))*light;
+    vec3 lit=((material==${nativePaletteMaterial}.0||material==${nativeRegionTintMaterial}.0)?terrainVertexColor.rgb:linearColor(base))*light;
     if(material==77.0){
       vec3 bounced=reflect(-toward,n);
       float fresnel=.04+.53*pow(1.0-clamp(dot(n,toward),0.0,1.0),5.0);
@@ -1882,7 +1920,7 @@ void main(){
   color=vec4(mix(shaded,fogColor,fog),opacity);
 }`;
 
-export function streetProgram(gl: WebGL2RenderingContext, opaque = 0) {
+export function streetProgram(gl: WebGL2RenderingContext, opaque = 0, skyIrradiance = false) {
   const units = gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS);
   const features = [
     ["STREET_SHADOWS", streetShadowUnit],
@@ -1898,9 +1936,9 @@ export function streetProgram(gl: WebGL2RenderingContext, opaque = 0) {
     ["STREET_TERRAIN_DETAIL", terrainDetailUnits[3]],
     ["STREET_OCEAN_WAVES", streetOceanWaveUnits[1]],
   ] as const;
-  const defines = features
-    .map(([name, unit]) => `#define ${name} ${Number(units > unit)}\n`)
-    .join("");
+  const defines =
+    `#define STREET_SKY_IRRADIANCE ${Number(skyIrradiance)}\n` +
+    features.map(([name, unit]) => `#define ${name} ${Number(units > unit)}\n`).join("");
   const eliminatePassBranches = (code: string) =>
     opaque === 1 || opaque === 2
       ? code.replace(
@@ -1920,7 +1958,7 @@ export function streetProgram(gl: WebGL2RenderingContext, opaque = 0) {
       "if(false)",
     );
   }
-  return makeProgram(
+  const program = makeProgram(
     gl,
     vertexSource.replace(
       "#version 300 es\n",
@@ -1928,4 +1966,6 @@ export function streetProgram(gl: WebGL2RenderingContext, opaque = 0) {
     ),
     fragmentSource.replace("#version 300 es\n", "#version 300 es\n" + defines),
   );
+  if (program && skyIrradiance) bindStreetWebglSkyIrradianceBlock(gl, program);
+  return program;
 }

@@ -3,7 +3,9 @@ import {
   streetCloudShadow,
   streetCloudShadowRegion,
   streetSkyEnvironment,
+  streetSkyIrradiance,
 } from "../environment/street-sky-constants";
+import { StreetWebglSkyIrradiance } from "./street-webgl-sky-irradiance";
 
 export const streetSkyUnit = 17;
 export const streetCloudShadowUnit = 20;
@@ -32,6 +34,9 @@ export class StreetSky {
   previousAmount = 0;
   private supported: boolean;
   private hdrSupported: boolean;
+  private readonly irradiance?: StreetWebglSkyIrradiance;
+  private irradianceSlot = 0;
+  private irradianceValid = false;
   private cloudShadowsSupported: boolean;
   private cloudShadowTarget: WebGLFramebuffer | null = null;
   private cloudShadowTexture: WebGLTexture | null = null;
@@ -45,6 +50,7 @@ export class StreetSky {
     const units = gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS);
     this.supported = units > streetSkyUnit;
     this.hdrSupported = this.supported && Boolean(gl.getExtension("EXT_color_buffer_float"));
+    if (this.hdrSupported) this.irradiance = StreetWebglSkyIrradiance.create(gl, streetSkyUnit);
     this.cloudShadowsSupported = units > streetCloudShadowUnit;
     this.supportsCloudNoise = units > streetCloudNoiseUnit;
     this.motionSupported = units > streetPreviousSkyUnit;
@@ -98,6 +104,12 @@ export class StreetSky {
   get supportsHdr() {
     return this.hdrSupported;
   }
+  get supportsIrradiance() {
+    return this.irradiance !== undefined;
+  }
+  get irradianceOffset() {
+    return this.irradianceValid ? this.irradianceSlot * streetSkyIrradiance.coefficients : -1;
+  }
   get needsFrame() {
     return Boolean(this.pending) || this.previousAmount > 0;
   }
@@ -142,6 +154,7 @@ export class StreetSky {
     lighting: object,
     draw: (hdr: boolean, observer?: SkyObserver) => void,
     motion?: { observer: SkyObserver; now: number; moving: boolean },
+    irradianceProgram?: WebGLProgram,
   ) {
     if (!this.supported) return false;
     const { gl } = this;
@@ -164,6 +177,11 @@ export class StreetSky {
       gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
       gl.bindTexture(gl.TEXTURE_2D, this.texture);
       gl.generateMipmap(gl.TEXTURE_2D);
+      this.irradianceValid = false;
+      if (this.hdrSupported && this.irradiance && irradianceProgram) {
+        this.irradiance.project(this.irradianceSlot, irradianceProgram);
+        this.irradianceValid = true;
+      }
       this.lighting = lighting;
       this.atmosphereObserver = motion?.observer;
       this.pending = undefined;
@@ -208,6 +226,11 @@ export class StreetSky {
         if (pending.row >= height) {
           gl.bindTexture(gl.TEXTURE_2D, this.spare);
           gl.generateMipmap(gl.TEXTURE_2D);
+          if (this.irradianceValid && this.irradiance && irradianceProgram) {
+            const slot = 1 - this.irradianceSlot;
+            this.irradiance.project(slot, irradianceProgram);
+            this.irradianceSlot = slot;
+          } else this.irradianceValid = false;
           [this.texture, this.spare] = [this.spare, this.texture];
           this.atmosphereObserver = pending.observer;
           this.pending = undefined;
@@ -297,5 +320,6 @@ export class StreetSky {
     this.gl.deleteFramebuffer(this.cloudShadowTarget);
     this.gl.deleteTexture(this.cloudShadowTexture);
     this.gl.deleteTexture(this.noise ?? null);
+    this.irradiance?.dispose();
   }
 }
