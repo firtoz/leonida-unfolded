@@ -1,3 +1,4 @@
+import { storyTerrainImages } from "../../archives/level-packs";
 import type { AcquireTerrainShade } from "../terrain/street-terrain-scheduler";
 import type { StreetPipelineTrace } from "../inspection/street-pipeline-trace";
 import type { ArchiveReader } from "../../archives/archive";
@@ -90,6 +91,7 @@ export class StreetMaterialLoader {
     for (const [path, file] of Object.entries(this.files)) {
       if (
         (isStreetTexturePack(path) ||
+          path === storyTerrainImages ||
           path === detailAtlasPackPath ||
           path === streetSignFontPack) &&
         !archives.has(path)

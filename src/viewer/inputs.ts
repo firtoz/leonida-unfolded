@@ -1,3 +1,4 @@
+import { storyPackPath, storyTerrainImages, storyMaps } from "../archives/level-packs";
 import { inputProfile } from "../map/recover";
 import { indexFileExtension, indexFileName } from "../explore/index/street-index-bundle";
 import { rpf9ExecutableName } from "../archives/rpf9-prepare";
@@ -9,9 +10,16 @@ const byName = new Map(
 );
 const streetPack = /^ttdb_(maps|props|interiors|vehicles)(?:_loose)?(?:_\d+_\d+)?\.ttpf$/;
 const namedPacks = new Map(
-  [imposterAtlasPackPath, detailAtlasPackPath].map((path) => [path.split("/").at(-1)!, path]),
+  [imposterAtlasPackPath, detailAtlasPackPath, storyPackPath].map((path) => [
+    path.split("/").at(-1)!,
+    path,
+  ]),
 );
 
+const droppedPaths = new WeakMap<File, string>();
+const storyTextures = new Map(
+  [storyTerrainImages, storyMaps].map((path) => [path.split("/").at(-1)!, path]),
+);
 export function accept(files: File[], destination: Record<string, File>) {
   for (const file of files) {
     if (isIndex(file.name)) {
@@ -22,6 +30,12 @@ export function accept(files: File[], destination: Record<string, File>) {
       spec = byName.get(name);
     if (name === rpf9ExecutableName) {
       destination[name] = file;
+      continue;
+    }
+    const story = storyTextures.get(name);
+    const relative = (file.webkitRelativePath || droppedPaths.get(file) || "").toLowerCase();
+    if (story && /(?:^|\/)story000\/data\/ttdb\//.test(relative)) {
+      destination[story] = file;
       continue;
     }
     const pack = namedPacks.get(name);
@@ -54,11 +68,13 @@ export async function dropped(data: DataTransfer) {
         streetPack.test(name) ||
         isIndex(name) ||
         name === rpf9ExecutableName ||
-        namedPacks.has(name))
+        namedPacks.has(name) ||
+        storyTextures.has(name))
     ) {
       const file = await new Promise<File>((resolve, reject) =>
         (entry as FileSystemFileEntry).file(resolve, reject),
       );
+      droppedPaths.set(file, entry.fullPath);
       files.push(file);
     } else if (entry.isDirectory && depth <= 6) {
       const reader = (entry as FileSystemDirectoryEntry).createReader();

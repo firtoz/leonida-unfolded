@@ -1,3 +1,4 @@
+import { levelData, storyPackPath } from "../../archives/level-packs";
 import { supportsSharedTerrainWork } from "../streaming/street-capacity";
 import {
   streetDeviceDefaults,
@@ -345,7 +346,22 @@ worker.onmessage = ({ data }: MessageEvent<TerrainPageWorkerRequest | TerrainDec
       executable = files[rpf9ExecutableName],
       common = files["common.rpf"];
     if (archive && executable && common) {
-      catalog = new StreetNativeCatalog(archive, executable, common, false, readArchive);
+      const story = files[storyPackPath];
+      const levelsReader =
+        story && readArchive
+          ? (path: string, offset: number, length: number) =>
+              path === "levels.rpf" && offset >= archive.size
+                ? readArchive(storyPackPath, offset - archive.size, length)
+                : readArchive(path, offset, length)
+          : readArchive;
+      catalog = new StreetNativeCatalog(
+        levelData(archive, story),
+        executable,
+        common,
+        false,
+        levelsReader,
+        archive.size,
+      );
       const assetCache = cache ? new StreetAssetCache(files) : undefined;
       try {
         const decoder = openTextureDecoder(

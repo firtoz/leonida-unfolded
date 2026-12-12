@@ -1,3 +1,4 @@
+import { levelData, storyPackPath } from "../../archives/level-packs";
 import {
   traceExploreWorker,
   setExploreWorkerConnection,
@@ -391,7 +392,14 @@ export function createStreetWorker(
     const executable = files[rpf9ExecutableName],
       common = files["common.rpf"];
     if (!executable || !common) return;
-    return (terrainCatalog ??= new StreetNativeCatalog(archive.file, executable, common));
+    return (terrainCatalog ??= new StreetNativeCatalog(
+      archive.file,
+      executable,
+      common,
+      false,
+      undefined,
+      files["levels.rpf"]?.size,
+    ));
   }
 
   function terrainReader(
@@ -1080,6 +1088,7 @@ export function createStreetWorker(
         file,
         executable,
         common: files["common.rpf"],
+        levelsSize: files["levels.rpf"]?.size,
       } satisfies NativeCatalogOpen);
     }
     return catalogWorker;
@@ -1413,6 +1422,12 @@ export function createStreetWorker(
       inputs: Record<string, File>,
       reloading = false,
     ) {
+      const base = archives.archives.get("levels.rpf");
+      const story = inputs[storyPackPath];
+      if (base && story?.size) {
+        const combined = new Archive(base.path, levelData(base.file, story));
+        archives = { ...archives, archives: new Map(archives.archives).set(base.path, combined) };
+      }
       state = archives;
       horizon.clear();
       residentStructures.clear();

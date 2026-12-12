@@ -1,3 +1,4 @@
+import { storyPackPath } from "../../archives/level-packs";
 import { streetWorkerActivityTrace } from "../inspection/street-pipeline-trace";
 import {
   decodedStreetDatabaseVersion,
@@ -78,7 +79,10 @@ export class StreetAssetCache {
     const sources = Object.entries(files)
       .filter(
         ([path]) =>
-          path === "levels.rpf" || path === "textures.rpf" || path.startsWith("data/ttdb/"),
+          path === storyPackPath ||
+          path === "levels.rpf" ||
+          path === "textures.rpf" ||
+          path.startsWith("data/ttdb/"),
       )
       .sort(([a], [b]) => a.localeCompare(b));
     const key = JSON.stringify([

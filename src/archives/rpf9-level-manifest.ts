@@ -110,3 +110,33 @@ export async function readRpf9LevelMounts(
   }
   return { mounts, missingIncludes };
 }
+
+export async function addStoryLevelMounts(
+  mounts: Map<bigint, Rpf9Mount>,
+  story: Archive,
+  root: PreparedRpf9Directory,
+  offset: number,
+) {
+  const members = indexMembers(root);
+  for (const section of ["terrain", "environment"]) {
+    const id = "story000_" + section;
+    const manifest = members.get(archiveKey("changesets/ccs_" + id + ".meta"));
+    if (!manifest) continue;
+    const xml = await manifestText(story, manifest);
+    if (!xml.includes("<id>" + id + "</id>")) continue;
+    const { children } = readRpf9ManifestPaths(xml.replaceAll("$(target)/", "platform:/"));
+    for (const path of children) {
+      if (!path.startsWith("platform:/levels/americas/map/" + section + "/")) continue;
+      const key = archiveKey(path.slice("platform:/".length, -".rpf".length));
+      const entry = members.get(key);
+      if (
+        entry?.type !== 0 ||
+        mounts.has(key) ||
+        entry.offset + entry.storedBytes > story.file.size
+      )
+        continue;
+      const base = offset + entry.offset;
+      mounts.set(key, { key, path, base, end: base + entry.storedBytes });
+    }
+  }
+}

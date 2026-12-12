@@ -1,3 +1,4 @@
+import { storyPackPath } from "../../archives/level-packs";
 import type { ArchiveReader } from "../../archives/archive";
 import { Archive } from "../../archives/archive.disk";
 import { view } from "../../archives/archive";
@@ -12,7 +13,11 @@ import {
 } from "../index/street-index-scan";
 import type { Bounds } from "../../map/native-spatial";
 import { vegetationDistance } from "../foliage/street-vegetation";
-import { readRpf9LevelMounts, type Rpf9Mount } from "../../archives/rpf9-level-manifest";
+import {
+  addStoryLevelMounts,
+  readRpf9LevelMounts,
+  type Rpf9Mount,
+} from "../../archives/rpf9-level-manifest";
 import type { Rpf9Chunk } from "../../archives/rpf9-directory";
 import type { PreparedRpf9Directory } from "../../archives/rpf9-directory";
 import type { MapPage } from "../inspection/street-placement-probe";
@@ -107,6 +112,7 @@ export class StreetRpf9 {
     private readonly archive: Archive,
     executable: Blob,
     readArchive?: ArchiveReader,
+    private readonly levelsSize = archive.file.size,
   ) {
     this.executable = new Archive(rpf9ExecutableName, executable, readArchive);
   }
@@ -121,12 +127,26 @@ export class StreetRpf9 {
       prepare(common, 0, common.file.size),
       this.prepareRoot(),
     ]);
-    return readRpf9LevelMounts(common, commonRoot, levelsRoot);
+    const result = await readRpf9LevelMounts(common, commonRoot, levelsRoot);
+    if (this.levelsSize < this.archive.file.size) {
+      const story = new Archive(storyPackPath, this.archive.file.slice(this.levelsSize));
+      try {
+        await addStoryLevelMounts(
+          result.mounts,
+          story,
+          await prepare(story, 0, story.file.size),
+          this.levelsSize,
+        );
+      } catch {
+        result.missingIncludes.push(storyPackPath);
+      }
+    }
+    return result;
   }
 
   private prepareRoot() {
     return (this.preparedRoot ??= (this.opening ??= openRpf9Preparer(this.executable)).then(
-      (prepare) => prepare(this.archive, 0, this.archive.file.size),
+      (prepare) => prepare(this.archive, 0, this.levelsSize),
     ));
   }
 
@@ -176,7 +196,7 @@ export class StreetRpf9 {
     visitNamedMount?: NamedMountVisitor,
   ) {
     const mounts = common ? (await this.levelMounts(common)).mounts : undefined;
-    const root = await this.listing(0, this.archive.file.size);
+    const root = await this.listing(0, this.levelsSize);
     const named = new Set<number>();
     const ordered = [...(mounts?.values() ?? [])];
     const width = 8;
@@ -453,7 +473,7 @@ export class StreetRpf9 {
         }
       }
     };
-    await visit(await this.listing(0, this.archive.file.size), 0);
+    await visit(await this.listing(0, this.levelsSize), 0);
     return [...offsets.values()].sort((a, b) => a.offset - b.offset);
   }
 

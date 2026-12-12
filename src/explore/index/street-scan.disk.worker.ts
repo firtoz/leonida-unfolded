@@ -108,7 +108,14 @@ worker.onmessage = ({
   if ("kind" in data) return installExploreWorkerTrace(data);
   if ("catalog" in data) {
     if (data.catalog === "open") {
-      catalog = new StreetNativeCatalog(data.file, data.executable, data.common, true);
+      catalog = new StreetNativeCatalog(
+        data.file,
+        data.executable,
+        data.common,
+        true,
+        undefined,
+        data.levelsSize,
+      );
       const end = beginExploreWorkerJob("Scan archive catalog", "Prepare catalog");
       void catalog
         .prepare()

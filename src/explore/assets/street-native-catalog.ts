@@ -95,7 +95,13 @@ const plantDrawable = (model: VegetationModel) =>
 const affineCanopyModel = /^prop_.*(?:parasol|umbrella|canopy|awning).*_batchlod$/i;
 const affineCanopyRadius = 96;
 
-export type NativeCatalogOpen = { catalog: "open"; file: Blob; executable: Blob; common?: Blob };
+export type NativeCatalogOpen = {
+  catalog: "open";
+  file: Blob;
+  levelsSize?: number;
+  executable: Blob;
+  common?: Blob;
+};
 export type NativeWorldCollisionQuery = { catalog: "worldCollision" };
 export type NativeWorldCollisionReply = { worldCollision: StreetArchiveMember[] };
 export type NativeCatalogQuery = {
@@ -295,10 +301,11 @@ export class StreetNativeCatalog {
     private readonly common?: Blob,
     collectWorldCollision = false,
     private readonly readArchive?: ArchiveReader,
+    levelsSize?: number,
   ) {
     if (collectWorldCollision) this.registrationCollision = [];
     this.archive = new Archive("levels.rpf", file, readArchive);
-    this.directory = new StreetRpf9(this.archive, executable, readArchive);
+    this.directory = new StreetRpf9(this.archive, executable, readArchive, levelsSize);
   }
 
   prepare() {
