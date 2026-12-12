@@ -1,4 +1,12 @@
-export const streetWaterOpticalDepth = { inlandFallbackMeters: 1.25 } as const;
+export const streetWaterOpticalDepth = {
+  inlandFallbackMeters: 1.25,
+  // Approximate wet diffuse response in the viewer's linear color space.
+  wetBedTransmission: [0.12, 0.24, 0.27],
+  saturatedBedDepthMeters: 0.25,
+  horizonBlendSine: 0.25,
+  reflectionFadeFraction: 0.9,
+  refractiveIndex: 1.333,
+} as const;
 
 export const streetWaterRoughness = {
   bindings: { moments: 17, momentSampler: 18, reflectance: 19 },
@@ -83,6 +91,7 @@ export const streetOceanSpectrum = {
   phaseStepMs: 100,
 } as const;
 
+const reflectionRadiusMeters = 580;
 export const streetWaterReflection = {
   maximumWidth: 640,
   maximumHeight: 360,
@@ -92,9 +101,9 @@ export const streetWaterReflection = {
   settleRotation: 0.002,
   immediateDistanceSquared: 400,
   immediateRotation: 0.2,
-  maximumHeightMeters: 45,
+  maximumHeightMeters: reflectionRadiusMeters,
   casterFrustumScale: 1.12,
-  casterRadiusMeters: 580,
+  casterRadiusMeters: reflectionRadiusMeters,
   casterPlaneClearanceMeters: 0.1,
   elevatedRoadMeters: 2,
   maximumIndices: 780000,

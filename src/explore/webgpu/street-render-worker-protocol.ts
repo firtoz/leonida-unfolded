@@ -28,6 +28,7 @@ export const streetRenderCommands = [
   "installTerrainPlan",
   "setTerrainScheduler",
   "setNavigation",
+  "setOceanLevel",
   "setLighting",
   "setCloudNoise",
   "setNativeClouds",

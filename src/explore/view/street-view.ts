@@ -1085,6 +1085,13 @@ export class StreetView {
     this.redraw();
   }
 
+  setOceanLevel(meters: number) {
+    if (!this.world?.usesNativeRenderer || this.world.oceanLevelMeters === meters) return;
+    this.world.oceanLevelMeters = meters;
+    this.world.webgpuPreview?.invalidateWaterReflection();
+    this.redraw();
+  }
+
   setLighting(enabled: boolean, minute: number, cloudCover = 0.55, environment = this.environment) {
     this.environment = environment;
     this.lighting = enabled ? streetLighting(minute, cloudCover, environment) : undefined;

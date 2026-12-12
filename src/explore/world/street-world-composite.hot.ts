@@ -843,6 +843,7 @@ export function finishStreetWorldFrame(
       packets,
       Boolean(ocean && (frameVariables.animateWater || aerialBackdrop) && lighting),
       aerialBackdrop,
+      seaLevel,
       oceanPhase,
       reflectionRequest,
     );

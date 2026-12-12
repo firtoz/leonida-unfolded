@@ -152,23 +152,33 @@ export function buildStreetOceanShoreline(
   metersPerUnit: number,
   minimumDepth: number,
   landCuts?: OverviewShoreCuts,
+  surfaceMeters = 0,
+  lowMeters = surfaceMeters,
 ): StreetChunk | undefined {
-  if (!tiles.length) return;
+  const range = surfaceMeters - lowMeters;
   // Dry land and new water share the nominal datum only when built as a pair.
   const surfaceCutoff = landCuts ? 0 : minimumDepth;
-  const connectedFine = connectFineShoreline(
-    tiles,
-    coarse,
-    datum - surfaceCutoff / metersPerUnit,
-    metersPerUnit,
-  );
-  if (!connectedFine) return;
-  const fine = connectedFine;
+  const connectedFine = tiles.length
+    ? connectFineShoreline(
+        tiles,
+        coarse,
+        datum + (surfaceMeters - surfaceCutoff) / metersPerUnit,
+        metersPerUnit,
+      )
+    : undefined;
+  if (!connectedFine && !range) return;
   const { origin, x0, x1, y0, y1 } = tile;
   const vertices: number[] = [],
     indices: number[] = [],
     uv: number[] = [];
-  const bounds: StreetChunk["bounds"] = [Infinity, Infinity, 0, -Infinity, -Infinity, 0];
+  const bounds: StreetChunk["bounds"] = [
+    Infinity,
+    Infinity,
+    lowMeters,
+    -Infinity,
+    -Infinity,
+    surfaceMeters,
+  ];
 
   function emit(points: Point[], cutoff: number) {
     const start = vertices.length / 4;
@@ -181,7 +191,7 @@ export function buildStreetOceanShoreline(
     for (const [x, y, depth] of points) {
       const px = x - origin[0],
         py = y - origin[1];
-      vertices.push(px, py, 0, streetWaterMaterial.ocean);
+      vertices.push(px, py, surfaceMeters, streetWaterMaterial.ocean);
       uv.push(Math.max(0, depth - cutoff), 0);
       bounds[0] = Math.min(bounds[0], px);
       bounds[1] = Math.min(bounds[1], py);
@@ -202,6 +212,32 @@ export function buildStreetOceanShoreline(
       const east = coarse.west + (col + 1) * coarse.stepX;
       const north = coarse.north - row * coarse.stepY;
       const south = coarse.north - (row + 1) * coarse.stepY;
+      // The wave tile ends at low water. Where a fine cell is unavailable,
+      // fill only the intervening strip using the same coarse diagonal.
+      function emitBand() {
+        if (Math.max(nw, ne, sw, se) + range <= 0) return;
+        const a: Point = [west, north, nw + range],
+          b: Point = [east, north, ne + range];
+        const c: Point = [west, south, sw + range],
+          d: Point = [east, south, se + range];
+        for (const face of [
+          [a, c, b],
+          [b, c, d],
+        ]) {
+          emit(
+            clip(
+              clip(face, (p) => p[2]),
+              (p) => range - p[2],
+            ),
+            0,
+          );
+        }
+      }
+      if (!connectedFine) {
+        emitBand();
+        continue;
+      }
+      const fine = connectedFine;
       const loX = Math.max(0, Math.floor((west - fine.west) / fine.stepX));
       const hiX = Math.min(fine.width - 1, Math.ceil((east - fine.west) / fine.stepX));
       const loY = Math.max(0, Math.floor((fine.north - north) / fine.stepY));
@@ -319,6 +355,10 @@ export function buildStreetOceanShoreline(
             canCarve = false;
             break;
           }
+      if (!canCarve && range && landCuts) {
+        emitBand();
+        continue;
+      }
       const fallbackCutoff = canCarve ? 0 : minimumDepth - surfaceCutoff;
       const heights =
         coarse.landHeight &&

@@ -411,8 +411,8 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         };
       }
     }
-    const seaLevel = -this.origin[2];
-    const aboveOcean = z + this.origin[2] > 0.3;
+    const seaLevel = this.oceanLevelMeters - this.origin[2];
+    const aboveOcean = z - seaLevel > 0.3;
     // Reflection packets still require the camera loop to prepare their geometry.
     const reflectionCandidate =
       (garageHidden?.size ||

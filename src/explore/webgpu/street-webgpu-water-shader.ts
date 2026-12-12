@@ -3,6 +3,7 @@ import { streetSkyEnvironment } from "../environment/street-sky-constants";
 import {
   streetInlandWater,
   streetWaterOpticalDepth,
+  streetWaterReflection,
   streetWaterMaterial as material,
   streetWaterWave as waves,
   streetOceanSpectrum,
@@ -66,15 +67,20 @@ struct WaterVertex {
 fn waterVertex(point: vec4<f32>, uv: vec2<f32>) -> WaterVertex {
   let isOcean=point.w==${material.ocean}.0;
   var world=point.xyz;
+  // The mesh covers high water. Offset both the plane and signed depth by
+  // the same amount so a receding shoreline leaves the bed in place.
+  let delta=select(0.0,water.headingFar.w-world.z,isOcean);
+  world.z+=delta;
+  let depth=uv.x+delta;
   if(isOcean&&frame.eye.w>0.0){
     let p=world.xy+water.originTime.xy;
     let time=water.originTime.z;
     let swell=${waves.primaryHeight}*sin(dot(p,waveA)-time*${waves.primarySpeed})+
       ${waves.secondaryHeight}*sin(dot(p,waveB)-time*${waves.secondarySpeed});
-    world.z+=swell*water.originTime.w*smoothstep(.4,2.5,uv.x)*
+    world.z+=swell*water.originTime.w*smoothstep(.4,2.5,depth)*
       (1.0-smoothstep(${waves.vertexFadeStartMeters}.0,${waves.vertexFadeEndMeters}.0,length(frame.eye.xy-world.xy)));
   }
-  return WaterVertex(frame.camera*vec4(world,1.0),world,uv,select(0u,1u,isOcean));
+  return WaterVertex(frame.camera*vec4(world,1.0),world,vec2(depth,uv.y),select(0u,1u,isOcean));
 }
 @vertex fn vertexWater(@location(0) point: vec4<f32>,@location(1) uv: vec2<f32>) -> WaterVertex {
   return waterVertex(point,uv);
@@ -183,7 +189,7 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
   let cosine=clamp(dot(normal,view),0.0,1.0);
   let fresnel=pow(1.0-cosine,4.0);
   let previewBed=pauseMapOpticalDepth&&v.uv.y>0.0;
-  var depth=select(select(${streetWaterOpticalDepth.inlandFallbackMeters},max(v.uv.x,0.0),previewBed),v.uv.x,ocean);
+  var depth=select(select(${streetWaterOpticalDepth.inlandFallbackMeters},max(v.uv.x,0.0),previewBed),max(0.0,v.uv.x),ocean);
   let hasBackdrop=water.viewport.z>0.0;
   var waterHasBottom=water.viewport.w==0.0;
   let plane=waterDistance(v.position.z);
@@ -203,7 +209,7 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
   var opacity=mix(.18,.99,smoothstep(0.0,15.0,depth));
   let sun=frame.sunDirection.xyz;
   if(lit){
-    let ray=refract(-view,normal,1.0/1.333);
+    let ray=refract(-view,normal,1.0/${streetWaterOpticalDepth.refractiveIndex});
     let opticalDepth=depth/max(.28,-ray.z);
     let absorption=1.0-exp(-opticalDepth*.163);
     let shelf=1.0-smoothstep(3.0,25.0,depth);
@@ -256,14 +262,20 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
     }`
         : ""
     }
-    let reflection=min(interfaceReflection*mix(.37,1.0,smoothstep(-.25,.05,reflected.z)),.86);
+    // Facets pointing below the horizon see other facets instead of open sky.
+    let skyWeight=select(mix(.37,1.0,smoothstep(-.25,.05,reflected.z)),smoothstep(0.0,${streetWaterOpticalDepth.horizonBlendSine},reflected.z),ocean);
+    let reflection=min(interfaceReflection*skyWeight,.86);
     let sunlit=shadowVisibility(v.world,vec3(0.0,0.0,1.0),sun)*cloudSunVisibility(v.world);
     var skyIncident=water.skyLight.xyz;
     if(frame.ambientSkyControl.w>=0.0){
       skyIncident=bakedDiffuseSky(vec3(0.0,0.0,1.0));
     }
     let incidentSunlight=surfaceSunlight(v.world.z);
-    var scatter=integratedScatter*(skyIncident*.70+incidentSunlight*.59*mix(.46,1.0,sunlit));
+    // Ocean scatter receives diffuse skylight and the visible projected solar flux.
+    // Approximate a diffuse outgoing lobe over the upper hemisphere.
+    let irradiance=skyIncident+incidentSunlight*(max(0.0,sun.z)*sunlit);
+    let inlandLight=skyIncident*.70+incidentSunlight*.59*mix(.46,1.0,sunlit);
+    var scatter=integratedScatter*select(inlandLight,irradiance*${1 / Math.PI},ocean);
     scatter+=incidentSunlight*sunlit*shelf*(1.0-cosine)*(1.0-cosine)*.042*absorption*(1.0-nativeOptics);
     let bounced=normalize(mix(reflected,reflect(-view,vec3(0.0,0.0,1.0)),.36));
     var reflectedSky=waterSky(bounced);
@@ -275,9 +287,9 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
     let sceneUv=vec2(reflectionUv.x,1.0-reflectionUv.y);
     let sceneDx=dpdx(sceneUv);let sceneDy=dpdy(sceneUv);
     let edge=min(min(sceneUv.x,1.0-sceneUv.x),min(sceneUv.y,1.0-sceneUv.y));
-    if(water.reflection.y>0.0&&ocean&&mirror.w>.01&&edge>0.0&&reflection>.025&&distance<620.0){
+    if(water.reflection.y>0.0&&ocean&&mirror.w>.01&&edge>0.0&&reflection>.025&&distance<${streetWaterReflection.casterRadiusMeters}.0){
       let scene=textureSampleGrad(reflectionScene,waterClamp,sceneUv,sceneDx,sceneDy);
-      let weight=scene.a*smoothstep(0.0,.058,edge)*(1.0-smoothstep(380.0,620.0,distance));
+      let weight=scene.a*smoothstep(0.0,.058,edge)*(1.0-smoothstep(${streetWaterOpticalDepth.reflectionFadeFraction},1.0,distance/${streetWaterReflection.casterRadiusMeters}.0));
       reflectedSky=mix(reflectedSky,linearColor(scene.rgb/max(.01,scene.a)),weight*.91);
     }
     let lobe=max(dot(normalize(view+sun),normal),0.0);
@@ -304,10 +316,12 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
       var bottom=textureSampleLevel(waterBackdrop,waterClamp,bent/water.viewport.xy,0.0).rgb;
       if(waterDistance(textureLoad(opaqueDepth,vec2<i32>(bent),0).r)+.08<plane){bottom=straight;}
       bottom=mix(bottom,straight,smoothstep(.15,.41,length(bottom-straight)));
-      let illumination=depth/max(.38,sun.z);
-      let transmitted=exp(-(opticalDepth+.72*illumination)*extinction);
+      let sunRay=refract(-sun,vec3(0.0,0.0,1.0),1.0/${streetWaterOpticalDepth.refractiveIndex});
+      let illumination=depth/max(.28,-sunRay.z);
+      let transmitted=exp(-(opticalDepth+illumination)*extinction);
       let lookup=1.0-smoothstep(14.0,20.0,depth);
-      let wet=mix(vec3(1.0),vec3(.23,.44,.40),smoothstep(.10,1.20,depth));
+      let wet=mix(vec3(1.0),vec3(${streetWaterOpticalDepth.wetBedTransmission.join(",")}),smoothstep(0.0,${streetWaterOpticalDepth.saturatedBedDepthMeters},depth));
+      // The opaque pass has already shaded the bed, including cast shadows.
       let refracted=added+linearColor(bottom)*wet*transmitted*(1.0-reflection);
       let base=added+linearColor(straight)*(1.0-opacity);
       color=srgbColor(mix(base,refracted,lookup));
@@ -342,6 +356,7 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
 }
 fn rejectsWater(v:WaterVertex) -> bool {
   if(interiorPortalEnabled&&!insideInteriorPortal(v.position.xy,frame.viewport.xy)){return true;}
+  if(v.ocean!=0u&&v.uv.x<0.0){return true;}
   if(authoredWaterAt(v.world.xy)){return true;}
   ${
     coverage

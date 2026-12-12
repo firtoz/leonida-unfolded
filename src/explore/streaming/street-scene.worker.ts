@@ -264,6 +264,8 @@ export function createStreetWorker(
   }
   let signFont: Promise<StreetSignFont | undefined> | undefined;
   let navigation: Promise<StreetNavCatalog | undefined> | undefined;
+  let oceanLevelMeters = 0;
+  let dynamicOcean = false;
   let ocean: Promise<Awaited<ReturnType<typeof loadStreetOcean>> | undefined> | undefined;
   let pauseMapWater:
     | Promise<Awaited<ReturnType<typeof loadStreetPauseMapWater>> | undefined>
@@ -1509,6 +1511,10 @@ export function createStreetWorker(
         if (lastRegion || scanningRoofs) localIndex?.start();
         return true;
       }
+      if (request.kind === "streetOceanLevel") {
+        oceanLevelMeters = request.meters;
+        return true;
+      }
       if (request.kind === "streetStreamView") {
         const changedGarageView = !sameStreetOcclusionView(request.view, streamView);
         if (changedGarageView) revokeGarageStreaming();
@@ -1613,8 +1619,9 @@ export function createStreetWorker(
             tiles.priorityWaveStrength,
           );
           const reflected =
-            camera.eye[2] > 0 && camera.eye[2] < streetWaterReflection.maximumHeightMeters
-              ? streetWaterReflectionStreamCandidate(camera, 0)
+            camera.eye[2] > oceanLevelMeters &&
+            camera.eye[2] - oceanLevelMeters < streetWaterReflection.maximumHeightMeters
+              ? streetWaterReflectionStreamCandidate(camera, oceanLevelMeters)
               : undefined;
           const priorityContribution: StreetGeometryContribution | undefined = priorityShadowVolumes
             ? (bounds, job) =>
@@ -3145,6 +3152,12 @@ export function createStreetWorker(
           if (links.length && active()) send({ kind: "streetBridgeLods", serial, links });
         };
         void (async () => {
+          oceanLevelMeters = request.oceanLevelMeters ?? 0;
+          const live = !!request.screenStreaming;
+          if (live !== dynamicOcean) {
+            ocean = undefined;
+            dynamicOcean = live;
+          }
           const sea = request.karst
             ? undefined
             : (ocean ??= openArchives(
@@ -3153,7 +3166,7 @@ export function createStreetWorker(
                 false,
                 false,
               )
-                .then(({ archives }) => {
+                .then(async ({ archives }) => {
                   const common = archives.get("common.rpf"),
                     textures = archives.get("textures.rpf");
                   if (!common || !textures) return;
@@ -3173,7 +3186,18 @@ export function createStreetWorker(
                         ),
                       )
                       .catch(() => undefined);
-                  return loadStreetOcean(common, textures, coastalHeight, albedo);
+                  const levels = live
+                    ? (await environmentStreaming.readEnvironment())?.oceanLevels
+                    : undefined;
+                  const heights = levels?.map((level) => level.meters) ?? [];
+                  return loadStreetOcean(
+                    common,
+                    textures,
+                    coastalHeight,
+                    albedo,
+                    Math.max(0, ...heights),
+                    Math.min(0, ...heights),
+                  );
                 })
                 .catch(() => undefined));
           const overviewTask = sea

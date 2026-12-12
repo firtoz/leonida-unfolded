@@ -1279,7 +1279,8 @@ progress {
   box-shadow: 0 8px 28px #100a1b85;
 }
 #street-clock,
-#street-clouds {
+#street-clouds,
+#street-ocean-control {
   display: grid;
   grid-template-columns: 1fr auto;
   column-gap: 0.4rem;
@@ -1287,18 +1288,21 @@ progress {
   min-width: 7rem;
 }
 #street-clock[hidden],
-#street-clouds[hidden] {
+#street-clouds[hidden],
+#street-ocean-control[hidden] {
   display: none;
 }
 #street-time,
-#street-cloud-cover {
+#street-cloud-cover,
+#street-ocean-level {
   grid-column: 1/-1;
   width: 100%;
   margin: 0;
   accent-color: var(--accent);
 }
 #street-time-label,
-#street-cloud-label {
+#street-cloud-label,
+#street-ocean-label {
   font-variant-numeric: tabular-nums;
 }
 #street-view h2 {

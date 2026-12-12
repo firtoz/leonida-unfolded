@@ -717,6 +717,8 @@ function changedInputs() {
   pendingStreetWorker?.terminate();
   pendingStreetWorker = null;
   streetEnvironment = undefined;
+  oceanLevelMeters = undefined;
+  updateOceanControl();
   streetCloudNoise = undefined;
   streetCloudAssets = undefined;
   streetWaterOptics = undefined;
@@ -1113,6 +1115,7 @@ function handle(event: Event) {
       break;
     case "streetEnvironment":
       streetEnvironment = event.environment;
+      updateOceanControl();
       updateStreetLighting();
       break;
     case "streetCloudNoise":
@@ -2596,6 +2599,7 @@ function streetViewSource(
         known,
         karst: karstYaw !== undefined ? true : undefined,
         screenStreaming: native ? true : undefined,
+        oceanLevelMeters: native ? oceanLevelMeters : undefined,
         preferReadyGeometry: readyGeometryToggle.checked ? true : undefined,
         garageStreaming: native && rendererReview.garageStreaming ? true : undefined,
         garageStreamingHandoff: native && rendererReview.garageStreamingHandoff ? true : undefined,
@@ -2877,6 +2881,45 @@ exploreButton.onclick = (event) => {
 button("walk-karst").onclick = () => {
   if (board) openStreetWorld([-4467.083333333333, 2793.625, 1.8156414487554382], -Math.PI / 8);
 };
+const oceanLevelSlider = input("street-ocean-level");
+const oceanPresets = get<HTMLDataListElement>("street-ocean-presets");
+let oceanLevelMeters: number | undefined;
+let streetStatusIsWebgpu = false;
+
+function updateOceanReadout() {
+  const meters = oceanLevelSlider.valueAsNumber;
+  const preset = Array.from(oceanPresets.options).find((option) => Number(option.value) === meters);
+  const label =
+    (preset ? preset.label + " · " : "") + (meters > 0 ? "+" : "") + meters.toFixed(2) + " m";
+  get("street-ocean-label").textContent = label;
+  oceanLevelSlider.setAttribute("aria-valuetext", label);
+}
+
+function updateOceanControl() {
+  const levels = streetEnvironment?.oceanLevels ?? [];
+  get("street-ocean-control").hidden = !streetStatusIsWebgpu || !levels.length;
+  oceanPresets.replaceChildren(
+    ...levels.map(
+      ({ name, meters }) => new Option(name[0].toUpperCase() + name.slice(1), String(meters)),
+    ),
+  );
+  if (!levels.length) return;
+  const heights = levels.map((level) => level.meters);
+  oceanLevelSlider.min = String(Math.min(0, ...heights));
+  oceanLevelSlider.max = String(Math.max(0, ...heights));
+  oceanLevelSlider.valueAsNumber =
+    oceanLevelMeters ?? levels.find((level) => level.name === "default")?.meters ?? 0;
+  updateOceanReadout();
+}
+
+oceanLevelSlider.oninput = () => {
+  updateOceanReadout();
+  const meters = oceanLevelSlider.valueAsNumber;
+  if (meters === (oceanLevelMeters ?? 0)) return;
+  oceanLevelMeters = meters;
+  street?.setOceanLevel(meters);
+  send({ kind: "streetOceanLevel", meters });
+};
 const streetRendererSelect = get<HTMLSelectElement>("street-renderer");
 const streetBindlessOption = get("street-bindless-option");
 const streetBindlessCheckbox = input("street-bindless-textures");
@@ -2918,6 +2961,8 @@ function streetRendererPreference() {
   return streetAutoRendererValue;
 }
 function showStreetRenderer(status: string) {
+  streetStatusIsWebgpu = status.startsWith("WebGPU");
+  get("street-ocean-control").hidden = !streetStatusIsWebgpu || !oceanPresets.options.length;
   const preference = streetRendererPreference();
   for (const option of streetRendererSelect.options) {
     if (!isStreetRendererPreference(option.value)) continue;
@@ -3591,6 +3636,8 @@ function updateStreetLighting() {
   get("street-cloud-label").textContent = `${cloudCover}%`;
   slider.setAttribute("aria-valuetext", clock);
   cloudSlider.setAttribute("aria-valuetext", `${cloudCover} percent`);
+  if (streetStatusIsWebgpu && oceanLevelMeters !== undefined)
+    street?.setOceanLevel(oceanLevelMeters);
   street?.setLighting(enabled, minute, cloudCover / 100, streetEnvironment);
   if (streetCloudNoise) street?.setCloudNoise(streetCloudNoise);
   if (enabled && streetCloudAssets) street?.setNativeClouds(streetCloudAssets);

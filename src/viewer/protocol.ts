@@ -67,6 +67,7 @@ export type Request =
   | { kind: "streetPrepareWorld"; collision?: true }
   | { kind: "streetSpawnProbe"; serial: number; point: readonly [number, number]; hint?: number }
   | { kind: "streetPrepareEntry"; point: readonly [number, number] | null }
+  | { kind: "streetOceanLevel"; meters: number }
   | { kind: "streetStreamView"; view: StreetStreamView }
   | { kind: "streetTerrainBakeHelper"; enabled: boolean }
   | { kind: "streetTerrainPageOrder"; pages: readonly string[] }
@@ -113,6 +114,7 @@ export type Request =
       known: string[];
       karst?: true;
       screenStreaming?: true;
+      oceanLevelMeters?: number;
       preferReadyGeometry?: true;
       garageStreaming?: true;
       garageStreamingHandoff?: true;

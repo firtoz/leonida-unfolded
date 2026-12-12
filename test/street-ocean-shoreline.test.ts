@@ -158,3 +158,51 @@ test("near-zero connected water owns the matching cut in otherwise positive over
   ).toBeUndefined();
   expect(unownedCuts.size).toBe(0);
 });
+
+test("a raised ocean crosses a low fine ridge but leaves the higher barrier dry", () => {
+  const tiles = [
+    nativeTile(0, [32000, 32000, 32000, 32776]),
+    nativeTile(1, [32776, 33000, 32000, 32000]),
+  ];
+  const make = (level: number) =>
+    buildStreetOceanShoreline(
+      "ocean:shore:test",
+      coarse,
+      right,
+      tiles,
+      65535 / 2,
+      1600 / 65535,
+      0.15,
+      undefined,
+      level,
+    );
+  expect(covers(make(0), 4.05, 1.81)).toBe(false);
+  const raised = make(0.45);
+  expect(covers(raised, 4.05, 1.81)).toBe(true);
+  expect(raised?.bounds[2]).toBe(0.45);
+  expect(covers(raised, 6.25, 1.81)).toBe(false);
+});
+
+test("a missing fine atlas covers only the exposed band above the low-water mesh", () => {
+  const strip = buildStreetOceanShoreline(
+    "ocean:shore:test",
+    coarse,
+    left,
+    [],
+    65535 / 2,
+    1600 / 65535,
+    0.15,
+    new Map(),
+    0.45,
+    -0.45,
+  );
+  expect(strip?.bounds[2]).toBe(-0.45);
+  expect(strip?.bounds[5]).toBe(0.45);
+  expect(covers(strip, 1.2, 1.8)).toBe(false);
+  expect(covers(strip, 3.4, 1.8)).toBe(true);
+  const uv = strip!.appearance!.uv;
+  for (let i = 0; i < uv.length; i += 2) {
+    expect(uv[i]).toBeGreaterThanOrEqual(0);
+    expect(uv[i]).toBeLessThanOrEqual(0.9);
+  }
+});

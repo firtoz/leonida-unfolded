@@ -1,0 +1,91 @@
+import { expect, test } from "bun:test";
+import { readStreetEnvironment } from "../src/explore/environment/street-environment";
+import { streetOceanFromElevation } from "../src/explore/water/street-ocean";
+
+test("ocean level presets read signed offsets only from water level modifiers", () => {
+  const environment = readStreetEnvironment([
+    '<?xml version="1.0"?><timecycle_modifier_data>' +
+      ["default", "high", "low", "surge", "unrelated"]
+        .map(
+          (name, i) =>
+            '<modifier name="water_level_' +
+            name +
+            '"><water_ocean_tidal_offset>' +
+            [0, 0.42, -0.42, 1, 3][i] +
+            " 0.0</water_ocean_tidal_offset></modifier>",
+        )
+        .join("") +
+      "</timecycle_modifier_data>",
+  ]);
+  expect(environment?.oceanLevels).toEqual([
+    { name: "default", meters: 0 },
+    { name: "high", meters: 0.42 },
+    { name: "low", meters: -0.42 },
+    { name: "surge", meters: 1 },
+  ]);
+});
+
+test("the surface moves across connected terrain while the underlying bed stays put", () => {
+  const elevation = new Uint16Array(25).fill(28100);
+  for (let y = 0; y < 5; y++) {
+    elevation[5 * y] = 27700;
+    elevation[5 * y + 1] = 28000;
+  }
+  elevation[13] = 27500;
+  const build = (level: number) => {
+    const ocean = streetOceanFromElevation(
+      [0, -1, 1, 1],
+      elevation,
+      5,
+      5,
+      undefined,
+      undefined,
+      undefined,
+      level,
+    );
+    const water = ocean.water([20, 60], new Set()).meshes[0];
+    const bed = ocean.seabed([20, 60], new Set()).meshes[0];
+    expect(water.bounds[2]).toBe(level);
+    expect(water.bounds[5]).toBe(level);
+    for (let i = 2; i < water.vertices.length; i += 4) expect(water.vertices[i]).toBeCloseTo(level);
+    return { extent: water.bounds[3], bed: bed.bounds[2] };
+  };
+  const low = build(-0.45),
+    base = build(0),
+    intermediate = build(0.23),
+    high = build(0.45);
+  expect(low.extent).toBeLessThan(base.extent);
+  expect(intermediate.extent).toBeGreaterThan(base.extent);
+  expect(intermediate.extent).toBeLessThan(high.extent);
+  expect(intermediate.bed).toBeCloseTo(base.bed);
+  expect(high.extent).toBeLessThan(60);
+  expect(low.bed).toBeCloseTo(high.bed);
+});
+
+test("live water shares the low-water edge with the fine shore and keeps a fixed bed", async () => {
+  const elevation = new Uint16Array(25).fill(28100);
+  for (let i = 0; i < 5; ++i) elevation[i * 5] = 27700;
+  const ocean = streetOceanFromElevation(
+    [0, -1, 1, 1],
+    elevation,
+    5,
+    5,
+    undefined,
+    async () => [],
+    undefined,
+    2,
+    -0.45,
+  );
+  const water = ocean.water([20, 60], new Set()).meshes[0];
+  const bed = ocean.seabed([20, 60], new Set()).meshes[0];
+  const shore = (await ocean.shoreline([20, 60], new Set(), () => true)).meshes[0];
+  expect(water.bounds[2]).toBe(-0.45);
+  expect(water.bounds[5]).toBe(2);
+  expect(water.bounds[3]).toBeCloseTo(shore.bounds[0]);
+  expect(bed.bounds[3]).toBeCloseTo(water.bounds[3]);
+  for (let i = 0; i < water.vertices.length; i += 4) {
+    const depth = water.appearance!.uv[i / 2];
+    expect(depth).toBeGreaterThanOrEqual(2.45 - 1e-6);
+    expect(water.vertices[i + 2] - depth - 0.15).toBeCloseTo(bed.vertices[i + 2]);
+  }
+});

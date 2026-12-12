@@ -198,6 +198,7 @@ export class StreetWorld {
   readonly materialCompression: number;
   readonly roadColorCompression: number;
   readonly gpuRoadColorFormats: Record<StreetBlockTexture["format"], number | undefined>;
+  oceanLevelMeters = 0;
   waterBackdropSupported?: boolean;
   waterBackdrop?: { texture: WebGLTexture; width: number; height: number };
   waveTexture?: WebGLTexture;

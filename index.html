@@ -407,6 +407,17 @@
                   aria-valuetext="55 percent"
                 />
               </label>
+              <label id="street-ocean-control" hidden>
+                Ocean level <output id="street-ocean-label" for="street-ocean-level"></output>
+                <input
+                  id="street-ocean-level"
+                  type="range"
+                  step="0.01"
+                  list="street-ocean-presets"
+                  aria-label="Ocean level"
+                />
+              </label>
+              <datalist id="street-ocean-presets"></datalist>
               <button id="street-reset" type="button" disabled>Reset view</button>
               <div id="street-quality-main" hidden>
                 <label class="street-fps-option">

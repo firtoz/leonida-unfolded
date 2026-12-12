@@ -56,6 +56,7 @@ export type StreetCloudLayer = {
   scatterTable?: Float32Array;
 };
 export type StreetEnvironment = {
+  oceanLevels?: { name: string; meters: number }[];
   clouds: StreetCloudLayer[];
   clock: StreetTimeKey[];
   farClipRamp?: FarClipRamp;
@@ -83,6 +84,7 @@ const environmentKeys = new Set([
   BigInt(`0x${drawableNameKey("data/visualsettings.dat")}`),
   0x6abf35e839a6de62n, // STS_Config, cloud shape profiles
   0xd6a66c3b46cea0dfn, // WeatherTypeDatas and authored coverage map pairs
+  0x211367ea451a4a5an, // Timecycle ocean level modifiers
   0xa188eea08e5e9af8n, // Authored regional wind speed modifier ranges
   0x6d4ba3751cc20cden,
   0xb48ac0724226a7abn, // scattering and extinction GridAtlasInfo
@@ -395,6 +397,7 @@ function readCloudLayer(document: string): StreetCloudLayer | undefined {
 }
 
 export function readStreetEnvironment(documents: readonly string[]): StreetEnvironment | undefined {
+  const oceanLevels: NonNullable<StreetEnvironment["oceanLevels"]> = [];
   const layers = new Map<number, StreetCloudLayer>();
   const waterGrids: NonNullable<StreetEnvironment["waterGrids"]> = [];
   let clock: StreetTimeKey[] = [];
@@ -414,6 +417,18 @@ export function readStreetEnvironment(documents: readonly string[]): StreetEnvir
       octaViewWeights ??= readOctaViewWeights(document);
       continue;
     }
+    if (document.includes("<water_ocean_tidal_offset>") && document.includes("<modifier")) {
+      for (const [, name, body] of document.matchAll(
+        /<modifier\s+[^>]*?name="water_level_(default|low|high|surge)"[^>]*>([\s\S]*?)<\/modifier>/g,
+      )) {
+        const value =
+          /<water_ocean_tidal_offset>\s*([-+.\d]+)\s+[-+.\d]+\s*<\/water_ocean_tidal_offset>/.exec(
+            body,
+          );
+        if (value && Number.isFinite(Number(value[1])))
+          oceanLevels.push({ name, meters: Number(value[1]) });
+      }
+    }
     if (/<time_data\b/.test(document)) clock = readClock(document);
     cloudShapes ??= readCloudShapes(document);
     if (!nativeClouds && document.includes("<STS_Config>"))
@@ -421,7 +436,7 @@ export function readStreetEnvironment(documents: readonly string[]): StreetEnvir
     if (document.includes("<WeatherTypeDatas>")) weatherXml = document;
     if (
       document.includes("wind_prevailing_speed_min_at_bottom_falloff_kmh") &&
-      /<modifier\s/.test(document)
+      /<modifier\s+name="W_MOD_wind_/i.test(document)
     )
       windModifiers = readStreetWindModifiers(document);
     const waterGrid = readWaterOpticsGrid(document);
@@ -452,7 +467,8 @@ export function readStreetEnvironment(documents: readonly string[]): StreetEnvir
       cloud.wind = source?.wind;
     }
   }
-  return clouds.length ||
+  return oceanLevels.length ||
+    clouds.length ||
     waterGrids.length ||
     solarPath ||
     farClipRamp ||
@@ -460,6 +476,7 @@ export function readStreetEnvironment(documents: readonly string[]): StreetEnvir
     octaViewWeights
     ? {
         clouds,
+        oceanLevels: oceanLevels.length ? oceanLevels : undefined,
         clock,
         solarPath,
         farClipRamp,

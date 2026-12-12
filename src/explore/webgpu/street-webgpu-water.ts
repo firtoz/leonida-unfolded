@@ -120,6 +120,7 @@ type WaterFrame = {
   sky?: StreetWebgpuWaterSky;
   refraction: boolean;
   requireBottom: boolean;
+  seaLevel: number;
   oceanPhase?: StreetOceanPhase;
   reflection?: StreetWebgpuReflectionSample;
 };
@@ -645,7 +646,7 @@ export class StreetWebgpuWater {
         Math.cos(frame.camera.yaw),
         Math.sin(frame.camera.yaw),
         frame.camera.farPlane!,
-        0,
+        frame.seaLevel,
         frame.color.width,
         frame.color.height,
         Number(Boolean(snapshot)),

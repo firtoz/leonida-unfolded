@@ -106,6 +106,20 @@ export function createStreetEnvironmentStreaming(
     waterTiles = undefined;
   }
 
+  function readEnvironment() {
+    const currentFiles = scene.files();
+    const common = currentFiles["common.rpf"],
+      exe = currentFiles[rpf9ExecutableName];
+    if (exe) environmentPrepare ??= openRpf9Preparer(new Archive(rpf9ExecutableName, exe));
+    const prepare = environmentPrepare;
+    return (environment ??=
+      common && prepare
+        ? prepare
+            .then((reader) => loadStreetEnvironment(new Archive("common.rpf", common), reader))
+            .catch(() => undefined)
+        : Promise.resolve(undefined));
+  }
+
   function request(request: Extract<Request, { kind: "streetEnvironment" }>) {
     const currentFiles = scene.files();
     if (request.cloudNoise && !cloudNoiseRequested) {
@@ -116,17 +130,10 @@ export function createStreetEnvironmentStreaming(
         send({ kind: "streetCloudNoise", noise }, [noise.buffer]);
       }, 100);
     }
-    const common = currentFiles["common.rpf"],
-      exe = currentFiles[rpf9ExecutableName];
-    if (exe) environmentPrepare ??= openRpf9Preparer(new Archive(rpf9ExecutableName, exe));
+    const pending = readEnvironment();
     const prepare = environmentPrepare;
-    environment ??=
-      common && prepare
-        ? prepare
-            .then((reader) => loadStreetEnvironment(new Archive("common.rpf", common), reader))
-            .catch(() => undefined)
-        : Promise.resolve(undefined);
-    void environment.then((environment) => {
+    const exe = currentFiles[rpf9ExecutableName];
+    void pending.then((environment) => {
       if (scene.files() !== currentFiles) return;
       send({ kind: "streetEnvironment", environment });
       if (waterSourcesRequested) return;
@@ -217,5 +224,5 @@ export function createStreetEnvironmentStreaming(
     });
   }
 
-  return { streamWaterTiles, reset, request };
+  return { streamWaterTiles, reset, request, readEnvironment };
 }

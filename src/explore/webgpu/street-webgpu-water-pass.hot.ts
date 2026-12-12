@@ -10,6 +10,7 @@ export interface StreetWebgpuWaterPassHotMethods {
     packets: readonly StreetWebgpuWaterPacket[],
     refraction: boolean,
     requireBottom: boolean,
+    seaLevel: number,
     oceanPhase?: StreetOceanPhase,
     reflectionRequest?: StreetWebgpuReflectionRequest,
   ): void;
@@ -25,6 +26,7 @@ export const streetWebgpuWaterPassHot: StreetWebgpuWaterPassHotMethods &
     packets: readonly StreetWebgpuWaterPacket[],
     refraction: boolean,
     requireBottom: boolean,
+    seaLevel: number,
     oceanPhase?: StreetOceanPhase,
     reflectionRequest?: StreetWebgpuReflectionRequest,
   ) {
@@ -106,6 +108,7 @@ export const streetWebgpuWaterPassHot: StreetWebgpuWaterPassHotMethods &
         sky: this.sky.waterEnvironment,
         refraction,
         requireBottom,
+        seaLevel,
         oceanPhase,
         reflection,
       },
