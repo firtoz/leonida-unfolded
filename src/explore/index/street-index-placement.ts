@@ -37,11 +37,11 @@ const namedStagedDrawable =
   /^(?:nb_nrb_01_intro_cliff_|(?:ec_(?:cargo)?cont(?:ainer)?_|prop_am_excon_)drug_?(?:trip|trp)_|ec_drug_trip_gi_proxy$)/i;
 const effectLightingProxy = /^gi_proxy_(?:fire(?:_.*)?|smoke)$/i;
 export const batchPlant =
-  /^veg_(?:grass|weed|bush|tree|palm|pot|crop)_.*(?<!_uw)(?<!_water)(?<!_imposter)$/i;
+  /^veg_(?:grass|weed|bush|tree|palm|pot|crop|flw)_.*(?<!_uw)(?<!_water)(?<!_imposter)$/i;
 const modelKind = (name: string) =>
   rollerDrawable.test(name)
     ? "structure"
-    : /^veg_(?:tree|palm|bush|weed|grass)_/.test(name)
+    : /^veg_(?:tree|palm|bush|weed|grass|flw)_/.test(name)
       ? "foliage"
       : /(?:^|_)water(?:_|\d|$)/.test(name) &&
           !/(?:pipe|tank|tower|pump|filter|fall|crate)/.test(name)

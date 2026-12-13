@@ -1,3 +1,4 @@
+import type { MemoryListener } from "./street-webgpu-memory";
 import type { StreetSceneDraws } from "../inspection/street-draw-chart";
 import {
   streetRenderCommands,
@@ -32,6 +33,7 @@ export type StreetRenderClientView = Pick<
   | "supportsCloudNoise"
   | "supportsNativeClouds"
   | "supportsHdrSky"
+  | "setMemoryListener"
   | "setSceneDrawListener"
   | "refreshRoadName"
   | "refreshImagery"
@@ -120,6 +122,7 @@ export async function mountStreetRenderWorker(
   let pose: StreetPose;
   let destination: ReturnType<StreetView["destination"]>;
   let frameListener: ((sample: StreetRenderFrame) => void) | undefined;
+  let memoryListener: MemoryListener | undefined;
   let drawListener: ((counts: Readonly<StreetSceneDraws>) => void) | undefined;
   const startup = Promise.withResolvers<Ready>();
   let initialized = false;
@@ -154,6 +157,9 @@ export async function mountStreetRenderWorker(
       case "lookConsumed":
         lookInFlight = false;
         sendLook();
+        break;
+      case "memory":
+        memoryListener?.(data.sample);
         break;
       case "drawCounts":
         drawListener?.(data.counts);
@@ -311,6 +317,11 @@ export async function mountStreetRenderWorker(
       supportsCloudNoise: true,
       supportsNativeClouds: true,
       supportsHdrSky: true,
+      setMemoryListener(listener?: MemoryListener) {
+        memoryListener = listener;
+        send({ kind: "memory", enabled: !!listener });
+        return true;
+      },
       setSceneDrawListener(listener?: (counts: Readonly<StreetSceneDraws>) => void) {
         drawListener = listener;
         send({ kind: "drawCounts", enabled: Boolean(listener) });

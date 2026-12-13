@@ -23,14 +23,15 @@ export class StreetWebgpuTextureAdmission<K extends object, R> {
   private readonly reservations = new Map<K, Ticket<K, R>>();
   private readonly waiting: Ticket<K, R>[] = [];
   private readonly batches: Batch<K, R>[] = [];
-  private recovery?: Promise<void>;
+  private recovery?: Promise<void | boolean>;
   private closed = false;
 
   constructor(
     private readonly device: GPUDevice,
-    private readonly reclaim: (bytes: number) => Promise<void>,
+    private readonly reclaim: (bytes: number) => Promise<void | boolean>,
     private readonly wake: () => void,
     private readonly stop: (error: unknown) => void,
+    private readonly defer?: (key: K) => void,
   ) {}
 
   pending(key: K) {
@@ -145,6 +146,11 @@ export class StreetWebgpuTextureAdmission<K extends object, R> {
 
   private async retry(batch: Batch<K, R>, error: GPUError) {
     this.discard(batch);
+    if (error instanceof GPUOutOfMemoryError && batch.retried && this.defer) {
+      for (const ticket of batch.tickets) this.defer(ticket.key);
+      this.finish(batch);
+      return;
+    }
     if (!(error instanceof GPUOutOfMemoryError) || batch.retried) {
       this.fail(error);
       return;
@@ -156,7 +162,13 @@ export class StreetWebgpuTextureAdmission<K extends object, R> {
     const recovery = this.reclaim(this.bytes(batch));
     this.recovery = recovery;
     try {
-      await recovery;
+      const released = await recovery;
+      if (this.closed) return;
+      if (released === false && this.defer) {
+        for (const ticket of batch.tickets) this.defer(ticket.key);
+        this.finish(batch);
+        return;
+      }
     } finally {
       if (this.recovery === recovery) this.recovery = undefined;
     }

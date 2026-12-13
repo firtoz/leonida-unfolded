@@ -110,6 +110,11 @@ fn waterSky(direction: vec3<f32>) -> vec3<f32> {
   let uv=vec2(atan2(direction.y,direction.x)*(.5/3.14159265)+.5,sqrt(max(0.0,direction.z)));
   var value=textureSampleLevel(waterEnvironment,waterSkySampler,uv,2.0).rgb;
   if(water.flags.y>0.0) { value=mix(value,textureSampleLevel(waterPrevious,waterSkySampler,uv,2.0).rgb,water.flags.y); }
+  if(frame.groundLight.w>0.0){
+    let linear=linearColor(value);
+    let raw=select(linear/max(vec3f(.11),1.-${streetSkyEnvironment.displayRadianceShoulder}*linear),value,water.flags.x>0.);
+    return filmicLight(raw,frame.groundLight.w);
+  }
   // Match the visible sky's HDR display curve. Legacy sky data is already display mapped.
   return select(
     linearColor(value),
@@ -182,6 +187,11 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
       let second=textureSampleGrad(oceanWaves1,waterRepeat,p/scale,band,pointDx/scale,pointDy/scale).rg;
       slope+=mix(first,second,water.oceanPhase.w);
     }
+  }
+  if (lit && ocean) {
+    // Use the continuous bed depth, independent of objects in the depth buffer.
+    let offshoreWeight=smoothstep(${waves.shallowMeters}.0,${waves.offshoreMeters}.0,v.uv.x);
+    slope*=mix(${waves.shallowSlopeGain},1.0,offshoreWeight);
   }
   let normal=normalize(vec3(-slope,1.0));
   let view=normalize(frame.eye.xyz-v.world);
@@ -297,7 +307,9 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
     let glitter=(pow(lobe,20.0)*mix(.067,.033,shelf)+pow(lobe,52.0)*mix(.175,.125,shelf)+
       pow(lobe,180.0)*mix(.25,.57,wavePatch)*fineGlint)*sunlit*max(0.0,sun.z);
     opacity=1.0-(1.0-absorption)*(1.0-reflection);
-    var added=scatter*(1.0-reflection)+reflectedSky*reflection+incidentSunlight*glitter;
+    // The sky, planar reflection, and background have already gone through
+    // the display transform. Only newly scattered light needs exposure here.
+    var added=scatter*(1.0-reflection)+incidentSunlight*glitter;
     if(ocean&&detail>.01&&depth>.13&&depth<7.0&&sun.z>.15){
       let projected=p+sun.xy*depth/max(.33,sun.z);
       let a=dot(projected,vec2(1.28,1.61))-time*2.1;
@@ -306,6 +318,11 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
       let visible=(1.0-smoothstep(.3,2.0,length(footprint)))*smoothstep(.13,.55,depth)*exp(-depth*.48);
       added+=incidentSunlight*caustic*visible*sunlit*(1.0-reflection)*.028;
     }
+    if(frame.groundLight.w>0.){
+      let amount=max(opacity,.035);
+      added=amount*filmicLight(added/amount,frame.groundLight.w);
+    }
+    added+=reflectedSky*reflection;
     if(hasBackdrop&&waterHasBottom&&ocean&&depth<20.0){
       let heading=water.headingFar.xy;
       let right=vec2(heading.y,-heading.x);

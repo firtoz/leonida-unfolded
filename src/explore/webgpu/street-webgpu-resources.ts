@@ -15,6 +15,7 @@ import type {
   InstanceTile,
   StreetChunk,
   StreetDiffuseCutout,
+  StreetPlantSurface,
   SurfaceInstancePalette,
 } from "../assets/street-mesh";
 import type { StreetBlockTexture } from "../terrain/street-terrain-material";
@@ -169,6 +170,7 @@ export type GpuDiffuse = {
   alternateGroups?: WeakMap<AlternateTint, GPUBindGroup>;
   subtleWearGroups?: WeakMap<AlternateTint, GPUBindGroup>;
   propGroups?: WeakMap<GPUTextureView, Map<string, GPUBindGroup>>;
+  plantGroups?: WeakMap<GPUTextureView, WeakMap<GPUTextureView, Map<string, GPUBindGroup>>>;
 };
 export type ResolvedOpaqueDraw = {
   mesh: StreetChunk;
@@ -204,6 +206,7 @@ export type StreetMeshDebugDraw = {
 };
 
 export type StreetWebgpuPropInputs = {
+  plantLevel?: import("../world/street-plant-levels.hot").PlantLevelDraw;
   ranges?: readonly Pick<InstanceTile, "first" | "count">[];
   fullPalette?: boolean;
   maskedPalette?: {
@@ -214,13 +217,15 @@ export type StreetWebgpuPropInputs = {
   normal?: StreetTextureHandle;
   strength?: number;
   vehiclePaintNormal?: boolean;
+  plantSurface?: StreetPlantSurface;
+  plantSpec?: StreetTextureHandle;
   instancePalette?: {
     source: SurfaceInstancePalette;
     mask?: StreetTextureHandle;
     maskScale: number;
     backBlend: number;
   };
-  vegetationFade?: readonly [near: number, far: number, linear: number];
+  vegetationFade?: readonly [near: number, far: number, mode: number];
   foliageLighting?: boolean;
   diffuseCutout?: StreetDiffuseCutout;
   grassCoverageGain?: number;

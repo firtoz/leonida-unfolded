@@ -130,6 +130,11 @@ host.onmessage = ({ data }: MessageEvent<StreetRenderWorkerRequest>) => {
       measureInput = data.enabled;
       if (!measureInput) activeInput = undefined;
       break;
+    case "memory":
+      current.setMemoryListener(
+        data.enabled ? (sample) => send({ kind: "memory", sample }) : undefined,
+      );
+      break;
     case "drawCounts":
       current.setSceneDrawListener(
         data.enabled ? (counts) => send({ kind: "drawCounts", counts }) : undefined,

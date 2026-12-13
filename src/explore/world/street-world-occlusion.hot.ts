@@ -395,7 +395,7 @@ export const streetWorldOcclusionHot: StreetWorldOcclusionHotMethods & ThisType<
 
   queueGarageShadowProof(depth: NonNullable<StreetWorld["garageDepthProof"]>) {
     if (this.garageReceiverBusy || this.garageReceiverUnavailable) return;
-    const receiverRevision = this.garageReceiverRevision;
+    const receiverRevision = this.chunkRevision;
     const scope: NonNullable<typeof depth.nearShadows> = { receiverRevision, proof: undefined };
     depth.nearShadows = scope;
     if (!depth.covered || !depth.spanOccludes || typeof Worker === "undefined") return;
@@ -498,7 +498,7 @@ export const streetWorldOcclusionHot: StreetWorldOcclusionHotMethods & ThisType<
       const exceptional: Bounds[] = [];
       let next = 0;
       const current = () =>
-        this.garageDepthProof === depth && this.garageReceiverRevision === receiverRevision;
+        this.garageDepthProof === depth && this.chunkRevision === receiverRevision;
       worker.onmessage = ({
         data,
       }: MessageEvent<ReturnType<typeof collectStreetShadowReceivers>>) => {

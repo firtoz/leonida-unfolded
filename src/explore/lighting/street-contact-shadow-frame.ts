@@ -42,7 +42,13 @@ export function streetContactShadowFrame(
     contact,
     maskWidth,
     maskHeight,
-    sun,
+    sun: camera.roll
+      ? ([
+          sun[0] * Math.cos(camera.roll) + sun[1] * Math.sin(camera.roll),
+          sun[1] * Math.cos(camera.roll) - sun[0] * Math.sin(camera.roll),
+          sun[2],
+        ] as const)
+      : sun,
     projection: [projection / aspect, projection] as const,
     inverseFar: 1 / (camera.farPlane ?? streetFarPlane),
     strength:

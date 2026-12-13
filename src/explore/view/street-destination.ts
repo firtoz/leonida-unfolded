@@ -5,6 +5,14 @@ export type StreetDestination = {
   fov?: number;
 };
 
+export type StreetEntry = StreetDestination & {
+  cloudOffsetKm?: readonly [number, number];
+  reducedMotion?: boolean;
+  roll?: number;
+  frameSize?: readonly [number, number];
+  flying?: boolean;
+};
+
 const number = /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/i;
 export const maximumStreetPitch = Math.PI / 2;
 export const defaultStreetFov = (2 * Math.atan(1 / 1.38) * 180) / Math.PI;

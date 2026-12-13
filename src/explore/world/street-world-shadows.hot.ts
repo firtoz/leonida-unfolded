@@ -29,6 +29,12 @@ import {
   canopyShadowCaster,
 } from "./street-world-render-inputs.hot";
 
+import {
+  plantProjectionScale,
+  residentPlantLevels,
+  selectPlantLevels,
+} from "./street-plant-levels.hot";
+
 export interface StreetWorldShadowsHotMethods {
   setShadowSampling(
     near: StreetShadowSample | undefined,
@@ -41,6 +47,8 @@ export interface StreetWorldShadowsHotMethods {
   readonly usesNativeRenderer: boolean;
   readonly supportsNativeSky: boolean;
   deferNativeFrame(wake: () => void): boolean | undefined;
+  setTerrainNoise(source: Uint8Array<ArrayBuffer>): boolean | undefined;
+  setPlantMotion(source: Uint8Array<ArrayBuffer>): boolean;
   setNativeClouds(assets: StreetCloudAssets): boolean | undefined;
   setCloudNoise(noise: Uint8Array<ArrayBuffer>): boolean | undefined;
   setNativeWaterTime(time: number): void;
@@ -138,6 +146,18 @@ export const streetWorldShadowsHot: StreetWorldShadowsHotMethods & ThisType<Stre
   deferNativeFrame(wake: () => void) {
     return !this.occlusionReview && !rendererReview.opaque && this.webgpuPreview?.deferFrame(wake);
   },
+  setTerrainNoise(source: Uint8Array<ArrayBuffer>) {
+    return this.webgpuPreview?.setTerrainNoise(source);
+  },
+  setPlantMotion(source: Uint8Array<ArrayBuffer>) {
+    if (!this.webgpuPreview?.setPlantMotion(source)) return false;
+    if (this.shadowWindPhase !== undefined) {
+      this.shadowRevision++;
+      this.streamShadowAxes = undefined;
+      this.invalidateRenderingDepth();
+    }
+    return true;
+  },
   setNativeClouds(assets: StreetCloudAssets) {
     return this.webgpuPreview?.setNativeClouds(assets);
   },
@@ -170,6 +190,7 @@ export const streetWorldShadowsHot: StreetWorldShadowsHotMethods & ThisType<Stre
     },
   ) {
     const preview = this.webgpuPreview;
+    const plantProjection = native ? plantProjectionScale(native.camera.fov) : 1;
     if (native?.target.detail && preview?.usesTerrainLipShadows) {
       const casters: StreetWebgpuShadowCaster[] = [];
       for (const { mesh, bounds } of this.cache.keys()) {
@@ -372,7 +393,31 @@ export const streetWorldShadowsHot: StreetWorldShadowsHotMethods & ThisType<Stre
       }
       let first = 0,
         count = 0;
-      for (const span of spans) {
+      const levels = mesh.plantLevels;
+      const plantDraws =
+        levels && native && mesh.instances?.affine
+          ? selectPlantLevels(
+              mesh,
+              native.eye,
+              foliageScale * plantProjection,
+              ranges,
+              residentPlantLevels(mesh, this.textures),
+              true,
+            )
+          : undefined;
+      let nextLevel = 0;
+      for (let index = 0; index < spans.length; index++) {
+        if (levels && index === levels[nextLevel]?.firstSpan) {
+          // A legacy pass has no camera selector and uses the original near level.
+          if (!plantDraws && nextLevel > 0) break;
+          if (plantDraws) ranges = plantDraws[nextLevel].ranges;
+          nextLevel++;
+          if (!ranges?.length && plantDraws) {
+            index = (levels[nextLevel]?.firstSpan ?? spans.length) - 1;
+            continue;
+          }
+        }
+        const span = spans[index];
         if (span.overlay || span.water) continue;
         if (span.cutout || (mesh.kind === "foliage" && !span.vertexPalette)) {
           if (count) {

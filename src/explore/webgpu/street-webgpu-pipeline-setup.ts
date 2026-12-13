@@ -1,3 +1,5 @@
+import { motionFieldLayout, StreetWebgpuMotionField } from "./street-webgpu-motion-field";
+import { ExploreMemory } from "./street-webgpu-memory";
 import { rendererReview } from "../inspection/street-renderer-review";
 import { StreetWebgpuVertexPacker } from "./street-webgpu-vertex-packing";
 import { StreetWebgpuBlockUntile } from "./street-webgpu-block-untile";
@@ -50,6 +52,8 @@ import {
   streetWebgpuRoadDetailArrayBinding,
   streetWebgpuRoadSurfaceAnisotropy,
   streetWebgpuRoadSurfaceSamplerBinding,
+  streetWebgpuTerrainNormalBinding,
+  streetWebgpuTerrainNormalSamplerBinding,
   streetWebgpuRoadTextureBindings,
   streetWebgpuRoadTintSamplerBinding,
   streetWebgpuTerrainMaskSamplerBinding,
@@ -64,7 +68,10 @@ import {
   streetWebgpuVertexLayout,
   streetWebgpuPackedTintAttributes as packedTintAttributes,
   streetWebgpuVegetationColorAnisotropy,
+  streetWebgpuPlantSurface,
   streetWebgpuFoliageEdgePass,
+  streetEnvironmentBrdf,
+  streetTerrainNoise,
 } from "./street-webgpu-constants";
 import {
   shader,
@@ -137,19 +144,23 @@ export async function prepareStreetWebgpu(
     (receiveShadows ? streetWebgpuShadowMapTextureCount : 0) +
     (Number(localShadows) + Number(overheadOcclusion) + Number(supportsTerrainLipShadows)) *
       streetWebgpuLocalShadowMapTextureCount;
+  // Keep existing shadow support when only the base terrain layers fit.
+  const layeredTextures = streetWebgpuRoadTextureBindings + otherTerrainTextures;
+  const supportsTerrainSurfaceNormal = maxTextureSlots > layeredTextures;
   const device = await adapter.requestDevice({
     requiredFeatures,
     requiredLimits:
-      receiveShadows || rendererReview.layeredTerrainTable
+      receiveShadows || rendererReview.layeredTerrainTable || supportsTerrainSurfaceNormal
         ? {
             maxSampledTexturesPerShaderStage: rendererReview.layeredTerrainTable
               ? maxTextureSlots
-              : streetWebgpuRoadTextureBindings + otherTerrainTextures,
+              : layeredTextures + Number(supportsTerrainSurfaceNormal),
           }
         : undefined,
   });
   let opaqueModule: GPUShaderModule | undefined;
   try {
+    ExploreMemory.install(device);
     const format = navigator.gpu.getPreferredCanvasFormat();
     const sky = await StreetWebgpuSky.create(device, format, quality);
     const foliageCoverage = new StreetWebgpuFoliageCoverage(device);
@@ -167,6 +178,7 @@ export async function prepareStreetWebgpu(
       localShadows,
       supportsDirectFoliageRays,
       supportsTerrainLipShadows,
+      supportsTerrainSurfaceNormal,
     );
     const module = (opaqueModule = device.createShaderModule({
       label: "Explore opaque preview",
@@ -176,8 +188,17 @@ export async function prepareStreetWebgpu(
       size: streetWebgpuFrameGpuFloats * Float32Array.BYTES_PER_ELEMENT,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
+    const motionField = new StreetWebgpuMotionField(device);
+    // Packed linear RGBA8 keeps the shared world field out of the material
+    // texture slots. The zero-initialized buffer adds no rain if unavailable.
+    const terrainNoise = device.createBuffer({
+      label: "Explore terrain noise",
+      size: streetTerrainNoise.bytes,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
     const cameraLayout = device.createBindGroupLayout({
       entries: [
+        ...motionFieldLayout(),
         {
           binding: 0,
           visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
@@ -195,6 +216,16 @@ export async function prepareStreetWebgpu(
           : []),
         {
           binding: 2,
+          visibility: GPUShaderStage.FRAGMENT,
+          buffer: { type: "read-only-storage" },
+        },
+        {
+          binding: streetTerrainNoise.frameBinding,
+          visibility: GPUShaderStage.FRAGMENT,
+          buffer: { type: "read-only-storage" },
+        },
+        {
+          binding: streetEnvironmentBrdf.frameBinding,
           visibility: GPUShaderStage.FRAGMENT,
           buffer: { type: "read-only-storage" },
         },
@@ -243,11 +274,17 @@ export async function prepareStreetWebgpu(
         ...surfaceBindings,
         { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float" } },
         { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+        {
+          binding: streetWebgpuPlantSurface.specBinding,
+          visibility: GPUShaderStage.FRAGMENT,
+          texture: { sampleType: "float" },
+        },
       ],
     });
     const shadows = receiveShadows
       ? await StreetWebgpuShadows.create(
           device,
+          motionField,
           textureLayout,
           localShadows,
           overheadOcclusion,
@@ -377,6 +414,20 @@ export async function prepareStreetWebgpu(
           visibility: GPUShaderStage.FRAGMENT,
           sampler: { type: "filtering" },
         },
+        ...(supportsTerrainSurfaceNormal
+          ? [
+              {
+                binding: streetWebgpuTerrainNormalBinding,
+                visibility: GPUShaderStage.FRAGMENT,
+                texture: { sampleType: "float" as const },
+              },
+              {
+                binding: streetWebgpuTerrainNormalSamplerBinding,
+                visibility: GPUShaderStage.FRAGMENT,
+                sampler: { type: "filtering" as const },
+              },
+            ]
+          : []),
       ],
     });
     const roadPipelineLayout = device.createPipelineLayout({
@@ -419,7 +470,7 @@ export async function prepareStreetWebgpu(
       arrayStride: streetWebgpuPropTangentStrideBytes,
       attributes: [{ shaderLocation: 8, format: "snorm16x4", offset: 0 }],
     };
-    const packedTintInstanceBuffer: GPUVertexBufferLayout = {
+    const affineControlsBuffer: GPUVertexBufferLayout = {
       ...streetWebgpuAffineVertexBuffer,
       attributes: [
         ...streetWebgpuAffineVertexBuffer.attributes,
@@ -454,13 +505,15 @@ export async function prepareStreetWebgpu(
       const hasPackedTint = prop === "packedTint" || prop === "packedTintNormal";
       const hasPalette = prop === "rigidPalette" || prop === "rigidPaletteNormal";
       const hasMaskedPalette = prop === "maskedPalette" || prop === "maskedPaletteNormal";
-      const instances = hasPackedTint
-        ? packedTintInstanceBuffer
-        : prop === "affine" || prop === "affineNormal"
-          ? streetWebgpuAffineVertexBuffer
-          : prop === "rigid" || prop === "rigidNormal" || hasPalette
-            ? streetWebgpuRigidVertexBuffer
-            : undefined;
+      const affine = prop === "affine" || prop === "affineNormal";
+      const instances =
+        hasPackedTint || (affine && !layered)
+          ? affineControlsBuffer
+          : affine
+            ? streetWebgpuAffineVertexBuffer
+            : prop === "rigid" || prop === "rigidNormal" || hasPalette
+              ? streetWebgpuRigidVertexBuffer
+              : undefined;
       const compactDecal = layered === "compactDecal";
       const placedDecal = compactDecal && (prop === "rigid" || prop === "affine");
       const vertexEntry = placedDecal
@@ -636,6 +689,7 @@ export async function prepareStreetWebgpu(
           targets: [{ format, blend: state.blend ? decalBlend : undefined }],
           constants: {
             alphaCutout: Number(cutout),
+            groundSurface: Number(Boolean(state.groundSurface)),
             alphaBlend: Number(Boolean(state.blend)),
             fullDecalTint: Number(Boolean(state.tint)),
             ...(hasPackedTint ? { packedVegetationTint: 1 } : undefined),
@@ -1008,8 +1062,7 @@ ${bindings
   v.flags |= indices.y;
   if ((indices.y >> ${unifiedTerrain.materialShift}u) != 0u) {
     v.uv = uv;
-    v.secondaryUv = secondary;
-    v.thirdUv = third;
+    v.layerUvs = vec4f(secondary, third);
     v.roadWeights = weights;
   }
   return v;
@@ -1112,6 +1165,7 @@ ${bindings
       const descriptor = descriptors.get(base)!;
       const fragment = descriptor.fragment!;
       const edge = foliageEdgePass === streetWebgpuFoliageEdgePass.edge;
+      const historyDepth = foliageEdgePass === streetWebgpuFoliageEdgePass.historyDepth;
       const variantDescriptor: GPURenderPipelineDescriptor = {
         ...descriptor,
         fragment: {
@@ -1119,11 +1173,15 @@ ${bindings
           constants: { ...fragment.constants, foliageEdgePass },
           targets: edge
             ? Array.from(fragment.targets, (target) => target && { ...target, blend: decalBlend })
-            : fragment.targets,
+            : historyDepth
+              ? Array.from(fragment.targets, (target) => target && { ...target, writeMask: 0 })
+              : fragment.targets,
         },
-        depthStencil: edge
-          ? { ...descriptor.depthStencil!, depthWriteEnabled: false, stencilWriteMask: 0 }
-          : descriptor.depthStencil,
+        depthStencil: historyDepth
+          ? { ...descriptor.depthStencil!, depthWriteEnabled: true, stencilWriteMask: 0 }
+          : edge
+            ? { ...descriptor.depthStencil!, depthWriteEnabled: false, stencilWriteMask: 0 }
+            : descriptor.depthStencil,
       };
       const variant = device.createRenderPipeline(variantDescriptor);
       descriptors.set(variant, variantDescriptor);
@@ -1586,6 +1644,7 @@ ${bindings
       new Map(compactDecalEntries),
       new Map(placedLayeredDecals),
       roadLayout,
+      supportsTerrainSurfaceNormal,
       new Map(roomEntries),
       roomLayout,
       new Map(mipEntries),
@@ -1604,6 +1663,8 @@ ${bindings
       supportsLocalShadowDetail,
       supportsOverheadOcclusion,
       supportsDirectFoliageRays,
+      motionField,
+      terrainNoise,
       sky,
       water,
       waterReflection,

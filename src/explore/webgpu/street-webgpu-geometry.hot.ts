@@ -1,3 +1,4 @@
+import type { MeshRequest } from "./street-webgpu-geometry-admission.hot";
 import { streetRendererTrace } from "../inspection/street-pipeline-trace";
 import { rendererReview } from "../inspection/street-renderer-review";
 import { withinGarageSideOfExit } from "../streaming/street-garage-streaming";
@@ -7,7 +8,10 @@ import { streetFoliageCoverage } from "../foliage/street-foliage-coverage-consta
 import { streetWebgpuFoliageRays as foliageRayConstants } from "./street-webgpu-foliage-ray-constants";
 import { streetRigidInstanceLayout } from "../world/street-instance-layout";
 import { streetDirectionalAmbient } from "../lighting/street-shadow-constants";
-import { treeWindCoverageViewGain } from "../materials/street-material-constants";
+import {
+  terrainSurfaceNormal,
+  treeWindCoverageViewGain,
+} from "../materials/street-material-constants";
 import type { StreetChunk } from "../assets/street-mesh";
 import {
   streetWebgpuDecalVertexLayout,
@@ -21,7 +25,10 @@ import {
   streetWebgpuSurfaceMaterialBytes,
   streetWebgpuSurfaceCutout,
   streetWebgpuPropNormalMode,
+  streetWebgpuPlantSurface,
   streetWebgpuVertexLayout,
+  streetEnvironmentBrdf,
+  streetTerrainNoise,
 } from "./street-webgpu-constants";
 import type { SurfacePipeline } from "./street-webgpu-pipeline-types";
 import type { GpuGeometry, StreetWebgpuPropInputs, GpuDiffuse } from "./street-webgpu-resources";
@@ -137,9 +144,15 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     return this.device.createBindGroup({
       layout: this.cameraLayout,
       entries: [
+        ...this.motionField.entries,
+        { binding: streetTerrainNoise.frameBinding, resource: { buffer: this.terrainNoise } },
         { binding: 0, resource: { buffer: this.camera } },
         { binding: 1, resource: { buffer: origins } },
         { binding: 2, resource: { buffer: this.sky.cloudShadowBuffer } },
+        {
+          binding: streetEnvironmentBrdf.frameBinding,
+          resource: { buffer: this.sky.environmentBrdf },
+        },
         ...(this.supportsDirectFoliageRays
           ? [
               {
@@ -205,7 +218,12 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
       !placedDecal && this.placedDecalSources.size
         ? Math.max(0, streetWebgpuPlacedDecalGeometryHeadroomBytes - this.placedDecalGeometryBytes)
         : 0;
-    const needed = this.geometryBytes + bytes + reserved - this.residency.geometryBytes;
+    if (this.pressure?.recovery) return false;
+    const limit =
+      this.pressure && Number.isFinite(this.pressure.limit)
+        ? Math.min(this.residency.geometryBytes, this.pressure.limit - this.textureBytes)
+        : this.residency.geometryBytes;
+    const needed = this.geometryBytes + bytes + reserved - limit;
     if (needed > 0) {
       this.reclaimGeometryBytes = Math.max(this.reclaimGeometryBytes, needed);
       if (this.drawingShadowGeometry) this.shadowGeometryReclaimPending = true;
@@ -253,12 +271,22 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     if (!this.geometryRoom(bytes, placedDecal)) return;
     const endMesh = streetRendererTrace?.("Pack and upload mesh", mesh.id);
     const { device } = this;
+    const request: MeshRequest | undefined = this.geometryAdmission
+      ? { admission: this.geometryAdmission, mesh, frame: this.frame }
+      : undefined;
     const computeVertices = this.vertexPacker.encodeBase(
       () => (this.mipEncoder ??= device.createCommandEncoder({ label: "Explore uploads" })),
       mesh,
       vertexCount,
       uv,
+      request,
     );
+    if (computeVertices === null) {
+      if (this.drawingShadowGeometry && this.geometryAdmission.pending)
+        this.shadowGeometryUploadDeferred = true;
+      endMesh?.();
+      return;
+    }
     const { vertices, mutableVertices } = computeVertices
       ? { vertices: computeVertices, mutableVertices: undefined }
       : this.uploadBaseVertices(mesh, uv, vertexCount, vertexBytes);
@@ -270,12 +298,18 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     const indexBytes = bytes - vertexBytes;
     // Keep the cold-load path and map odd Uint16 counts, which cannot be queue-written.
     const writeIndices = this.initialSceneReady && indexData.byteLength === indexBytes;
-    const indices = device.createBuffer({
-      size: indexBytes,
-      usage: GPUBufferUsage.INDEX | (writeIndices ? GPUBufferUsage.COPY_DST : 0),
-      mappedAtCreation: !writeIndices,
-    });
-    if (writeIndices) device.queue.writeBuffer(indices, 0, indexData);
+    const indices =
+      request?.indices ??
+      device.createBuffer({
+        size: indexBytes,
+        usage: GPUBufferUsage.INDEX | (writeIndices ? GPUBufferUsage.COPY_DST : 0),
+        mappedAtCreation: !writeIndices,
+      });
+    if (request?.indices && indexData.byteLength !== indexBytes) {
+      const padded = new Uint8Array(indexBytes);
+      padded.set(indexData);
+      device.queue.writeBuffer(indices, 0, padded);
+    } else if (request?.indices || writeIndices) device.queue.writeBuffer(indices, 0, indexData);
     else {
       new Uint8Array(indices.getMappedRange()).set(indexData);
       indices.unmap();
@@ -672,7 +706,21 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     authoredTree = false,
   ) {
     const view = normal?.view ?? this.fallback.view;
-    const groups = (material.propGroups ??= new WeakMap());
+    // Keep all three view identities in the cache key. A late plant map must
+    // replace the fallback even if diffuse and normals are unchanged.
+    const spec =
+      normal && inputs.plantSpec && this.useTextureInput(inputs.plantSpec)
+        ? this.textureForDraw(inputs.plantSpec)?.view
+        : undefined;
+    let groups;
+    if (spec) {
+      const plants = (material.plantGroups ??= new WeakMap());
+      groups = plants.get(spec);
+      if (!groups) {
+        groups = new WeakMap<GPUTextureView, Map<string, GPUBindGroup>>();
+        plants.set(spec, groups);
+      }
+    } else groups = material.propGroups ??= new WeakMap();
     let variants = groups.get(view);
     if (!variants) {
       variants = new Map();
@@ -684,10 +732,12 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
         : inputs.strength === undefined
           ? streetWebgpuPropNormalMode.generated
           : authoredTree
-            ? streetWebgpuPropNormalMode.authoredTree
+            ? inputs.plantSurface?.terrainNormalBlend !== undefined
+              ? streetWebgpuPropNormalMode.authoredGrass
+              : streetWebgpuPropNormalMode.authoredTree
             : streetWebgpuPropNormalMode.authored
       : streetWebgpuPropNormalMode.none;
-    const key = `${Number(Boolean(inputs.fullPalette))}:${mode}:${inputs.strength ?? 1}:${inputs.vegetationFade ?? ""}:${Number(Boolean(inputs.foliageLighting))}:${Number(filterVegetation)}:${inputs.diffuseCutout ?? ""}:${inputs.grassCoverageGain ?? ""}:${inputs.maskedPalette?.maskScale ?? ""}:${inputs.maskedPalette?.backBlend ?? ""}`;
+    const key = `${Number(Boolean(inputs.fullPalette))}:${mode}:${inputs.strength ?? 1}:${inputs.vegetationFade ?? ""}:${Number(Boolean(inputs.foliageLighting))}:${Number(filterVegetation)}:${inputs.diffuseCutout ?? ""}:${inputs.grassCoverageGain ?? ""}:${inputs.maskedPalette?.maskScale ?? ""}:${inputs.maskedPalette?.backBlend ?? ""}:${inputs.plantSurface?.grazing ?? ""}:${inputs.plantSurface?.terrainNormalBlend ?? ""}`;
     const resident = variants.get(key);
     if (resident) return resident;
     const data = new ArrayBuffer(streetWebgpuSurfaceMaterialBytes);
@@ -699,6 +749,14 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     ]);
     const values = new Float32Array(data);
     values[8] = inputs.strength ?? 1;
+    if (inputs.plantSurface?.terrainNormalBlend !== undefined) {
+      values[streetWebgpuPlantSurface.terrainNormalBlendWord] =
+        inputs.plantSurface.terrainNormalBlend;
+    }
+    if (spec && inputs.plantSurface) {
+      values[streetWebgpuPlantSurface.grazingWord] = inputs.plantSurface.grazing;
+      values[streetWebgpuPlantSurface.specPresentWord] = 1;
+    }
     if (inputs.maskedPalette) {
       values[streetWebgpuMaskedPaletteUniform.maskScaleWord] = inputs.maskedPalette.maskScale;
       values[streetWebgpuMaskedPaletteUniform.backBlendWord] = inputs.maskedPalette.backBlend;
@@ -729,8 +787,10 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     if (normal)
       entries.push(
         { binding: 3, resource: view },
+        { binding: streetWebgpuPlantSurface.specBinding, resource: spec ?? this.fallback.view },
         {
           binding: 4,
+          // Plant specular maps use trilinear repeat independently of diffuse filtering.
           resource:
             mode === streetWebgpuPropNormalMode.generated ? this.clampSampler : this.sampler,
         },
@@ -823,6 +883,10 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
       if (secondary)
         tangents.set(secondary.subarray(w, w + 4), (offset + secondaryTangentOffsetBytes) / 2);
       packed[offset + decalBlendOffsetBytes] = mesh.decalBlend?.[i] ?? 0;
+      const controls = mesh.terrainControls?.[i] ?? 0;
+      packed[offset + streetWebgpuRoadVertexLayout.terrainWetnessOffsetBytes] = controls;
+      packed[offset + streetWebgpuRoadVertexLayout.terrainNormalMaskOffsetBytes] =
+        controls >>> terrainSurfaceNormal.suppressionShift;
     }
     const buffer = this.device.createBuffer({
       size: bytes,

@@ -288,7 +288,7 @@
     <dialog id="map-destination" aria-labelledby="map-destination-title">
       <h2 id="map-destination-title">Explore at coordinates</h2>
       <form id="map-destination-form">
-        <label for="map-xyz">X, Y, Z, heading°, pitch°, vertical FOV°</label>
+        <label for="map-xyz">X, Y, Z, heading°, pitch°, vertical FOV° or Explore link</label>
         <input id="map-xyz" required autofocus autocomplete="off" spellcheck="false" />
         <div class="map-destination-actions">
           <button id="map-destination-cancel" type="button">Cancel</button>
@@ -378,7 +378,7 @@
                 id="street-lighting"
                 type="button"
                 aria-pressed="false"
-                aria-controls="street-clock street-clouds"
+                aria-controls="street-clock street-clouds street-conditions"
                 >Lighting</button
               >
               <label id="street-clock" hidden
@@ -388,7 +388,7 @@
                   type="range"
                   min="0"
                   max="1439"
-                  step="5"
+                  step="1"
                   value="990"
                   aria-label="Time of day"
                   aria-valuetext="16:30"
@@ -401,12 +401,15 @@
                   type="range"
                   min="0"
                   max="100"
-                  step="5"
+                  step="1"
                   value="55"
                   aria-label="Cloud cover"
                   aria-valuetext="55 percent"
                 />
               </label>
+              <details id="street-conditions" hidden>
+                <summary>Sun, wind and wetness</summary>
+              </details>
               <label id="street-ocean-control" hidden>
                 Ocean level <output id="street-ocean-label" for="street-ocean-level"></output>
                 <input
@@ -492,6 +495,7 @@
                     <option value="off">Off</option>
                     <option value="fast">Fast · FXAA</option>
                     <option value="high">High · edge search</option>
+                    <option value="temporal">Temporal · TAA</option>
                   </select>
                 </label>
                 <label>
@@ -614,6 +618,10 @@
               <label class="street-fps-option"
                 ><input id="street-show-fps" type="checkbox" checked /> Show FPS chart</label
               >
+              <label class="street-fps-option" id="street-memory-option" hidden>
+                <input id="street-show-memory" type="checkbox" aria-controls="street-memory" />
+                Show GPU memory
+              </label>
               <label class="street-fps-option" id="street-draw-chart-option" hidden>
                 <input
                   id="street-show-draw-chart"
@@ -693,6 +701,12 @@
                 ></canvas>
                 <ul id="street-draw-legend"></ul>
               </aside>
+              <aside
+                id="street-memory"
+                class="street-draw-chart"
+                aria-label="Estimated WebGPU memory"
+                hidden
+              ></aside>
             </div>
             <aside id="street-terrain-debug" aria-label="Frustum and culling" hidden>
               <figure class="terrain-debug-map">
@@ -755,7 +769,9 @@
               </div>
             </aside>
             <form id="street-destination" hidden>
-              <label for="street-xyz">X, Y, Z, heading°, pitch°, vertical FOV°</label>
+              <label for="street-xyz"
+                >X, Y, Z, heading°, pitch°, vertical FOV° or Explore link</label
+              >
               <input
                 id="street-xyz"
                 value="-2312.9, 758.7, 2.4"
@@ -789,6 +805,13 @@
           title="Copy coordinates, heading and pitch"
           disabled
           >Copy view</button
+        >
+        <button
+          id="street-copy-link"
+          type="button"
+          title="Copy Explore link with view and settings"
+          disabled
+          >Copy link</button
         >
         <span id="street-source">Local meshes · Viewer materials</span>
       </footer>

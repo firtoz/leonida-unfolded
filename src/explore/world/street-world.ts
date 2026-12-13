@@ -98,6 +98,9 @@ export class StreetWorld {
   shadowRevision = 0;
   lightingMaterials = false;
   shadowLightDirection?: StreetLighting["sunDirection"];
+  shadowWind?: StreetLighting["plantWind"];
+  shadowWindPhase?: number;
+  shadowWindResponse?: StreetLighting["plantWindResponse"];
   occlusionWaveStrength = 1;
   get sectorTerrainDetail() {
     return this.webgpuPreview?.authoredTerrainDetail === true;
@@ -301,7 +304,7 @@ export class StreetWorld {
   };
   garageShadowFallback = false;
   garageReceiverWorker?: Worker;
-  garageReceiverRevision = 0;
+  chunkRevision = 0;
   garageReceiverBusy = false;
   garageReceiverUnavailable = false;
   readonly garageDecalGroups = new WeakMap<Chunk, Map<number, Bounds[]>>();

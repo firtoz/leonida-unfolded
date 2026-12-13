@@ -162,7 +162,13 @@ export async function decodeStreetTerrainCell(
   const sectorFallbacks = appearance.terrainSectorFallbacks;
   if (sectorFallbacks)
     for (const { terrain, fallback } of appearance.spans)
-      if (terrain?.sectorHeightBlend && fallback && sectorFallbacks.has(fallback))
+      // Local parallax layers have already resolved their own sector inputs.
+      if (
+        terrain?.sectorHeightBlend &&
+        !terrain.parallax &&
+        fallback &&
+        sectorFallbacks.has(fallback)
+      )
         terrain.projectedDetail = true;
   const result = chunk(
     detail ? `${id}:detail` : id,

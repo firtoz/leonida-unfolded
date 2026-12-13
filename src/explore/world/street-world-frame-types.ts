@@ -1,5 +1,6 @@
 import type { Bounds } from "../../map/native-spatial";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
+import type { TerrainDecal } from "../assets/street-mesh-types";
 import type { StreetChunk } from "../assets/street-mesh";
 import type { Chunk, InstanceRange, Resident } from "./street-world-types";
 
@@ -25,6 +26,7 @@ export type StreetFrameOverlay = {
   exteriorDecal?: boolean;
   layers?: [StreetTextureHandle, StreetTextureHandle?];
   nativeLayerKey?: object;
+  terrainDecal?: TerrainDecal;
   retroBlend?: number;
   retroPrimaryUV0?: true;
   tintMasks?: [StreetTextureHandle, StreetTextureHandle];

@@ -30,24 +30,34 @@ function materialTilesMapped(
   );
 }
 
+export function hasCutoutAlpha({ rgba }: Image) {
+  let clear = false;
+  let visible = false;
+  for (let at = 3; at < rgba.length; at += 4) {
+    clear ||= rgba[at] < streetTextureAlphaCutout.clearBelow;
+    visible ||= rgba[at] > streetTextureAlphaCutout.visibleAbove;
+    if (clear && visible) return true;
+  }
+  return false;
+}
+
 export async function readWitnessedBc7(
   tiled: Uint8Array,
   width: number,
   height: number,
   mode: number,
   linear: boolean,
+  paged = false,
 ): Promise<StreetBlockTexture | null> {
-  const tileLayout = linear
-    ? "bc7LinearTile"
-    : materialTilesMapped(false, width, height, mode, tiled.byteLength)
-      ? "bc7MappedTile"
-      : "bc7Tile";
-  const {
-    width: tileWidth,
-    height: tileHeight,
-    blockBytes,
-    mapped,
-  } = streetColorBlockLayouts[tileLayout];
+  const tileLayout = paged
+    ? "bc7Page"
+    : linear
+      ? "bc7LinearTile"
+      : materialTilesMapped(false, width, height, mode, tiled.byteLength)
+        ? "bc7MappedTile"
+        : "bc7Tile";
+  const { width: tileWidth, height: tileHeight, blockBytes } = streetColorBlockLayouts[tileLayout];
+  const mapped = tileLayout === "bc7MappedTile";
   const blockSide = streetTextureAlphaCutout.bcBlockSide;
   const columns = width / blockSide,
     rows = height / blockSide;
@@ -74,9 +84,10 @@ export async function readWitnessedBc7(
             ((tx & 4) << 2) |
             ((ty & 4) << 3)
           : ty * pitch + tx;
+        const local = (y % tileHeight) * tileWidth + (x % tileWidth);
         const address =
-          (tile * tileWidth * tileHeight + order[(y % tileHeight) * tileWidth + (x % tileWidth)]) *
-          blockBytes;
+          tile * tileWidth * tileHeight * blockBytes +
+          (paged ? bc7Tile64KOffsets[local] : order[local] * blockBytes);
         if (address + blockBytes > tiled.byteLength) continue;
         memory.set(tiled.subarray(address, address + blockBytes), input);
         wasm.decode_bc7(blockSide, blockSide);
@@ -104,6 +115,7 @@ export type QualifyMaterialBc7 = (
   height: number,
   mode: number,
   linear: boolean,
+  paged?: boolean,
 ) => Promise<StreetBlockTexture | null>;
 export async function decodeMaterialBlocks(
   tiled: Uint8Array,

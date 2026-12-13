@@ -1,16 +1,19 @@
-import { Archive } from "../../archives/archive.disk";
 import { findTextureDescriptor } from "../../map/layers";
-import { openRpf9Preparer } from "../../archives/rpf9-prepare";
-import { openStreetSystemTextures } from "../materials/street-system-textures.disk";
+import type { StreetSystemTextures } from "../materials/street-system-textures.disk";
 import { bc1, linearBc16 } from "../../textures/texture";
+import { streetCloudVolume } from "./street-sky-constants";
 
-const cubeSide = 128,
+// Each eight-slice BC5 group stores the 32³ shadow mip before the full noise tiles.
+const shadowOffset = 0x1000;
+const cubeSide = streetCloudVolume.noiseSide,
+  shadowSide = cubeSide >> streetCloudVolume.shadowNoiseMip,
   blockSide = cubeSide / 4;
 const groupStride = 0x2b000,
   tailBytes = 0xb000;
 const maxAddress = 15 * groupStride + tailBytes + blockSide * blockSide * 8 * 16;
 
-function decodeVolume(payload: Uint8Array) {
+function decodeVolume(payload: Uint8Array, cubeSide: number, offset: number) {
+  const blockSide = cubeSide / 4;
   const output = new Uint8Array(cubeSide ** 3 * 2);
   const palette = new Uint8Array(8);
   for (let z = 0; z < cubeSide; z++)
@@ -26,7 +29,10 @@ function decodeVolume(payload: Uint8Array) {
           ((z & 2) << 2) |
           ((z & 4) << 4);
         const at =
-          (z >>> 3) * groupStride + tailBytes + ((y >>> 3) * 8 + (x >>> 2)) * 4096 + block * 16;
+          (z >>> 3) * groupStride +
+          offset +
+          ((y >>> 3) * (blockSide / 4) + (x >>> 2)) * 4096 +
+          block * 16;
         for (let channel = 0; channel < 2; channel++) {
           const from = at + 8 * channel,
             a = payload[from],
@@ -55,12 +61,9 @@ function decodeVolume(payload: Uint8Array) {
 }
 
 export async function readCloudAssets(
-  archive: Archive,
-  prepare: Awaited<ReturnType<typeof openRpf9Preparer>>,
+  { metadata, readSlice }: StreetSystemTextures,
   names: readonly string[],
-  active: () => boolean,
 ) {
-  const { metadata, readSlice } = await openStreetSystemTextures(archive, prepare, active);
   const volume = findTextureDescriptor(metadata, "cloud_volume");
   if (
     volume.width !== cubeSide ||
@@ -71,7 +74,10 @@ export async function readCloudAssets(
   )
     throw Error("Unexpected cloud volume descriptor");
   const [noise, maps] = await Promise.all([
-    readSlice(volume.start, volume.start + maxAddress).then(decodeVolume),
+    readSlice(volume.start, volume.start + maxAddress).then((data) => ({
+      full: decodeVolume(data, cubeSide, tailBytes),
+      shadow: decodeVolume(data, shadowSide, shadowOffset),
+    })),
     Promise.all(
       [...new Set(names)].map(async (name) => {
         const { width, height, format, depth, dimension, layout, start, elements } =
@@ -101,7 +107,7 @@ export async function readCloudAssets(
       }),
     ),
   ]);
-  return { noise, maps };
+  return { noise: noise.full, shadowNoise: noise.shadow, maps };
 }
 
 export type StreetCloudAssets = Awaited<ReturnType<typeof readCloudAssets>>;

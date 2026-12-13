@@ -46,10 +46,17 @@ export function mipRecords(pack: Pack, texture: Texture) {
   return rows;
 }
 
-export function blockOffset(x: number, y: number, columns: number, elementSize: 2 | 8 | 16) {
-  const tileWidth = elementSize === 2 ? 64 : elementSize === 8 ? 32 : 16;
-  const tileHeight = elementSize === 2 ? 32 : 16;
-  const order = elementSize === 2 ? r16Order : elementSize === 8 ? bc1Order : bc6Order;
+export function blockOffset(x: number, y: number, columns: number, elementSize: 2 | 4 | 8 | 16) {
+  const tileWidth = elementSize === 2 ? 64 : elementSize === 16 ? 16 : 32;
+  const tileHeight = elementSize <= 4 ? 32 : 16;
+  const order =
+    elementSize === 2
+      ? r16Order
+      : elementSize === 4
+        ? rgbaOrder
+        : elementSize === 8
+          ? bc1Order
+          : bc6Order;
   const pitch = Math.ceil(columns / tileWidth);
   return (
     (Math.floor(y / tileHeight) * pitch + Math.floor(x / tileWidth)) * 4096 +
@@ -82,6 +89,7 @@ function bitOrder(width: number, height: number, pattern: string) {
   );
 }
 const r16Order = bitOrder(64, 32, "x0 x1 x2 y0 y1 y2 x3 y3 x4 y4 x5");
+const rgbaOrder = bitOrder(32, 32, "x0 x1 y0 y1 y2 x2 y3 x3 y4 x4");
 const bc1Order = bitOrder(32, 16, "x0 y0 y1 x1 x2 y2 x3 y3 x4");
 const bc6Order = bitOrder(16, 16, "y0 y1 x0 x1 y2 x2 y3 x3");
 

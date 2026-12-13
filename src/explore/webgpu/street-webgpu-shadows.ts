@@ -1,12 +1,18 @@
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import { trimStreetShadowInstanceRanges } from "../lighting/street-shadow-receivers";
 import type { StreetInstanceRange } from "../world/street-visible-instances";
+import { coverPlantShadowInstances } from "./street-webgpu-shadow-coverage.hot";
 import { streetWebgpuCanopyShadowShader } from "./street-webgpu-canopy-shadow";
+import { motionFieldLayout, type StreetWebgpuMotionField } from "./street-webgpu-motion-field";
+import { branchWindShader } from "./street-webgpu-branch-wind";
 import {
   streetAffineInstanceLayout,
   streetRigidInstanceLayout,
 } from "../world/street-instance-layout";
-import { streetDiffuseCutoutAlpha } from "../materials/street-material-constants";
+import {
+  plantShadowCoverage,
+  streetDiffuseCutoutAlpha,
+} from "../materials/street-material-constants";
 import type { InstanceTile, StreetChunk } from "../assets/street-mesh";
 import {
   streetLocalShadow,
@@ -46,6 +52,12 @@ const projectionFloats = 20;
 const samplingFloats = 40;
 const auxiliarySamplingFloats = 16;
 export const streetWebgpuRedShadowMaskFlag = 2;
+
+type ShadowPipelines = {
+  depth: GPURenderPipeline;
+  cutout: GPURenderPipeline;
+  treeCutout: GPURenderPipeline;
+};
 
 export const streetWebgpuShadowSamplingShader = (
   group = streetWebgpuShadowBindGroup,
@@ -99,9 +111,24 @@ fn nearShadowCoverage(uv: vec3<f32>) -> f32 {
   return select(0.0,smoothstep(${receiver.nearBlendInnerUv},${receiver.nearBlendOuterUv},shadowBorder(uv)),uv.z>0.0&&uv.z<1.0);
 }
 fn sampleNearShadow(uv: vec3<f32>, layer: i32, x: vec4<f32>, z: vec4<f32>, incidence: f32) -> f32 {
-  let texel=2.0/(length(x.xyz)*f32(textureDimensions(nearShadow).x));
+  let size = vec2f(textureDimensions(nearShadow));
+  let texel=2.0/(length(x.xyz)*size.x);
   let bias=texel*mix(${receiver.nearFacingBiasTexels},${receiver.nearGrazingBiasTexels},1.0-incidence)*length(z.xyz)*.5;
-  return textureSampleCompareLevel(nearShadow,shadowSampler,uv.xy,layer,uv.z-bias);
+  // A [1,2,1] tent at a fractional texel spans four texels per axis.
+  // Combine adjacent weights in the comparison sampler so the shadow moves
+  // continuously across the grid with four bilinear taps in total.
+  let center = uv.xy * size - 0.5;
+  let f = fract(center);
+  let base = floor(center) + 0.5;
+  let lo = 3.0 - 2.0*f;
+  let hi = 1.0 + 2.0*f;
+  let a = (base - (1.0-f)/lo) / size;
+  let b = (base + 1.0 + f/hi) / size;
+  let d = uv.z - bias;
+  return (lo.x*lo.y*textureSampleCompareLevel(nearShadow,shadowSampler,a,layer,d)
+        + hi.x*lo.y*textureSampleCompareLevel(nearShadow,shadowSampler,vec2f(b.x,a.y),layer,d)
+        + lo.x*hi.y*textureSampleCompareLevel(nearShadow,shadowSampler,vec2f(a.x,b.y),layer,d)
+        + hi.x*hi.y*textureSampleCompareLevel(nearShadow,shadowSampler,b,layer,d)) / 16.0;
 }
 ${localDetail ? projectedVisibility("detail") : ""}
 ${
@@ -305,13 +332,31 @@ fn projectInstance(point: vec3<f32>, uv: vec2<f32>, pivot: vec3<f32>) -> Vertex 
   @location(5) rotation: vec4<f32>, @location(6) scale: vec2<f32>) -> Vertex {
   return projectInstance(rotateRigid(point.xyz*scale.xxy,rotation),uv,pivot);
 }
-@vertex fn affine(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>, @location(4) pivot: vec3<f32>,
+${branchWindShader}
+@vertex fn affine(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
+  @location(2) normal: vec4f, @location(3) tint: vec4f, @location(4) pivot: vec3<f32>,
   @location(5) x: vec3<f32>, @location(6) y: vec3<f32>, @location(7) z: vec3<f32>) -> Vertex {
-  return projectInstance(vec3(dot(x,point.xyz),dot(y,point.xyz),dot(z,point.xyz)),uv,pivot);
+  let basis = transpose(mat3x3(x,y,z));
+  // View-aligned flower tips are absent from the cascade pass. Their
+  // fixed stems share the draw and still cast ordinary cutout shadows.
+  if (facingGrass(point.w)) { return Vertex(vec4f(2.,0.,0.,1.),uv); }
+  let offset = plantOffset(point,basis,tint,normal,shadow.viewport.zw,pivot,vec4f(0.));
+  return projectInstance(offset,uv,pivot);
 }
+@vertex fn affineNormal(@location(0) point: vec4f, @location(1) uv: vec2f,
+  @location(2) normal: vec4f, @location(3) tint: vec4f, @location(4) pivot: vec3f,
+  @location(5) x: vec3f, @location(6) y: vec3f, @location(7) z: vec3f,
+  @location(8) tangent: vec4f) -> Vertex {
+  let basis = transpose(mat3x3(x,y,z));
+  if (facingGrass(point.w)) { return Vertex(vec4f(2.,0.,0.,1.),uv); }
+  let offset = plantOffset(point,basis,tint,normal,shadow.viewport.zw,pivot,tangent);
+  return projectInstance(offset,uv,pivot);
+}
+override shadowAlpha: f32 = ${streetDiffuseCutoutAlpha};
 @fragment fn cutout(vertex: Vertex) {
   let sample=textureSample(mask,maskSampler,vertex.uv);
-  if (select(sample.a,sample.r,maskInput.x==${streetWebgpuRedShadowMaskFlag}u)<${streetDiffuseCutoutAlpha}) { discard; }
+  let redMask = maskInput.x == ${streetWebgpuRedShadowMaskFlag}u;
+  if (select(sample.a, sample.r, redMask) < select(shadowAlpha, ${streetDiffuseCutoutAlpha}, redMask)) { discard; }
 }
 ${streetWebgpuCanopyShadowShader}
 `;
@@ -355,7 +400,7 @@ export const streetWebgpuCanopyShapeBuffer: GPUVertexBufferLayout = {
   attributes: [{ shaderLocation: 8, format: "snorm16x4", offset: 0 }],
 };
 
-type ShadowInstanceMode = "ordinary" | "rigid" | "affine";
+type ShadowInstanceMode = "ordinary" | "rigid" | "affine" | "affineNormal";
 type ShadowGeometry = {
   vertices: GPUBuffer;
   indices: GPUBuffer;
@@ -416,6 +461,7 @@ type DepthTarget = ProjectionStorage & {
 };
 
 export class StreetWebgpuShadows {
+  private plantWind?: readonly [number, number];
   private near: DepthTarget;
   private distant: DepthTarget;
   private detail?: DepthTarget;
@@ -440,9 +486,10 @@ export class StreetWebgpuShadows {
 
   private constructor(
     private readonly device: GPUDevice,
+    private readonly motionField: StreetWebgpuMotionField,
     readonly samplingLayout: GPUBindGroupLayout,
     private readonly projectionLayout: GPUBindGroupLayout,
-    private readonly pipelines: ReadonlyMap<ShadowInstanceMode, GPURenderPipeline[]>,
+    private readonly pipelines: ReadonlyMap<ShadowInstanceMode, ShadowPipelines>,
     private readonly canopyPipeline: GPURenderPipeline,
     readonly usesLocalDetail: boolean,
     readonly usesOverheadOcclusion: boolean,
@@ -474,6 +521,7 @@ export class StreetWebgpuShadows {
 
   static async create(
     device: GPUDevice,
+    motionField: StreetWebgpuMotionField,
     maskLayout: GPUBindGroupLayout,
     localDetail = false,
     overheadOcclusion = false,
@@ -481,6 +529,7 @@ export class StreetWebgpuShadows {
   ) {
     const projectionLayout = device.createBindGroupLayout({
       entries: [
+        ...motionFieldLayout(),
         {
           binding: 0,
           visibility: GPUShaderStage.VERTEX,
@@ -564,33 +613,59 @@ export class StreetWebgpuShadows {
       depthStencil,
     });
     const variants = Promise.all(
-      (["ordinary", "rigid", "affine"] as const).map(async (mode) => {
-        const instances =
-          mode === "affine"
-            ? streetWebgpuAffineVertexBuffer
-            : mode === "rigid"
-              ? streetWebgpuRigidVertexBuffer
-              : undefined;
-        const buffers: GPUVertexBufferLayout[] = [vertexData];
+      (["ordinary", "rigid", "affine", "affineNormal"] as const).map(async (mode) => {
+        const affine = mode === "affine" || mode === "affineNormal";
+        const instances = affine
+          ? streetWebgpuAffineVertexBuffer
+          : mode === "rigid"
+            ? streetWebgpuRigidVertexBuffer
+            : undefined;
+        const buffers: GPUVertexBufferLayout[] = [
+          affine
+            ? {
+                ...vertexData,
+                attributes: [
+                  ...vertexData.attributes,
+                  {
+                    shaderLocation: 2,
+                    format: "snorm16x4",
+                    offset: streetWebgpuVertexLayout.normalOffsetBytes,
+                  },
+                  {
+                    shaderLocation: 3,
+                    format: "unorm8x4",
+                    offset: streetWebgpuVertexLayout.tintOffsetBytes,
+                  },
+                ],
+              }
+            : vertexData,
+        ];
         if (instances) buffers.push(instances);
-        const pipelines = await Promise.all(
-          [false, true].map((cutout) =>
-            device.createRenderPipelineAsync({
-              label: `Explore ${mode} shadow ${cutout ? "cutout" : "depth"}`,
-              layout: cutout ? castLayout : opaqueLayout,
-              vertex: { module, entryPoint: mode, buffers },
-              fragment: cutout ? { module, entryPoint: "cutout", targets: [] } : undefined,
-              primitive: { topology: "triangle-list" },
-              depthStencil,
-            }),
-          ),
-        );
-        return [mode, pipelines] as const;
+        if (mode === "affineNormal") buffers.push(streetWebgpuCanopyShapeBuffer);
+        const build = (cutoff?: number) =>
+          device.createRenderPipelineAsync({
+            label: `Explore ${mode} shadow ${cutoff ? "cutout" : "depth"}`,
+            layout: cutoff ? castLayout : opaqueLayout,
+            vertex: { module, entryPoint: mode, buffers },
+            fragment: cutoff
+              ? { module, entryPoint: "cutout", targets: [], constants: { shadowAlpha: cutoff } }
+              : undefined,
+            primitive: { topology: "triangle-list" },
+            depthStencil,
+          });
+        const { cutoff, treeGain } = plantShadowCoverage;
+        const [depth, cutout, tree] = await Promise.all([
+          build(),
+          build(affine ? cutoff : streetDiffuseCutoutAlpha),
+          affine ? build(cutoff / treeGain) : undefined,
+        ]);
+        return [mode, { depth, cutout, treeCutout: tree ?? cutout }] as const;
       }),
     );
     const [resolved, canopyPipeline] = await Promise.all([variants, canopy]);
     return new StreetWebgpuShadows(
       device,
+      motionField,
       samplingLayout,
       projectionLayout,
       new Map(resolved),
@@ -691,6 +766,7 @@ export class StreetWebgpuShadows {
     const group = this.device.createBindGroup({
       layout: this.projectionLayout,
       entries: [
+        ...this.motionField.entries,
         {
           binding: 0,
           resource: { buffer, size: projectionFloats * Float32Array.BYTES_PER_ELEMENT },
@@ -705,7 +781,9 @@ export class StreetWebgpuShadows {
     resolve: ResolveShadowCaster,
     foliageShadowHandoff: boolean,
     proof?: StreetNearShadowOmission,
+    plantWind?: readonly [number, number],
   ) {
+    this.plantWind = plantWind;
     const replaceUnrestorableLayer = ({ layer, stock, unavailable }: NearShadowRestoration) => {
       const index = layer.target.layer;
       if (this.nearLayers[index] === layer) {
@@ -869,30 +947,10 @@ export class StreetWebgpuShadows {
 
     const coverage = new Map<StreetChunk, Set<number>>();
     for (const [mesh, group] of children) {
-      const spans = mesh.appearance?.spans;
-      const first = group[0];
-      const expected = spans
-        ?.filter((span) => !span.overlay && !span.water)
-        .reduce((sum, span) => sum + span.count, 0);
-      // Keep the parent if any detailed span or its alpha input is still missing.
-      if (
-        !expected ||
-        group.reduce((sum, caster) => sum + caster.count, 0) !== expected ||
-        !group.every((caster) => caster.ranges === first.ranges && caster.range === first.range) ||
-        !group.every((caster) => Boolean(resolve(caster)))
-      )
-        continue;
-
-      const { poses, ordinals } = mesh.instances!;
-      const range = Math.fround(first.range);
-      const limit = range > 0 ? range * range : Infinity;
       const parent = parents.get(mesh.vegetationLod!.parent!)!;
       let covered = coverage.get(parent);
       if (!covered) coverage.set(parent, (covered = new Set()));
-      for (const { first: start, count } of first.ranges ?? [{ first: 0, count: ordinals!.length }])
-        for (let slot = start; slot < start + count; slot++)
-          if (insideRange(poses, slot * streetAffineInstanceLayout.strideFloats, limit))
-            covered.add(ordinals![slot]);
+      coverPlantShadowInstances(mesh, group, covered, insideRange, resolve);
     }
     return coverage;
   }
@@ -949,6 +1007,7 @@ export class StreetWebgpuShadows {
       data.set(eye, index + 12);
       data[index + 15] = range;
       data[index + 16] = target.size;
+      if (this.plantWind) data.set(this.plantWind, index + 18);
     }
     this.device.queue.writeBuffer(uniforms.buffer, 0, data);
     const pass = encoder.beginRenderPass({
@@ -1014,16 +1073,24 @@ export class StreetWebgpuShadows {
         ? resolvedChildren.get(caster)
         : resolve(caster);
       if (!resolved) continue;
-      const mode = instances?.affine ? "affine" : instances ? "rigid" : "ordinary";
-      const next = caster.canopy
-        ? this.canopyPipeline
-        : this.pipelines.get(mode)![Number(Boolean(caster.mask))];
+      const motionTangent = instances?.affine && this.plantWind && resolved.geometry.tangents;
+      const mode = motionTangent
+        ? "affineNormal"
+        : instances?.affine
+          ? "affine"
+          : instances
+            ? "rigid"
+            : "ordinary";
+      const variants = this.pipelines.get(mode)!;
+      // Woody batches carry source ordinals for matching their imposters.
+      const cutout = instances?.ordinals ? variants.treeCutout : variants.cutout;
+      const next = caster.canopy ? this.canopyPipeline : caster.mask ? cutout : variants.depth;
       if (next !== pipeline) {
         pass.setPipeline(next);
         pipeline = next;
         mask = undefined;
       }
-      if (caster.canopy) pass.setVertexBuffer(2, resolved.geometry.tangents!);
+      if (caster.canopy || motionTangent) pass.setVertexBuffer(2, resolved.geometry.tangents!);
       if (resolved.geometry !== geometry) {
         geometry = resolved.geometry;
         pass.setVertexBuffer(0, geometry.vertices);

@@ -87,6 +87,18 @@ export type SurfaceInstancePalette = Pick<PropMaterialLayers, "palette" | "palet
   zeroDirtOnly?: true;
 };
 export type TerrainLodDiffuse = { secondary: string };
+export type StreetPlantSurface = {
+  spec: string;
+  /** Present on grass batches. Their slope normal is mixed after bump mapping. */
+  terrainNormalBlend?: number;
+  grazing: number;
+};
+
+export type TerrainDecal = {
+  coverage: [low: number, high: number, power: number, colorGain: number];
+  surface: [normalGain: number, grazing: number, tintWeight: number, tintGain: number];
+};
+
 type MaterialSpan = {
   first: number;
   count: number;
@@ -96,6 +108,7 @@ type MaterialSpan = {
   terrainLodDiffuse?: TerrainLodDiffuse;
   bump?: string;
   bumpStrength?: number;
+  plantSurface?: StreetPlantSurface;
   ground?: boolean;
   water?: boolean;
   cutout?: boolean;
@@ -113,6 +126,7 @@ type MaterialSpan = {
   road?: RoadLayers;
   terrain?: TerrainLayers;
   decalLayers?: DecalLayers;
+  terrainDecal?: TerrainDecal;
   retroBlend?: number;
   retroPrimaryUV0?: true;
   decalTintMasks?: [string, string];
@@ -135,6 +149,7 @@ export type AppearanceBuilder = {
   normals?: { first: number; values: Int16Array }[];
   foliage?: boolean;
   authoredTreeNormals?: boolean;
+  windLinks?: { first: number; indices: Uint8Array; phase?: Uint8Array }[];
   coarseGeometry?: boolean;
   signFont?: StreetSignFont;
   waterScum?: string;
@@ -150,11 +165,15 @@ export type AppearanceBuilder = {
   terrainTintUV?: { first: number; values: Float32Array }[];
   terrainTangents?: { first: number; values: Int16Array }[];
   terrainSecondaryTangents?: { first: number; values: Int16Array }[];
+  terrainControls?: { first: number; values: Uint16Array }[];
   road?: { first: number; coordinates: Float32Array; weights: Uint8Array }[];
   decalOpacity?: { first: number; values: Uint8Array }[];
   parallaxDirtBias?: { first: number; values: Uint8Array }[];
   decalBlend?: { first: number; values: Uint8Array }[];
 };
+// Ranges are radial distances to individual plant origins. The independent
+// batch fade and optional replacement canopy still cover the entire model.
+export type PlantLevel = { firstSpan: number; endMeters: number };
 export type InstanceTile = { first: number; count: number; bounds: Bounds };
 export type StreetChunk = StreetMesh & {
   id: string;
@@ -181,6 +200,9 @@ export type StreetChunk = StreetMesh & {
   cropCanopy?: true;
   canopyCoverage?: readonly [floor: number, scale: number];
   canopyExtents?: Uint8Array<ArrayBuffer>;
+  plantLevels?: PlantLevel[];
+  packedPlantRange?: true;
+  packedPlantFade?: true;
   vegetationLinearFade?: true;
   vegetationLod?: {
     key: string;
@@ -207,6 +229,7 @@ export type StreetChunk = StreetMesh & {
   terrainTintUV?: Float32Array<ArrayBuffer>;
   terrainTangents?: Int16Array<ArrayBuffer>;
   terrainSecondaryTangents?: Int16Array<ArrayBuffer>;
+  terrainControls?: Uint16Array<ArrayBuffer>;
   road?: RoadVertices;
   decalOpacity?: Uint8Array<ArrayBuffer>;
   decalBlend?: Uint8Array<ArrayBuffer>;

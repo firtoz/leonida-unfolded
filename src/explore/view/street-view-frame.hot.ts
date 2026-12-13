@@ -409,8 +409,8 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
       : 1;
     if (this.world && moving)
       ratio = Math.min(ratio, Math.sqrt(movingPixelBudget / (cssWidth * cssHeight))) * movingScale;
-    const w = Math.round(cssWidth * ratio),
-      h = Math.round(cssHeight * ratio);
+    const w = this.fixedFrameSize?.[0] ?? Math.round(cssWidth * ratio),
+      h = this.fixedFrameSize?.[1] ?? Math.round(cssHeight * ratio);
     if (
       canvas &&
       legacy &&
@@ -458,6 +458,7 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
         eye,
         yaw: this.yaw,
         pitch: this.pitch,
+        roll: this.cameraRoll,
         aspect: w / h,
         pixelHeight: h,
         fov: this.fov,
@@ -575,7 +576,28 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
           gl.uniform1i(this.locations("sunShadows"), 0);
           gl.uniform1i(this.locations("sunDistantShadows"), 0);
         }
-        const altitude = this.flying ? this.mesh.origin[2] + this.z : 0;
+        let altitude = this.flying ? this.mesh.origin[2] + this.z : 0;
+        // A low pass over a mountain still needs contact shadows. Reuse the
+        // floor probe over the local shadow snap distance while geometry is stable.
+        if (!legacy && scheduleShadows && this.lighting && this.flying) {
+          const probe = this.shadowFloor;
+          const snap = streetLocalShadow.centerSnapMeters;
+          if (
+            probe.revision !== this.world.chunkRevision ||
+            Math.abs(probe.x - this.x) >= snap ||
+            Math.abs(probe.y - this.y) >= snap ||
+            Math.abs(probe.z - this.z) >= snap
+          ) {
+            probe.x = this.x;
+            probe.y = this.y;
+            probe.z = this.z;
+            probe.revision = this.world.chunkRevision;
+            probe.height = this.world.floorBelow(this.x, this.y, camera.eye[2]);
+          }
+          // The seafloor can be well below the surface of the ocean.
+          if (probe.height !== null)
+            altitude = Math.max(0, Math.min(altitude, this.z - probe.height));
+        }
         const distantDelay =
           scheduleShadows && this.lighting && this.distantShadows
             ? this.distantShadows.update(
@@ -628,6 +650,8 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
                 this.locations,
                 (center, inside, axes, target) =>
                   this.paintShadowCascade(center, inside, axes, !moving, target, camera),
+                false,
+                !legacy && this.flying ? (this.fov * Math.PI) / 360 - this.pitch : undefined,
               )
             : undefined;
         const overhead =

@@ -1,4 +1,4 @@
-const streetWebgpuAntialiasingModes = ["off", "fast", "high"] as const;
+const streetWebgpuAntialiasingModes = ["off", "fast", "high", "temporal"] as const;
 export const streetDetailLevels = ["low", "standard", "high"] as const;
 export type StreetDetailLevel = (typeof streetDetailLevels)[number];
 type DetailOverride = StreetDetailLevel | "inherit";
@@ -149,7 +149,8 @@ export function normalizeStreetWebgpuQuality(value: unknown): StreetWebgpuQualit
     foliageTextureQuality: detailOverride(quality.foliageTextureQuality),
     decals: quality.decals !== false,
     antialiasing:
-      streetWebgpuAntialiasingModes.find((mode) => mode === quality.antialiasing) ?? "off",
+      streetWebgpuAntialiasingModes.find((mode) => mode === quality.antialiasing) ??
+      (quality.antialiasing === undefined ? "high" : "off"),
     ambientOcclusion:
       streetWebgpuAmbientOcclusionPreferences.find(
         (mode) => mode === (quality.ambientOcclusion ?? quality.groundShading),
@@ -158,12 +159,15 @@ export function normalizeStreetWebgpuQuality(value: unknown): StreetWebgpuQualit
       streetWebgpuFoliageShadingModes.find(
         (mode) => mode === (quality.foliageShading ?? quality.groundShading),
       ) ?? "off",
-    softFoliageEdges: quality.softFoliageEdges === true,
+    softFoliageEdges:
+      typeof quality.softFoliageEdges === "boolean"
+        ? quality.softFoliageEdges
+        : quality.stableGrassCoverage !== true,
     stableGrassCoverage: quality.stableGrassCoverage === true,
     shadowDetail:
-      streetWebgpuShadowDetailModes.find((mode) => mode === quality.shadowDetail) ?? "standard",
-    overheadOcclusion: quality.overheadOcclusion === true,
-    foliageShadowHandoff: quality.foliageShadowHandoff === true,
+      streetWebgpuShadowDetailModes.find((mode) => mode === quality.shadowDetail) ?? "detail",
+    overheadOcclusion: quality.overheadOcclusion !== false,
+    foliageShadowHandoff: quality.foliageShadowHandoff !== false,
     terrainLipShadows: quality.terrainLipShadows === true,
     authoredTerrainDetail: quality.authoredTerrainDetail === true,
     authoredPavementDetail: quality.authoredPavementDetail === true,

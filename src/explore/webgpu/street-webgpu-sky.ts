@@ -1,3 +1,4 @@
+import { bakeEnvironmentBrdf } from "./street-webgpu-environment-brdf";
 import type { StreetCloudAssets } from "../environment/street-cloud-assets";
 import type { StreetCloudConfig } from "../environment/street-cloud-config";
 import { streetCloudNoiseSide } from "../environment/street-cloud-noise";
@@ -31,6 +32,9 @@ const cloudContrastOffset = 15 * 4;
 const fullSkyScatteringOffset = cloudContrastOffset + 2;
 const scatterOffset = cloudContrastOffset + 4;
 const cloudShapesOffset = scatterOffset + streetSkyScatteringAltitudes * 4;
+const shadowDensityOffset =
+  cloudShapesOffset + streetCloudVolume.profiles * streetCloudVolume.controlsPerProfile * 4;
+const cloudPlacementOffset = shadowDensityOffset + 4;
 type Observer = readonly [number, number, number];
 export type StreetWebgpuSkyMotion = {
   now: number;
@@ -70,9 +74,8 @@ export class StreetWebgpuSky {
   private readonly linear: GPUSampler;
   private readonly repeatVolume: GPUSampler;
   private readonly emptyVolume: GPUTextureView;
-  private readonly input = new Float32Array(
-    cloudShapesOffset + streetCloudVolume.profiles * streetCloudVolume.controlsPerProfile * 4,
-  );
+  cloudOffsetKm?: readonly [number, number];
+  private readonly input = new Float32Array(cloudPlacementOffset + 4);
   private available = false;
   private previousAmount = 0;
   private hdr = false;
@@ -88,6 +91,7 @@ export class StreetWebgpuSky {
     private readonly irradiancePipeline: GPUComputePipeline,
     private readonly clouds: StreetWebgpuClouds,
     private readonly shadowPipeline: GPUComputePipeline,
+    readonly environmentBrdf: GPUBuffer,
     private highContrastClouds: boolean,
     private fullSkyScattering: boolean,
   ) {
@@ -156,7 +160,7 @@ export class StreetWebgpuSky {
             : undefined,
       });
     };
-    const [bake, screen, mip, irradiance, clouds, shadow] = await Promise.all([
+    const [bake, screen, mip, irradiance, clouds, shadow, environmentBrdf] = await Promise.all([
       pipeline("bake", skyFormat),
       pipeline("screen", format),
       pipeline("mip", skyFormat),
@@ -180,6 +184,7 @@ export class StreetWebgpuSky {
           entryPoint: "cloudShadow",
         },
       }),
+      bakeEnvironmentBrdf(device),
     ]);
     return new StreetWebgpuSky(
       device,
@@ -189,6 +194,7 @@ export class StreetWebgpuSky {
       irradiance,
       clouds,
       shadow,
+      environmentBrdf,
       quality?.highContrastClouds === true,
       quality?.fullSkyScattering === true,
     );
@@ -313,6 +319,7 @@ export class StreetWebgpuSky {
       );
     }
     input[fullSkyScatteringOffset] = Number(this.fullSkyScattering);
+    input[fullSkyScatteringOffset + 1] = lighting.cloudShadowAlpha;
     input.set(lighting.cloudShape, 28);
     input.set(lighting.shapeNoise, 32);
     if (atmosphere) {
@@ -333,6 +340,8 @@ export class StreetWebgpuSky {
       input.set(cloudConfig.frequency, 52);
       input.set(cloudConfig.warp, 56);
       input.set(cloudConfig.layers, cloudShapesOffset);
+      input.set(cloudConfig.shadowDensity ?? [1, 1, 1, 1], shadowDensityOffset);
+      if (this.cloudOffsetKm) input.set(this.cloudOffsetKm, cloudPlacementOffset);
     }
     if (lighting.skyScatter)
       for (let i = 0; i < streetSkyScatteringAltitudes; i++)
@@ -414,7 +423,9 @@ export class StreetWebgpuSky {
     volumes: { density: GPUTextureView; noise: GPUTextureView } | undefined,
   ) {
     const strength =
-      lighting.cloudShadowAlpha *
+      // For a measured volume, weight optical depth before exponentiation.
+      // Only the procedural fallback needs a separate opacity blend.
+      (volumes ? 1 : lighting.cloudShadowAlpha) *
       Math.min(1, lighting.cloudCover * 5) *
       Math.min(1, Math.max(0, (lighting.sunDirection[2] - 0.12) * 5));
     if (!(strength > 0)) return;
@@ -546,7 +557,7 @@ export class StreetWebgpuSky {
         ...lighting.sunDirection,
         0,
         ...lighting.sunlight,
-        0,
+        lighting.filmGain,
       ]),
     );
   }

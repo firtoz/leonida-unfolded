@@ -55,7 +55,14 @@ export type Request =
       pipelineTrace?: StreetPipelineConnection;
     }
   | { kind: "streetIndexFile"; file: File }
-  | { kind: "streetEnvironment"; cloudNoise?: true; hdrSky?: true; nativeClouds?: true }
+  | {
+      kind: "streetEnvironment";
+      cloudNoise?: true;
+      hdrSky?: true;
+      nativeClouds?: true;
+      plantMotion?: true;
+      terrainNoise?: true;
+    }
   | { kind: "imagery" }
   | { kind: "mapLayer"; name: LayerName }
   | { kind: "roofRegion"; serial: number; rect: Rect | null; known: string[] }
@@ -170,6 +177,8 @@ export type Event =
     }
   | { kind: "streetEnvironment"; environment?: StreetEnvironment }
   | { kind: "streetCloudNoise"; noise: Uint8Array<ArrayBuffer> }
+  | { kind: "streetTerrainNoise"; noise: Uint8Array<ArrayBuffer> }
+  | { kind: "streetPlantMotion"; motion: Uint8Array<ArrayBuffer> }
   | { kind: "streetCloudAssets"; assets: StreetCloudAssets }
   | { kind: "streetWaterOptics"; optics: StreetWaterOptics }
   | { kind: "streetWaterTileRegion"; optics?: StreetWaterOptics }

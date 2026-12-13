@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "bun:test";
 import type { StreetChunk } from "../src/explore/assets/street-mesh";
 import {
+  streetWebgpuRoadVertexLayout,
   streetWebgpuVertexLayout,
   streetWebgpuVertexPacking,
 } from "../src/explore/webgpu/street-webgpu-constants";
@@ -10,7 +11,62 @@ import {
   packOverviewTerrainIndices,
   planSeabedGeometryBatch,
 } from "../src/explore/webgpu/street-webgpu-terrain-batch.hot";
+import { streetWebgpuGeometryHot } from "../src/explore/webgpu/street-webgpu-geometry.hot";
 import { StreetWebgpuVertexPacker } from "../src/explore/webgpu/street-webgpu-vertex-packing";
+
+test("small terrain meshes retain separate blend, water and normal channels across adjacent vertices", () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "GPUBufferUsage");
+  Object.defineProperty(globalThis, "GPUBufferUsage", {
+    configurable: true,
+    value: { COPY_SRC: 1, COPY_DST: 2, VERTEX: 4 },
+  });
+  try {
+    const {
+      strideBytes,
+      terrainWetnessOffsetBytes,
+      terrainNormalMaskOffsetBytes,
+      decalBlendOffsetBytes,
+    } = streetWebgpuRoadVertexLayout;
+    const pack = (terrainControls?: Uint16Array<ArrayBuffer>) => {
+      let bytes = new Uint8Array(0);
+      const renderer = {
+        geometryRoom: () => true,
+        vertexPacker: { encodeRoad: () => undefined },
+        accountGeometryUpload: () => {},
+        device: {
+          createBuffer: () => ({}),
+          queue: {
+            writeBuffer(_buffer: unknown, _offset: number, data: ArrayBuffer) {
+              bytes = new Uint8Array(data);
+            },
+          },
+        },
+      };
+      const mesh = {
+        vertices: new Float32Array(12),
+        decalBlend: Uint8Array.of(32, 4, 0),
+        terrainControls,
+      } as StreetChunk;
+      type Geometry = Parameters<typeof streetWebgpuGeometryHot.ensureRoadGeometry>[0];
+      assert.ok(streetWebgpuGeometryHot.ensureRoadGeometry.call(renderer, {} as Geometry, mesh));
+      assert.equal(bytes.byteLength, 3 * strideBytes);
+      const lane = (offset: number) => [0, 1, 2].map((i) => bytes[offset + i * strideBytes]);
+      assert.deepEqual(lane(decalBlendOffsetBytes), [32, 4, 0]);
+      return [lane(terrainWetnessOffsetBytes), lane(terrainNormalMaskOffsetBytes)];
+    };
+    assert.deepEqual(pack(Uint16Array.of(0xb100, 0x0080, 0x7cff)), [
+      [0, 128, 255],
+      [177, 0, 124],
+    ]);
+    assert.deepEqual(pack(), [
+      [0, 0, 0],
+      [0, 0, 0],
+    ]);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "GPUBufferUsage", previous);
+    else Reflect.deleteProperty(globalThis, "GPUBufferUsage");
+  }
+});
 
 test("base vertex flushes keep their inputs until the shared submission", async () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, "GPUBufferUsage");

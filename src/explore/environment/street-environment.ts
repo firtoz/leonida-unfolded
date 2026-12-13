@@ -1,3 +1,4 @@
+import type { WindResponse } from "../foliage/street-wind-response";
 import type { Archive } from "../../archives/archive.disk";
 import { readRpf9PackedMember } from "../../archives/rpf9-boot";
 import { drawableNameKey } from "../assets/street-drawable-identity";
@@ -56,6 +57,7 @@ export type StreetCloudLayer = {
   scatterTable?: Float32Array;
 };
 export type StreetEnvironment = {
+  windResponse?: WindResponse;
   oceanLevels?: { name: string; meters: number }[];
   clouds: StreetCloudLayer[];
   clock: StreetTimeKey[];

@@ -3,7 +3,7 @@ export type { PropMaterialLayers } from "./street-mesh-types";
 export type { StaticMaterialLayers } from "./street-mesh-types";
 export type { StaticLayerDetail } from "./street-mesh-types";
 export type { StreetRoomMaterial } from "./street-mesh-types";
-export type { StreetDiffuseCutout } from "./street-mesh-types";
+export type { StreetDiffuseCutout, StreetPlantSurface } from "./street-mesh-types";
 export type { SurfaceInstancePalette } from "./street-mesh-types";
 export type { InstanceTile } from "./street-mesh-types";
 export type { StreetChunk } from "./street-mesh-types";
@@ -17,5 +17,5 @@ export { traceStreetGeometryPublication } from "../streaming/street-region.disk.
 export { waitWithStreetGeometryFlush } from "../streaming/street-region.disk.worker";
 export { loadStreetRegion } from "../streaming/street-region.disk.worker";
 export { loadPropAsset } from "./street-mesh-placements";
-export { loadVegetationGeometry } from "./street-mesh-placements";
+export { loadVegetationGeometry } from "./street-plant-geometry.disk";
 export { loadStreetAsset } from "./street-mesh-placements";

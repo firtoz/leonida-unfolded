@@ -7,6 +7,7 @@ import {
 
 export function createStreetQualityControls(
   get: <T extends HTMLElement = HTMLElement>(id: string) => T,
+  initialQuality?: StreetWebgpuQualityPreference,
 ) {
   const input = (id: string) => get<HTMLInputElement>(id);
   const streetQuality = get("street-webgpu-quality");
@@ -57,7 +58,7 @@ export function createStreetQualityControls(
   const streetQualityFullSkyScattering = input("street-quality-full-sky-scattering");
   const streetQualityRoadWear = input("street-quality-road-wear");
   const streetQualitySmootherAsphalt = input("street-quality-smoother-asphalt");
-  let selectedStreetQuality: StreetWebgpuQualityPreference | undefined;
+  let selectedStreetQuality = initialQuality;
   function streetQualityPreference() {
     if (selectedStreetQuality) return selectedStreetQuality;
     try {
@@ -70,6 +71,7 @@ export function createStreetQualityControls(
   }
   function saveStreetQualityPreference(quality: StreetWebgpuQualityPreference) {
     selectedStreetQuality = quality;
+    if (initialQuality) return;
     try {
       localStorage.setItem(streetWebgpuQualityStorageKey, JSON.stringify(quality));
     } catch {}
@@ -171,6 +173,9 @@ export function createStreetQualityControls(
 
   return {
     preference: streetQualityPreference,
+    applyLink(quality: StreetWebgpuQualityPreference) {
+      initialQuality = selectedStreetQuality = quality;
+    },
     save: saveStreetQualityPreference,
     show: showStreetQuality,
     showDistance: showStreetDistanceQuality,

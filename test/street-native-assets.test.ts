@@ -27,6 +27,7 @@ import {
 } from "../src/explore/view/street-destination";
 import {
   nativePackedPlantCandidates,
+  nativePackedTintInstanceTag,
   nearbyVegetationSources,
   packedGrassPlacementBounds,
   placeVegetation,
@@ -401,6 +402,9 @@ test("vegetation uses authored bounds and reads an instance crossing graphics pa
   const nativeStorage = readVegetationGraphics(archive, locator, new Map([[at, layout]]));
   const { data: instances, ...params } = await readVegetationBatch(near.batch, nativeStorage, hash);
   expect(params).toEqual(layout);
+  expect(layout.packedRange).toBe(true);
+  storage.data.setUint8(at + 0x150, 1);
+  expect(vegetationInstanceLayout(near.batch, storage.data, hash).packedRange).toBeUndefined();
   expect(new Uint8Array(instances.buffer, instances.byteOffset, instances.byteLength)).toEqual(
     graphics.slice(2),
   );
@@ -493,6 +497,17 @@ test("packed tree tags resolve authored keys and coverage matches only the same 
     data.setFloat32(offset + 0x3c, 0.2, true);
     data.setFloat32(offset + 0x40, 0.75, true);
   }
+  data.setUint32(base, 64, true);
+  data.setUint8(base + 0x5d, 0x11);
+  data.setUint32(base + stride, 68, true);
+  data.setUint8(base + stride + 0x5d, 0x10);
+  // The source model may have no atlas counterpart.
+  const packedOnly = base + 2 * stride;
+  data.setUint32(packedOnly, joaat("packed_only"), true);
+  data.setUint8(packedOnly + 0x5d, 1);
+  data.setBigUint64(packedOnly + 0x10, 0n, true);
+  expect([...readImposterTreeRegistry(bytes).heightOnly]).toEqual([64, joaat("packed_only")]);
+  data.setBigUint64(packedOnly + 0x10, 2n, true);
   expect([...readImposterTreeTags(bytes)]).toEqual([[12, 1n]]);
   expect([...readImposterTreeRegistry(bytes).coverage]).toEqual([[1n, [Math.fround(0.2), 0.75]]]);
   data.setFloat32(base + stride + 0x40, 0.5, true);
@@ -771,6 +786,99 @@ test("keyed woody batches use the truncated authored start and 20 m outer fade",
     }),
   };
   expect(vegetationCandidates([stand], [0, 0])).toHaveLength(36);
+});
+
+test("packed height-only models preserve the rotated footprint and scale their own range", async () => {
+  const layout = { low: [0, 0, 3], high: [8, 8, 7], scaleMin: 1, scaleMax: 1.5, stride: 16 };
+  const pose = new DataView(new ArrayBuffer(layout.stride));
+  pose.setUint8(6, 176);
+  pose.setUint8(7, 105);
+  pose.setUint8(11, 255);
+  pose.setUint8(13, 33);
+  const place = (heightOnly: boolean, packedRange?: true, radius = 175) =>
+    placeVegetation(
+      {
+        id: "example",
+        kind: "foliage",
+        origin: [0, 0, 0],
+        bounds: [-1, -1, 0, 1, 1, 1],
+        vertices: new Float32Array(),
+        indices: new Uint32Array(),
+        plantLevels: [
+          { firstSpan: 0, endMeters: 10 },
+          { firstSpan: 1, endMeters: 62 },
+        ],
+      },
+      { name: "example", hash: 0, system: 1, streams: [] },
+      [0, 0, 0, 1, 1, 165, 0, 0, 8, 8, 175, 165, 1n],
+      {
+        instanceLayouts: new Map([[0, { ...layout, packedRange }]]),
+        pages: new Map(),
+        instances: async () => pose,
+      },
+      "example",
+      radius,
+      undefined,
+      true,
+      heightOnly,
+    );
+  const widths = (p: Float32Array) => [3, 4, 5].map((i) => Math.hypot(p[i], p[i + 3], p[i + 6]));
+  const fixed = await place(true, true);
+  const uniform = await place(false);
+  widths(fixed.instances!.poses).forEach((v, i) => expect(v).toBeCloseTo(i === 2 ? 1.5 : 1, 6));
+  widths(uniform.instances!.poses).forEach((v) => expect(v).toBeCloseTo(1.5, 6));
+  expect([fixed.vegetationFadeStart, fixed.vegetation]).toEqual([132, 140]);
+  expect([uniform.vegetationFadeStart, uniform.vegetation]).toEqual([165, 175]);
+  const capped = await place(true, true, 90);
+  expect([capped.vegetationFadeStart, capped.vegetation]).toEqual([82, 90]);
+});
+
+test("packed fade uses the source ordinal and world pivot before sorting into tiles", async () => {
+  const layout = { low: [100, -3, 0], high: [160, 4, 1], scaleMin: 1, scaleMax: 1, stride: 16 };
+  const data = new DataView(new ArrayBuffer(layout.stride * 3));
+  data.setUint16(layout.stride, 0xffff, true);
+  for (let i = 0; i < 3; i++) {
+    const at = i * layout.stride;
+    data.setUint8(at + 6, 128);
+    data.setUint8(at + 7, 128);
+    data.setUint8(at + 8, 51 + i);
+  }
+  const place = (tiered: boolean) =>
+    placeVegetation(
+      {
+        id: "grass",
+        kind: "foliage",
+        origin: [0, 0, 0],
+        bounds: [-1, -1, 0, 1, 1, 1],
+        vertices: new Float32Array(),
+        indices: new Uint32Array(),
+        packedVegetationTint: true,
+        plantLevels: tiered
+          ? [
+              { firstSpan: 0, endMeters: 10 },
+              { firstSpan: 1, endMeters: 20 },
+            ]
+          : undefined,
+      },
+      { name: "grass", hash: 0, system: 1, streams: [] },
+      [0, 0, 0, 3, 1, 60, 100, -3, 160, 4, 80, 60, 1n],
+      { instanceLayouts: new Map([[0, layout]]), pages: new Map(), instances: async () => data },
+      "grass",
+      80,
+    );
+  const tiered = await place(true);
+  expect(tiered.packedPlantFade).toBe(true);
+  const { ids, poses } = tiered.instances!;
+  expect(ids).toEqual(["grass:0", "grass:2", "grass:1"]);
+  expect(poses[15]).toBeCloseTo(0.597388, 6);
+  expect(poses[31]).toBeCloseTo(1.1131, 6);
+  expect(poses[47]).toBeCloseTo(0.955909, 6);
+  const single = await place(false);
+  expect(single.packedPlantFade).toBeUndefined();
+  for (const i of [0, 16, 32]) {
+    expect(poses.subarray(i, i + 15)).toEqual(single.instances!.poses.subarray(i, i + 15));
+    expect(single.instances!.poses[i + 15]).toBe(nativePackedTintInstanceTag);
+  }
 });
 
 test("the pre-read grass envelope contains the placed model at maximum scale and tilt", async () => {

@@ -222,6 +222,7 @@ export function cachedMeshBytes(mesh: StreetChunk) {
     (mesh.terrainTintUV?.byteLength ?? 0) +
     (mesh.terrainTangents?.byteLength ?? 0) +
     (mesh.terrainSecondaryTangents?.byteLength ?? 0) +
+    (mesh.terrainControls?.byteLength ?? 0) +
     (mesh.road?.uv.byteLength ?? 0) +
     (mesh.road?.weights.byteLength ?? 0) +
     (mesh.decalOpacity?.byteLength ?? 0) +

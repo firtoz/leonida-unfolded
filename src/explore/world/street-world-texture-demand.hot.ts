@@ -47,6 +47,7 @@ export interface StreetWorldTextureDemandHotMethods {
     waterCoverage?: readonly string[],
     visibleSectorPages?: ReadonlySet<string>,
     nativeEarlySurfaceSources?: Set<string>,
+    plantLightingInputs?: ReadonlySet<string>,
   ): void;
   requestTerrainTextures(): void;
   staticLayerNormalKeys(material: StaticMaterialLayers): readonly [string, string] | undefined;
@@ -293,6 +294,7 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
     waterCoverage: readonly string[] = [],
     visibleSectorPages?: ReadonlySet<string>,
     nativeEarlySurfaceSources?: Set<string>,
+    plantLightingInputs?: ReadonlySet<string>,
   ) {
     const wanted = new Set<string>(),
       masks = new Set<string>(),
@@ -347,6 +349,16 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
         tints.add(tint);
         nativeSurfaceSources?.add(tint);
       }
+      const surface = terrain.surfaceNormal?.texture;
+      if (
+        surface &&
+        this.webgpuPreview?.supportsTerrainSurfaceNormal &&
+        (!this.loading || normals.size < terrainNormalLimit) &&
+        !this.terrainMissing.has(surface)
+      ) {
+        normals.add(surface);
+        nativeSurfaceSources?.add(surface);
+      }
       const normal = terrain.normals;
       normal?.textures.forEach((id, i) => {
         if (
@@ -397,7 +409,14 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
     for (const key of waterCoverage) nativeSurfaceSources?.add(key);
     this.terrainWanted = waterCoverage.length ? new Set([...waterCoverage, ...wanted]) : wanted;
     const focusOrder = [...focused].sort((a, b) => comparePriority(a[1], b[1]));
-    this.foregroundTerrainTextures = [...new Set([...focusOrder.map(([id]) => id), ...foreground])];
+    const next = new Set([...focusOrder.map(([id]) => id), ...foreground]);
+    // Finish the lighting of nearby plants whose colour is already visible.
+    // Keep exact ray hits and the first ground group ahead of this work.
+    if (plantLightingInputs?.size)
+      for (const id of objectNormals) {
+        if (plantLightingInputs.has(id) && wanted.has(id)) next.add(id);
+      }
+    this.foregroundTerrainTextures = [...next];
     this.layeredMaterialWanted = layeredWanted;
     this.trimTerrainTextures();
   },

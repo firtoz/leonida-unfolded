@@ -1,3 +1,4 @@
+import { TemporalResolve } from "./street-webgpu-temporal.hot";
 import type { StreetWebgpuAntialiasing } from "./street-webgpu-quality";
 
 type EnabledAntialiasing = Exclude<StreetWebgpuAntialiasing, "off">;
@@ -113,6 +114,7 @@ fn searchEdge(origin: vec2f, direction: vec2f, edgeLuma: f32, threshold: f32) ->
 `;
 
 export class StreetWebgpuAntialiasingPass {
+  temporal?: TemporalResolve;
   private texture?: GPUTexture;
   private group?: GPUBindGroup;
   private readonly layout: GPUBindGroupLayout;
@@ -159,6 +161,7 @@ export class StreetWebgpuAntialiasingPass {
   }
 
   paint(encoder: GPUCommandEncoder, destination: GPUTexture, mode: EnabledAntialiasing) {
+    if (mode === "temporal") return this.temporal!.paint(encoder, destination);
     let pipeline = this.pipelines.get(mode);
     if (!pipeline) {
       pipeline = this.device.createRenderPipeline({
@@ -186,7 +189,18 @@ export class StreetWebgpuAntialiasingPass {
     pass.end();
   }
 
+  setTemporal(enabled: boolean, depth: GPUTexture) {
+    if (enabled) this.temporal ??= new TemporalResolve(this.device, this.texture!, depth);
+    else if (this.temporal) {
+      this.temporal.destroy();
+      this.temporal = undefined;
+    }
+    return this.temporal;
+  }
+
   releaseTarget() {
+    this.temporal?.destroy();
+    this.temporal = undefined;
     this.texture?.destroy();
     this.texture = undefined;
     this.group = undefined;

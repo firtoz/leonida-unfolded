@@ -187,7 +187,11 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
       if (!this.needsCoarsePromotion(resident) && !this.needsScreenMipPromotion(resident, staged))
         return resident;
     }
-    if (this.textureAdmission?.pending(handle)) return resident;
+    if (this.pressure?.deferred.has(handle)) {
+      this.pressure.deferred.set(handle, this.frame);
+      return resident;
+    }
+    if (this.pressure?.recovery || this.textureAdmission?.pending(handle)) return resident;
     const source = staged ?? this.textureRecoverySource(handle);
     if (!source) {
       if (resident && "webgl" in handle) {

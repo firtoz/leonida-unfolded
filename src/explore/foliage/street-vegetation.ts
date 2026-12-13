@@ -2,6 +2,7 @@ import { readResources, type Archive } from "../../archives/archive.disk";
 import { inflate, view } from "../../archives/archive";
 import { emptyBounds, type Bounds } from "../../map/native-spatial";
 import type { InstanceTile, StreetChunk } from "../assets/street-mesh";
+import { plantLevelSettings } from "./street-plant-level-constants";
 import { streetBudgets } from "../streaming/street-capacity";
 import {
   nativeWoodyInstanceLayout,
@@ -894,7 +895,8 @@ export function packedGrassPlacementBounds(
   )
     return;
   // Each row of the packed tilt/heading transform has norm at most sqrt(3).
-  // Apply the maximum authored instance scale to the model's radius about its pivot.
+  // Width can remain at unit scale even when the tallest plant is shorter.
+  // The registry may still be loading at the time of this conservative test.
   const radius =
     Math.hypot(
       Math.max(Math.abs(model[0]), Math.abs(model[3])),
@@ -902,7 +904,7 @@ export function packedGrassPlacementBounds(
       Math.max(Math.abs(model[2]), Math.abs(model[5])),
     ) *
     Math.sqrt(3) *
-    scaleMax;
+    Math.max(1, scaleMax);
   if (!Number.isFinite(radius) || radius < 0) return;
   return [
     low[0] - radius,
@@ -961,7 +963,12 @@ export function vegetationInstanceLayout(
     (!Number.isFinite(scaleMin) || scaleMin < 0 || scaleMax < scaleMin || !(scaleMax <= 10))
   )
     throw new Error("Invalid vegetation scale.");
-  return { low, high, scaleMin, scaleMax, stride };
+  const { packedRangeFlagsOffset, packedFullRangeMask } = plantLevelSettings;
+  const packedRange =
+    grass && !(table.getUint8(at + packedRangeFlagsOffset) & packedFullRangeMask)
+      ? (true as const)
+      : undefined;
+  return { low, high, scaleMin, scaleMax, stride, ...(packedRange && { packedRange }) };
 }
 
 export async function readVegetationBatch(
@@ -979,6 +986,14 @@ export async function readVegetationBatch(
   return { data, ...layout };
 }
 
+// Compute this once from the stored ordinal and unreduced world position.
+// Regrouping into spatial tiles or changing origin cannot move the fade.
+function packedFadeOffset(ordinal: number, x: number, y: number) {
+  const wave = Math.cos(ordinal + Math.sin(x) + Math.sin(y));
+  const noise = ((wave + 1) * 0.5) ** plantLevelSettings.fadeOnsetPower;
+  return 1 + plantLevelSettings.fadeOnsetBias - noise;
+}
+
 export async function placeVegetation(
   mesh: StreetChunk,
   model: VegetationModel,
@@ -988,9 +1003,10 @@ export async function placeVegetation(
   radius: number,
   sampleLimit?: number,
   authoredDistance = true,
+  scaleHeightOnly = false,
 ): Promise<StreetChunk> {
   const [, , , count, grass] = batch;
-  const { data, low, high, scaleMin, scaleMax, stride } = await readVegetationBatch(
+  const { data, low, high, scaleMin, scaleMax, stride, packedRange } = await readVegetationBatch(
     batch,
     storage,
     model.hash,
@@ -1008,6 +1024,17 @@ export async function placeVegetation(
   const samples = Math.min(count, sampleLimit ?? (grass ? 256 : 512));
   const tileSize = grass ? (radius > grassDrawRadius ? 24 : 8) : 32;
   const keyedAffine = !grass && batch[12] !== undefined;
+  // Only the WebGPU tiered geometry uses the fourth extras component for
+  // the fade offset. Other geometry keeps its existing tint discriminator.
+  const packedPlantFade =
+    grass &&
+    mesh.plantLevels &&
+    authoredDistance &&
+    batch[10] !== undefined &&
+    batch[11] !== undefined &&
+    batch[11] < batch[10]
+      ? true
+      : undefined;
   for (let sample = 0; sample < samples; sample++) {
     const i = Math.floor(((sample + 0.5) * count) / samples),
       offset = i * stride;
@@ -1054,7 +1081,7 @@ export async function placeVegetation(
         -x * c - y * s,
         x * s - y * c,
         z,
-      ].map((v) => v * scale);
+      ].map((v, j) => (scaleHeightOnly && j % 3 !== 2 ? v : v * scale));
     } else {
       matrix = nativeWoodyInstanceLayout.basisRowOffsetsBytes.map((delta) =>
         data.getFloat32(offset + delta, true),
@@ -1074,12 +1101,13 @@ export async function placeVegetation(
     }
     const local = position.map((v, axis) => v - origin[axis]);
     group.poses.push(...local, ...matrix);
+    const fadeOffset = packedPlantFade ? packedFadeOffset(i, position[0], position[1]) : undefined;
     if (grass && mesh.packedVegetationTint) {
       group.poses.push(
         data.getUint8(offset + 8) / 255,
         data.getUint8(offset + 9) / 255,
         data.getUint8(offset + 10) / 255,
-        nativePackedTintInstanceTag,
+        fadeOffset ?? nativePackedTintInstanceTag,
       );
     } else if (!grass && mesh.instanceBaseColor) {
       const color = offset + nativeWoodyInstanceLayout.regionTintRgbOffsetBytes;
@@ -1089,7 +1117,7 @@ export async function placeVegetation(
         data.getUint8(color + 2) / 255,
         nativeRegionTintInstanceTag,
       );
-    } else group.poses.push(1, 1, 1, 1);
+    } else group.poses.push(1, 1, 1, fadeOffset ?? 1);
     group.ids.push(id + ":" + i);
     if (!grass) group.ordinals.push(i);
     for (let axis = 0; axis < 3; axis++) {
@@ -1129,13 +1157,22 @@ export async function placeVegetation(
     : instanceRadius === undefined
       ? 0
       : instanceRadius - (batch[11] ?? instanceRadius);
-  const fade = instanceRadius === undefined ? undefined : Math.max(0, radius - fadeWidth);
+  // Apply the group range to both the fade and the inner model tiers.
+  // A streaming cap already inside the scaled range must not shrink twice.
+  const packedPlantRange = mesh.plantLevels && authoredDistance ? packedRange : undefined;
+  const rangeScale = packedPlantRange ? plantLevelSettings.packedRangeScale : 1;
+  if (packedPlantRange && instanceRadius !== undefined)
+    radius = Math.min(radius, instanceRadius * rangeScale);
+  const fade =
+    instanceRadius === undefined ? undefined : Math.max(0, radius - fadeWidth * rangeScale);
   return {
     ...mesh,
     id,
     modelName: model.name,
     origin,
     bounds,
+    packedPlantRange,
+    packedPlantFade,
     vegetation: radius,
     vegetationFadeStart: fade,
     vegetationLinearFade: linearFade ? true : undefined,

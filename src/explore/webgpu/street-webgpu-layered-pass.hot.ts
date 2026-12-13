@@ -1,3 +1,4 @@
+import type { TerrainDecal } from "../assets/street-mesh-types";
 import type { Bounds } from "../../map/native-spatial";
 import { rendererReview } from "../inspection/street-renderer-review";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
@@ -34,6 +35,8 @@ import {
   streetWebgpuStaticMaterialFloats,
   streetWebgpuStaticLayerModeWord,
   streetWebgpuRoadTextureBindings,
+  streetWebgpuTerrainNormalBinding,
+  streetWebgpuTerrainNormalSamplerBinding,
   streetWebgpuStaticDirtTextureSlot,
   streetWebgpuTerrainMaterialFloats,
   streetWebgpuDetailNormalStrengthWord,
@@ -136,6 +139,7 @@ export interface StreetWebgpuLayeredPassHotMethods {
     key: object,
     retroBlend: number,
     retroPrimaryUV0: boolean,
+    terrainDecal?: TerrainDecal,
     tintMasks?: [StreetTextureHandle, StreetTextureHandle],
     ranges?: StreetWebgpuPropInputs["ranges"],
   ): boolean;
@@ -171,6 +175,8 @@ export interface StreetWebgpuLayeredPassHotMethods {
     build: () => number[],
     surfaceSampler?: GPUSampler,
     terrainBatch?: "projected-road" | "layered-terrain" | "layered-road",
+    terrainNormal?: GPUTextureView,
+    repeatNormal?: boolean,
   ): GPUBindGroup;
   residentTextureLimit(
     priority?: boolean,
@@ -448,6 +454,14 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
     this.useTextureInput(parallaxControl);
     if (sectorBlend && (!heights || !this.useTextureInput(sectorBlend.texture))) return false;
     const parallax = parallaxControl ? material.parallax : undefined;
+    const normal =
+      this.supportsTerrainSurfaceNormal &&
+      inputs.surfaceNormal &&
+      this.useTextureInput(inputs.surfaceNormal)
+        ? this.textureForDraw(inputs.surfaceNormal)
+        : undefined;
+    if (normal) normal.surfaceFrame = this.frame;
+    const overlay = normal && material.surfaceNormal;
     // Draw the authored color layers while optional normal maps are streaming.
     const normals = inputs.normals?.map((normal) =>
       normal && this.textures.has(normal) ? normal : undefined,
@@ -533,19 +547,20 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
         parallaxOrigin ? parallaxOrigin[1] - this.worldOrigin[1] : 0,
         0,
         0,
-        0,
-        0,
-        0,
-        0,
+        ...(material.grazingRoughness ?? [0, 0, 0, 0]),
         ...(parallax?.center ?? [0, 0, 0, 0]),
         ...(parallax?.depthScale ?? [0, 0, 0, 0]),
         Number(Boolean(material.vertexBlend)),
         Number(Boolean(material.nativeLocalBlend)),
         material.spxStatic
-          ? streetWebgpuTerrainProjectionMode.spxStatic
-          : material.projectedDetail && atlas
-            ? streetWebgpuTerrainProjectionMode.detail
-            : streetWebgpuTerrainProjectionMode.none,
+          ? material.projectedDetail
+            ? streetWebgpuTerrainProjectionMode.spxProjected
+            : streetWebgpuTerrainProjectionMode.spxStatic
+          : material.spxLocal && material.nativeLocalBlend
+            ? streetWebgpuTerrainProjectionMode.spxLocal
+            : material.projectedDetail && atlas
+              ? streetWebgpuTerrainProjectionMode.detail
+              : streetWebgpuTerrainProjectionMode.none,
         Number(Boolean(material.sectorHeightBlend)),
         Number(Boolean(sector)),
         sector?.uv ?? 1,
@@ -559,6 +574,22 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
         ...(vertex?.mode ?? [0, 0, 0, 0]),
         ...(vertex?.invertAlpha ?? [0, 0, 0, 0]),
         ...Array.from({ length: 4 }, (_, i) => Number(Boolean(normals?.[i]))),
+        // Terrain uses the static surface vector for its per-layer transmission.
+        ...(material.transmission ?? [0, 0, 0, 0]),
+        // PXM reuses the static march and control slots for signed relief.
+        0,
+        0,
+        0,
+        0,
+        ...(material.reliefScale ?? [0, 0, 0, 0]),
+        ...(material.reliefBias ?? [0, 0, 0, 0]),
+        // A surface normal has a separate UV transform, strength and frame.
+        ...(overlay?.transform ?? [0, 0, 0, 0]),
+        ...(overlay?.strengths ?? [0, 0, 0, 0]),
+        overlay?.uv ?? 0,
+        Number(overlay?.inset ?? false),
+        Number(overlay?.usePrimary ?? false),
+        0,
       ];
     };
     const group = this.layeredGroup(
@@ -571,7 +602,9 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
       this.roadSurfaceSampler,
       // Terrain PXM uses a separate height march that the table shader does
       // not implement. Road parallax has its own branch in the shared shader.
-      parallax || material.spxStatic ? undefined : "layered-terrain",
+      parallax || material.spxStatic || overlay ? undefined : "layered-terrain",
+      normal?.view,
+      overlay?.repeat,
     );
     return this.draw(
       mesh,
@@ -821,6 +854,7 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
     key: object,
     retroBlend: number,
     retroPrimaryUV0: boolean,
+    terrainDecal?: TerrainDecal,
     tintMasks?: [StreetTextureHandle, StreetTextureHandle],
     ranges?: StreetWebgpuPropInputs["ranges"],
   ) {
@@ -845,13 +879,17 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
       { firstMip: this.textureFirstMip(mesh), slots: layers[1] ? [0] : pairedColorSlots },
     );
     if (!bound) return false;
-    const group = this.layeredGroup(key, "decal", bound, false, false, () => [
-      ...new Array<number>(streetWebgpuStaticMaterialFloats).fill(0),
-      retroBlend,
-      Number(retroPrimaryUV0),
-      Number(Boolean(layers[1])),
-      Number(Boolean(tintMasks)),
-    ]);
+    const group = this.layeredGroup(key, "decal", bound, false, false, () => {
+      // Single-layer decals use the first two vectors of the shared road material.
+      if (terrainDecal) return [...terrainDecal.coverage, ...terrainDecal.surface];
+      return [
+        ...new Array<number>(streetWebgpuStaticMaterialFloats).fill(0),
+        retroBlend,
+        Number(retroPrimaryUV0),
+        Number(Boolean(layers[1])),
+        Number(Boolean(tintMasks)),
+      ];
+    });
     return this.draw(
       mesh,
       first,
@@ -958,6 +996,8 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
     build: () => number[],
     surfaceSampler = this.roadSurfaceSampler,
     terrainBatch?: "projected-road" | "layered-terrain" | "layered-road",
+    terrainNormal?: GPUTextureView,
+    repeatNormal = false,
   ) {
     let variants = this.layeredMaterials.get(material);
     if (!variants) this.layeredMaterials.set(material, (variants = []));
@@ -971,6 +1011,7 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
       resident.tintSampler === tintSampler &&
       resident.maskSampler === maskSampler &&
       resident.surfaceSampler === surfaceSampler &&
+      resident.terrainNormal === terrainNormal &&
       views.length === resident.views.length &&
       views.every((view, i) => view === resident.views[i])
     ) {
@@ -998,9 +1039,29 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
           resource: maskSampler,
         },
         { binding: streetWebgpuRoadSurfaceSamplerBinding, resource: surfaceSampler },
+        ...(this.supportsTerrainSurfaceNormal
+          ? [
+              {
+                binding: streetWebgpuTerrainNormalBinding,
+                resource: terrainNormal ?? this.fallback.view,
+              },
+              {
+                binding: streetWebgpuTerrainNormalSamplerBinding,
+                resource: repeatNormal ? this.sampler : this.clampSampler,
+              },
+            ]
+          : []),
       ],
     });
-    variants[firstMip] = { views, mode, tintSampler, maskSampler, surfaceSampler, group };
+    variants[firstMip] = {
+      views,
+      mode,
+      tintSampler,
+      maskSampler,
+      surfaceSampler,
+      terrainNormal,
+      group,
+    };
     if (
       (terrainBatch === "layered-terrain" &&
         (rendererReview.layeredTerrainBatch || this.terrainTablePipeline)) ||
@@ -1046,8 +1107,11 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
         ? Math.max(0, streetWebgpuCoarseProps.headroomBytes - this.coarsePropBytes)
         : 0;
     const packedHeadroom = Math.max(0, this.packedCanopyWantedBytes - this.packedCanopyBytes);
-    if (foreground)
-      return this.residency.textureBytes - canopyHeadroom - coarseHeadroom - packedHeadroom;
+    const limit =
+      this.pressure && Number.isFinite(this.pressure.limit)
+        ? Math.min(this.residency.textureBytes, this.pressure.limit - this.geometryBytes)
+        : this.residency.textureBytes;
+    if (foreground) return limit - canopyHeadroom - coarseHeadroom - packedHeadroom;
     const headroom =
       priority || shadow || !this.earlySurfaceSourceKeys.size
         ? streetWebgpuForegroundTextureHeadroomBytes
@@ -1056,14 +1120,7 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
       !shadow && (this.nearShadow || this.distantShadow)
         ? Math.max(0, streetWebgpuShadowMasks.textureHeadroomBytes - this.shadowMaskTextureBytes)
         : 0;
-    return (
-      this.residency.textureBytes -
-      headroom -
-      shadowHeadroom -
-      canopyHeadroom -
-      coarseHeadroom -
-      packedHeadroom
-    );
+    return limit - headroom - shadowHeadroom - canopyHeadroom - coarseHeadroom - packedHeadroom;
   },
 
   roadDetailArray(handles: readonly StreetTextureHandle[], preserveOrder = false) {

@@ -1,4 +1,5 @@
-import { streetImposterExtentLayout as extent } from "./street-imposter-constants";
+import { streetImposterExtentLayout as extent, treeInfoScale } from "./street-imposter-constants";
+import { openStreetTreeWind } from "./street-tree-wind.disk";
 import { Archive } from "../../archives/archive.disk";
 import { view } from "../../archives/archive";
 import type { PreparedRpf9Directory } from "../../archives/rpf9-directory";
@@ -10,7 +11,7 @@ import { readRpf9BootMember, readRpf9BootPaths } from "../../archives/rpf9-boot"
 type Member = NonNullable<ReturnType<PreparedRpf9Directory["member"]>>;
 type Prepare = Awaited<ReturnType<typeof openRpf9Preparer>>;
 const extentKey = BigInt(`0x${drawableNameKey("data/imposterextents.dat")}`);
-const metadataMountKey = 0x3ff2869f747c66fen;
+
 export function readImposterExtentPayload(row: Uint8Array) {
   if (row.byteLength !== extent.rowBytes) return;
   return row.slice(
@@ -104,7 +105,12 @@ export function readImposterTreeRegistry(bytes: Uint8Array) {
     ambiguous = new Set<number>();
   const coverage = new Map<bigint, readonly [floor: number, scale: number]>();
   const ambiguousCoverage = new Set<bigint>();
+  const heightOnly = new Set<number>();
   for (let at = start; at < start + size; at += stride) {
+    // Match the source name, even on rows without an impostor drawable.
+    const hash = data.getUint32(at + treeInfoScale.nameHashOffset, true);
+    if (hash && data.getUint8(at + treeInfoScale.flagsOffset) & treeInfoScale.heightOnlyMask)
+      heightOnly.add(hash);
     const tag = data.getUint32(at + 0x38, true),
       key = data.getBigUint64(at + 0x10, true);
     if (!key) continue;
@@ -124,7 +130,7 @@ export function readImposterTreeRegistry(bytes: Uint8Array) {
       ambiguous.add(tag);
     } else tags.set(tag, key);
   }
-  return { tags, coverage };
+  return { tags, coverage, heightOnly };
 }
 
 export function readImposterTreeTags(bytes: Uint8Array) {
@@ -183,33 +189,6 @@ export function readPackedSlodModels(bytes: Uint8Array) {
   return models;
 }
 
-function readImposterViews(bytes: Uint8Array) {
-  const header = 0x30,
-    stride = 0x70;
-  if (bytes.length < header) throw new Error("Truncated PSIN header");
-  const data = view(bytes),
-    headerSize = data.getUint32(0xc, true),
-    viewBytes = data.getUint32(0x1c, true);
-  if (
-    data.getUint32(0) !== 0x5053494e ||
-    data.getUint32(0x8, true) !== 0x5a236345 ||
-    data.getUint32(0x18, true) !== 0xa5884a52 ||
-    headerSize !== 0x80 ||
-    header + headerSize + viewBytes > bytes.length
-  )
-    throw new Error("Invalid PSIN impostor metadata");
-  const count = data.getUint32(header + 4, true);
-  if (!count || count * stride !== viewBytes) throw new Error("Invalid PSIN view array");
-  return Array.from({ length: count }, (_, i) => {
-    const at = header + headerSize + i * stride;
-    const orientation = Array.from({ length: 6 }, (_, component) =>
-      data.getFloat32(at + 0x28 + component * 4, true),
-    );
-    if (!orientation.every(Number.isFinite)) throw new Error("Invalid PSIN view orientation");
-    return orientation;
-  });
-}
-
 function findMember(directory: PreparedRpf9Directory, key: bigint, type: number) {
   for (let slot = 0; slot < directory.layout.entryCount; slot++) {
     const member = directory.member(slot);
@@ -254,15 +233,8 @@ export async function openStreetImposterMetadata(common: Archive, data: Archive,
     prepare(data, 0, data.file.size),
   ]);
   const extentMember = findMember(commonRoot, extentKey, 0xff);
-  const mount = findMember(dataRoot, metadataMountKey, 0);
-  if (!extentMember || !mount?.storedBytes || mount.offset + mount.storedBytes > data.file.size)
-    throw new Error("RPF9 impostor metadata is missing");
-  const { offset: base, storedBytes } = mount,
-    end = base + storedBytes;
-  const [extents, metadata] = await Promise.all([
-    decodeMember(common, extentMember, 0, common.file.size, 2 * 1024 * 1024),
-    prepare(data, base, storedBytes),
-  ]);
+  if (!extentMember) throw new Error("RPF9 impostor metadata is missing");
+  const extents = await decodeMember(common, extentMember, 0, common.file.size, 2 * 1024 * 1024);
   const rows = view(extents),
     count = rows.getUint32(0, true);
   if (4 + count * extent.rowBytes !== extents.length)
@@ -271,17 +243,6 @@ export async function openStreetImposterMetadata(common: Archive, data: Archive,
   for (let i = 0; i < count; i++) {
     const at = 4 + i * extent.rowBytes;
     entries.set(rows.getBigUint64(at + extent.modelKeyOffsetBytes, true), at);
-  }
-  const payloads = new Map<bigint, Member>();
-  for (let slot = 0; slot < metadata.layout.entryCount; slot++) {
-    const member = metadata.member(slot);
-    if (
-      member?.type === 0x0b &&
-      member.nameKey &&
-      !member.alternateBacking &&
-      entries.has(member.nameKey)
-    )
-      payloads.set(member.nameKey, member);
   }
   const readBoot = (stem: string) =>
     readRpf9BootMember(data, dataRoot, stem, prepare.processMember);
@@ -294,7 +255,12 @@ export async function openStreetImposterMetadata(common: Archive, data: Archive,
   let atlas: Promise<ReturnType<typeof readImposterAtlasTable>> | undefined;
   let treeRegistry: Promise<ReturnType<typeof readImposterTreeRegistry>> | undefined;
   let slodModels: Promise<ReturnType<typeof readPackedSlodModels>> | undefined;
+  let wind: ReturnType<typeof openStreetTreeWind> | undefined;
   return {
+    async readTreeWind(key: bigint) {
+      const read = await (wind ??= openStreetTreeWind(data, dataRoot, prepare));
+      return read?.(key);
+    },
     atlasTable() {
       return (atlas ??= bootTable(0x137).then(readImposterAtlasTable));
     },
@@ -308,17 +274,6 @@ export async function openStreetImposterMetadata(common: Archive, data: Archive,
       const at = entries.get(key);
       if (at !== undefined)
         return readImposterExtentPayload(extents.subarray(at, at + extent.rowBytes));
-    },
-    async read(key: bigint) {
-      const at = entries.get(key),
-        member = payloads.get(key);
-      if (at === undefined || !member) return;
-      const psin = await decodeMember(data, member, base, end, 256 * 1024);
-      return {
-        psin,
-        views: readImposterViews(psin),
-        extents: extents.subarray(at, at + extent.rowBytes),
-      };
     },
   };
 }

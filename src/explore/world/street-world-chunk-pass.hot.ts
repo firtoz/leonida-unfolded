@@ -1,3 +1,9 @@
+import { plantLevelSettings } from "../foliage/street-plant-level-constants";
+import {
+  residentPlantLevels,
+  selectPlantLevels,
+  type PlantLevelDraw,
+} from "./street-plant-levels.hot";
 import type { StreetFrameFill } from "./street-world-frame-types";
 import type { StreetFrameOverlay, StreetReadyPropMaterial } from "./street-world-frame-types";
 import { streetImposterBandGeometry } from "../foliage/street-imposter-constants";
@@ -12,7 +18,11 @@ import {
   vehiclePropPaintEffect,
 } from "../materials/street-material-constants";
 import { rendererReview } from "../inspection/street-renderer-review";
-import type { PropMaterialLayers, StreetDiffuseCutout } from "../assets/street-mesh";
+import type {
+  PropMaterialLayers,
+  StreetDiffuseCutout,
+  StreetPlantSurface,
+} from "../assets/street-mesh";
 import { streetInteriorCubePrefix, streetRoomCubeUnit } from "../environment/street-cube-texture";
 import { overviewTerrainTileSize } from "./street-grid";
 import type { Bounds } from "../../map/native-spatial";
@@ -56,6 +66,7 @@ type PrepareStreetChunkPainterInputs = {
   placedCanopyChildren: Set<Chunk>;
   canopySampleCoverage: boolean;
   eye: readonly [number, number, number];
+  plantProjection: number;
   preview: StreetWebgpuPreview | undefined;
   nativeSkyline: StreetWebgpuPreview | undefined;
   hasVisibleCanopyDetail: (chunk: Chunk, ranges: InstanceRange[] | undefined) => boolean;
@@ -214,7 +225,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
       linear,
       drawNativeSkyline,
       skylineState,
-      colorRanges,
+      colorRanges: allColorRanges,
       cropStart,
       cropEnd,
       webglSkylineCovered,
@@ -227,6 +238,8 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
       ranges,
       parentReady,
     } = chunkVariables;
+    let colorRanges = allColorRanges;
+    let plantLevel: PlantLevelDraw | undefined;
     const priorVegetationDraws = frameVariables.vegetationDraws;
     const placedCanopy = placedCanopyChildren.has(chunk);
     const missingCanopyMaterials =
@@ -271,8 +284,9 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
         (chunk.mesh.kind === "structure" && !gpu.instanceMode))
         ? previewOpaque
         : undefined;
+    const fadeMode = chunk.mesh.packedPlantFade ? plantLevelSettings.packedFadeMode : linear;
     const vegetationFade =
-      (previewProp || nativeCanopy) && to > 0 ? ([from, to, linear] as const) : undefined;
+      (previewProp || nativeCanopy) && to > 0 ? ([from, to, fadeMode] as const) : undefined;
     const detailedCell = chunk.mesh.replaces && chunk.mesh.id === `${chunk.mesh.replaces}:detail`;
     const trackNativeDetail = Boolean(preview && detailedCell);
     let nativeDetailIndices = 0;
@@ -297,6 +311,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
       diffuseCutout?: StreetDiffuseCutout,
       grassCoverageGain?: number,
       vehiclePaintNormal = false,
+      plantSurface?: StreetPlantSurface,
     ) => {
       const alphaMasked = masked || (foliage && !vertexPalette);
       if (!count) return;
@@ -376,8 +391,14 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
                   alphaMasked,
                   {
                     ranges: colorRanges,
+                    plantLevel,
                     normal: detailNormal || undefined,
                     strength: bumpStrength,
+                    plantSurface,
+                    plantSpec:
+                      plantSurface && detailNormal
+                        ? (this.terrainTextures.get(plantSurface.spec) ?? undefined)
+                        : undefined,
                     fullPalette,
                     vegetationFade,
                     foliageLighting: frameVariables.foliageLighting,
@@ -486,6 +507,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
       let currentDiffuseCutout: StreetDiffuseCutout | undefined;
       let currentGrassCoverageGain: number | undefined;
       let currentVehiclePaintNormal = false;
+      let currentPlantSurface: StreetPlantSurface | undefined;
       const compactGround =
         ground && !fallback && !drawLegacyOpaque && chunk.mesh.kind === "terrain"
           ? previewChunk
@@ -534,6 +556,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
           currentDiffuseCutout,
           currentGrassCoverageGain,
           currentVehiclePaintNormal,
+          currentPlantSurface,
         );
       };
       const flush = () => {
@@ -589,7 +612,31 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
         hiddenReflectionSpans = hiddenOpaqueSpans(chunk, spanOccludes) ?? null;
         garageReflectionProof.hiddenBySpan.set(chunk, hiddenReflectionSpans);
       }
+      const levels = chunk.mesh.plantLevels;
+      const plantDraws =
+        levels && preview && chunk.mesh.instances?.affine
+          ? selectPlantLevels(
+              chunk.mesh,
+              eye,
+              frameVariables.plantProjection *
+                (chunk.mesh.vegetationLod?.fallback
+                  ? 1
+                  : preview.modelLodScaleAt(chunk.drawDistance, true)),
+              allColorRanges,
+              residentPlantLevels(chunk.mesh, this.textures, this.closeTextures),
+            )
+          : undefined;
+      let nextLevel = 0;
       for (let spanIndex = 0; spanIndex < spans.length; spanIndex++) {
+        if (plantDraws && levels && spanIndex === levels[nextLevel]?.firstSpan) {
+          flush();
+          plantLevel = plantDraws[nextLevel++];
+          colorRanges = plantLevel.ranges;
+          if (!plantLevel.count) {
+            spanIndex = (levels[nextLevel]?.firstSpan ?? spans.length) - 1;
+            continue;
+          }
+        }
         const span = spans[spanIndex];
         const spanBounds = cullSpans && chunk.spanBounds?.[spanIndex];
         if (spanBounds && !inView(spanBounds, Infinity)) {
@@ -696,11 +743,11 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
             tintTexture = tint && this.terrainTextures.get(tint.texture);
           const parallaxControl =
             material.parallax && this.terrainTextures.get(material.parallax.control);
-          const needsAtlas = material.projectedDetail || material.spxStatic || fixedPrimaryPreview;
+          const needsAtlas = material.projectedDetail || material.spxStatic;
           const atlas = needsAtlas && span.fallback && this.groundTextures.get(span.fallback);
           if (
             (!material.sectorBlendPage || sectorBlend) &&
-            (!material.parallax || (parallaxControl && tintTexture)) &&
+            (!material.parallax || (parallaxControl && (tintTexture || (previewChunk && !tint)))) &&
             (!needsAtlas || atlas) &&
             layers.every((layer) => layer) &&
             (!(material.vertexWeightUV || material.nativeLocalBlend || material.standaloneDpm) ||
@@ -746,10 +793,16 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
                     ? (layers.slice(firstLayer + 4) as StreetTextureHandle[])
                     : undefined,
                   mask: vertexWeightUV ? undefined : layers[0],
-                  maskClamp: !wrapMask && material.textures[0]?.startsWith(terrainWeightPrefix),
+                  maskClamp:
+                    material.maskClamp ||
+                    (!wrapMask && material.textures[0]?.startsWith(terrainWeightPrefix)),
                   atlas: atlas || undefined,
                   sectorBlend,
                   parallaxControl: parallaxControl || undefined,
+                  surfaceNormal:
+                    hasNormalMaps && material.surfaceNormal
+                      ? this.terrainTextures.get(material.surfaceNormal.texture)
+                      : undefined,
                   details: readyDetails,
                   normals: hasNormalMaps ? normalMaps || undefined : undefined,
                   tint: tintTexture,
@@ -1402,13 +1455,16 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
               texture: span.fallback ? (this.groundTextures.get(span.fallback) ?? null) : null,
             });
           if (preview && !preview.decalsEnabled) continue;
-          if (primary && (span.vertexOpacity || this.alphaTextures.has(primary))) {
-            const [secondId, controlId] = span.decalLayers ?? [];
+          const terrainDecal = preview && span.terrainDecal;
+          if (primary && (terrainDecal || span.vertexOpacity || this.alphaTextures.has(primary))) {
+            // Packed relief and normal maps cannot substitute for a second color.
+            const layerKeys = span.terrainDecal && !terrainDecal ? undefined : span.decalLayers;
+            const [secondId, controlId] = layerKeys ?? [];
             const secondary = secondId && this.textures.get(secondId),
               control = controlId && this.textures.get(controlId);
             const layers: [StreetTextureHandle, StreetTextureHandle?] | undefined =
               secondary && (!controlId || control) ? [secondary, control || undefined] : undefined;
-            if (span.retroBlend && !layers) continue;
+            if ((span.retroBlend || terrainDecal) && !layers) continue;
             const masks = span.decalTintMasks?.map((id) => this.terrainTextures.get(id));
             const tintMasks: [StreetTextureHandle, StreetTextureHandle] | undefined =
               masks?.[0] && masks[1] ? [masks[0], masks[1]] : undefined;
@@ -1470,12 +1526,13 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
               clip: interiorClip,
               nativeMesh,
               exteriorDecal,
-              road: chunk.mesh.kind === "road" || Boolean(span.decalLayers),
+              road: chunk.mesh.kind === "road" || Boolean(layerKeys),
               groundOnly: ground,
               frontOnly: span.frontOnlyDecal,
               singleSided: span.singleSided,
               layers,
               nativeLayerKey,
+              terrainDecal: terrainDecal || undefined,
               retroBlend: span.retroBlend,
               retroPrimaryUV0: span.retroPrimaryUV0,
               ranges,
@@ -1520,7 +1577,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
         const alphaMasked = Boolean(span.cutout) && !replacement;
         const diffuseCutout = previewProp && alphaMasked ? span.diffuseCutout : undefined;
         const grassCoverageGain =
-          previewProp?.stableGrassCoverage && alphaMasked ? span.grassCoverageGain : undefined;
+          previewProp?.usesGrassCoverageGain && alphaMasked ? span.grassCoverageGain : undefined;
         const vehiclePaintNormal = span.unsupportedEffect === vehiclePropPaintEffect;
         const bump =
           this.lightingMaterials &&
@@ -1704,6 +1761,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
           currentDiffuseCutout !== diffuseCutout ||
           currentGrassCoverageGain !== grassCoverageGain ||
           currentVehiclePaintNormal !== vehiclePaintNormal ||
+          currentPlantSurface !== span.plantSurface ||
           projected !== Boolean(replacement) ||
           masked !== alphaMasked ||
           singleSided !== Boolean(span.singleSided)
@@ -1716,6 +1774,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
           currentDiffuseCutout = diffuseCutout;
           currentGrassCoverageGain = grassCoverageGain;
           currentVehiclePaintNormal = vehiclePaintNormal;
+          currentPlantSurface = span.plantSurface;
           projected = Boolean(replacement);
           masked = alphaMasked;
           singleSided = Boolean(span.singleSided);
@@ -1777,10 +1836,11 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
       nativeDrawableSkyline.add(chunk);
     if (
       missingCanopyMaterials &&
+      !deferredOpaque &&
       (drawnPlacedCanopy || frameVariables.vegetationDraws > priorVegetationDraws)
     ) {
       const canopyDrawRanges =
-        colorRanges ??
+        allColorRanges ??
         (placedCanopy
           ? [
               {

@@ -12,6 +12,7 @@ import {
   streetLeafBacklight as leaf,
   streetVegetationDither as dither,
 } from "../materials/street-material-constants";
+import { streetWebgpuCrownLight as crown } from "./street-webgpu-constants";
 import type { StreetEnvironment } from "../environment/street-environment";
 
 export type StreetWebgpuCanopyEnvironment = Pick<
@@ -124,6 +125,7 @@ struct CanopyVertex {
   @location(10) @interpolate(flat) crop:vec4<f32>,
   @location(11) @interpolate(flat) coverage:vec2<f32>,
   @location(12) viewDepth:f32,
+  @location(13) radial:vec3f,
 }
 ${streetWebgpuCanopyBasis}
 ${streetWebgpuCanopyExtentShader}
@@ -216,7 +218,8 @@ fn projectCanopy(point:vec4<f32>,uv:vec2<f32>,pivot:vec3<f32>,
   let handoff=select(1.0,clamp((instanceDistance-canopy.cropRange.x)/max(1e-6,canopy.cropRange.y-canopy.cropRange.x),0.0,1.0),
     canopy.slodCenter.w==0.0&&canopy.cropRange.y>canopy.cropRange.x);
   let normalMatrix=transpose(mat3x3(cx,cy,cz))*sign(determinant);
-  out.world=centerWorld+transform*card;
+  out.radial=transform*card;
+  out.world=centerWorld+out.radial;
   out.position=frame.camera*vec4(out.world,1.0);
   out.viewDepth=out.position.w;
   out.uv0=projectTile(tiles[0],axis,card,ray,uv.x,aspect);
@@ -298,14 +301,24 @@ fn shadeCanopy(v:CanopyVertex)->vec4<f32>{
   if(dot(worldNormal,worldNormal)>1e-8){normal=safeNormalize(worldNormal);}
   else if(dot(normal,toward)<0.0){normal=-normal;}
   let point=v.world+toward*(v.facing.w*shift);
-  let incidence=dot(normal,frame.sunDirection.xyz);
-  let sunlit=shadowVisibility(point,normal,frame.sunDirection.xyz)*cloudSunVisibility(point);
-  let ambient=unoccludedAmbientIrradiance(normal);
+  // Reconstruct the crown relative to the original card center. A card
+  // facing the camera should still be lit from the sun-facing side.
+  let sun=frame.sunDirection.xyz;
+  let offset=v.radial+toward*(v.facing.w*shift);
+  let radial=safeNormalize(offset);
+  let height=smoothstep(${crown.lowerHeight},${crown.upperHeight},offset.z/max(v.facing.w,sqrt(${basis.minimumEyeDistanceSquared})));
+  let incidence=dot(normal,sun);
+  let broad=dot(safeNormalize(mix(normal,radial,${crown.normalBlend})),sun);
+  let scattered=smoothstep(${crown.sunFacingStart},${crown.sunFacingEnd},dot(radial,sun))*height;
+  let diffuse=mix(max(0.,incidence),max(0.,broad),.5)+${crown.scatteredLight}*scattered;
+  let receiver=point+sun*(v.facing.w*${crown.shadowOffset});
+  let sunlit=shadowVisibility(receiver,normal,sun)*cloudSunVisibility(point);
+  let ambient=unoccludedAmbientIrradiance(normal)*mix(${crown.minimumSky},1.,height);
   let back=max(0.0,-incidence)*smoothstep(${leaf.start},${leaf.end},dot(-toward,frame.sunDirection.xyz));
-  let light=ambient+surfaceSunlight(point.z)*sunlit*(vec3(max(0.0,incidence))+vec3(${leaf.red},1.0,${leaf.blue})*(${leaf.strength}*back));
+  let light=ambient+surfaceSunlight(point.z)*sunlit*(vec3(diffuse)+vec3(${leaf.red},1.0,${leaf.blue})*(${leaf.strength}*back));
   let linear=linearColor(base)*light;
   let haze=mix(frame.horizon.xyz,frame.zenith.xyz,.15*max(0.0,-toward.z));
-  return vec4(mix(srgbColor(linear/(1.0+.24*linear)),haze,atmosphereHaze(distance,v.world.z)),1.0);
+  return vec4(mix(displaySceneRadiance(linear),haze,atmosphereHaze(distance,v.world.z)),1.0);
 }
 @fragment fn fragmentCanopy(v:CanopyVertex)->@location(0) vec4<f32>{
   let color=shadeCanopy(v);

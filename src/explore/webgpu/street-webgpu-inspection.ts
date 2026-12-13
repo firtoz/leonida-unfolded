@@ -236,7 +236,7 @@ export const streetWebgpuInspection: StreetWebgpuInspectionMethods & ThisType<St
     },
 
     setTextureAdmissionWake(wake: () => void) {
-      if (this.textureAdmission) this.textureAdmissionWake = wake;
+      this.textureAdmissionWake = wake;
     },
 
     setInstancePreparationWake(wake: () => void) {

@@ -60,7 +60,8 @@ struct RoadMaterial {
   vertexTintScale: vec4<f32>,
   vertexTintAmount: vec4<f32>,
   parallaxOrigin: vec4<f32>,
-  parallaxStrength: vec4<f32>,
+  // Roads use this slot for displacement. Terrain uses it for roughness at grazing angles.
+  parallaxStrengthOrGrazing: vec4<f32>,
   parallaxCenter: vec4<f32>,
   parallaxRefine: vec4<f32>,
   terrainFlags: vec4<f32>,
@@ -205,12 +206,12 @@ function roadFragment(batch: boolean | "terrain-table") {
     : `textureSampleLevel(roadTint, roadTintSampler, ${controlUv}, 0.0)`;
   const shiftedHeight = (i: number) =>
     table
-      ? `sampleLayeredTerrain(terrainTextureSlot(row,${i + 5}u), baseSampler, shifted)`
-      : `textureSample(roadHeight${i}, baseSampler, shifted)`;
+      ? `sampleLayeredTerrainGrad(terrainTextureSlot(row,${i + 5}u), baseSampler, shifted, dx[0], dy[0])`
+      : `textureSampleGrad(roadHeight${i}, baseSampler, shifted, dx[0], dy[0])`;
   const normal = (i: number) =>
     table
-      ? `sampleLayeredTerrain(terrainTextureSlot(row,${i + 10}u), baseSampler, uv${i})`
-      : `textureSample(roadNormal${i}, baseSampler, uv${i})`;
+      ? `sampleLayeredTerrainGrad(terrainTextureSlot(row,${i + 10}u), baseSampler, uv${i}, dx[${i}], dy[${i}])`
+      : `textureSampleGrad(roadNormal${i}, baseSampler, uv${i}, dx[${i}], dy[${i}])`;
   const detail = (i: number, lane: string) => {
     const uv = `uv${i}*vec2(road.detailU.${lane}, road.detailV.${lane})`;
     return table
@@ -225,10 +226,10 @@ function roadFragment(batch: boolean | "terrain-table") {
         : `textureSample(roadHeight${i}, baseSampler, uv${i})`;
   const diffuse = (i: number, lane: string) =>
     table
-      ? `sampleLayeredTerrainBias(terrainTextureSlot(row,${i + 1}u), roadSurfaceSampler, uv${i}, diffuseMipBias)`
+      ? `sampleLayeredTerrainGrad(terrainTextureSlot(row,${i + 1}u), roadSurfaceSampler, uv${i}, dx[${i}] * diffuseScale, dy[${i}] * diffuseScale)`
       : batch
         ? `sampleRoadBatchBias(slots.colors.${lane}, uv${i}, diffuseMipBias)`
-        : `textureSampleBias(roadColor${i}, roadSurfaceSampler, uv${i}, diffuseMipBias)`;
+        : `textureSampleGrad(roadColor${i}, roadSurfaceSampler, uv${i}, dx[${i}] * diffuseScale, dy[${i}] * diffuseScale)`;
   const mean = (i: number, lane: string) =>
     table
       ? `roadMeanTerrainTable(terrainTextureSlot(row,${i + 1}u), uv${i}, road.references.${lane})`
@@ -240,7 +241,7 @@ function roadFragment(batch: boolean | "terrain-table") {
     : batch
       ? "sampleRoadBatch(slots.mask, baseSampler, maskUv)"
       : "textureSample(roadMask, baseSampler, maskUv)";
-  const atlasUv = "clamp(v.atlasUv, vec2(0.0), vec2(1.0))";
+  const atlasUv = "clamp(v.atlasUvOrParallax.xy, vec2(0.0), vec2(1.0))";
   const sector = table
     ? `sampleLayeredTerrain(terrainTextureSlot(row,${terrainTable.projectedColor}u), baseSampler, ${atlasUv})`
     : batch
@@ -258,13 +259,13 @@ ${
   let vertexResidual = clamp(1.0 - dot(v.roadWeights.rgb, vec3(1.0)), 0.0, 1.0);
   var weights = vec4(v.roadWeights.rgb, vertexResidual);
   if (road.flags.y == 0.0) {
-    let maskUv = select(select(v.uv, v.secondaryUv, road.flags.x == 1.0), v.thirdUv, road.flags.x == 3.0);
+    let maskUv = select(select(v.uv, v.layerUvs.xy, road.flags.x == 1.0), v.layerUvs.zw, road.flags.x == 3.0);
     let mask = ${mask}.rgb;
     let residual = clamp(1.0 - dot(mask, vec3(1.0)), 0.0, 1.0);
     weights = mix(vec4(mask, residual), weights, v.roadWeights.a);
   }
   let primary = v.uv * road.primary.xy + road.primary.zw;
-  let secondary = v.secondaryUv * road.secondary.xy + road.secondary.zw;
+  let secondary = v.layerUvs.xy * road.secondary.xy + road.secondary.zw;
   var uv0 = mix(secondary, primary, road.uvLanes.x);
   var uv1 = mix(secondary, primary, road.uvLanes.y);
   var uv2 = mix(secondary, primary, road.uvLanes.z);
@@ -295,6 +296,10 @@ ${
   simplified
     ? ""
     : `
+  // Differentiating a displaced UV picks coarse mips across height discontinuities.
+  // Preserve each layer's original pixel footprint through the refinement.
+  let dx = array(dpdx(uv0),dpdx(uv1),dpdx(uv2),dpdx(uv3));
+  let dy = array(dpdy(uv0),dpdy(uv1),dpdy(uv2),dpdy(uv3));
   if (road.featureFlags.w != 0.0) {
     let sectorUv = (v.world.xy - road.parallaxOrigin.xy) / ${roadParallaxSectorMeters}.0;
     let control = ${control}.r;
@@ -303,7 +308,7 @@ ${
     let direction = tangent.xy / min(-1.0, tangent.z);
     let refine = dot(weights, road.parallaxRefine);
     let ray = direction * select(0.0, fade, refine*fade > 0.0);
-    let shifted = primary + ray * dot(weights, road.parallaxStrength * (baseHeights - 1.0 + road.parallaxCenter));
+    let shifted = primary + ray * dot(weights, road.parallaxStrengthOrGrazing * (baseHeights - 1.0 + road.parallaxCenter));
     let shiftedHeights = vec4(
       roadSurfaceChannels(${shiftedHeight(0)}, road.packedHeight.x).x,
       roadSurfaceChannels(${shiftedHeight(1)}, road.packedHeight.y).x,
@@ -316,6 +321,7 @@ ${
 }
   // The road draw uses the first terrain-only word for its diffuse sampler bias.
   let diffuseMipBias = road.terrainFlags.x;
+  ${simplified ? "" : "let diffuseScale = exp2(diffuseMipBias);"}
   var c0 = roadLinear(${diffuse(0, "x")}.rgb, road.references.x);
   var c1 = roadLinear(${diffuse(1, "y")}.rgb, road.references.y);
   var c2 = roadLinear(${diffuse(2, "z")}.rgb, road.references.z);

@@ -3,7 +3,7 @@ import type { StreetDepthTiles } from "../webgpu/street-webgpu-occlusion";
 import type { StreetWebgpuPreview } from "../webgpu/street-webgpu-preview";
 import type { StreetFpsChart } from "../inspection/street-fps-chart";
 import { StreetWorld } from "../world/street-world";
-import type { StreetDestination } from "./street-destination";
+import type { StreetDestination, StreetEntry } from "./street-destination";
 import type { StreetStreamView } from "../streaming/street-priority";
 import type { StreetOceanSource } from "../water/street-ocean.disk.worker";
 
@@ -39,7 +39,7 @@ export type StreetViewSource = {
   karstYaw?: number;
   pickedSpawn?: StreetSpawn;
   ocean?: StreetOceanSource;
-  initialDestination?: StreetDestination;
+  initialDestination?: StreetEntry;
   webgpuPreview?: StreetWebgpuPreview;
 };
 export type StreetViewHud = {

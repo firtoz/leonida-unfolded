@@ -260,6 +260,32 @@ test("the first layer reads follow actual surface hits across terrain and layere
   expect(requests.slice(0, 2)).toEqual([key("center-color"), key("center-mask")]);
 });
 
+test("a visible plant gets both lighting maps after ray hits and before unrelated normals", () => {
+  const world = new StreetWorld(
+    null,
+    [0, 0, 0],
+    () => {},
+    () => {},
+  );
+  const [bump, spec, other, hit] = ["bump", "spec", "other", "hit"].map(
+    (x) => "terrain-layer:" + x,
+  );
+  world["prepareTerrainTextures"](
+    [],
+    [other, bump, spec],
+    [{ ids: [hit], focus: 0 }],
+    new Set(),
+    [],
+    undefined,
+    undefined,
+    new Set([spec, bump]),
+  );
+  expect(world["foregroundTerrainTextures"]).toEqual([hit, bump, spec]);
+  expect(world["terrainWanted"].has(other)).toBe(true);
+  world["prepareTerrainTextures"]([], [other, bump, spec], [{ ids: [hit], focus: 0 }]);
+  expect(world["foregroundTerrainTextures"]).toEqual([hit]);
+});
+
 test("streaming focus favors the center at similar range and keeps much closer edges ahead", () => {
   const rank = streetFocusPriority(view);
   expect(rank([25, -1, -1, 26, 1, 1])).toBeLessThan(rank([23, 13, -1, 24, 14, 1]));

@@ -1,3 +1,4 @@
+import { terrainDecalLayout } from "../materials/street-material-constants";
 import { streetWebgpuVertexFlags } from "./street-webgpu-constants";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import {
@@ -91,12 +92,12 @@ fn pavementDirtShift(primary: vec2<f32>, secondary: vec2<f32>, weight: f32, gree
   if (road.staticFlags.w==${streetStaticLayerMode.terrainLodDiffuse}.0) {
     // Ground atlases use unorm views, with the authored colors still encoded as sRGB.
     let primary=textureSample(roadMask,roadSurfaceSampler,v.uv).rgb;
-    let secondary=textureSample(roadColor0,roadSurfaceSampler,v.thirdUv).rgb;
-    let color=srgbColor(mix(linearColor(primary),linearColor(secondary),v.decalBlend));
+    let secondary=textureSample(roadColor0,roadSurfaceSampler,v.layerUvs.zw).rgb;
+    let color=srgbColor(mix(linearColor(primary),linearColor(secondary),v.decalBlendAndPlantLight.x));
     return shadeSurface(v,vec4(color,1.0),true,false,vec3(0.0),false);
   }
   var uv0=v.uv;
-  var uv1=select(v.thirdUv,v.uv,road.staticSurface.z==${streetStaticDirtMode.direct}.0);
+  var uv1=select(v.layerUvs.zw,v.uv,road.staticSurface.z==${streetStaticDirtMode.direct}.0);
   var primaryShift=vec2(0.0);
   var secondaryShift=vec2(0.0);
   let baseNormal=surfaceNormalOf(v);
@@ -153,12 +154,12 @@ fn pavementDirtShift(primary: vec2<f32>, secondary: vec2<f32>, weight: f32, gree
   var color=mix(a,b,weight)*mix(gain0,gain1,weight);
   if (road.staticSurface.z==${streetStaticDirtMode.pavement}.0) {
     let dirtShift=pavementDirtShift(primaryShift,secondaryShift,weight,v.roadWeights.g);
-    let dirt=textureSample(roadHeight2,roadSurfaceSampler,v.secondaryUv+dirtShift);
+    let dirt=textureSample(roadHeight2,roadSurfaceSampler,v.layerUvs.xy+dirtShift);
     let opacity=clamp(dirt.a*v.bitangentAndOpacity.w*road.staticSurface.w,0.0,1.0);
     color=mix(color,dirt.rgb,opacity);
   } else if (road.staticSurface.z!=${streetStaticDirtMode.disabled}.0) {
     let direct=road.staticSurface.z==${streetStaticDirtMode.direct}.0;
-    let dirtUv=select(select(v.uv,v.thirdUv,direct),v.secondaryUv,road.staticSurface.z==${streetStaticDirtMode.overlayUv1}.0);
+    let dirtUv=select(select(v.uv,v.layerUvs.zw,direct),v.layerUvs.xy,road.staticSurface.z==${streetStaticDirtMode.overlayUv1}.0);
     let dirt=textureSample(roadHeight2,baseSampler,dirtUv);
     let faded=mix(color,vec3(dot(color,vec3(.2125,.7154,.0721))),dirt.a*v.bitangentAndOpacity.w);
     let overlay=select(2.0*faded*dirt.rgb,1.0-2.0*(1.0-faded)*(1.0-dirt.rgb),dirt.rgb>vec3(.5));
@@ -168,14 +169,45 @@ fn pavementDirtShift(primary: vec2<f32>, secondary: vec2<f32>, weight: f32, gree
 }
 
 @fragment fn fragmentLayeredDecal(v: Vertex, @builtin(front_facing) facing: bool) -> @location(0) vec4<f32> {
+  // The ground overlay owns a single diffuse layer. Its packed map holds
+  // roughness, relief and palette weight. None of them is a second albedo.
+  if (road.primary.z > 0.) {
+    let layer = textureSample(diffuse, baseSampler, v.uv);
+    let packed = textureSample(roadMask, baseSampler, v.uv);
+    let bump = textureSample(roadColor0, baseSampler, v.uv).rg * 2. - 1.;
+    let t = safeNormalize(v.roadTangent.xyz);
+    let n = safeNormalize(v.normal);
+    let b = safeNormalize(cross(t, n)) * -v.roadTangent.w;
+    let z = sqrt(max(.0001, 1. - dot(bump, bump)));
+    let normal = safeNormalize(n * z + (t * bump.x + b * bump.y) * road.secondary.x);
+    let view = safeNormalize(frame.eye.xyz - v.world);
+    let grazing = pow(saturate(1. - dot(normal, view)), 10.);
+    let roughness = filteredRoughness(normal, packed.g * (1. + road.secondary.y * grazing));
+    let base = linearColor(layer.rgb);
+    let tint = v.tint.rgb * road.secondary.w * dot(base, vec3f(.2125, .7154, .0721));
+    let color = mix(base, tint, saturate(road.secondary.z * packed.a));
+
+    // Normalizing the two factors before the power preserves their ratio
+    // even when both would underflow at a steep height transition.
+    let height = clamp((packed.b - road.primary.x) / (road.primary.y - road.primary.x),
+      ${terrainDecalLayout.heightEpsilon}, ${1 - terrainDecalLayout.heightEpsilon});
+    let alpha = saturate(v.decalBlendAndPlantLight.x);
+    let weights = vec2f(height * alpha, (1. - height) * (1. - alpha));
+    let raised = pow(weights / max(weights.x, weights.y), vec2f(road.primary.z));
+    let coverage = road.primary.w * layer.a * raised.x / (raised.x + raised.y);
+    let material = GroundResponse(roughness, drySurface, 0., true);
+    let result = shadeSurfaceWithRoom(v, vec4f(srgbColor(color), 1.), true, true,
+      normal, true, vec4f(0.), true, unresolvedPlant, material);
+    return vec4f(result.rgb, coverage);
+  }
   let retro=road.decalFlags.x>0.0;
   let palette=road.decalFlags.w!=0.0;
   let uv0=select(v.uv,vec2(v.uv.x,1.0-v.uv.y),retro&&!palette);
-  let primaryUv=select(v.secondaryUv,uv0,road.decalFlags.y!=0.0);
-  let secondaryUv=select(uv0,v.secondaryUv,road.decalFlags.y!=0.0);
+  let primaryUv=select(v.layerUvs.xy,uv0,road.decalFlags.y!=0.0);
+  let secondaryUv=select(uv0,v.layerUvs.xy,road.decalFlags.y!=0.0);
   let primary=textureSample(diffuse,baseSampler,select(v.uv,primaryUv,retro));
   let secondary=textureSample(roadMask,baseSampler,secondaryUv);
-  var raw=v.decalBlend;
+  var raw=v.decalBlendAndPlantLight.x;
   if (road.decalFlags.z!=0.0) { raw*=1.0+textureSample(roadColor0,baseSampler,v.uv).b; }
   raw=clamp(raw,0.0,1.0);
   let sharpness=select(select(1.0,${streetDecalControlSharpness}.0,road.decalFlags.z!=0.0),road.decalFlags.x,retro);

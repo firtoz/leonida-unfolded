@@ -701,8 +701,17 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
         surface === "terrainFallback" ||
         surface === "road" ||
         surface === "fill");
-    if (!diffuseReady && texture && (ordinaryColor || visibleGroundColor))
-      this.missingVisibleColorInputs.add(texture);
+    if (!diffuseReady && texture) {
+      // A shadow copy can outlive the color source during a tree LOD handoff.
+      // Re-request the visible child even if its world handle still exists.
+      const canopyChild =
+        mesh.kind === "foliage" &&
+        mesh.instances?.affine &&
+        mesh.vegetationLod?.parent &&
+        !mesh.packedSlodCenter;
+      if (ordinaryColor || visibleGroundColor || canopyChild)
+        this.missingVisibleColorInputs.add(texture);
+    }
     const normalReady = this.useTextureInput(prop?.normal);
     if (!normalReady || (!diffuseReady && !skyline)) return false;
     const atlasIndex = projected ? this.atlasIndex(mesh) : 0;
@@ -1021,7 +1030,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
             poses,
             (instances.affine ? streetAffineInstanceLayout : streetRigidInstanceLayout)
               .strideFloats,
-            prop?.ranges,
+            prop?.plantLevel?.packedRanges ?? prop?.ranges,
           )
         : undefined;
     if (poses)
@@ -1055,7 +1064,9 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       this.sceneDraws[category] += poses && prop?.ranges && !packedPoses ? prop.ranges.length : 1;
     }
     if (poses) {
-      if (packedPoses) pass.drawIndexed(count, packedPoses.count, first);
+      if (packedPoses && prop?.plantLevel)
+        pass.drawIndexed(count, prop.plantLevel.count, first, 0, prop.plantLevel.first);
+      else if (packedPoses) pass.drawIndexed(count, packedPoses.count, first);
       else if (prop?.ranges)
         for (const range of prop.ranges)
           pass.drawIndexed(count, range.count, first, 0, range.first);
@@ -1162,7 +1173,8 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       !packedIndices &&
       !decals &&
       Boolean(mesh.instances) === Boolean(poses) &&
-      foliagePass !== streetWebgpuFoliageEdgePass.edge
+      foliagePass !== streetWebgpuFoliageEdgePass.edge &&
+      foliagePass !== streetWebgpuFoliageEdgePass.historyDepth
     )
       this.recordFocusCutout(mesh, { first, count, ranges: poses ? prop?.ranges : undefined });
     if (ordinaryColor && primary) this.ordinaryTextureDraws.add(ordinaryColor);
@@ -1529,7 +1541,8 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
   drawFoliageEdges() {
     if (!this.foliageEdgeDraws.length) return;
     this.foliageEdgeDraws.sort((a, b) => b.distance - a.distance);
-    for (const { paint } of this.foliageEdgeDraws) paint();
+    for (const { paint } of this.foliageEdgeDraws) paint(streetWebgpuFoliageEdgePass.edge);
+    if (this.antialiasingFrame?.mode === "temporal") return;
     this.foliageEdgeDraws.length = 0;
   },
 
@@ -1543,6 +1556,9 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     inputs: StreetWebgpuPropInputs,
   ) {
     if (mesh.packedSlodCenter || inputs.ranges?.length === 0 || (cutout && !texture)) return false;
+    // Request both plant maps together. A missing normal should not make
+    // the specular map wait for a second trip through the upload queue.
+    if (inputs.plantSpec && inputs.normal) this.useTextureInput(inputs.plantSpec);
     // Keep the opaque fallback or authored diffuse while the optional normal streams.
     if (
       (mesh.kind === "prop" ||
@@ -1557,15 +1573,17 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     const frame = this.waterFrame;
     const soften =
       this.quality.softFoliageEdges &&
-      inputs.grassCoverageGain === undefined &&
+      !(inputs.grassCoverageGain !== undefined && this.quality.stableGrassCoverage) &&
       frame &&
       cutout &&
       mesh.kind === "foliage" &&
       !this.portalIndex &&
       !inputs.instancePalette &&
-      mesh.appearance?.spans.some(
-        (span) => span.softFoliageEdges && span.first === first && span.count === count,
-      );
+      (inputs.diffuseCutout?.[3] !== undefined ||
+        inputs.grassCoverageGain !== undefined ||
+        mesh.appearance?.spans.some(
+          (span) => span.softFoliageEdges && span.first === first && span.count === count,
+        ));
     if (!soften) {
       return this.draw(
         mesh,
@@ -1613,7 +1631,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       origin[2] - this.worldOrigin[2] + (bounds[2] + bounds[5]) * 0.5 - eye[2],
     );
     // Blended edges use the opaque depth buffer and compose after the background.
-    this.foliageEdgeDraws.push({ distance, paint: () => paint(streetWebgpuFoliageEdgePass.edge) });
+    this.foliageEdgeDraws.push({ distance, paint });
     return true;
   },
 };

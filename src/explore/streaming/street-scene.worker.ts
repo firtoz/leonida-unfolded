@@ -183,6 +183,7 @@ import {
   openStreetImposterMetadata,
   type ImposterAtlasRecord,
 } from "../foliage/street-imposter-metadata";
+import { joaat } from "../../map/places";
 import { imposterAtlasPackPath } from "../../textures/texture-pool-blocks";
 import {
   openStreetSignFont,
@@ -770,6 +771,14 @@ export function createStreetWorker(
       true,
       coarse,
       authoredTreeNormals,
+      authoredTreeNormals
+        ? async () =>
+            vegetationMetadata()
+              ?.then((metadata) =>
+                metadata.readTreeWind(BigInt("0x" + drawableNameKey(model.name))),
+              )
+              .catch(() => undefined)
+        : undefined,
     ).finally(end);
     vegetationGeometry.set(key, pending);
     void pending.then(
@@ -794,9 +803,12 @@ export function createStreetWorker(
       return (archivePreparer ??= openRpf9Preparer(new Archive(rpf9ExecutableName, executable)));
   }
   function imposterMetadata() {
+    return files[imposterAtlasPackPath] ? vegetationMetadata() : undefined;
+  }
+  function vegetationMetadata() {
     const common = files["common.rpf"],
       data = files["data.rpf"];
-    if (!common || !data || !files[imposterAtlasPackPath]) return;
+    if (!common || !data) return;
     return (nativeImposters ??= nativeArchivePreparer()?.then((prepare) =>
       openStreetImposterMetadata(
         new Archive("common.rpf", common),
@@ -958,6 +970,7 @@ export function createStreetWorker(
       if (mesh.terrainTintUV) buffers.push(mesh.terrainTintUV.buffer);
       if (mesh.terrainTangents) buffers.push(mesh.terrainTangents.buffer);
       if (mesh.terrainSecondaryTangents) buffers.push(mesh.terrainSecondaryTangents.buffer);
+      if (mesh.terrainControls) buffers.push(mesh.terrainControls.buffer);
       if (mesh.decalOpacity) buffers.push(mesh.decalOpacity.buffer);
       if (mesh.decalBlend) buffers.push(mesh.decalBlend.buffer);
       if (mesh.canopyExtents) buffers.push(mesh.canopyExtents.buffer);
@@ -2555,6 +2568,16 @@ export function createStreetWorker(
               id: string;
               drawable?: Promise<Awaited<ReturnType<typeof prepareDrawable>> | null>;
             }[] = [];
+            // Both streams can place the same packed batch. Its horizontal scale
+            // comes from TreeInfo even when no canopy atlas is installed.
+            const packedScales = prioritized.some(
+              ({ batch }) => batch[4] && batch[12] !== undefined,
+            )
+              ? vegetationMetadata()
+                  ?.then((metadata) => metadata.treeRegistry())
+                  .then(({ heightOnly }) => heightOnly)
+                  .catch(() => undefined)
+              : undefined;
             let pendingStart = 0;
             for (let done = 0; done < prioritized.length; done++) {
               if (!active()) return;
@@ -2620,6 +2643,8 @@ export function createStreetWorker(
                 const radius = preview
                   ? Math.min(drawRadius, nativeVegetationRadius(batch))
                   : drawRadius;
+                const heightOnly = batch[4] && fullDensity ? await packedScales : undefined;
+                if (!active()) return;
                 const placed = await placeVegetation(
                   structuredClone(mesh),
                   model,
@@ -2629,6 +2654,7 @@ export function createStreetWorker(
                   radius,
                   limit,
                   !distant || preview,
+                  heightOnly?.has(joaat(model.name)),
                 );
                 if (!active()) return;
                 if (fullDensity && (!batch[4] || packedShrub) && placed.instances) {

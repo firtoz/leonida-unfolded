@@ -1,3 +1,10 @@
+// TreeInfo also describes packed plants that have no canopy atlas.
+export const treeInfoScale = {
+  nameHashOffset: 0,
+  flagsOffset: 0x5d,
+  heightOnlyMask: 1,
+} as const;
+
 export const streetImposterExtentLayout = {
   rowBytes: 0x510,
   modelKeyOffsetBytes: 8,

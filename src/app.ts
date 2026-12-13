@@ -1,3 +1,7 @@
+import { createStreetConditionControls } from "./explore/view/street-condition-controls";
+import { solarDirection } from "./explore/lighting/street-lighting";
+import { streetLink, pastedStreetLink, formatStreetLink } from "./explore/view/street-link";
+import type { MemorySample } from "./explore/webgpu/street-webgpu-memory";
 import { createStreetQualityControls } from "./explore/view/street-quality-controls";
 import {
   mountStreetRenderWorker,
@@ -68,6 +72,7 @@ import {
   parseStreetDestination,
   streetDestinationAngles,
   type StreetDestination,
+  type StreetEntry,
 } from "./explore/view/street-destination";
 import type { StreetChunk } from "./explore/assets/street-mesh";
 import type {
@@ -120,7 +125,7 @@ const streetDialog = get<HTMLDialogElement>("street-view");
 const streetControls = get<HTMLDialogElement>("street-controls");
 const streetControlsButton = button("street-controls-open");
 const streetControlsKey = "terrain-atlas.explore-controls-seen";
-const skipExploreControls = new URLSearchParams(location.search).get("skipExploreControls") === "1";
+let skipExploreControls = new URLSearchParams(location.search).get("skipExploreControls") === "1";
 let streetControlsSeen = false;
 let controlsCollapse: HTMLElement | undefined;
 try {
@@ -131,6 +136,7 @@ const streetStatus = get("street-status"),
   mapRoadName = get("map-road-name");
 const mapPlayer = get("map-player");
 const exploreParameters = new URLSearchParams(location.search);
+const linkedView = streetLink(exploreParameters);
 function exploreSetting(parameter: string, storageKey: string) {
   const requested = exploreParameters.get(parameter);
   if (requested !== null) return requested;
@@ -302,6 +308,8 @@ let street: StreetView | StreetRenderClientView | null = null;
 let streetEnvironment: StreetEnvironment | undefined,
   requestedStreetEnvironment = false;
 let streetCloudNoise: Uint8Array<ArrayBuffer> | undefined;
+let streetTerrainNoise: Uint8Array<ArrayBuffer> | undefined;
+let streetPlantMotion: Uint8Array<ArrayBuffer> | undefined;
 let streetCloudAssets: StreetCloudAssets | undefined;
 let streetWaterOptics: StreetWaterOptics | undefined;
 let streetWaterTileRegion: StreetWaterOptics | undefined;
@@ -320,7 +328,7 @@ let mapBehindStreet = false;
 type StreetResumePose = { pose: StreetPose; navigation: boolean };
 let pendingStreetPose: StreetResumePose | null = null;
 let streetWebgpuAttempt = 0;
-let streetOpeningDestination: StreetDestination | undefined;
+let streetOpeningDestination: StreetEntry | undefined;
 let streetWebgpuFailure:
   | {
       destination?: StreetDestination;
@@ -720,6 +728,8 @@ function changedInputs() {
   oceanLevelMeters = undefined;
   updateOceanControl();
   streetCloudNoise = undefined;
+  streetPlantMotion = undefined;
+  streetTerrainNoise = undefined;
   streetCloudAssets = undefined;
   streetWaterOptics = undefined;
   streetWaterTileRegion = undefined;
@@ -968,7 +978,13 @@ function handle(event: Event) {
       syncProjection();
       canvas.focus({ preventScroll: true });
       if (files["levels.rpf"]) startStreetWorker();
-      if (import.meta.hot) restoreViewer();
+      if (linkedView && files["levels.rpf"] && fpsInputReady) {
+        mapXYZ.value = exploreParameters.get("view")!;
+        if (readStreetDestination(mapXYZ)) {
+          pendingSnapshot = null;
+          openLinkedStreet(linkedView);
+        } else notice("The linked Explore view is outside this map.");
+      } else if (import.meta.hot) restoreViewer();
       break;
     }
     case "imageryReady": {
@@ -1121,6 +1137,14 @@ function handle(event: Event) {
     case "streetCloudNoise":
       streetCloudNoise = event.noise;
       street?.setCloudNoise(event.noise);
+      break;
+    case "streetTerrainNoise":
+      streetTerrainNoise = event.noise;
+      street?.setTerrainNoise(event.noise);
+      break;
+    case "streetPlantMotion":
+      streetPlantMotion = event.motion;
+      street?.setPlantMotion(event.motion);
       break;
     case "streetCloudAssets":
       streetCloudAssets = event.assets;
@@ -2706,13 +2730,15 @@ function mountStreet(
     }
     get("street-draw-chart-option").hidden = !(webgpuPreview || renderWorker);
     updateStreetDrawChart();
+    get("street-memory-option").hidden = !(webgpuPreview || renderWorker);
+    updateStreetMemory();
     updateStreetLighting();
     updateStreetTerrainDebug();
     if (worldEntry && separateMaterials) startMaterialWorker();
     button("street-reset").disabled = false;
     button("street-flight").disabled = false;
     button("street-go-to").disabled = false;
-    button("street-copy-view").disabled = false;
+    button("street-copy-link").disabled = button("street-copy-view").disabled = false;
     button("street-navigation").hidden = !(worldEntry && readyEvent?.navigation);
     if (pendingStreetPose) {
       street.restorePose(pendingStreetPose.pose);
@@ -2885,6 +2911,23 @@ const oceanLevelSlider = input("street-ocean-level");
 const oceanPresets = get<HTMLDataListElement>("street-ocean-presets");
 let oceanLevelMeters: number | undefined;
 let streetStatusIsWebgpu = false;
+const conditionPanel = get("street-conditions");
+const streetConditions = createStreetConditionControls(
+  conditionPanel,
+  () => solarDirection(input("street-time").valueAsNumber, streetEnvironment?.solarPath),
+  applyStreetLight,
+);
+function applyStreetLight() {
+  const enabled = button("street-lighting").getAttribute("aria-pressed") === "true";
+  conditionPanel.hidden = !streetStatusIsWebgpu || !enabled;
+  street?.setLighting(
+    enabled,
+    input("street-time").valueAsNumber,
+    input("street-cloud-cover").valueAsNumber / 100,
+    streetEnvironment,
+    streetConditions.read(),
+  );
+}
 
 function updateOceanReadout() {
   const meters = oceanLevelSlider.valueAsNumber;
@@ -2924,10 +2967,11 @@ const streetRendererSelect = get<HTMLSelectElement>("street-renderer");
 const streetBindlessOption = get("street-bindless-option");
 const streetBindlessCheckbox = input("street-bindless-textures");
 const streetRetryWebgpu = button("street-retry-webgpu");
-const streetQuality = createStreetQualityControls(get);
+const streetQuality = createStreetQualityControls(get, linkedView?.quality);
 
 function streetBindlessPreference() {
   if (selectedStreetBindlessTextures !== undefined) return selectedStreetBindlessTextures;
+  if (linkedView?.quality) return false;
   try {
     return localStorage.getItem(streetBindlessTexturesStorageKey) === "true";
   } catch {
@@ -2962,6 +3006,8 @@ function streetRendererPreference() {
 }
 function showStreetRenderer(status: string) {
   streetStatusIsWebgpu = status.startsWith("WebGPU");
+  conditionPanel.hidden =
+    !streetStatusIsWebgpu || button("street-lighting").getAttribute("aria-pressed") !== "true";
   get("street-ocean-control").hidden = !streetStatusIsWebgpu || !oceanPresets.options.length;
   const preference = streetRendererPreference();
   for (const option of streetRendererSelect.options) {
@@ -2984,7 +3030,7 @@ function streetResumePose() {
     : pendingStreetPose;
 }
 function openStreetWorld(
-  entry: [number, number, number] | StreetDestination,
+  entry: [number, number, number] | StreetEntry,
   yaw?: number,
   anchor?: StreetSpawn,
   title = yaw === undefined ? "Explore" : "Selkie Hole caves",
@@ -3012,6 +3058,10 @@ function openStreetWorld(
     preference === streetWebgpuWorkerRendererValue ||
     (preference === streetAutoRendererValue && !webglOnly && Boolean(navigator.gpu));
   streetDialog.classList.toggle("street-native-selected", useWebgpu);
+  streetDialog.classList.toggle(
+    "street-fixed-frame",
+    useWebgpu && !Array.isArray(entry) && !!entry.frameSize,
+  );
   worldEntry = Array.isArray(entry) ? entry : entry.position;
   karstYaw = yaw;
   pickedSpawn = anchor;
@@ -3277,7 +3327,7 @@ function showStreetWebgpuFailure() {
   const canRetry = failure.bindless || failure.advancedGraphics;
   streetRetryWebgpu.hidden = !canRetry;
   streetRetryWebgpu.textContent = failure.advancedGraphics
-    ? "Retry WebGPU with standard settings"
+    ? "Retry WebGPU with basic settings"
     : "Retry WebGPU without bindless";
   const switchToWebgl = button("street-switch-webgl");
   switchToWebgl.classList.toggle("primary", !canRetry);
@@ -3289,7 +3339,7 @@ function restartStreetRenderer() {
   const destination =
     street?.destination() ?? streetWebgpuFailure?.destination ?? streetOpeningDestination;
   const resumePose = streetResumePose() ?? streetWebgpuFailure?.resumePose ?? null;
-  const entry = resumePose ? worldEntry : (destination ?? worldEntry);
+  const entry = resumePose ? (streetOpeningDestination ?? worldEntry) : (destination ?? worldEntry);
   const title = get("street-title").textContent ?? undefined;
   releaseStreet();
   pendingStreetPose = resumePose;
@@ -3330,7 +3380,16 @@ streetRetryWebgpu.onclick = () => {
   const failure = streetWebgpuFailure;
   if (!failure || !(failure.bindless || failure.advancedGraphics) || !streetDialog.open) return;
   if (failure.bindless) saveStreetBindlessPreference(false);
-  if (failure.advancedGraphics) streetQuality.save(normalizeStreetWebgpuQuality(null));
+  if (failure.advancedGraphics)
+    streetQuality.save(
+      normalizeStreetWebgpuQuality({
+        antialiasing: "off",
+        overheadOcclusion: false,
+        softFoliageEdges: false,
+        shadowDetail: "standard",
+        foliageShadowHandoff: false,
+      }),
+    );
   restartStreetRenderer();
 };
 
@@ -3399,28 +3458,84 @@ function showStreetDestination(open: boolean) {
   }
 }
 button("street-go-to").onclick = () => showStreetDestination(streetDestination.hidden);
-button("street-copy-view").onclick = async () => {
+button("street-copy-view").onclick = () => copyStreetView(false);
+button("street-copy-link").onclick = () => copyStreetView(true);
+async function copyStreetView(full: boolean) {
   if (!street) return;
-  const control = button("street-copy-view"),
-    value = formatStreetDestination(street.destination());
+  const control = button(full ? "street-copy-link" : "street-copy-view");
+  const view = street.destination();
+  const value = full
+    ? formatStreetLink(location.href, view, {
+        entry: streetOpeningDestination,
+        flying: street.savePose().flying,
+        renderer: streetRendererPreference(),
+        quality: streetQuality.preference(),
+        minute: input("street-time").valueAsNumber,
+        clouds: input("street-cloud-cover").valueAsNumber,
+        conditions: streetStatusIsWebgpu ? streetConditions.read() : undefined,
+        lighting: button("street-lighting").getAttribute("aria-pressed") === "true",
+        sidebar: !streetSidebar.hidden,
+        bindless: streetBindlessPreference(),
+      })
+    : formatStreetDestination(view);
   try {
     await navigator.clipboard.writeText(value);
     control.textContent = "Copied";
     window.setTimeout(() => {
-      control.textContent = "Copy view";
+      control.textContent = full ? "Copy link" : "Copy view";
     }, 1200);
   } catch {
     streetXYZ.value = value;
     streetXYZ.setCustomValidity("");
     showStreetDestination(true);
   }
-};
+}
+function openLinkedStreet(link: NonNullable<ReturnType<typeof streetLink>>) {
+  const { minute, clouds, destination, quality, renderer, lighting, sidebar, bindless } = link;
+  // Retain resident geometry when the existing view can use these settings.
+  // Rebuild only Explore for construction-time changes (including the backend).
+  const current = streetOpeningDestination;
+  const reusable =
+    street &&
+    !pausedLocation &&
+    (!renderer || renderer === streetRendererPreference()) &&
+    (bindless === undefined || bindless === streetBindlessPreference()) &&
+    (!quality || JSON.stringify(quality) === JSON.stringify(streetQuality.preference())) &&
+    destination.flying === street.savePose().flying &&
+    destination.roll === (current?.roll ?? 0) &&
+    destination.frameSize?.[1] === current?.frameSize?.[1] &&
+    destination.reducedMotion === Boolean(current?.reducedMotion) &&
+    destination.cloudOffsetKm?.[0] === current?.cloudOffsetKm?.[0] &&
+    destination.cloudOffsetKm?.[1] === current?.cloudOffsetKm?.[1];
+  if (renderer) selectedStreetRenderer = renderer;
+  if (bindless !== undefined) selectedStreetBindlessTextures = bindless;
+  if (quality) streetQuality.applyLink(quality);
+  skipExploreControls = link.skipControls;
+  streetConditions.apply(link.conditions);
+  if (minute !== undefined) input("street-time").valueAsNumber = minute;
+  if (clouds !== undefined) input("street-cloud-cover").valueAsNumber = clouds;
+  if (lighting !== undefined)
+    button("street-lighting").setAttribute("aria-pressed", String(lighting));
+  if (sidebar !== undefined) setStreetSidebarOpen(sidebar);
+  if (reusable && street) {
+    const pose = streetDestinationAngles(destination, street.savePose());
+    if (street.relocate(destination.position, pose.yaw, pose.pitch, pose.fov)) {
+      updateStreetLighting();
+      showStreetDestination(false);
+      get("street-canvas").focus();
+      return;
+    }
+  }
+  if (street || pausedLocation) releaseStreet();
+  openStreetWorld(destination);
+}
 function readStreetDestination(field: HTMLInputElement) {
   if (!atlas) return null;
-  const destination = parseStreetDestination(field.value);
+  const link = pastedStreetLink(field.value);
+  const destination = link?.destination ?? parseStreetDestination(field.value);
   if (!destination) {
     field.setCustomValidity(
-      "Enter X, Y, Z, optionally followed by heading, pitch, and vertical FOV (20–105°).",
+      "Paste an Explore link or enter X, Y, Z, optionally followed by heading, pitch, and vertical FOV (20–105°).",
     );
     field.reportValidity();
     return null;
@@ -3440,7 +3555,7 @@ function readStreetDestination(field: HTMLInputElement) {
     field.reportValidity();
     return null;
   }
-  return destination;
+  return { destination, link };
 }
 button("map-explore-xyz").onclick = () => {
   mapXYZ.setCustomValidity("");
@@ -3452,10 +3567,11 @@ mapXYZ.oninput = () => mapXYZ.setCustomValidity("");
 get<HTMLFormElement>("map-destination-form").onsubmit = (event) => {
   event.preventDefault();
   if (!fpsInputReady) return;
-  const destination = readStreetDestination(mapXYZ);
-  if (!destination) return;
+  const result = readStreetDestination(mapXYZ);
+  if (!result) return;
   mapDestination.close();
-  openStreetWorld(destination);
+  if (result.link) openLinkedStreet(result.link);
+  else openStreetWorld(result.destination);
 };
 streetXYZ.oninput = () => streetXYZ.setCustomValidity("");
 streetDestination.onkeydown = (event) => {
@@ -3467,8 +3583,10 @@ streetDestination.onkeydown = (event) => {
 streetDestination.onsubmit = (event) => {
   event.preventDefault();
   if (!street) return;
-  const destination = readStreetDestination(streetXYZ);
-  if (!destination) return;
+  const result = readStreetDestination(streetXYZ);
+  if (!result) return;
+  const { link, destination } = result;
+  if (link) return openLinkedStreet(link);
   const current = street.savePose();
   const pose = { ...current, ...streetDestinationAngles(destination, current) };
   if (street.relocate(destination.position, pose.yaw, pose.pitch, pose.fov)) {
@@ -3503,6 +3621,32 @@ streetDestination.onsubmit = (event) => {
 const fpsChart = new StreetFpsChart(get("street-fps"), get("street-fps-idle"));
 const showFps = input("street-show-fps"),
   sidebarFps = input("pref-fps");
+const showMemory = input("street-show-memory");
+const memoryPanel = get("street-memory");
+function displayStreetMemory(m: MemorySample) {
+  const mib = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1);
+  memoryPanel.textContent = [
+    `GPU estimate · ${mib(m.total)} MiB · peak ${mib(m.peak)}`,
+    `Buffers ${mib(m.buffers)} · Textures ${mib(m.textures)}`,
+    `Render targets ${mib(m.targets)}`,
+    `Of total · Meshes ${mib(m.geometry)} · Materials ${mib(m.materials)}`,
+    `Packing inputs ${mib(m.packing)} · Pending meshes ${mib(m.pending)}`,
+    m.failures
+      ? `${m.paused ? "Reclaiming" : "Pressure mode"} · ${m.failures} OOM · ${mib(m.reclaimed)} freed`
+      : "No allocation pressure detected",
+    ...(Number.isFinite(m.limit) ? [`Shared cache target ${mib(m.limit)} MiB`] : []),
+    ...(m.deferred ? [`Deferred after pressure · ${m.deferred} resources`] : []),
+    "Viewer requests in MiB · excludes driver overhead",
+  ].join("\n");
+}
+function updateStreetMemory() {
+  memoryPanel.textContent = "Waiting for GPU memory sample…";
+  memoryPanel.hidden = !(
+    street?.setMemoryListener(showMemory.checked ? displayStreetMemory : undefined) &&
+    showMemory.checked
+  );
+}
+showMemory.onchange = updateStreetMemory;
 const showDrawChart = input("street-show-draw-chart");
 const drawChart = new StreetDrawChart(
   get("street-draw-chart"),
@@ -3638,8 +3782,10 @@ function updateStreetLighting() {
   cloudSlider.setAttribute("aria-valuetext", `${cloudCover} percent`);
   if (streetStatusIsWebgpu && oceanLevelMeters !== undefined)
     street?.setOceanLevel(oceanLevelMeters);
-  street?.setLighting(enabled, minute, cloudCover / 100, streetEnvironment);
+  applyStreetLight();
   if (streetCloudNoise) street?.setCloudNoise(streetCloudNoise);
+  if (enabled && streetTerrainNoise) street?.setTerrainNoise(streetTerrainNoise);
+  if (enabled && streetPlantMotion) street?.setPlantMotion(streetPlantMotion);
   if (enabled && streetCloudAssets) street?.setNativeClouds(streetCloudAssets);
   if (streetWaterOptics) street?.setWaterOptics(streetWaterOptics);
   if (streetWaterTileRegion) street?.setWaterTileRegion(streetWaterTileRegion);
@@ -3651,6 +3797,8 @@ function updateStreetLighting() {
       cloudNoise: street.supportsCloudNoise ? true : undefined,
       hdrSky: street.supportsHdrSky ? true : undefined,
       nativeClouds: street.supportsNativeClouds ? true : undefined,
+      plantMotion: streetStatusIsWebgpu ? true : undefined,
+      terrainNoise: streetStatusIsWebgpu ? true : undefined,
     });
   }
 }
@@ -3780,7 +3928,7 @@ function releaseStreet() {
   button("street-flight").disabled = true;
   button("street-flight").setAttribute("aria-pressed", "false");
   button("street-go-to").disabled = true;
-  button("street-copy-view").disabled = true;
+  button("street-copy-link").disabled = button("street-copy-view").disabled = true;
   showStreetDestination(false);
   const mapMode = deferredMapMode;
   deferredMapMode = null;

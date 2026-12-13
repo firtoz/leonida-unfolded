@@ -61,20 +61,20 @@ const heightMip = Uint8Array.of(9, 10, 11, 12);
 const authoredHeight = { width: 1, height: 1, rgba: heightMip };
 
 test.each([
-  { name: "generated", imagePolicy: {}, generateMips: true, levels: 1, bytes: 6 },
+  { name: "generated", imagePolicy: {}, generateMips: true, levels: 1, bytes: 11 },
   {
     name: "native base only",
     imagePolicy: { baseLevelOnly: true as const, authoredMips: [authoredHeight] },
     generateMips: false,
     levels: 1,
-    bytes: 4,
+    bytes: 8,
   },
   {
     name: "authored",
     imagePolicy: { authoredMips: [authoredHeight] },
     generateMips: false,
     levels: 2,
-    bytes: 6,
+    bytes: 12,
   },
 ])(
   "worker-packed terrain height keeps $name mip policy through install and reload",
@@ -87,8 +87,9 @@ test.each([
       const fallback = await loader.read(request);
       const packed = await loader.read({ ...request, terrainHeightUpload: true });
       const upload = packed.event.packedTerrainHeight!;
-      const expected = [{ width: 2, height: 1, channels: Uint8Array.of(3, 4, 7, 8) }];
-      if (levels === 2) expected.push({ width: 1, height: 1, channels: Uint8Array.of(11, 12) });
+      const expected = [{ width: 2, height: 1, channels: Uint8Array.of(3, 4, 2, 1, 7, 8, 6, 5) }];
+      if (levels === 2)
+        expected.push({ width: 1, height: 1, channels: Uint8Array.of(11, 12, 10, 9) });
       expect(fallback.event.image).toBe(image);
       expect(fallback.transfer[0]).toBe(heightBase.buffer);
       expect(packed.event.image).toBeNull();

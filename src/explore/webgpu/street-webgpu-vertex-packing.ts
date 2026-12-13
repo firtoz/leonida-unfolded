@@ -1,3 +1,4 @@
+import type { MeshRequest } from "./street-webgpu-geometry-admission.hot";
 import type { StreetChunk } from "../assets/street-mesh";
 import {
   streetWebgpuVertexPacking as config,
@@ -12,7 +13,7 @@ const growCapacity = (required: number, ceiling = config.batchedBaseLimitBytes) 
 const roadShader = `
 struct Params {
   count:u32, secondUv:u32, thirdUv:u32, weights:u32,
-  tangent:u32, secondTangent:u32, blend:u32,
+  tangent:u32, secondTangent:u32, blend:u32, terrainControls:u32,
 }
 @group(0) @binding(0) var<uniform> params:Params;
 @group(0) @binding(1) var<storage,read> source:array<u32>;
@@ -38,7 +39,11 @@ fn packRoad(@builtin(global_invocation_id) invocation:vec3<u32>){
   output[destination+${layout.tangentOffsetBytes / wordBytes + 1}u]=lane(params.tangent,pair+1u,0u);
   output[destination+${layout.secondaryTangentOffsetBytes / wordBytes}u]=lane(params.secondTangent,pair,0u);
   output[destination+${layout.secondaryTangentOffsetBytes / wordBytes + 1}u]=lane(params.secondTangent,pair+1u,0u);
-  output[destination+${layout.decalBlendOffsetBytes / wordBytes}u]=(lane(params.blend,i/4u,0u)>>((i%4u)*8u))&255u;
+  let shift=(i%4u)*8u;
+  let blend=(lane(params.blend,i/4u,0u)>>shift)&255u;
+  let controls=(lane(params.terrainControls,i/2u,0u)>>((i%2u)*16u))&65535u;
+  output[destination+${layout.decalBlendOffsetBytes / wordBytes}u]=
+    blend | (controls << ${(layout.terrainWetnessOffsetBytes - layout.decalBlendOffsetBytes) * 8}u);
 }
 `;
 
@@ -165,6 +170,7 @@ export class StreetWebgpuVertexPacker {
       mesh.terrainTangents,
       mesh.terrainSecondaryTangents,
       mesh.decalBlend,
+      mesh.terrainControls,
     ]);
   }
 
@@ -173,6 +179,7 @@ export class StreetWebgpuVertexPacker {
     mesh: StreetChunk,
     count: number,
     uv: Float32Array<ArrayBuffer> | undefined,
+    request?: MeshRequest,
   ) {
     if (mesh.roller) return;
     const sources = [mesh.vertices, uv, mesh.normals, mesh.terrainColors, mesh.decalOpacity];
@@ -185,6 +192,7 @@ export class StreetWebgpuVertexPacker {
           baseLayout.strideBytes,
           config.baseLaneBytes,
           sources,
+          request,
         );
   }
 
@@ -351,6 +359,7 @@ export class StreetWebgpuVertexPacker {
     stride: number,
     laneBytesPerVertex: readonly number[],
     sources: readonly VertexLane[],
+    request?: MeshRequest,
   ) {
     const words = new Uint32Array(config.parameterWords);
     words[0] = count;
@@ -368,20 +377,40 @@ export class StreetWebgpuVertexPacker {
       workgroups > device.limits.maxComputeWorkgroupsPerDimension
     )
       return;
-    const input = device.createBuffer({
+    const inputDescriptor: GPUBufferDescriptor = {
       label: kernel.label + " input",
       size: Math.max(wordBytes, inputBytes),
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
-    });
-    const params = device.createBuffer({
+    };
+    const paramsDescriptor: GPUBufferDescriptor = {
       size: words.byteLength,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
-    const output = device.createBuffer({
+    };
+    const outputDescriptor: GPUBufferDescriptor = {
       label: kernel.label + " output",
       size: outputBytes,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_SRC,
-    });
+    };
+
+    let input: GPUBuffer, params: GPUBuffer, output: GPUBuffer;
+    if (request) {
+      const buffers = request.admission.take(request.mesh, request.frame, [
+        inputDescriptor,
+        paramsDescriptor,
+        outputDescriptor,
+        {
+          label: "Explore base indices",
+          size: Math.ceil(request.mesh.indices.byteLength / wordBytes) * wordBytes,
+          usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        },
+      ]);
+      if (!buffers) return null;
+      [input, params, output, request.indices] = buffers;
+    } else {
+      input = device.createBuffer(inputDescriptor);
+      params = device.createBuffer(paramsDescriptor);
+      output = device.createBuffer(outputDescriptor);
+    }
     for (const [i, data] of sources.entries()) {
       if (!data) continue;
       const offset = words[i + 1] * wordBytes;

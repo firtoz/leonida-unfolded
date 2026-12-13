@@ -1,9 +1,16 @@
+import { environmentBrdfShader } from "./street-webgpu-environment-brdf";
+import { displayTransferShader, filmicShader } from "./street-webgpu-display";
 import { rendererReview } from "../inspection/street-renderer-review";
+import { materialDaylightShader } from "./street-webgpu-daylight";
+import { foliageLightingShader } from "./street-webgpu-foliage-lighting";
+import { terrainWaterLightShader } from "./street-webgpu-terrain-water";
+import { branchWindShader } from "./street-webgpu-branch-wind";
 import { streetWebgpuInstancePaletteShader } from "./street-webgpu-instance-palette";
 import { streetDirectionalAmbientShader } from "./street-webgpu-directional-ambient";
 import { streetFoliageCoverageShader } from "./street-webgpu-foliage-coverage";
 import { streetWebgpuFoliageDirectShader } from "./street-webgpu-foliage-rays";
 import { streetWebgpuFoliageRays as foliageRayConstants } from "./street-webgpu-foliage-ray-constants";
+import { plantLevelSettings as plantLevels } from "../foliage/street-plant-level-constants";
 import { streetWebgpuInteriorShader } from "./street-webgpu-interior";
 import { streetWebgpuRoomShader } from "./street-webgpu-room-material";
 import {
@@ -22,7 +29,7 @@ import { streetWebgpuSkyIrradianceSampling } from "./street-webgpu-sky-irradianc
 import { streetAerialHazeShader } from "../environment/street-aerial-haze";
 import { streetWebgpuWaterShader } from "./street-webgpu-water-shader";
 import { streetWebgpuSurfaceLayersShader } from "./street-webgpu-surface-layers";
-import { streetWebgpuTerrainShader } from "./street-webgpu-terrain";
+import { streetWebgpuTerrainShader, terrainSurfaceNormalShader } from "./street-webgpu-terrain";
 import { streetWebgpuRoadShader } from "./street-webgpu-road";
 import {
   roadParallaxFadeStartMeters,
@@ -58,12 +65,20 @@ import {
 } from "../foliage/street-vegetation";
 import {
   streetWebgpuBindless,
+  streetGroundSunReflection,
+  streetEnvironmentBrdf,
+  streetSpecularAa,
+  streetOutdoorContrast as outdoor,
   streetWebgpuFrameQuality,
   streetWebgpuOpacitySnormDecode,
   streetWebgpuLayeredPlacementAttributes,
   streetWebgpuSurfaceCutout,
   streetWebgpuGrassCoveragePhasePixels,
+  streetWebgpuGrassAlpha,
+  streetWebgpuVegetationColorAnisotropy,
   streetWebgpuPropNormalMode,
+  streetWebgpuPlantSurface,
+  streetDisplay,
   streetWebgpuVertexFlags,
   streetWebgpuTerrainProjectionMode as terrainProjection,
   streetWebgpuTerrainCellBatch as terrainBatchLayout,
@@ -78,10 +93,10 @@ export const frameShader = `
 struct Frame {
   camera: mat4x4<f32>,
   eye: vec4<f32>,
-  sunDirection: vec4<f32>,
-  sunlight: vec4<f32>,
-  skyLight: vec4<f32>,
-  groundLight: vec4<f32>,
+  sunDirection: vec4<f32>, // w: horizontal plant wind X
+  sunlight: vec4<f32>, // w: horizontal plant wind Y
+  skyLight: vec4<f32>, // w: accumulated surface wetness
+  groundLight: vec4<f32>, // w: filmic gain, zero for the original curve
   horizon: vec4<f32>,
   zenith: vec4<f32>,
   fog: vec4<f32>,
@@ -100,11 +115,11 @@ struct Frame {
 ${streetWebgpuSkyIrradianceSampling}
 `;
 export const colorShader = `
-fn linearColor(c: vec3<f32>) -> vec3<f32> {
-  return select(c / 12.92, pow((c + .055) / 1.055, vec3(2.4)), c >= vec3(.04045));
-}
-fn srgbColor(c: vec3<f32>) -> vec3<f32> {
-  return select(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - .055, c >= vec3(.0031308));
+${displayTransferShader}
+${filmicShader}
+fn displaySceneRadiance(light: vec3f) -> vec3f {
+  if (frame.groundLight.w > 0.) { return srgbColor(filmicLight(light,frame.groundLight.w)); }
+  return srgbColor(light/(1.0+${streetDisplay.originalShoulder}*light));
 }
 fn safeNormalize(v: vec3<f32>) -> vec3<f32> {
   return v * inverseSqrt(max(dot(v, v), 1e-12));
@@ -182,6 +197,7 @@ export const shader = (
   contactShadowDetail = false,
   directFoliageRays = false,
   terrainLipShadows = false,
+  terrainSurfaceNormals = false,
 ) => `
 ${bindless ? `enable ${streetWebgpuBindless.wgslExtension};` : ""}
 ${foliageCoverage ? streetFoliageCoverageShader : ""}
@@ -203,6 +219,7 @@ ${
 }
 @group(${bindless ? streetWebgpuShadowBindGroup : 1}) @binding(3) var detailNormal: texture_2d<f32>;
 @group(${bindless ? streetWebgpuShadowBindGroup : 1}) @binding(4) var detailNormalSampler: sampler;
+@group(${bindless ? streetWebgpuShadowBindGroup : 1}) @binding(${streetWebgpuPlantSurface.specBinding}) var plantSpec: texture_2d<f32>;
 override alphaCutout: bool = false;
 override foliageEdgePass: u32 = 0u;
 override inspectionPremultiply: bool = false;
@@ -210,27 +227,85 @@ fn inspectionOutput(color: vec4f) -> vec4f {
   if (inspectionPremultiply) { return vec4f(color.rgb * color.a, color.a); }
   return color;
 }
-fn foliageEdgeColor(color: vec4f, alpha: f32) -> vec4f {
+// Approximate the sampler's mip-zero boundary in texel space. Oblique
+// cards can stay resolved along their short axis under anisotropic sampling.
+// Evaluate before discard so the core, color and history see the same quad.
+fn grassCoverageAlpha(sampled: vec4f, uv: vec2f, map: texture_2d<f32>, visibility: f32) -> vec4f {
+  if (!alphaCutout || surfaceMaterial.normal.z != ${streetWebgpuSurfaceCutout.grassCoverage}.0) {
+    return sampled;
+  }
+  let size = vec2f(textureDimensions(map));
+  let dx = dpdx(uv) * size;
+  let dy = dpdy(uv) * size;
+  let major2 = max(dot(dx,dx),dot(dy,dy));
+  let area = dx.x * dy.y - dx.y * dy.x;
+  let minified = major2 > ${streetWebgpuVegetationColorAnisotropy ** 2}.0 || area * area > major2;
+  let amount = saturate(sampled.a * surfaceMaterial.alternate.x);
+  let cut = ${streetWebgpuGrassAlpha.minifiedCutoff};
+  // Resolve a narrow band around the cut as fractional coverage when the
+  // renderer has a separate edge pass. Single-pass cutouts stay binary.
+  let distant = select(smoothstep(0.,2.*cut,amount),step(cut,amount),
+    foliageEdgePass == ${streetWebgpuFoliageEdgePass.cutout}u);
+  // Fold placement visibility into the same fractional edge for color and
+  // temporal depth. A stationary screen-door pattern would survive TAA.
+  let edge = foliageEdgePass != ${streetWebgpuFoliageEdgePass.cutout}u;
+  let resolved = saturate(amount * ${streetWebgpuGrassAlpha.resolvedGain}.0);
+  return vec4f(sampled.rgb, select(resolved, distant, minified) * select(1., visibility, edge));
+}
+
+fn scaledFoliageAlpha(alpha: f32) -> f32 {
+  // Packed blades already applied their own gain before the mip test.
+  return select(alpha, saturate(alpha * surfaceMaterial.alternate.x),
+    surfaceMaterial.normal.z == ${streetWebgpuSurfaceCutout.treeCoverage}.0);
+}
+fn scaledFoliageCoverage() -> bool {
+  let mode = surfaceMaterial.normal.z;
+  return mode == ${streetWebgpuSurfaceCutout.treeCoverage}.0 ||
+    mode == ${streetWebgpuSurfaceCutout.grassCoverage}.0;
+}
+fn foliageCoverage(alpha: f32, position: vec4f) -> f32 {
+  if (scaledFoliageCoverage()) {
+    return scaledFoliageAlpha(alpha);
+  }
+  // The vertical projection row includes camera rotation. Its length gives the
+  // focal scale even with roll. Fragment position.w is reciprocal clip depth.
+  let focal = length(vec3(frame.camera[0].y,frame.camera[1].y,frame.camera[2].y));
+  let footprint = 2.0 / (frame.viewport.y * focal * position.w);
+  let minified = smoothstep(${streetWebgpuFoliageEdgeAlpha.resolvedMetersPerPixel},
+    ${streetWebgpuFoliageEdgeAlpha.clumpMetersPerPixel},footprint);
+  // Retain filtered coverage at thin blade tips and roots. Reach full
+  // opacity at the same boundary where the depth-writing pass takes over.
+  let resolved = alpha / ${streetWebgpuFoliageEdgeAlpha.end};
+  // Approximate two overlapping blade edges, rising to six at distance. Their
+  // uncovered fractions multiply, reaching zero at the opaque core.
+  let uncovered = 1.0 - resolved;
+  let pair = uncovered * uncovered;
+  let coverage = mix(1.0-pair,1.0-pair*pair*pair,minified);
+  return coverage;
+}
+fn foliageEdgeColor(color: vec4f, alpha: f32, position: vec4f) -> vec4f {
   if (foliageEdgePass != ${streetWebgpuFoliageEdgePass.edge}u) { return color; }
-  let coverage = smoothstep(${streetWebgpuFoliageEdgeAlpha.start},${streetWebgpuFoliageEdgeAlpha.end},alpha);
-  return inspectionOutput(vec4f(color.rgb,coverage));
+  return inspectionOutput(vec4f(color.rgb,foliageCoverage(alpha,position)));
 }
 fn rejectsDiffuse(alpha: f32, v: Vertex) -> bool {
   if (!alphaCutout) { return false; }
-  if (foliageEdgePass == ${streetWebgpuFoliageEdgePass.core}u) {
-    return alpha < ${streetWebgpuFoliageEdgeAlpha.end};
-  }
-  if (foliageEdgePass == ${streetWebgpuFoliageEdgePass.edge}u) {
-    return alpha <= ${streetWebgpuFoliageEdgeAlpha.start} || alpha >= ${streetWebgpuFoliageEdgeAlpha.end};
-  }
-  if (surfaceMaterial.normal.z == 0.0) { return alpha < ${streetDiffuseCutoutAlpha}; }
   let parameters = surfaceMaterial.alternate.xyz;
   let treeCoverage = surfaceMaterial.normal.z == ${streetWebgpuSurfaceCutout.treeCoverage}.0;
+  if (foliageEdgePass != ${streetWebgpuFoliageEdgePass.cutout}u) {
+    let amount = scaledFoliageAlpha(alpha);
+    let opaque = select(${streetWebgpuFoliageEdgeAlpha.end}, 1.0, scaledFoliageCoverage());
+    if (foliageEdgePass == ${streetWebgpuFoliageEdgePass.core}u) { return amount < opaque; }
+    if (foliageEdgePass == ${streetWebgpuFoliageEdgePass.historyDepth}u) {
+      return amount >= opaque || foliageCoverage(alpha,v.position) < ${streetWebgpuFoliageEdgeAlpha.historyCoverage};
+    }
+    return amount <= 0.0 || amount >= opaque;
+  }
+  if (surfaceMaterial.normal.z == 0.0) { return alpha < ${streetDiffuseCutoutAlpha}; }
   if (treeCoverage || surfaceMaterial.normal.z == ${streetWebgpuSurfaceCutout.grassCoverage}.0) {
     let pixel = v.position.xy + vec2f(${streetWebgpuGrassCoveragePhasePixels});
     let threshold = fract(${streetVegetationDither.scale} * fract(dot(pixel,
       vec2f(${streetVegetationDither.x}, ${streetVegetationDither.y}))));
-    let coverage = clamp(alpha * parameters.x, 0.0, 1.0);
+    let coverage = scaledFoliageAlpha(alpha);
     return alpha <= 0.0 || (treeCoverage && coverage <= 0.0) || threshold > coverage;
   }
   var cutoff = parameters.x;
@@ -243,6 +318,7 @@ fn rejectsDiffuse(alpha: f32, v: Vertex) -> bool {
   // An authored zero cutoff still leaves fully transparent texels invisible.
   return alpha <= 0.0 || alpha < cutoff;
 }
+override groundSurface: bool = false;
 override alphaBlend: bool = false;
 override fullDecalTint: bool = false;
 override frontOnlyDecal: bool = false;
@@ -258,13 +334,19 @@ struct Vertex {
   @location(4) @interpolate(flat) material: f32,
   @location(5) @interpolate(flat) flags: u32,
   @location(6) bitangentAndOpacity: vec4<f32>,
-  @location(7) secondaryUv: vec2<f32>,
-  @location(8) thirdUv: vec2<f32>,
+  // Sharing the two additional UV pairs leaves room for a second
+  // signed, interpolated bitangent without another inter-stage location.
+  @location(7) layerUvs: vec4f, // secondary xy, third zw
+  @location(8) secondaryBitangent: vec3f,
   @location(9) roadWeights: vec4<f32>,
-  @location(10) atlasUv: vec2<f32>,
+  // PXM uses local textures at every distance, leaving this interpolator
+  // free for the tangent-space view and step control.
+  @location(10) atlasUvOrParallax: vec4f,
   @location(11) roadTangent: vec4<f32>,
   @location(12) secondaryTangent: vec4<f32>,
-  @location(13) decalBlend: f32,
+  // Share one interpolator so front-facing fragments stay within 16 inputs.
+  // PXM uses zw for COLOR2.R (relief) and COLOR2.A (water retention).
+  @location(13) decalBlendAndPlantLight: vec4f,
   @location(14) @interpolate(flat) vegetationCoverage: f32,
 }
 ${colorShader}
@@ -315,7 +397,7 @@ fn buildVertex(point: vec4<f32>, uv: vec2<f32>,
   let decalOffset = select(vec3(0.0),safeNormalize(normal.xyz) * ${streetFrontDecalNormalOffsetMeters},frontOnlyDecal);
   let navigationOffset = select(0.0,${streetNavigationStyle.offsetMeters},point.w == ${streetNavigationStyle.materialId}.0);
   let clipPoint = point.xyz + decalOffset + vec3(0.0,0.0,navigationOffset);
-  return Vertex(frame.camera * vec4(clipPoint, 1.0), materialUv, point.xyz, normal.xyz, color, point.w, u32(atlasIndex != 0u) * ${streetWebgpuVertexFlags.projected}u, vec4(vec3(0.0),normal.w * ${streetWebgpuOpacitySnormDecode}), vec2(0.0), vec2(0.0), vec4(0.0), materialUv, vec4(0.0), vec4(0.0), 0.0, 1.0);
+  return Vertex(frame.camera * vec4(clipPoint, 1.0), materialUv, point.xyz, normal.xyz, color, point.w, u32(atlasIndex != 0u) * ${streetWebgpuVertexFlags.projected}u, vec4(vec3(0.0),normal.w * ${streetWebgpuOpacitySnormDecode}), vec4f(0.), vec3f(0.), vec4(0.0), vec4f(materialUv,0.0,0.0), vec4(0.0), vec4(0.0), vec4f(0.0, 1.0, 0.0, 0.0), 1.0);
 }
 @vertex fn vertexMain(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
   @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>,
@@ -329,11 +411,18 @@ ${
 }
 }
 ${streetWebgpuInstanceTransformShader}
-fn vegetationCoverage(position: vec3<f32>) -> f32 {
+fn vegetationCoverage(position: vec3<f32>, onset: f32) -> f32 {
   let range = surfaceMaterial.vegetation.xyz;
   if (range.y <= 0.0) { return 1.0; }
   let distance = length(position - frame.eye.xyz);
   if (range.x >= range.y) { return select(0.0, 1.0, distance <= range.y); }
+  if (range.z == ${plantLevels.packedFadeMode}.0) {
+    let edge = max(0., range.y - (range.y - range.x) * onset);
+    let fade = saturate(1. - (distance - edge) / ${plantLevels.fadeWidthMeters}.0);
+    let levels = ${plantLevels.fadeByteMaximum}.0;
+    let stored = floor(fade * levels) / levels;
+    return select(0., stored * stored, fade * fade > ${plantLevels.minimumVisibility});
+  }
   if (range.z > 0.0) { return clamp((range.y - distance) / (range.y - range.x), 0.0, 1.0); }
   return 1.0 - smoothstep(range.x, range.y, distance);
 }
@@ -342,7 +431,7 @@ fn buildRigidVertex(point: vec4<f32>, uv: vec2<f32>, normal: vec4<f32>, tint: ve
   let world = rotateRigid(point.xyz*scale.xxy,rotation)+position;
   let transformed = safeNormalize(rotateRigid(normal.xyz/scale.xxy,rotation));
   var result = buildVertex(vec4(world,point.w),uv,vec4(transformed,normal.w),tint,0u);
-  result.vegetationCoverage = vegetationCoverage(position);
+  result.vegetationCoverage = vegetationCoverage(position, 0.);
   return result;
 }
 @vertex fn vertexRigid(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
@@ -364,37 +453,81 @@ fn buildRigidVertex(point: vec4<f32>, uv: vec2<f32>, normal: vec4<f32>, tint: ve
   result.roadTangent = vec4(rotateRigid(tangent.xyz*scale.xxy,rotation),tangent.w);
   return result;
 }
+${branchWindShader}
 fn buildAffineVertex(point: vec4<f32>, uv: vec2<f32>, normal: vec4<f32>, tint: vec4<f32>,
-  position: vec3<f32>, row0: vec3<f32>, row1: vec3<f32>, row2: vec3<f32>, tangent: vec4<f32>) -> Vertex {
+  position: vec3<f32>, row0: vec3<f32>, row1: vec3<f32>, row2: vec3<f32>, tangent: vec4<f32>,
+  onset: f32) -> Vertex {
   let transform = transpose(mat3x3(row0, row1, row2));
   let cx = cross(row1, row2);
   let cy = cross(row2, row0);
   let cz = cross(row0, row1);
   let determinant = dot(row0, cx);
-  let world = transform * point.xyz + position;
+  var local = point;
+  let facing = facingGrass(point.w) && tangent.w != 0.;
+  var cardNormal: vec3f;
+  var cardTangent: vec4f;
+  if (facing) {
+    let camera = transpose(frame.camera);
+    let right = safeNormalize(camera[0].xyz);
+    let up = safeNormalize(camera[1].xyz);
+    // cross(screenRight, screenUp) points back at the eye.
+    cardNormal = safeNormalize(camera[3].xyz);
+    cardTangent = grassTangent(tangent.w, right, up);
+    local = faceGrass(point, transform, normal.xyz, tangent, right, up, cardNormal);
+  }
+  let offset = plantOffset(local,transform,tint,normal,vec2f(frame.sunDirection.w,frame.sunlight.w),position,tangent);
+  let world = offset + position;
   let transformed = safeNormalize(transpose(mat3x3(cx, cy, cz)) * normal.xyz * sign(determinant));
-  var result = buildVertex(vec4(world, point.w), uv, vec4(transformed, normal.w), tint, 0u);
-  result.roadTangent = vec4(transform * tangent.xyz, tangent.w * select(1.0, -1.0, determinant < 0.0));
+  var result = buildVertex(vec4(world, plantMaterial(point.w)), uv, vec4(transformed, normal.w), tint, 0u);
+  result.roadTangent = vec4(safeNormalize(transform * tangent.xyz), tangent.w * select(1.0, -1.0, determinant < 0.0));
+  if (surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.authoredGrass}u) {
+    // The material basis uses rotation only. Blade height can vary
+    // independently of the footprint and the wind bends positions only.
+    let axes = mat3x3f(safeNormalize(transform[0]),safeNormalize(transform[1]),safeNormalize(transform[2]));
+    result.normal = safeNormalize(axes * normal.xyz);
+    result.roadTangent = vec4(safeNormalize(axes * tangent.xyz),tangent.w);
+    result.secondaryTangent = vec4(axes[2],0.);
+  } else if (surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.authoredTree}u) {
+    // Wind cards carry three independent interpolants. A crossed pair
+    // reconstructed after interpolation can invert a curved petal's rim.
+    let b = -result.roadTangent.w * cross(result.roadTangent.xyz, transformed);
+    result.bitangentAndOpacity = vec4(b, result.bitangentAndOpacity.w);
+  }
+  if (facing) {
+    result.normal = cardNormal;
+    result.roadTangent = cardTangent;
+  }
   result.flags |= u32(determinant < 0.0)*${streetWebgpuVertexFlags.mirrored}u;
-  result.vegetationCoverage = vegetationCoverage(position);
+  // Approximate self-shading within a plant independently of the normals
+  // on its leaf cards. Use local height so the gradient scales with the plant.
+  if (surfaceMaterial.vegetation.w != 0.0) {
+    let top = smoothstep(0.0, ${outdoor.lowPlantHeightMeters}, point.z);
+    result.decalBlendAndPlantLight.y = mix(${outdoor.lowPlantBase}, ${outdoor.lowPlantTop}, top);
+    if (surfaceMaterial.normal.z == ${streetWebgpuSurfaceCutout.treeCoverage}.0) {
+      let facing = saturate(.5 + .5 * dot(safeNormalize(offset), frame.sunDirection.xyz));
+      result.decalBlendAndPlantLight.y = ${outdoor.treeBase} + ${outdoor.treeSunFacingGain} * facing * top;
+    }
+  }
+  result.vegetationCoverage = vegetationCoverage(position, onset);
   return result;
 }
 @vertex fn vertexAffine(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
   @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>, @location(4) position: vec3<f32>,
-  @location(5) row0: vec3<f32>, @location(6) row1: vec3<f32>, @location(7) row2: vec3<f32>) -> Vertex {
-  return buildAffineVertex(point, uv, normal, tint, position, row0, row1, row2, vec4(0.0));
+  @location(5) row0: vec3<f32>, @location(6) row1: vec3<f32>, @location(7) row2: vec3<f32>,
+  @location(${packedTintAttributes.instanceColor}) controls: vec4f) -> Vertex {
+  return buildAffineVertex(point, uv, normal, tint, position, row0, row1, row2, vec4(0.0), controls.w);
 }
 @vertex fn vertexAffineNormal(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
   @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>, @location(4) position: vec3<f32>,
   @location(5) row0: vec3<f32>, @location(6) row1: vec3<f32>, @location(7) row2: vec3<f32>,
-  @location(8) tangent: vec4<f32>) -> Vertex {
-  return buildAffineVertex(point, uv, normal, tint, position, row0, row1, row2, tangent);
+  @location(8) tangent: vec4<f32>, @location(${packedTintAttributes.instanceColor}) controls: vec4f) -> Vertex {
+  return buildAffineVertex(point, uv, normal, tint, position, row0, row1, row2, tangent, controls.w);
 }
 fn applyPackedTint(vertex: Vertex, instanceColor: vec4<f32>, weights: vec2<f32>) -> Vertex {
   var result = vertex;
   if (vertex.material == ${nativePackedTintMaterial}.0) {
     result.tint = vec4(1.0, 1.0, 1.0, 0.0);
-    if (instanceColor.w == ${nativePackedTintInstanceTag}.0) {
+    if (surfaceMaterial.vegetation.z == ${plantLevels.packedFadeMode}.0 || instanceColor.w == ${nativePackedTintInstanceTag}.0) {
       result.tint = vec4(mix(vec3(1.0), instanceColor.rgb * instanceColor.rgb, weights.x), weights.y);
     }
   } else if (vertex.material == ${nativeRegionTintMaterial}.0 && instanceColor.w == ${nativeRegionTintInstanceTag}.0) {
@@ -406,21 +539,21 @@ fn applyPackedTint(vertex: Vertex, instanceColor: vec4<f32>, weights: vec2<f32>)
   @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>, @location(4) position: vec3<f32>,
   @location(5) row0: vec3<f32>, @location(6) row1: vec3<f32>, @location(7) row2: vec3<f32>,
   @location(${packedTintAttributes.instanceColor}) instanceColor: vec4<f32>, @location(${packedTintAttributes.vertexTint}) weights: vec2<f32>) -> Vertex {
-  return applyPackedTint(buildAffineVertex(point, uv, normal, tint, position, row0, row1, row2, vec4(0.0)), instanceColor, weights);
+  return applyPackedTint(buildAffineVertex(point, uv, normal, tint, position, row0, row1, row2, vec4(0.0), instanceColor.w), instanceColor, weights);
 }
 @vertex fn vertexPackedTintNormal(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
   @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>, @location(4) position: vec3<f32>,
   @location(5) row0: vec3<f32>, @location(6) row1: vec3<f32>, @location(7) row2: vec3<f32>, @location(8) tangent: vec4<f32>,
   @location(${packedTintAttributes.instanceColor}) instanceColor: vec4<f32>, @location(${packedTintAttributes.vertexTint}) weights: vec2<f32>) -> Vertex {
-  return applyPackedTint(buildAffineVertex(point, uv, normal, tint, position, row0, row1, row2, tangent), instanceColor, weights);
+  return applyPackedTint(buildAffineVertex(point, uv, normal, tint, position, row0, row1, row2, tangent, instanceColor.w), instanceColor, weights);
 }
 fn layeredPlacementVertex(vertex: Vertex, tint: vec4<f32>, secondaryUv: vec2<f32>, blend: f32) -> Vertex {
   var result = vertex;
   if (result.material != ${standardPaletteMaterial}.0 && result.material != ${nativePaletteMaterial}.0) {
     result.tint = vec4(linearColor(tint.rgb),tint.a);
   }
-  result.decalBlend = blend;
-  result.secondaryUv = secondaryUv;
+  result.decalBlendAndPlantLight.x = blend;
+  result.layerUvs = vec4f(secondaryUv, 0., 0.);
   return result;
 }
 @vertex fn vertexCompactDecal(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
@@ -440,7 +573,7 @@ fn layeredPlacementVertex(vertex: Vertex, tint: vec4<f32>, secondaryUv: vec2<f32
   @location(${layeredPlacement.secondaryUv}) secondaryUv: vec2<f32>, @location(${layeredPlacement.blend}) blend: vec4<f32>,
   @location(${layeredPlacement.position}) position: vec3<f32>, @location(${layeredPlacement.rotationOrRow0}) row0: vec3<f32>,
   @location(${layeredPlacement.scaleOrRow1}) row1: vec3<f32>, @location(${layeredPlacement.row2}) row2: vec3<f32>) -> Vertex {
-  let vertex = buildAffineVertex(point,uv,normal,tint,position,row0,row1,row2,vec4(0.0));
+  let vertex = buildAffineVertex(point,uv,normal,tint,position,row0,row1,row2,vec4(0.0),0.);
   return layeredPlacementVertex(vertex,tint,secondaryUv,blend.x);
 }
 @vertex fn vertexRoad(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
@@ -459,36 +592,47 @@ fn buildRoadVertex(point: vec4f, uv: vec2f, normal: vec4f, tint: vec4f, secondar
   } else if (layeredVertexTint && point.w != ${standardPaletteMaterial}.0 && point.w != ${nativePaletteMaterial}.0) {
     result.tint = vec4(linearColor(tint.rgb),tint.a);
   }
-  result.decalBlend = blend.x;
+  result.decalBlendAndPlantLight.x = blend.x;
   result.uv = uv;
-  result.secondaryUv = secondaryUv;
-  result.thirdUv = thirdUv;
+  result.layerUvs = vec4f(secondaryUv, thirdUv);
   result.roadWeights = weights;
   result.roadTangent = tangent;
   result.secondaryTangent = secondTangent;
-  if (road.terrainFlags.z == ${terrainProjection.spxStatic}.0) {
+  let projectedSpx = road.terrainFlags.z == ${terrainProjection.spxProjected}.0;
+  let localSpx = road.terrainFlags.z == ${terrainProjection.spxLocal}.0;
+  if (road.terrainFlags.z == ${terrainProjection.spxStatic}.0 || projectedSpx || localSpx) {
     let n = safeNormalize(normal.xyz);
     let primary = cross(tangent.xyz,n)*(-tangent.w);
-    let alternate = cross(secondTangent.xyz,n)*secondTangent.w;
-    // The three spare fields carry the interpolated alternate bitangent on SPX.
-    result.roadTangent.w = alternate.x;
-    result.secondaryTangent.w = alternate.y;
-    result.bitangentAndOpacity = vec4(primary,alternate.z);
+    result.secondaryBitangent = cross(secondTangent.xyz,n)*secondTangent.w;
+    result.bitangentAndOpacity = vec4(primary,1.);
+    result.secondaryTangent.w = blend.z;
     let radial = length(point.xyz-frame.eye.xyz);
     let fade = clamp((${spxLayout.displacementEndMeters}.0-radial)/${spxLayout.displacementEndMeters - spxLayout.displacementStartMeters}.0,0.0,1.0);
-    result.decalBlend = blend.x * fade;
+    result.decalBlendAndPlantLight.x = select(blend.x * fade, blend.x, projectedSpx || localSpx);
   }
-  if (road.terrainVertexFlags.w == ${pxm.fixedPrimaryMode}.0) {
+  if (road.terrainVertexFlags.w != 0.0) {
     let n = safeNormalize(normal.xyz);
     let t = tangent.xyz;
+    // PXM exports the primary bitangent per vertex. The
+    // packed tangent stream stores +1 when the negative sign bit is set.
     let b = cross(t,n)*(-tangent.w);
     let d = point.xyz-frame.eye.xyz;
     let distanceRamp = clamp((length(d)-${pxm.fadeStartMeters}.0)/${pxm.fadeSpanMeters}.0,0.0,1.0);
     let fade = (1.0-result.bitangentAndOpacity.w)*(1.0-distanceRamp);
-    // MS 0x2112 exports the signed bitangent separately for material normals.
+    result.decalBlendAndPlantLight.z = result.bitangentAndOpacity.w;
+    result.decalBlendAndPlantLight.w = blend.y;
     result.bitangentAndOpacity = vec4(b,fade);
-    result.secondaryTangent = vec4(dot(t,d),dot(b,d),dot(n,d),
+    result.atlasUvOrParallax = vec4(dot(t,d),dot(b,d),dot(n,d),
       ${pxm.baseStepControl}+${pxm.distanceStepControl}*distanceRamp);
+    result.secondaryTangent.w = blend.z;
+    if (any(road.uvLanes != vec4f(0.0)) || road.staticDetail1.x != 0.) {
+      // The primary sign is already in b. Use its old lane and the unused
+      // foliage multiplier for the alternate frame's view XY.
+      let otherB = cross(secondTangent.xyz,n)*secondTangent.w;
+      result.secondaryBitangent = otherB;
+      result.roadTangent.w = dot(secondTangent.xyz,d);
+      result.decalBlendAndPlantLight.y = dot(otherB,d);
+    }
   } else if (road.featureFlags.w != 0.0) {
     let n = safeNormalize(normal.xyz);
     let tangent = secondTangent.xyz;
@@ -506,8 +650,42 @@ fn surfaceNormalOf(v: Vertex) -> vec3<f32> {
 ${visibilityShader(receiveShadows, bindless ? streetWebgpuBindless.shadowBindGroup : undefined, localShadows, overheadOcclusion, terrainLipShadows)}
 ${contactShadowDetail ? streetWebgpuSoftContactShadowShader : ""}
 ${directionalAmbient ? streetDirectionalAmbientShader : ""}
+fn filteredRoughness(n: vec3f, roughness: f32) -> f32 {
+  let dx=dpdx(n);
+  let dy=dpdy(n);
+  let variance=min(${streetSpecularAa.maxVariance},(dot(dx,dx)+dot(dy,dy))*${streetSpecularAa.varianceScale});
+  return saturate(roughness+sqrt(variance));
+}
+
+${terrainWaterLightShader}
+struct GroundResponse {
+  roughness: f32,
+  water: SurfaceWater,
+  transmission: f32,
+  resolved: bool,
+}
+const dryGround = GroundResponse(${streetGroundSunReflection.perceptualRoughness},drySurface,0.,false);
+
+${environmentBrdfShader}
+${foliageLightingShader}
+${materialDaylightShader}
+
+// GGX with height-correlated Smith visibility. The diffuse light packet already
+// includes the Lambert normalization, so the distribution omits its matching pi.
+fn sunReflection(n: vec3f, view: vec3f, sun: vec3f, nl: f32, f0: f32, alpha2: f32) -> f32 {
+  let nv = saturate(dot(n, view));
+  if (nv <= 0.0 || nl <= 0.0) { return 0.0; }
+  let h = safeNormalize(view + sun);
+  let nh = saturate(dot(n, h));
+  let d = 1.0 + (alpha2 - 1.0) * nh * nh;
+  let distribution = alpha2 / (d * d);
+  let gv = nl * sqrt(alpha2 + (1.0 - alpha2) * nv * nv);
+  let gl = nv * sqrt(alpha2 + (1.0 - alpha2) * nl * nl);
+  let fresnel = mix(f0, 1.0, pow(1.0 - saturate(dot(view, h)), 5.0));
+  return distribution * fresnel * (0.5 * nl / (gv + gl));
+}
 fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: bool, normalOverride: vec3<f32>,
-    useNormalForShade: bool, interior: vec4<f32>, rasterFacingNormal: bool) -> vec4<f32> {
+    useNormalForShade: bool, interior: vec4<f32>, rasterFacingNormal: bool, plant: PlantMaterial, response: GroundResponse) -> vec4<f32> {
   var n = surfaceNormalOf(v);
   ${terrainLipShadows ? "let geometricFace = cross(dpdx(v.world), -dpdy(v.world));" : ""}
   if (useNormalForShade && dot(normalOverride,normalOverride)>0.0) { n = normalOverride; }
@@ -534,7 +712,7 @@ fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: 
       base = srgbColor(linearColor(base) * mix(vec3(1.0), v.tint.rgb, sampled.a));
     }
     if (packedVegetationTint && v.material == ${nativePackedTintMaterial}.0 && v.tint.a > 0.0) {
-      base = srgbColor(linearColor(base) * mix(vec3(1.0), v.tint.rgb, v.tint.a));
+      base = grassTint(base, v.tint, plant);
     }
     shade = mix(1.0, shade, .55);
   }
@@ -542,7 +720,10 @@ fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: 
   var shaded = base * shade;
   if (frame.eye.w != 0.0) {
     n = select(n, normalOverride, dot(normalOverride, normalOverride) > 0.0);
-    n = select(n, -n, !rasterFacingNormal && dot(n, toward) < 0.0);
+    // A resolved tangent-space normal can point away from the camera on
+    // steep bumps. Keep its signed incidence for the two sunlight lobes.
+    let resolvedGround = groundSurface && layered && response.resolved;
+    n = select(n, -n, !resolvedGround && !rasterFacingNormal && dot(n, toward) < 0.0);
     let skyWeight = n.z * .5 + .5;
     var skyTransmission = 1.0;
     ${
@@ -556,8 +737,6 @@ fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: 
     var hemisphere = vec2(skyWeight,1.0-skyWeight);
     ${directionalAmbient ? "hemisphere = directionalAmbientWeights(v.position,skyWeight);" : ""}
     var ambient = ambientIrradiance(n,hemisphere,skyTransmission);
-    ${foliageCoverage ? `if ((u32(frame.viewport.z) & ${streetWebgpuFrameQuality.foliageCoverage}u) != 0u && !alphaCutout && interior.a <= 0.0) { ambient *= 1.0 - groundFoliageObscurance(v.world, n); }` : ""}
-    ${overheadOcclusion ? "if (!alphaBlend && !interiorPortalEnabled && interior.a <= 0.0) { ambient *= overheadAmbientMultiplier(v.world, n); }" : ""}
     let incidence = dot(n, frame.sunDirection.xyz);
     var cascade = shadowVisibility(v.world,n,frame.sunDirection.xyz);
     ${
@@ -580,7 +759,8 @@ fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: 
     }`
         : ""
     }
-    var sunlit = cascade*cloudSunVisibility(v.world);
+    let cloudVisibility = cloudSunVisibility(v.world);
+    var sunlit = cascade * cloudVisibility;
     ${
       directFoliageRays
         ? `
@@ -590,17 +770,97 @@ fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: 
         : ""
     }
     let incidentSunlight = surfaceSunlight(v.world.z);
-    var light = ambient + incidentSunlight * (max(0.0, incidence) * sunlit);
-    if (alphaCutout && surfaceMaterial.vegetation.w != 0.0) {
-      let backlight = max(0.0, -incidence) * smoothstep(${streetLeafBacklight.start}, ${streetLeafBacklight.end}, dot(-toward, frame.sunDirection.xyz));
-      light += incidentSunlight * vec3(${streetLeafBacklight.red}, 1.0, ${streetLeafBacklight.blue}) * (${streetLeafBacklight.strength} * backlight * sunlit);
+    // Approximate diffuse light scattered into cast shadows from the sunlit
+    // surroundings. Cloud cover attenuates the source, and the same local
+    // occlusion as skylight keeps sheltered surfaces dark.
+    if (!alphaCutout && !interiorPortalEnabled && interior.a <= 0.0) {
+      let openShade = (1.0 - saturate(cascade)) * cloudVisibility * max(0.0, n.z) * hemisphere.x * skyTransmission;
+      let scatter = min(frame.groundLight.xyz, vec3f(max(0.0, incidence)));
+      ambient += scatter * min(incidentSunlight, vec3f(1.0)) * openShade;
     }
-    var lit = select(linearColor(base), v.tint.rgb, v.material == ${nativePaletteMaterial}.0 || v.material == ${nativeRegionTintMaterial}.0) * light;
+    ${foliageCoverage ? `if ((u32(frame.viewport.z) & ${streetWebgpuFrameQuality.foliageCoverage}u) != 0u && !alphaCutout && interior.a <= 0.0) { ambient *= 1.0 - groundFoliageObscurance(v.world, n); }` : ""}
+    ${overheadOcclusion ? "if (!alphaBlend && !interiorPortalEnabled && interior.a <= 0.0) { ambient *= overheadAmbientMultiplier(v.world, n); }" : ""}
+    let hasPlant = plant.resolved;
+    let f0 = select(${streetGroundSunReflection.reflectanceAtNormal},
+      ${streetWebgpuPlantSurface.reflectanceAtNormal}, hasPlant);
+    let material = select(vec2f(response.transmission, response.roughness),
+      vec2f(leafTransmission(plant.transmission), plant.roughness), hasPlant);
+    var reflected = vec3f(0.);
+    if ((hasPlant || resolvedGround) && interior.a <= 0.) {
+      let weights = environmentBrdf(dot(n, toward), material.y, f0);
+      let sky = unoccludedAmbientIrradiance(reflect(-toward, n));
+      let probeGain = ${streetEnvironmentBrdf.irradianceGain};
+      ambient *= weights.x * probeGain;
+      reflected = sky * (weights.y * probeGain * skyTransmission);
+    }
+    let sun = frame.sunDirection.xyz;
+    var albedo = select(linearColor(base), v.tint.rgb,
+      v.material == ${nativePaletteMaterial}.0 || v.material == ${nativeRegionTintMaterial}.0);
+    if (resolvedGround && interior.a <= 0. && response.water.depth > 0.) {
+      albedo = wetAlbedo(albedo, response.water);
+    }
+    var lit: vec3f;
+    if (hasPlant || resolvedGround) {
+      let lobes = directSunResponse(n, toward, sun, material, f0);
+      if (resolvedGround && interior.a <= 0.) {
+        lit = groundDaylight(albedo, ambient, reflected, incidentSunlight, lobes, material.x,
+          dot(safeNormalize(v.normal), sun), incidence, sun.z, sunlit);
+      } else {
+        lit = albedo * ambient + incidentSunlight * sunlit * (albedo * lobes.x + lobes.y);
+      }
+    } else {
+      var light = ambient + incidentSunlight * (max(0.0, incidence) * sunlit);
+      if (alphaCutout && surfaceMaterial.vegetation.w != 0.0) {
+        let backlight = max(0.0, -incidence) * smoothstep(${streetLeafBacklight.start}, ${streetLeafBacklight.end}, dot(-toward, sun));
+        light += incidentSunlight * vec3(${streetLeafBacklight.red}, 1.0, ${streetLeafBacklight.blue}) * (${streetLeafBacklight.strength} * backlight * sunlit);
+      }
+      lit = albedo * light;
+    }
+    if (hasPlant && interior.a <= 0.0) {
+      let grass = surfaceMaterial.normal.z == ${streetWebgpuSurfaceCutout.grassCoverage}.0;
+      let nearby = incidentSunlight * cloudVisibility;
+      lit = foliageRadiance(lit, albedo, ambient, incidentSunlight * sunlit, nearby,
+        v.decalBlendAndPlantLight.y, grass, sun.z, plant.transmission, reflected);
+    }
+    if (groundSurface && !resolvedGround && textured && !alphaCutout && sunlit > 0.0) {
+      let alpha=max(${streetGroundSunReflection.minimumAlpha},response.roughness*response.roughness);
+      lit += incidentSunlight * sunlit * sunReflection(n, toward, frame.sunDirection.xyz, incidence, ${streetGroundSunReflection.reflectanceAtNormal}, alpha*alpha);
+    }
     if (v.material == 78.0 && textured && !layered) {
       let night = 1.0 - smoothstep(-.14, .22, frame.sunDirection.z);
       lit += linearColor(base) * (.16 + night * 1.12);
     }
-    shaded = srgbColor(lit / (1.0 + .24 * lit));
+    let ground = groundSurface && textured && !alphaCutout;
+    let foliage = alphaCutout && surfaceMaterial.vegetation.w != 0.0 && !hasPlant;
+    if (interior.a <= 0.0 && sun.z > 0.0 && ((ground && !resolvedGround) || foliage)) {
+      let daylight = smoothstep(0.0, ${outdoor.sunriseEnd}, sun.z);
+      let highSun = smoothstep(${outdoor.lowSun}, ${outdoor.highSun}, sun.z);
+      let luminance = dot(lit, vec3f(.2126, .7152, .0722));
+      let response = pow(clamp(luminance, ${outdoor.luminanceFloor}, 1.0), ${outdoor.contrastExponent});
+      var scale = mix(${outdoor.lowSunLeafScale}, response * v.decalBlendAndPlantLight.y, highSun);
+      if (ground) {
+        // Only deepen detail where the sampled normal turns away from
+        // the sun relative to the mesh. Leave cast shadows out of this term.
+        let meshIncidence = dot(safeNormalize(v.normal), sun);
+        let cavity = saturate((meshIncidence - incidence) / ${outdoor.cavityIncidenceRange});
+        let occlusion = 1.0 - ${outdoor.cavityStrength} * cavity * highSun * sunlit;
+        let gain = 1.0 + ${outdoor.lowSunGroundGain} * (1.0 - highSun) * sunlit;
+        scale = mix(1.0, response, highSun) * gain * occlusion;
+      }
+      lit *= mix(1.0, scale, daylight);
+      if (foliage) {
+        let luma = vec3f(.2126, .7152, .0722);
+        let transmission = dot(albedo, luma);
+        let scattered = albedo * transmission * transmission * incidentSunlight * sunlit * ${outdoor.leafScatter};
+        let diffuse = mix(lit, vec3f(dot(lit,luma)), ${outdoor.leafDesaturation});
+        lit = mix(lit, (diffuse + scattered) * vec3f(${outdoor.leafDaylight.join(", ")}), highSun);
+      }
+    }
+    if (ground && interior.a <= 0. && (response.water.film > 0. || response.water.damp > 0.)) {
+      lit = wetReflections(lit, response.water, safeNormalize(v.normal), n, response.roughness,
+        toward, sun, incidentSunlight * sunlit);
+    }
+    shaded = displaySceneRadiance(lit);
     fogColor = mix(frame.horizon.xyz, frame.zenith.xyz, .15 * max(0.0, -toward.z));
     if (farMaterial) { fog = atmosphereHaze(distance, v.world.z); }
   }
@@ -612,10 +872,12 @@ fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: 
   return inspectionOutput(color);
 }
 fn shadeSurface(v: Vertex, sampled: vec4<f32>, textured: bool, layered: bool, normalOverride: vec3<f32>, useNormalForShade: bool) -> vec4<f32> {
-  return shadeSurfaceWithRoom(v,sampled,textured,layered,normalOverride,useNormalForShade,vec4(0.0),false);
+  return shadeSurfaceWithRoom(v,sampled,textured,layered,normalOverride,useNormalForShade,vec4(0.0),false,unresolvedPlant,dryGround);
 }
 fn rejectVegetation(v: Vertex) -> bool {
   if (v.vegetationCoverage >= 1.0) { return false; }
+  if (alphaCutout && foliageEdgePass != ${streetWebgpuFoliageEdgePass.cutout}u &&
+      surfaceMaterial.normal.z == ${streetWebgpuSurfaceCutout.grassCoverage}.0) { return false; }
   let pixel = vec2(v.position.x, frame.viewport.y - v.position.y);
   let threshold = fract(${streetVegetationDither.scale} * fract(dot(pixel, vec2(${streetVegetationDither.x}, ${streetVegetationDither.y}))));
   return v.vegetationCoverage <= threshold;
@@ -643,7 +905,7 @@ ${
   let colorSampler = getResource<sampler>(${streetWebgpuBindless.samplerSlot}u);
   let sampled = textureSample(color, colorSampler, v.uv);`
     : `  let uv = select(v.uv, clamp(v.uv, vec2(0.0), vec2(1.0)), projectedVertex(v));
-  let sampled = textureSample(diffuse, baseSampler, uv);`
+  let sampled = grassCoverageAlpha(textureSample(diffuse, baseSampler, uv), uv, diffuse, v.vegetationCoverage);`
 }
   return shadeOrdinarySurface(v, sampled);
 }
@@ -652,7 +914,7 @@ fn shadeOrdinarySurface(v: Vertex, sampled: vec4<f32>) -> vec4<f32> {
   let offset=abs(v.world.xy-frame.eye.xy);
   if ((v.material==${streetSkylineMaterial.distant}.0&&max(offset.x,offset.y)<${streetHorizon}.0) ||
       rejectedAlpha || rejectVegetation(v)) { discard; }
-  return foliageEdgeColor(shadeSurface(v, sampled, surfaceMaterial.flags.x != 0u, false, vec3(0.0), false),sampled.a);
+  return foliageEdgeColor(shadeSurface(v, sampled, surfaceMaterial.flags.x != 0u, false, vec3(0.0), false),sampled.a,v.position);
 }
 ${
   bindless
@@ -686,38 +948,58 @@ fn shadeTerrainCell(v: Vertex) -> vec4<f32> {
 fn propNormal(v: Vertex, front: bool) -> vec3<f32> {
   var normal = vec3(0.0);
   if (surfaceMaterial.flags.w != ${streetWebgpuPropNormalMode.none}u) {
-    let rg = textureSample(detailNormal,detailNormalSampler,v.uv).rg;
     let tree = surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.authoredTree}u;
+    // Trees use the diffuse footprint for bump, grass uses the material footprint.
+    var rg: vec2f;
+    if (tree) {
+      rg = textureSample(detailNormal, baseSampler, v.uv).rg;
+    } else {
+      rg = textureSample(detailNormal, detailNormalSampler, v.uv).rg;
+    }
     let vehiclePaint = surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.vehiclePaint}u;
-    let authored = tree || vehiclePaint || surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.authored}u;
+    let grass = surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.authoredGrass}u;
+    let authored = tree || grass || vehiclePaint || surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.authored}u;
     let channels = select(rg,clamp(rg-${vehiclePropPaintNormal.unormCenterOffset},vec2(0.0),vec2(1.0)),vehiclePaint);
     let xy = select((rg*255.0-128.0)/127.0,2.0*channels-1.0,authored);
     let n = surfaceNormalOf(v);
-    let axis = v.roadTangent.xyz-n*dot(v.roadTangent.xyz,n);
+    let axis = select(v.roadTangent.xyz-n*dot(v.roadTangent.xyz,n),v.roadTangent.xyz,grass || tree);
     if (dot(axis,axis)>.000001 && v.roadTangent.w!=0.0) {
       let tangent = safeNormalize(axis);
-      // Tree wind materials interpret the packed tangent sign opposite to ordinary prop maps.
-      let handedness = sign(v.roadTangent.w)*select(1.0,-1.0,tree);
-      let bitangent = cross(tangent,n)*handedness;
+      // The packed wind basis stores the reverse sign of the streamed tangent.
+      let handedness = sign(v.roadTangent.w)*select(1.0,-1.0,tree || grass);
+      var bitangent = cross(tangent,n)*handedness;
+      if (tree && dot(v.bitangentAndOpacity.xyz,v.bitangentAndOpacity.xyz)>.000001) {
+        bitangent = safeNormalize(v.bitangentAndOpacity.xyz);
+      }
       let scaled = xy*select(1.0,surfaceMaterial.normal.x,authored);
       let slope = select(xy,scaled,vehiclePaint);
       let z = sqrt(max(.0001,1.0-dot(slope,slope)));
-      let facing = select(1.0,-1.0,tree && !front);
-      normal = safeNormalize(tangent*scaled.x+bitangent*scaled.y+n*(z*facing));
+      let facing = select(1.0,-1.0,(tree || grass) && !front);
+      let bumped = tangent*scaled.x+bitangent*scaled.y+n*(z*facing);
+      // Only the Z contribution changes on back faces. Keep the bend
+      // independent of the terrain axis used to light short grass.
+      normal = safeNormalize(select(bumped,mix(bumped,v.secondaryTangent.xyz,surfaceMaterial.alternate.y),grass));
     }
   }
   return normal;
 }
 @fragment fn fragmentPropNormal(v: Vertex, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-  let sampled = textureSample(diffuse, baseSampler, v.uv);
+  let sampled = grassCoverageAlpha(textureSample(diffuse, baseSampler, v.uv), v.uv, diffuse, v.vegetationCoverage);
   let normal = propNormal(v, front);
+  var plant = unresolvedPlant;
+  if (surfaceMaterial.normal.y>0. && alphaCutout) {
+    let spec = textureSample(plantSpec, detailNormalSampler, v.uv).rgb;
+    let view=safeNormalize(frame.eye.xyz-v.world);
+    plant=foliageMaterial(spec,normal,view,surfaceMaterial.alternate.w);
+  }
   if (rejectsDiffuse(sampled.a, v) || rejectVegetation(v)) { discard; }
-  let rasterFacingNormal = surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.authoredTree}u
-    && dot(normal,normal)>0.0;
-  return foliageEdgeColor(shadeSurfaceWithRoom(v, sampled, surfaceMaterial.flags.x != 0u, false, normal, true, vec4(0.0), rasterFacingNormal),sampled.a);
+  let rasterFacingNormal = (surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.authoredTree}u
+    || surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.authoredGrass}u) && dot(normal,normal)>0.0;
+  return foliageEdgeColor(shadeSurfaceWithRoom(v, sampled, surfaceMaterial.flags.x != 0u, false, normal, true, vec4(0.0), rasterFacingNormal,plant,dryGround),sampled.a,v.position);
 }
 ${streetWebgpuInstancePaletteShader}
 ${streetWebgpuRoadShader}
+${terrainSurfaceNormalShader(terrainSurfaceNormals)}
 ${streetWebgpuTerrainShader}
 ${streetWebgpuSurfaceLayersShader}
 ${streetWebgpuRoomShader}

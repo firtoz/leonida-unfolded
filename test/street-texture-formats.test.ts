@@ -588,6 +588,19 @@ test("compact BC7 materials decode the authored top mip at its packed tile coord
       eofAddress: wide.length,
     };
     const glassTextures = new StreetTextures(new Map(), new Map([[path, glassPack]]));
+    // A transparent cutout has an explicitly authored blue lower mip.
+    // Averaging the green base would lose the entire blue footprint.
+    const leaves = await glassTextures.nativeBaseColor(id);
+    if (!leaves || !("format" in leaves)) throw Error("Missing authored cutout");
+    expect(leaves.format).toBe("bc7");
+    expect(leaves.alphaCutout).toBeTrue();
+    expect(leaves.levels.map(({ width }) => width)).toEqual([256, 128]);
+    expect(leaves.levels[1].blocks.slice(0, 16)).toEqual(blue);
+    const { readPoolBc7Chain } = await import("../src/textures/texture-pool-blocks");
+    const scaled = await readPoolBc7Chain(glassPack, glass, 99, false, 128);
+    expect(scaled).toEqual([leaves.levels[1]]);
+    const opaque = await textures.nativeBaseColor(id);
+    expect(opaque && "rgba" in opaque && !opaque.alphaCutout).toBeTrue();
     const glassId = `terrain-layer:room-glass:${id}`;
     const blocks = await glassTextures.compressedRoomGlass(glassId);
     expect(blocks?.format).toBe("bc7");
@@ -738,5 +751,78 @@ test("interior cube reads each face after its lower mips and linearizes its bloc
     expect(
       await readStreetCube({ ...pack, eofAddress: pack.eofAddress - 4096 }, texture),
     ).toBeNull();
+  }
+});
+
+test("two-page BC7 mip keeps swizzled tiles inside each page in either orientation", async () => {
+  const { readColor } = await import("../src/explore/materials/street-texture-inputs.disk");
+  const { readWitnessedBc7 } =
+    await import("../src/explore/materials/street-texture-decode-memory");
+  const { isBc7PagePair } = await import("../src/explore/materials/street-color-block-layout");
+  const bytes = new Uint8Array(3 * 65536);
+  // Solid BC7 mode 6 blocks. Red identifies the physical 4 KiB tile.
+  // The second page is transparent so the witness must visit both pages.
+  const data = view(bytes);
+  for (let tile = 0; tile < 32; tile++) {
+    const red = BigInt(tile + 1),
+      alpha = tile < 16 ? 127n : 0n;
+    const bits = 64n | (red << 7n) | (red << 14n) | (alpha << 49n) | (alpha << 56n);
+    for (let i = 0; i < 4096; i += 16) data.setBigUint64(65536 + 4096 * tile + i, bits, true);
+  }
+  const pack: Pack = {
+    source: new Archive("test.ttpf", new Blob([bytes])),
+    descriptors: [],
+    offsets: [0, 65536, bytes.length],
+    addresses: [0, 65536],
+    eofAddress: bytes.length,
+    codecs: new Uint8Array(2),
+    padding: new Uint16Array(2),
+  };
+  const original = globalThis.fetch;
+  globalThis.fetch = Object.assign(
+    (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith("/night-decode.wasm")
+        ? Promise.resolve(
+            new Response(Bun.file(new URL("../third-party/night-decode.wasm", import.meta.url))),
+          )
+        : original(input, init),
+    { preconnect: original.preconnect },
+  );
+  try {
+    for (const [width, height] of [
+      [256, 512],
+      [512, 256],
+    ]) {
+      const texture: Texture = {
+        id: "test",
+        pack: "test.ttpf",
+        index: 0,
+        descriptorOffset: 0,
+        width: width * 4,
+        height: height * 4,
+        mode: 0x31b,
+        tileMode: 0,
+        start: 0,
+        end: 2,
+        mipCount: 7,
+        surface: { format: 99, dimension: 1, depth: 1, mipLevels: 9 },
+      };
+      const result = await readColor(pack, texture, true);
+      expect(result?.width).toBe(width);
+      const pageOrder = [0, 2, 8, 10, 1, 3, 9, 11, 4, 6, 12, 14, 5, 7, 13, 15];
+      for (let y = 0; y < height / 64; y++)
+        for (let x = 0; x < width / 64; x++) {
+          const page = x >= 4 || y >= 4 ? 1 : 0;
+          const tile = pageOrder[(y % 4) * 4 + (x % 4)] + page * 16;
+          expect(result!.rgba[(y * width + x) * 64 * 4]).toBe(2 * (tile + 1));
+        }
+      const gpu = await readColor(pack, texture, true, readWitnessedBc7);
+      expect(gpu && "tileLayout" in gpu && gpu.tileLayout).toBe("bc7Page");
+    }
+    expect(isBc7PagePair(0x31b, 2, 256, 512, 131072)).toBe(false);
+    expect(isBc7PagePair(0x31b, 0, 512, 128, 131072)).toBe(false);
+    expect(isBc7PagePair(0x273, 0, 256, 512, 131072)).toBe(false);
+  } finally {
+    globalThis.fetch = original;
   }
 });

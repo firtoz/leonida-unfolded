@@ -5,7 +5,6 @@ import type { ArchiveReader } from "../../archives/archive";
 import { streetBudgets } from "../streaming/street-capacity";
 import { streetTextureCacheVersions } from "../assets/street-cache-versions";
 import { isolatedCenterTerrainPage } from "../streaming/street-streaming-constants";
-import { streetTextureAlphaCutout } from "./street-material-constants";
 import { Archive, identify } from "../../archives/archive.disk";
 import type { Event, Request } from "../../viewer/protocol";
 import { inputProfile } from "../../map/recover";
@@ -22,7 +21,7 @@ import {
   roomGlassTexturePrefix,
   signGlyphPrefix,
   streetBlueNoiseId,
-  terrainChannels,
+  terrainSurfaceMip,
   terrainHeightPrefix,
   terrainTexturePrefix,
   terrainNormalPrefix,
@@ -38,7 +37,7 @@ import {
   roadWeightPrefix,
 } from "./street-road-material";
 import { StreetTextures } from "./street-textures.disk";
-import { halfStreetColor } from "./street-texture-decode-memory";
+import { halfStreetColor, hasCutoutAlpha } from "./street-texture-decode-memory";
 import { isStreetTexturePack } from "./street-texture-pack-path";
 import {
   closeMaterialPrefix,
@@ -157,13 +156,7 @@ export class StreetMaterialLoader {
           .catch(() => null));
       if (image) {
         if (!cached) {
-          let clear = false,
-            visible = false;
-          for (let at = 3; at < image.rgba.length && !(clear && visible); at += 4) {
-            clear ||= image.rgba[at] < streetTextureAlphaCutout.clearBelow;
-            visible ||= image.rgba[at] > streetTextureAlphaCutout.visibleAbove;
-          }
-          image.alphaCutout = clear && visible;
+          image.alphaCutout = hasCutoutAlpha(image);
           this.cache?.put("texture", key, image, image.rgba.byteLength);
         }
         const event: Event = {
@@ -378,7 +371,9 @@ export class StreetMaterialLoader {
                     ? `material-mask-mips:${id}`
                     : id.startsWith(signGlyphPrefix)
                       ? `sign-glyph-atlas-v${streetTextureCacheVersions.signGlyphAtlas}:${id}`
-                      : `material-rgba-v${streetTextureCacheVersions.materialRGBA}:${id}`;
+                      : nativeBaseColor
+                        ? `native-color-v${streetTextureCacheVersions.nativeMaterialMips}:${id}`
+                        : `material-rgba-v${streetTextureCacheVersions.materialRGBA}:${id}`;
     let image: StreetTextureImage | null = null,
       compressed: StreetBlockTexture | null = null,
       cached = false;
@@ -458,16 +453,21 @@ export class StreetMaterialLoader {
             }
           }
           if (!compressed && nativeBaseColor) {
-            const nativeKey = `native-bc7-rgba:${imageKey}`;
+            const nativeKey = `native-blocks:${imageKey}`;
             const saved = await cache?.get("blocks", nativeKey);
-            if (saved?.expandRgbaMips) {
+            if (saved?.format === "bc7") {
               compressed = saved;
               cached = true;
             } else {
               const material = await textures.nativeBaseColor(id);
               if (material && "format" in material) {
                 compressed = material;
-                cache?.put("blocks", nativeKey, material, material.levels[0].blocks.byteLength);
+                cache?.put(
+                  "blocks",
+                  nativeKey,
+                  material,
+                  material.levels.reduce((bytes, level) => bytes + level.blocks.byteLength, 0),
+                );
               } else image = material;
             }
           } else if (!compressed)
@@ -493,13 +493,7 @@ export class StreetMaterialLoader {
           !id.startsWith(roadHeightPrefix) &&
           image.alphaCutout === undefined
         ) {
-          let clear = false,
-            visible = false;
-          for (let at = 3; at < image.rgba.length && !(clear && visible); at += 4) {
-            clear ||= image.rgba[at] < streetTextureAlphaCutout.clearBelow;
-            visible ||= image.rgba[at] > streetTextureAlphaCutout.visibleAbove;
-          }
-          image.alphaCutout = clear && visible;
+          image.alphaCutout = hasCutoutAlpha(image);
         }
         if (image && !cached)
           cache?.put(
@@ -580,8 +574,8 @@ export class StreetMaterialLoader {
     if (terrainHeightUpload && id.startsWith(terrainHeightPrefix) && image && !compressed) {
       const end = this.trace?.("Pack terrain height upload", id);
       const authored = image.authoredMips ?? [];
-      const levels = [terrainChannels(image, 2)];
-      if (!image.baseLevelOnly) for (const mip of authored) levels.push(terrainChannels(mip, 2));
+      const levels = [terrainSurfaceMip(image)];
+      if (!image.baseLevelOnly) for (const mip of authored) levels.push(terrainSurfaceMip(mip));
       end?.();
       const event: Event = {
         kind: "streetTexture",

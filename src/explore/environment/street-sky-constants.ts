@@ -14,6 +14,7 @@ export const streetCloudVolume = {
   mapSide: 256,
   densitySlices: 16,
   noiseSide: 128,
+  shadowNoiseMip: 2,
   profiles: 4,
   controlsPerProfile: 5,
 } as const;

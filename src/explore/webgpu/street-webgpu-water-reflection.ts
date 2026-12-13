@@ -75,7 +75,7 @@ override reflectionCutout:bool=false;
   let sun=max(0.0,dot(n,frame.sunDirection.xyz))*cloudSunVisibility(v.world);
   let light=unoccludedAmbientIrradiance(n)+frame.sunlight.xyz*sun;
   let linear=linearColor(diffuse.rgb)*light;
-  let color=srgbColor(linear/(1.0+.24*linear));
+  let color=displaySceneRadiance(linear);
   let fog=atmosphereHaze(length(frame.eye.xyz-v.world),v.world.z);
   return vec4(mix(color,frame.horizon.rgb,fog),1.0);
 }

@@ -1,3 +1,6 @@
+import type { MemoryListener } from "./street-webgpu-memory";
+import { GeometryAdmission } from "./street-webgpu-geometry-admission.hot";
+import { ResidencyPressure } from "./street-webgpu-pressure";
 import { installRendererMethods } from "../renderer-methods";
 import { StreetWebgpuPipelineTimer } from "./street-webgpu-pipeline-timer";
 import type { TerrainTableMaterial, TerrainTableTexture } from "./street-webgpu-terrain-table.hot";
@@ -39,6 +42,7 @@ import { StreetWebgpuInteriorClips } from "./street-webgpu-interior";
 import type { StreetWebgpuCanopyEnvironment } from "./street-webgpu-canopy";
 import { StreetWebgpuWaterReflection } from "./street-webgpu-water-reflection";
 import type { StreetOceanWave } from "../water/street-ocean-waves";
+import type { StreetWebgpuMotionField } from "./street-webgpu-motion-field";
 import { StreetWebgpuShadows } from "./street-webgpu-shadows";
 import type { StreetShadowSample } from "../lighting/street-shadows";
 import { StreetWebgpuSky, type StreetWebgpuSkyMotion } from "./street-webgpu-sky";
@@ -53,6 +57,7 @@ import {
   streetWebgpuResidency,
   type StreetWebgpuResidency,
   streetWebgpuFrameFloats,
+  streetTerrainNoise,
 } from "./street-webgpu-constants";
 import { prepareStreetWebgpu } from "./street-webgpu-pipeline-setup";
 import type {
@@ -64,6 +69,7 @@ import type {
   PropVertexMode,
   SurfacePipeline,
   FoliageEdgePipeline,
+  FoliageEdgePass,
 } from "./street-webgpu-pipeline-types";
 import {
   type StreetWebgpuInspectionMethods,
@@ -248,6 +254,10 @@ export class StreetWebgpuPreview {
     GpuTextureSource
   >();
   readonly ordinaryTextureDraws = new WeakSet<StreetTextureHandle>();
+  memoryListener?: MemoryListener;
+  nextMemorySample = 0;
+  readonly pressure = new ResidencyPressure();
+  readonly geometryAdmission: GeometryAdmission;
   textureAdmissionWake?: () => void;
   textureReloadRecipe?: (handle: StreetTextureHandle) => object | undefined;
   geometryEvictionListener?: (owner: string) => void;
@@ -376,6 +386,7 @@ export class StreetWebgpuPreview {
       tintSampler: GPUSampler;
       maskSampler: GPUSampler;
       surfaceSampler: GPUSampler;
+      terrainNormal?: GPUTextureView;
       group: GPUBindGroup;
     }[]
   >();
@@ -438,6 +449,7 @@ export class StreetWebgpuPreview {
     readonly compactDecalPipelines: SurfacePipelines,
     readonly placedLayeredDecals: ReadonlyMap<"rigid" | "affine", SurfacePipelines>,
     readonly roadLayout: GPUBindGroupLayout,
+    readonly supportsTerrainSurfaceNormal: boolean,
     readonly roomPipelines: SurfacePipelines,
     readonly roomLayout: GPUBindGroupLayout,
     readonly mipPipelines: ReadonlyMap<GPUTextureFormat, GPURenderPipeline>,
@@ -454,6 +466,8 @@ export class StreetWebgpuPreview {
     readonly supportsLocalShadowDetail: boolean,
     readonly supportsOverheadOcclusion: boolean,
     readonly supportsDirectFoliageRays: boolean,
+    readonly motionField: StreetWebgpuMotionField,
+    readonly terrainNoise: GPUBuffer,
     readonly sky: StreetWebgpuSky,
     readonly water: StreetWebgpuWater,
     readonly waterReflection: StreetWebgpuWaterReflection,
@@ -463,12 +477,18 @@ export class StreetWebgpuPreview {
     readonly residency: (typeof streetWebgpuResidency)[StreetWebgpuResidency],
     readonly onError: (message: string) => void,
   ) {
+    this.geometryAdmission = new GeometryAdmission(
+      device,
+      (bytes) => this.pressure.recover(this, bytes),
+      () => this.textureAdmissionWake?.(),
+      (error) => this.fail(String(error)),
+    );
     this.interiorClips = new StreetWebgpuInteriorClips(device);
     // Finite presets retain their existing synchronous admission accounting.
     if (!Number.isFinite(residency.textureBytes)) {
       this.textureAdmission = new StreetWebgpuTextureAdmission(
         device,
-        (bytes) => this.reclaimTextureAdmission(bytes),
+        (bytes) => this.pressure.recover(this, bytes),
         () => this.textureAdmissionWake?.(),
         (error) =>
           this.fail(
@@ -476,6 +496,7 @@ export class StreetWebgpuPreview {
               ? String(error.message)
               : String(error),
           ),
+        (key) => this.pressure.deferred.set(key, this.frame),
       );
     }
     device.addEventListener("uncapturederror", (event) => {
@@ -572,8 +593,8 @@ export class StreetWebgpuPreview {
     return this.quality.foliageShadowHandoff === true;
   }
 
-  get stableGrassCoverage() {
-    return this.quality.stableGrassCoverage === true;
+  get usesGrassCoverageGain() {
+    return this.quality.stableGrassCoverage === true || this.quality.softFoliageEdges === true;
   }
 
   get authoredPavementDetail() {
@@ -602,6 +623,15 @@ export class StreetWebgpuPreview {
 
   get authoredTreeNormals() {
     return this.quality.authoredTreeNormals === true;
+  }
+
+  get recoverAllNearbyPlantMaps() {
+    // After an allocation failure, stay within the learned working set.
+    return (
+      this.authoredTreeNormals &&
+      !Number.isFinite(this.residency.textureBytes) &&
+      !Number.isFinite(this.pressure.limit)
+    );
   }
 
   get usesFoliageCoverage() {
@@ -633,6 +663,21 @@ export class StreetWebgpuPreview {
     return this.device.limits.maxTextureDimension2D;
   }
 
+  private noiseSource?: Uint8Array<ArrayBuffer>;
+  setTerrainNoise(source: Uint8Array<ArrayBuffer>) {
+    if (
+      this.disposed ||
+      this.noiseSource === source ||
+      source.byteLength !== streetTerrainNoise.bytes
+    )
+      return false;
+    this.device.queue.writeBuffer(this.terrainNoise, 0, source);
+    this.noiseSource = source;
+    return true;
+  }
+  setPlantMotion(source: Uint8Array<ArrayBuffer>) {
+    return !this.disposed && this.motionField.upload(source);
+  }
   setCloudNoise(noise: Uint8Array<ArrayBuffer>) {
     return !this.disposed && this.sky.setCloudNoise(noise);
   }
@@ -704,7 +749,10 @@ export class StreetWebgpuPreview {
     return retained === draws.length && retained > 0;
   }
 
-  readonly foliageEdgeDraws: { distance: number; paint: () => void }[] = [];
+  readonly foliageEdgeDraws: {
+    distance: number;
+    paint: (pass: FoliageEdgePass) => void;
+  }[] = [];
 
   fail(message: string) {
     if (this.disposed) return;
@@ -735,10 +783,14 @@ export class StreetWebgpuPreview {
     this.context.unconfigure();
     this.meshMap?.dispose();
     this.compactMip.releaseSubmitted();
+    this.geometryAdmission.dispose();
     this.vertexPacker.dispose();
     this.solidOcclusion?.target.dispose();
     this.blockUntile.releaseSubmitted();
     this.bindless?.textures.dispose();
+    this.motionField.dispose();
+    this.noiseSource = undefined;
+    this.terrainNoise.destroy();
     this.foliageCoverage?.dispose();
     for (const batch of this.terrainTableBatches) this.releaseTerrainTable(batch);
     this.releaseTerrainCellBatch();

@@ -1,5 +1,6 @@
 import { squareSignGlyphAtlasAddressBits } from "./street-material-constants";
 import {
+  isBc7PagePair,
   bc7LinearOrder,
   bc7Tile64KOffsets,
   streetColorBlockLayouts,
@@ -233,15 +234,24 @@ async function readKnownColor(
       try {
         const raw = await readTextureChunk(pack, row, size);
         if (raw) {
+          const paged = isBc7PagePair(
+            texture.mode,
+            texture.tileMode,
+            width,
+            height,
+            raw.byteLength,
+          );
           if (qualify && block16 && texture.mode !== 0x273 && level !== larger) {
-            const native = await qualify(raw, width, height, texture.mode, linearBc7);
+            const native = await qualify(raw, width, height, texture.mode, linearBc7, paged);
             if (native) return native;
           }
-          const image = block16
-            ? await decodeMaterialBlocks(raw, width, height, texture.mode, linearBc7 || linearBc3)
-            : bc1Pages
-              ? bc1Tiles64K(raw, width, height, true)
-              : bc1(raw, width, height, true);
+          const image = paged
+            ? await decodeBc7Tiles64K(raw, width, height)
+            : block16
+              ? await decodeMaterialBlocks(raw, width, height, texture.mode, linearBc7 || linearBc3)
+              : bc1Pages
+                ? bc1Tiles64K(raw, width, height, true)
+                : bc1(raw, width, height, true);
           return level === larger ? halfStreetColor(image) : image;
         }
       } catch {

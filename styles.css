@@ -1278,6 +1278,7 @@ progress {
   border: 1px solid var(--border);
   box-shadow: 0 8px 28px #100a1b85;
 }
+.street-condition-range,
 #street-clock,
 #street-clouds,
 #street-ocean-control {
@@ -1287,11 +1288,13 @@ progress {
   font-size: 0.75rem;
   min-width: 7rem;
 }
+.street-condition-range[hidden],
 #street-clock[hidden],
 #street-clouds[hidden],
 #street-ocean-control[hidden] {
   display: none;
 }
+.street-condition-range input,
 #street-time,
 #street-cloud-cover,
 #street-ocean-level {
@@ -1300,6 +1303,7 @@ progress {
   margin: 0;
   accent-color: var(--accent);
 }
+.street-condition-range output,
 #street-time-label,
 #street-cloud-label,
 #street-ocean-label {
@@ -1321,7 +1325,7 @@ progress {
   height: 3.6rem;
   box-sizing: border-box;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content max-content minmax(0, 15rem);
+  grid-template-columns: minmax(0, 1fr) repeat(3, max-content) minmax(0, 15rem);
   grid-template-rows: minmax(0, 1fr);
 }
 #street-status {
@@ -1337,7 +1341,7 @@ progress {
 }
 @media (max-width: 700px) {
   #street-view footer {
-    grid-template-columns: minmax(0, 1fr) max-content max-content;
+    grid-template-columns: minmax(0, 1fr) repeat(3, max-content);
     padding-inline: 0.65rem;
     gap: 0.4rem;
   }
@@ -1517,6 +1521,10 @@ progress {
 .street-native-selected #street-canvas {
   opacity: 0;
 }
+.street-fixed-frame .street-webgpu-preview {
+  object-fit: contain;
+  background: #101015;
+}
 .street-webgpu-preview {
   position: absolute;
   inset: 0;
@@ -1608,15 +1616,18 @@ progress {
   padding: 0;
   accent-color: #9cbdc5;
 }
+#street-conditions,
 #street-webgpu-quality {
   padding: 0.45rem 0.55rem;
   border: 1px solid var(--border);
   border-radius: 0.4rem;
   font-size: 0.85rem;
 }
+#street-conditions summary,
 #street-webgpu-quality summary {
   cursor: pointer;
 }
+#street-conditions label,
 #street-webgpu-quality label,
 #street-quality-main label {
   margin-block: 0.5rem;
@@ -1677,6 +1688,16 @@ progress {
 #street-fps-idle[hidden] {
   display: none;
 }
+#street-memory {
+  white-space: pre-line;
+  line-height: 1.5;
+  color: #e5deeb;
+}
+#street-memory::first-line {
+  color: #91ebd3;
+  font-weight: 600;
+}
+#street-memory-option[hidden],
 #street-draw-chart-option[hidden],
 .street-draw-chart[hidden] {
   display: none;

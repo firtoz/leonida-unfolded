@@ -11,11 +11,20 @@ export function streetCameraClipDepths(view: StreetStreamView) {
   return { near: streetNearPlane / scale, far, scale };
 }
 
-function streetCameraAxes({ yaw, pitch }: StreetStreamView) {
+function streetCameraAxes({ yaw, pitch, roll }: StreetStreamView) {
   const cos = Math.cos(yaw),
     sin = Math.sin(yaw),
     cp = Math.cos(pitch),
     sp = Math.sin(pitch);
+  if (roll) {
+    const c = Math.cos(roll),
+      s = Math.sin(roll);
+    return {
+      right: [sin * c - cos * sp * s, -cos * c - sin * sp * s, cp * s] as Point3,
+      up: [-cos * sp * c - sin * s, -sin * sp * c + cos * s, cp * c] as Point3,
+      forward: [cos * cp, sin * cp, sp] as Point3,
+    };
+  }
   return {
     right: [sin, -cos, 0] as Point3,
     up: [-cos * sp, -sin * sp, cp] as Point3,

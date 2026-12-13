@@ -46,3 +46,25 @@ export function streetColorBlockOrder(layout: StreetColorBlockLayout) {
     return bc7Order[i];
   });
 }
+
+// Complete 64 KiB pages are row-major. Their internal 4 KiB tiles are swizzled.
+// Only select the two-page mip here. Partial pages can have padded rows.
+const tiledBc7Mode = 0x31b;
+const pageTileMode = 0;
+export function isBc7PagePair(
+  mode: number,
+  tileMode: number,
+  width: number,
+  height: number,
+  bytes: number,
+) {
+  const page = streetColorBlockLayouts.bc7Page;
+  const side = page.width * 4;
+  return (
+    mode === tiledBc7Mode &&
+    tileMode === pageTileMode &&
+    Math.min(width, height) === side &&
+    Math.max(width, height) === 2 * side &&
+    bytes === 2 * page.width * page.height * page.blockBytes
+  );
+}

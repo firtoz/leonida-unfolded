@@ -48,6 +48,7 @@ import {
 } from "../streaming/street-priority";
 import { closeMaterialPrefix, streetBudgets } from "../streaming/street-capacity";
 import { clonedPrefabName, singleStreetLodReplacement } from "./street-lod";
+import { plantProjectionScale } from "./street-plant-levels.hot";
 import { defaultStreetFov } from "../view/street-destination";
 import {
   streetWaterReflectionCandidate,
@@ -1048,7 +1049,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
     if (
       rendererReview.garageShadowReceivers &&
       validGarageDepth &&
-      validGarageDepth.nearShadows?.receiverRevision !== this.garageReceiverRevision
+      validGarageDepth.nearShadows?.receiverRevision !== this.chunkRevision
     ) {
       this.queueGarageShadowProof(validGarageDepth);
     }
@@ -1077,7 +1078,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       !moving,
       garageShell ?? collectSolidOcclusion,
       rendererReview.garageShadowReceivers &&
-        validGarageDepth?.nearShadows?.receiverRevision === this.garageReceiverRevision
+        validGarageDepth?.nearShadows?.receiverRevision === this.chunkRevision
         ? validGarageDepth.nearShadows.proof
         : undefined,
     );
@@ -1218,6 +1219,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       placedCanopyChildren,
       canopySampleCoverage,
       eye,
+      plantProjection: plantProjectionScale(fov),
       preview,
       nativeSkyline,
       hasVisibleCanopyDetail,

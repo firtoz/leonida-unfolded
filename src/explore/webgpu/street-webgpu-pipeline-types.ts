@@ -15,6 +15,7 @@ import { streetWebgpuFoliageEdgePass } from "./street-webgpu-constants";
 import type { StreetWebgpuPropInputs } from "./street-webgpu-resources";
 
 export type SurfaceState = {
+  groundSurface?: true;
   overviewCoverage?: true;
   reference: number;
   writeMask: number;
@@ -29,9 +30,10 @@ export type SurfaceState = {
 export const surfacesByKind = {
   object: { reference: objectReceiver, writeMask: surfaceReceiver },
   navigation: { reference: 0, writeMask: 0, topology: "line-list" },
-  road: { reference: groundReceiver, writeMask: surfaceReceiver },
-  terrain: { reference: terrainReceiver, writeMask: surfaceStencil },
+  road: { groundSurface: true, reference: groundReceiver, writeMask: surfaceReceiver },
+  terrain: { groundSurface: true, reference: terrainReceiver, writeMask: surfaceStencil },
   terrainFallback: {
+    groundSurface: true,
     reference: terrainReceiver,
     readMask: terrainCoverage,
     writeMask: surfaceStencil,
@@ -53,6 +55,7 @@ export const surfacesByKind = {
     overviewCoverage: true,
   },
   groundDecal: {
+    groundSurface: true,
     reference: groundReceiver,
     readMask: groundReceiver,
     writeMask: 0,
@@ -61,6 +64,7 @@ export const surfacesByKind = {
   },
   decal: { reference: 0, writeMask: 0, blend: true },
   groundPaletteDecal: {
+    groundSurface: true,
     reference: groundReceiver,
     readMask: groundReceiver,
     writeMask: 0,

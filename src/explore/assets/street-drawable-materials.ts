@@ -668,6 +668,7 @@ export function staticMaterialLayers(
     constants = table < 0 ? -1 : systemReference(data, table, 0x11c);
   if (constants < 0) return;
   const f = (offset: number) => data.getFloat32(constants + offset, true);
+  const sharedParallaxUV = staticParallax && f(0x50) === 1;
   const sharedWorldUV = !staticParallax && f(0x14) === 1;
   const wall = sharedWorldUV && (f(0x44) === 0 || f(0x44) === 1) && f(0x74) === 1;
   if (!sharedWorldUV && (tintSelector === undefined || propLayerControl === undefined)) return;
@@ -694,10 +695,10 @@ export function staticMaterialLayers(
   } else if (staticParallax) {
     if (
       propLayerControl !== 255 ||
-      f(0x50) !== 2 ||
-      [0x10, 0x14, 0x3c, 0x4c, 0x54, 0x58, 0x78, 0x98, 0xa0, 0xa8, 0x100].some(
-        (at) => f(at) !== 1,
-      ) ||
+      (sharedParallaxUV
+        ? !(f(0x4c) >= 0 && f(0x4c) <= 1 && f(0xa0) <= 1)
+        : f(0x50) !== 2 || f(0x4c) !== 1 || f(0xa0) !== 1) ||
+      [0x10, 0x14, 0x3c, 0x54, 0x58, 0x78, 0x98, 0xa8, 0x100].some((at) => f(at) !== 1) ||
       [0x7c, 0x90, 0x94, 0x9c, 0xa4, 0xac, 0x114, 0x118].some((at) => f(at) !== 0)
     )
       return;
@@ -722,7 +723,9 @@ export function staticMaterialLayers(
     gpu,
     vertex,
     count,
-    staticParallax || (layeredGround && f(0x48) !== 1) || (wall && !layeredGround && f(0x48) === 2)
+    (staticParallax && !sharedParallaxUV) ||
+      (layeredGround && f(0x48) !== 1) ||
+      (wall && !layeredGround && f(0x48) === 2)
       ? 0x10
       : 0x0c,
   );
@@ -886,19 +889,18 @@ export function staticMaterialLayers(
     first: base,
     values: (dirtDirect && directDirtUV) || layer1UV,
   });
-  const normal0 =
-    layeredPavement && reflectedColorBinding(data, binding, layerOneNormalBindingHash);
-  const normal1 =
-    layeredPavement && reflectedColorBinding(data, binding, layerTwoNormalBindingHash);
+  const surfaceDetail = layeredPavement || sharedParallaxUV;
+  const normal0 = surfaceDetail && reflectedColorBinding(data, binding, layerOneNormalBindingHash);
+  const normal1 = surfaceDetail && reflectedColorBinding(data, binding, layerTwoNormalBindingHash);
   const march = [f(0x24), f(0x28), f(0x60), f(0x64)] as const;
   const parallax =
-    layeredPavement && march.every((value) => value > 0 && value <= 0.1) ? march : undefined;
+    surfaceDetail && march.every((value) => value > 0 && value <= 0.1) ? march : undefined;
   const layers: StaticMaterialLayers = {
     textures: [diffuse0, diffuse1, mask0, mask1, control],
     weightPower,
     layerControl: (propLayerControl ?? 255) / 255,
     controlChannels: layeredPavement ? [f(0x90), f(0x94), f(0x98), f(0x9c)] : undefined,
-    paletteStrength: layeredPavement ? [f(0x10), f(0x4c)] : undefined,
+    paletteStrength: surfaceDetail ? [f(0x10), f(0x4c)] : undefined,
     detail: detail0 || detail1 ? [detail0, detail1] : undefined,
     detailNormalStrength,
     normals: normal0 && normal1 ? [normal0, normal1] : undefined,

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { system } from "../src/explore/assets/street-drawable-pointers";
-import { roadLayers } from "../src/explore/assets/street-mesh-layer-materials";
+import { roadLayers, terrainLayers } from "../src/explore/assets/street-mesh-layer-materials";
 import {
   canEvaluateStaticSpxUv3,
   readSpxUv3Static,
@@ -9,6 +9,7 @@ import {
 import {
   layerProjectionBindingSlots,
   projectedRoadEffect,
+  terrainSurfaceNormal,
   spxUV3LandscapeEffect,
   spxUv3StaticLayout as layout,
 } from "../src/explore/materials/street-material-constants";
@@ -46,6 +47,53 @@ function material() {
   return data;
 }
 
+test("UV3 ground can use per-layer vertex tint without sampling a sector tint", () => {
+  const data = material();
+  const set = (offset: number, values: number[]) =>
+    values.forEach((v, i) => data.setFloat32(0x200 + offset + 4 * i, v, true));
+  const read = () =>
+    terrainLayers(data, 0, false, true, {
+      position: [0, 0, 0],
+      rotation: [0, 0, 0, 1],
+      scale: [1, 1],
+    });
+  set(layout.secondaryTransform, [1, 1, 0, 0]);
+  set(layout.maskAndTintUv, [3, 0, 1, 2]);
+  set(layout.layerFrame, [1, 1, 1, 1]);
+  set(layout.heightGain, [1, 1, 1, 1]);
+  set(layout.tintOrder, [1, 0, 0, 0]);
+  set(layout.tintCoverage, [0, 1, 1, 0]);
+  set(layout.vertexTintMode, [0, 0, 0, 1]);
+  set(layout.vertexTintAmount, [1, 1, 0, 0]);
+  set(layout.vertexTintScale, [5, 4, 1, 1]);
+  set(layout.grazingRoughness, [-0.125, -0.25, 0.125, 0]);
+  set(layout.transmission, [0, 0.5, 0, 0]);
+  const layers = read();
+  expect(layers?.spxLocal).toBe(true);
+  expect(layers?.spxStatic).toBeUndefined();
+  expect(layers?.grazingRoughness).toEqual([-0.125, -0.25, 0.125, 0]);
+  expect(layers?.transmission).toEqual([0, 0.5, 0, 0]);
+  set(layout.transmission, [NaN, 0.5, 0, 0]);
+  expect(read()?.transmission).toBeUndefined();
+  expect(layers?.maskUV).toBe(3);
+  expect(layers?.tint).toBeUndefined();
+  expect(layers?.vertexTint).toMatchObject({
+    maskAlpha: true,
+    scale: [5, 4, 1, 1],
+    amount: [1, 1, 0, 0],
+  });
+  expect(layers?.normals?.textures).toHaveLength(4);
+  expect(layers?.textures).toHaveLength(9);
+  set(layout.vertexTintScale, [1, 1, 2, 1]);
+  expect(read()).toBeUndefined();
+  set(layout.vertexTintScale, [5, 4, 1, 1]);
+  set(layout.tintCoverage, [0, 1, 0, 0]);
+  expect(read()).toBeUndefined();
+  set(layout.tintCoverage, [0, 1, 1, 0]);
+  set(layout.layerFrame, [1, 2, 1, 1]);
+  expect(read()).toBeUndefined();
+});
+
 test("ordinary SPX projected color accepts either sector-normal sampler", () => {
   const data = material();
   const constants = 0x200;
@@ -69,8 +117,59 @@ test("ordinary SPX projected color accepts either sector-normal sampler", () => 
   expect(roadLayers(data, 0, true, false)).toBeUndefined();
 });
 
+test("projected SPX preserves both UV frames and the atlas fallback", () => {
+  const data = material();
+  data.setUint32(0, projectedRoadEffect, true);
+  const constants = 0x200;
+  const controls = constants + layout.sectorSampling;
+  expect(readSpxUv3Static(data, 0)).toBeUndefined();
+  data.setFloat32(controls, layout.projectedColorUv, true);
+  data.setFloat32(constants + terrainSurfaceNormal.transform, 0.75, true);
+  data.setFloat32(constants + terrainSurfaceNormal.transform + 4, 0.5, true);
+  data.setFloat32(constants + terrainSurfaceNormal.strengths, 0.5, true);
+  for (const mask of [layout.maskSamplerSelector, layout.alternateMaskSampler]) {
+    data.setFloat32(constants + layout.maskAndTintUv + 4, mask, true);
+    const layers = spxUv3SharedLayers(readSpxUv3Static(data, 0)!);
+    expect(layers.projectedDetail).toBe(true);
+    expect(layers.maskClamp ?? false).toBe(mask === layout.alternateMaskSampler);
+    expect(layers.tint?.repeat).toBe(true);
+    expect(layers.surfaceNormal?.uv).toBe(2);
+    expect(layers.surfaceNormal?.transform).toEqual([0.75, 0.5, 0, 0]);
+    expect(layers.surfaceNormal?.usePrimary).toBe(false);
+    expect(layers.surfaceNormal?.repeat).toBe(true);
+    expect(layers.spxStatic).toBe(true);
+    expect(layers.layerUV).toEqual([0, 1, 1, 0]);
+    expect(layers.normals?.strength).toEqual([1, 1, 0.5, 0]);
+  }
+  data.setFloat32(controls + 4, 1, true);
+  expect(readSpxUv3Static(data, 0)).toBeUndefined();
+  data.setFloat32(controls + 4, 0, true);
+  data.setFloat32(constants + layout.maskAndTintUv + 4, NaN, true);
+  expect(readSpxUv3Static(data, 0)).toBeUndefined();
+});
+
+test("SPX color and normal maps wrap independently before applying any inset", () => {
+  const data = material();
+  const constants = 0x200;
+  data.setFloat32(constants + terrainSurfaceNormal.strengths, 1, true);
+  data.setFloat32(constants + terrainSurfaceNormal.sampling, 3, true);
+  for (const tint of [0, 1, 2]) {
+    data.setFloat32(constants + layout.maskAndTintUv + 12, tint, true);
+    for (const normal of [0, 1, 2]) {
+      data.setFloat32(constants + terrainSurfaceNormal.sampling + 4, normal, true);
+      const layers = spxUv3SharedLayers(readSpxUv3Static(data, 0)!);
+      expect(layers.tint?.repeat ?? false).toBe(tint === 0);
+      expect(layers.tint?.inset).toBe(tint === 2);
+      expect(layers.surfaceNormal?.repeat).toBe(normal === 0);
+      expect(layers.surfaceNormal?.inset).toBe(normal === 2);
+      expect(layers.maskClamp).toBeUndefined();
+    }
+  }
+});
+
 test("the mixed UV3 SPX reader keeps each affine frame, slot and normal gain", () => {
   const data = material();
+  data.setFloat32(0x200 + layout.transmission, 0.5, true);
   const native = readSpxUv3Static(data, 0)!;
   expect(native.frame).toEqual([1, 2, 2, 1]);
   expect(native.primary).toEqual([128, 64, -1, 2]);
@@ -83,6 +182,9 @@ test("the mixed UV3 SPX reader keeps each affine frame, slot and normal gain", (
   expect(shared.layerUV).toEqual([0, 1, 1, 0]);
   expect(shared.secondaryTransform).toEqual([2, 3, 4, 5]);
   expect(shared.normals?.strength).toEqual([1, 1, 0.5, 0]);
+  expect(shared.transmission).toEqual([0.5, 0, 0, 0]);
+  data.setFloat32(0x200 + layout.transmission, Infinity, true);
+  expect(spxUv3SharedLayers(readSpxUv3Static(data, 0)!).transmission).toBeUndefined();
 
   data.setFloat32(0x200 + layout.sectorReroute + 4, 1, true);
   expect(readSpxUv3Static(data, 0)).toBeUndefined();
@@ -141,4 +243,22 @@ test("the SPX near normal route uses the empty default slot and leaves unresolve
   data.setFloat32(firstBuffer + 0x1c, 0, true);
   data.setUint32(0xb0 + layout.detailDefaultSlot * 8, system + 0x780, true);
   expect(readSpxUv3Static(data, 0, placement)?.normalDetail).toBeUndefined();
+});
+
+test("local UV3 roads keep the four base normals independently of detail atlas layers", () => {
+  const data = material();
+  const vector = (at: number, values: number[]) =>
+    values.forEach((v, i) => data.setFloat32(0x200 + at + 4 * i, v, true));
+  vector(layout.maskAndTintUv, [3, 0, 1, 2]);
+  vector(0x90, [3, 0, 0, 0]);
+  for (const offset of [layout.layerFrame, 0x160, 0x170]) vector(offset, [1, 1, 1, 1]);
+  vector(0x180, [1, 0, 0, 0]);
+  const read = () => roadLayers(data, 0, true, false, false, () => true, true);
+  const road = read();
+  expect(road?.localVertexColor).toBe(true);
+  expect(road?.normals?.strength).toEqual([1, 1, 0.5, 0]);
+  expect(road?.normals?.textures.map((k) => k.slice(-2))).toEqual(["10", "0b", "0c", "08"]);
+  vector(layout.normalStrength, [1, 1, Number.NaN, 1]);
+  expect(read()?.normals).toBeUndefined();
+  expect(read()?.localVertexColor).toBe(true);
 });

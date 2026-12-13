@@ -1,5 +1,195 @@
+import { terrainVegetationNoise } from "../materials/street-material-constants";
 import { streetSkyIrradiance, streetSolarTransmittance } from "../environment/street-sky-constants";
+// SDR filmic response, simplified for a zero black offset. Both curves
+// operate on linear light before the final display transfer.
+export const streetDisplay = {
+  originalShoulder: 0.24,
+  whitePoint: 11.2,
+  shoulderStrength: 0.22,
+  linearStrength: 0.3,
+  linearAngle: 0.1,
+  toeStrength: 0.2,
+  toeDenominator: 0.3,
+} as const;
+
+// Vertex-only slots shared by camera and shadow caster layouts.
+export const streetMotionBindings = {
+  texture: 9,
+  sampler: 10,
+  controls: 11,
+  // Zero is the initial uniform and keeps the steady field active.
+  phaseOffset: 1,
+  // Two vec4s hold the local origin, phase and plant response factors.
+  controlFloats: 8,
+} as const;
+
 export const streetWebgpuRendererParameter = "exploreRenderer";
+// Dry dielectric approximation for ground surfaces without a resolved roughness channel.
+export const streetGroundSunReflection = {
+  reflectanceAtNormal: 0.04,
+  perceptualRoughness: 0.8,
+  // A perfectly smooth input must still yield a finite GGX distribution.
+  minimumAlpha: 0.001,
+} as const;
+// Daylight reflected disc for the default sky size and unit reflection scale.
+const solarHalfAngle = 2 * Math.atan(0.0125);
+export const streetReflectedSun = {
+  tangent: Math.tan(solarHalfAngle),
+  cosine: Math.cos(solarHalfAngle),
+  minimumRoughness: Math.min(0.03, 10 * solarHalfAngle),
+  minViewCosine: 0.0001,
+} as const;
+// The viewer's sky and directional packets share a matte reference. Balance
+// them separately when the terrain material supplies its own roughness.
+export const streetLayeredDaylight = {
+  ambientGain: 1.7,
+  directDiffuseGain: 1.36,
+  reflectionGain: 0.86,
+  // Estimate self-occlusion by thin ground cover along the incoming ray.
+  // No light loss is applied to bare material or to the sky probe.
+  coverOpticalDepth: 2.1,
+  minimumCosine: 0.25,
+  contrastExponent: 0.35,
+  referenceLuminance: 0.25,
+  cavityStrength: 0.16,
+  slopeGain: 0.75,
+  slopeFloor: 0.3,
+  balance: [1.1, 1, 0.98],
+} as const;
+// Bake the angular integrals once and apply each material's reflectance at lookup.
+export const streetEnvironmentBrdf = {
+  frameBinding: 8,
+  side: 256,
+  groupSide: 8,
+  samples: 1024,
+  // Two packed words hold three independent half-precision integrals.
+  wordsPerSample: 2,
+  // The grazing limit scales with the sum of the three reflectance channels.
+  grazingGain: 16.5,
+  diffuseRoughnessLoss: 0.33774835,
+  // The irradiance probe is normalized for a matte surface. Restore the
+  // approximate mid-angle energy of that surface before applying the table.
+  irradianceGain: 1.32,
+} as const;
+export const streetTerrainNoise = {
+  frameBinding: 12,
+  bytes: terrainVegetationNoise.side ** 2 * Uint32Array.BYTES_PER_ELEMENT,
+} as const;
+// The wet surface and foliage passes use the same crevice setting, with
+// distinct offsets for the packed ground and leaf controls.
+const wetnessCreviceThreshold = 0.25;
+export const streetWetGround = {
+  // Viewer estimates for the two reflection lobes. A rough damp surface
+  // scatters broadly, a shallow film has a much narrower solar highlight.
+  reflectance: 0.02,
+  filmRoughness: 0.075,
+  filmRoughnessSpread: 0.125,
+  roughStoneStart: 0.79,
+  roughStoneEnd: 0.86,
+  filmSlopeFraction: 0.65,
+  dampRoughness: 0.35,
+  filmReflection: 0.55,
+  dampReflection: 2.8,
+  dampCoverage: 1.7,
+  saturationRate: 4,
+  // Transport through a layer of water, in inverse metres.
+  absorption: 40,
+  scattering: 20,
+  minimumThickness: 0.01,
+  minimumExtinction: 1e-6,
+  // Slope of the geometric receiver and of the resolved shading normal.
+  minUp: 0.4,
+  upScale: 5,
+  flatnessScale: 96,
+  vegetationRangeMeters: 50,
+  coverageStart: 0.02,
+  // Surface controls for the wetness mask.
+  creviceThreshold: 128.5 / 255 - wetnessCreviceThreshold,
+  supportScale: 10,
+  paintStart: 0.125,
+  paintScale: 8,
+  saturationStart: 0.25,
+  saturationGain: 0.8,
+  paintRemapStart: 0.595,
+  paintRemapGain: 1.19921875,
+  layerHeightLoss: 0.6,
+  slopeScale: 64,
+  slopeStart: 0.79,
+  thinFilmStart: 0.99,
+  thinFilmGain: 0.475,
+  rainSlopeStart: 0.997,
+  rainFilmStart: 0.98,
+  erosionMin: -0.5,
+  erosionMax: 1,
+  erosionWeight: 1,
+  rainInfluence: 1,
+  erosionSupport: 20,
+  // Signed material height is projected toward the eye before the final test.
+  heightMin: -0.5,
+  heightMax: 0.88,
+  heightFade: 0.005,
+  minimumIncidence: 0.17364,
+  nearRelief: 0.1,
+  farRelief: 2,
+  nearMeters: 10,
+  farMeters: 200,
+  reliefCurve: -0.1,
+  reliefKnee: 0.75,
+} as const;
+export const streetSpecularAa = {
+  maxVariance: 0.18,
+  varianceScale: 1 / (2 * Math.PI),
+} as const;
+// Viewer approximation for outdoor contrast. Sun elevation is the vertical
+// component of a unit vector. Luminance is linear, before tone mapping.
+export const streetOutdoorContrast = {
+  sunriseEnd: 0.16,
+  lowSun: 0.25,
+  highSun: 0.63,
+  lowSunGroundGain: 0.85,
+  lowSunLeafScale: 0.86,
+  lowPlantHeightMeters: 0.8,
+  lowPlantBase: 0.72,
+  lowPlantTop: 0.97,
+  // Approximate daylight scattering in thin foliage. The sun-facing
+  // contribution increases with albedo so pale petals stand out in a clump.
+  leafScatter: 1.1,
+  leafDesaturation: 0.15,
+  leafDaylight: [1, 0.78, 0.64],
+  treeBase: 0.6,
+  treeSunFacingGain: 1.4,
+  luminanceFloor: 0.02,
+  contrastExponent: 0.21,
+  cavityIncidenceRange: 0.5,
+  cavityStrength: 0.48,
+} as const;
+// Approximate the diffuse probe and short-range colour bounce for leaves
+// with an authored surface. All responses apply to linear radiance. These
+// are viewer daylight estimates, separate from the material's transmission.
+export const streetFoliageIrradiance = {
+  canopyGain: 0.85,
+  grassSkyFloor: 0.4,
+  indirectGain: 0.55,
+  darkTint: [1.72, 0.82, 0.94],
+  lightTint: [1.39, 1, 0.92],
+  darkAlbedo: 0.15,
+  lightAlbedo: 0.55,
+  scatterTint: [1.23, 1, 0.92],
+  // Viewer estimate of light scattered by the current leaf and its sunlit
+  // neighbours. The second term follows canopy exposure in local shadow.
+  directScatter: 0.46,
+  nearbyScatter: 0.21,
+  diffuseScatter: 2,
+  grassDesaturation: 0.12,
+  grassTint: [0.66, 0.72, 0.74],
+  // The sky probe stands in for both local bounce and a prefiltered
+  // environment. Keep opaque bark out of the foliage scatter model.
+  leafTransmission: 0.22,
+  leafScatterWeight: 0.75,
+  grassScatterWeight: 0.67,
+  leafBounce: 0.47,
+  grassBounce: 0.38,
+} as const;
 export const streetWebgpuRendererValue = "webgpu";
 export const streetWebgpuWorkerRendererValue = "webgpu-worker";
 export const streetWebglRendererValue = "webgl";
@@ -101,6 +291,8 @@ export const streetWebgpuRoadVertexLayout = {
   tangentOffsetBytes: 20,
   secondaryTangentOffsetBytes: 28,
   decalBlendOffsetBytes: 36,
+  terrainWetnessOffsetBytes: 37,
+  terrainNormalMaskOffsetBytes: 38,
 } as const;
 export const streetWebgpuVertexPacking = {
   minimumBaseVertices: 16384,
@@ -112,7 +304,7 @@ export const streetWebgpuVertexPacking = {
   baseBatchOutputWord: 6,
   baseBatchFirstWorkgroupWord: 7,
   baseLaneBytes: [16, 8, 6, 4, 1],
-  roadLaneBytes: [8, 8, 4, 8, 8, 1],
+  roadLaneBytes: [8, 8, 4, 8, 8, 1, 2],
   workgroupSize: 64,
   parameterWords: 8,
   missingLane: 0xffffffff,
@@ -219,14 +411,63 @@ export const streetWebgpuSurfaceCutout = {
   grassCoverage: 2,
   treeCoverage: 3,
 } as const;
+// Positive diffuse mip levels use this cutout. At full resolution the
+// coverage test compares the same raster noise against twice the alpha.
+export const streetWebgpuGrassAlpha = {
+  minifiedCutoff: 32 / 255,
+  resolvedGain: 2,
+} as const;
 export const streetWebgpuGrassCoveragePhasePixels = 50.29413986206055;
 export const streetWebgpuSurfaceDecalOpacityReductionWord = 11;
 export const streetWebgpuTerrainMaskSamplerBinding = 17;
 export const streetWebgpuRoadSurfaceSamplerBinding = 21;
+export const streetWebgpuTerrainNormalBinding = 22;
+export const streetWebgpuTerrainNormalSamplerBinding = 23;
 export const streetWebgpuRoadSurfaceAnisotropy = 4;
-export const streetWebgpuVegetationColorAnisotropy = 2;
-export const streetWebgpuFoliageEdgePass = { cutout: 0, core: 1, edge: 2 } as const;
-export const streetWebgpuFoliageEdgeAlpha = { start: 0.35, end: 0.65 } as const;
+// Wind foliage uses this footprint for color and tree normals. Grass
+// normals and both kinds of material maps use trilinear filtering.
+export const streetWebgpuVegetationColorAnisotropy = 4;
+// The foliage pass stores its dielectric coefficient in an 8-bit
+// perceptual channel, independently of the transmission texture.
+const leafReflectanceCode = Math.round(255 * Math.sqrt(1 - Math.sqrt(1 - 0.017)));
+const leafResponse = (leafReflectanceCode / 255) ** 2;
+export const streetWebgpuPlantSurface = {
+  reflectanceAtNormal: leafResponse * (2 - leafResponse),
+  rainMaskMaxCode: 128 - 255 * wetnessCreviceThreshold,
+  tintLuminanceScale: 16,
+  specBinding: 5,
+  // Wind grass uses only alternate.x for coverage, leaving alternate.y free.
+  terrainNormalBlendWord: 5,
+  grazingWord: 7,
+  specPresentWord: 9,
+} as const;
+// Approximate the broad light response of a canopy when individual leaves
+// no longer cover a pixel. All distances here are fractions of its radius.
+export const streetWebgpuCrownLight = {
+  lowerHeight: -0.8,
+  upperHeight: 0.9,
+  minimumSky: 0.6,
+  normalBlend: 0.44,
+  sunFacingStart: -0.2,
+  sunFacingEnd: 0.85,
+  scatteredLight: 0.24,
+  shadowOffset: 0.1,
+} as const;
+
+export const streetWebgpuFoliageEdgePass = {
+  cutout: 0,
+  core: 1,
+  edge: 2,
+  historyDepth: 3,
+} as const;
+// Keep the close-up edge for resolved blades. Blend in the coverage of thinner
+// blades as one pixel grows from a centimetre to a small clump of grass.
+export const streetWebgpuFoliageEdgeAlpha = {
+  end: 0.65,
+  historyCoverage: 0.5,
+  resolvedMetersPerPixel: 0.01,
+  clumpMetersPerPixel: 0.04,
+} as const;
 export const streetWebgpuInstancePaletteLayout = {
   paletteBinding: 18,
   placementBinding: 19,
@@ -249,7 +490,13 @@ export const streetWebgpuTerrainSectorPageUniform = {
   active: 8 * 4 + 3, // flags.w
   floats: 9 * 4,
 } as const;
-export const streetWebgpuTerrainProjectionMode = { none: 0, detail: 1, spxStatic: 2 } as const;
+export const streetWebgpuTerrainProjectionMode = {
+  none: 0,
+  detail: 1,
+  spxStatic: 2,
+  spxProjected: 3,
+  spxLocal: 4,
+} as const;
 export const streetWebgpuTerrainSectorPageMode = { baked: 1, relief: 2, blend: 3 } as const;
 export const streetWebgpuTerrainReliefTextureSlot = 5;
 export const streetWebgpuTerrainMaterialFloats = 31 * 4;
@@ -264,6 +511,7 @@ export const streetWebgpuPropNormalMode = {
   authored: 2,
   authoredTree: 3,
   vehiclePaint: 4,
+  authoredGrass: 5,
 } as const;
 export const streetWebgpuPropTangentStrideBytes = 4 * Int16Array.BYTES_PER_ELEMENT;
 export const streetWebgpuPackedTintAttributes = {
@@ -366,4 +614,46 @@ export const streetWebgpuBindless = {
   tableSlots: 8192,
   samplerSlot: 0,
   shadowBindGroup: 1,
+} as const;
+
+// Eight centered subpixel offsets in sixteenths of a pixel. The mean is zero
+// so the history converges on the unshifted camera.
+export const streetWebgpuTemporal = {
+  offsets: [
+    [1, -3],
+    [-1, 3],
+    [5, 1],
+    [-3, -5],
+    [-5, 5],
+    [-7, -1],
+    [3, 7],
+    [7, -7],
+  ],
+  unitsPerPixel: 16,
+  historyWeight: 0.85,
+  // Screen-space reconstruction for temporal AA. X/Y filter coefficients
+  // control luminance and chroma respectively, in reciprocal pixel².
+  reconstruction: {
+    lumaFalloff: 1.6,
+    chromaFalloff: 0.6,
+    lumaBlend: 0.58,
+    chromaBlend: 0.72,
+    movingHistoryWeight: 0.68,
+    motionStartPixels: 0.2,
+    motionEndPixels: 8,
+    surroundPixels: 1.65,
+    maxLumaDelta: 0.09,
+    stationaryDetail: 0.1,
+    movingDetail: 0.14,
+    chromaMargin: 0.015,
+    chromaRangeMargin: 0.15,
+    edgeStart: 0.12,
+    edgeEnd: 0.28,
+  },
+  maxParallaxPixels: 0.5,
+  relativeDepthTolerance: 0.04,
+  minimumDepthToleranceMeters: 0.035,
+  cutMeters: 5,
+  cutForwardDot: 0.9,
+  maxHistoryMeters: 65000,
 } as const;

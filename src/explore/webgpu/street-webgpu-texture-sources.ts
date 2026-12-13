@@ -93,6 +93,7 @@ export interface StreetWebgpuTextureSourcesMethods {
     mips: readonly RoadHeightMip[],
     generate?: boolean,
     sourceKey?: string,
+    reload?: boolean,
   ): void;
   installRoadControl(
     handle: StreetTextureHandle,
@@ -437,16 +438,25 @@ export const streetWebgpuTextureSources: StreetWebgpuTextureSourcesMethods &
     mips: readonly RoadHeightMip[],
     generate = false,
     sourceKey?: string,
+    reload = false,
   ) {
     if (this.disposed) return;
+    const base = mips[0];
+    if (!base) return;
+    const material = base.channels.byteLength === base.width * base.height * 4;
     this.installTextureSource(
       handle,
       mips.map(({ width, height, channels }) => ({ width, height, bytes: channels })),
-      "rg8unorm",
+      material ? "rgba8unorm" : "rg8unorm",
       1,
-      2,
+      material ? 4 : 2,
       generate,
       sourceKey,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      reload,
     );
   },
 

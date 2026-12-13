@@ -1,4 +1,8 @@
-import { neutralSurfaceNormalTexture, opaqueMaterialBTexture } from "./street-material-constants";
+import {
+  neutralSurfaceNormalTexture,
+  opaqueMaterialBTexture,
+  streetTextureAlphaCutout,
+} from "./street-material-constants";
 import type { Archive } from "../../archives/archive.disk";
 import { inflate, view } from "../../archives/archive";
 import { decodeBcpackBc1 } from "../../textures/bcpack";
@@ -79,6 +83,7 @@ import {
   supportedColor,
   decodeBc7Level,
   decodePoolColor,
+  hasCutoutAlpha,
   readWitnessedBc7,
   decodePoolBcChannels,
   packedWideWeights,
@@ -477,7 +482,33 @@ export class StreetTextures {
     if (id === roadDecalControl || retroDecalControls.has(id) || readableRoadMasks.has(id))
       return this.image(id, false);
     const source = await this.findSourceWithAlias(id);
-    return source ? readColor(source.pack, source.texture, false, readWitnessedBc7) : null;
+    if (!source) return null;
+    const { pack, texture } = source;
+    const base: StreetTextureImage | StreetBlockTexture | null = await readColor(
+      pack,
+      texture,
+      false,
+      readWitnessedBc7,
+    );
+    if (!base || texture.surface?.format !== 99 || texture.surface.mipLevels < 2) return base;
+    const block = streetTextureAlphaCutout.bcBlockSide;
+    const { width, height } = "format" in base ? base.levels[0] : base;
+    if (width % block || height % block) return base;
+    if ("rgba" in base) base.alphaCutout ??= hasCutoutAlpha(base);
+    if (!base.alphaCutout) return base;
+
+    // Minified cutouts can carry extra coverage in the authored levels.
+    // Preserve the admitted base size and fall back on incomplete chains.
+    const levels = await readPoolBc7Chain(
+      pack,
+      texture,
+      texture.surface.format,
+      false,
+      Math.max(width, height),
+    ).catch(() => null);
+    if (!levels || levels.length < 2 || levels[0].width !== width || levels[0].height !== height)
+      return base;
+    return { format: "bc7", levels, alphaCutout: true };
   }
 
   async image(

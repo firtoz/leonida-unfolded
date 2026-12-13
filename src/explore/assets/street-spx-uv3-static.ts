@@ -1,5 +1,6 @@
 import {
   layerProjectionBindingSlots,
+  projectedRoadEffect,
   spxUv3StaticLayout as layout,
   spxUV3LandscapeEffect,
 } from "../materials/street-material-constants";
@@ -8,14 +9,17 @@ import {
   terrainTexturePrefix,
   type TerrainLayers,
 } from "../terrain/street-terrain-material";
-import { colorBinding } from "./street-mesh-layer-materials";
+import { colorBinding, readTerrainSurfaceNormal } from "./street-mesh-layer-materials";
 import { systemReference } from "./street-drawable-pointers";
 import { placementMatrix, type Placement } from "./street-placement";
 
 type Vector = readonly [number, number, number, number];
 
 export function readSpxUv3Static(data: DataView, material: number, placement?: Placement) {
-  if (material < 0 || data.getUint32(material, true) !== spxUV3LandscapeEffect) return;
+  if (material < 0) return;
+  const effect = data.getUint32(material, true);
+  const projected = effect === projectedRoadEffect;
+  if (!projected && effect !== spxUV3LandscapeEffect) return;
   const parameters = systemReference(data, material + 0x20, 8 + 17 * 8);
   if (parameters < 0 || data.getUint8(parameters + 1) < 17) return;
   for (const [slot, semantic] of layerProjectionBindingSlots) {
@@ -36,7 +40,20 @@ export function readSpxUv3Static(data: DataView, material: number, placement?: P
   const secondary = read(layout.secondaryTransform);
   const frame = read(layout.layerFrame);
   const [maskUv, maskSampler, tintUv, tintSampler] = read(layout.maskAndTintUv);
+  if (projected) {
+    const [colorUv, normalSampler, z, w] = read(layout.sectorSampling);
+    if (
+      colorUv !== layout.projectedColorUv ||
+      normalSampler !== 0 ||
+      z !== 0 ||
+      w !== 0 ||
+      tintSampler !== 0
+    )
+      return;
+  }
   const strength = read(layout.normalStrength);
+  const grazingRoughness = read(layout.grazingRoughness);
+  const transmission = read(layout.transmission);
   const sectorMode = read(layout.sectorTintMode);
   const sectorScale = read(layout.sectorTintScale);
   const sectorAmount = read(layout.sectorTintAmount);
@@ -78,7 +95,8 @@ export function readSpxUv3Static(data: DataView, material: number, placement?: P
     frame.some((v) => v !== 1 && v !== 2) ||
     read(layout.sectorReroute).some((v) => v !== 0) ||
     maskUv !== layout.tertiaryUv ||
-    maskSampler !== layout.maskSamplerSelector ||
+    (maskSampler !== layout.maskSamplerSelector &&
+      !(projected && maskSampler === layout.alternateMaskSampler)) ||
     tintUv !== layout.tertiaryUv ||
     !Number.isFinite(tintSampler) ||
     complexTint !== 0
@@ -103,6 +121,9 @@ export function readSpxUv3Static(data: DataView, material: number, placement?: P
     return;
 
   return {
+    projected,
+    maskClamp: maskSampler === layout.alternateMaskSampler,
+    surfaceNormal: readTerrainSurfaceNormal(data, material, read),
     primary,
     secondary,
     frame,
@@ -110,6 +131,8 @@ export function readSpxUv3Static(data: DataView, material: number, placement?: P
     packed,
     normal,
     strength,
+    grazingRoughness,
+    transmission,
     mask,
     tint,
     displacementControl,
@@ -236,6 +259,15 @@ export function spxUv3SharedLayers(material: SpxUv3Static): TerrainLayers {
     vertexBlend: true,
     nativeLocalBlend: true,
     spxStatic: true,
+    maskClamp: material.maskClamp || undefined,
+    surfaceNormal: material.surfaceNormal,
+    transmission: material.transmission.every(Number.isFinite)
+      ? [...material.transmission]
+      : undefined,
+    grazingRoughness: material.grazingRoughness.every(Number.isFinite)
+      ? [...material.grazingRoughness]
+      : undefined,
+    projectedDetail: material.projected || undefined,
     detail: material.normalDetail,
     maskUV: layout.tertiaryUv,
     heightGain: [...material.heightGain],
@@ -246,7 +278,7 @@ export function spxUv3SharedLayers(material: SpxUv3Static): TerrainLayers {
       strength: [...material.strength],
     },
     tint: {
-      repeat: true,
+      repeat: material.tintSampler === "base" || undefined,
       texture: texture("tint", material.tint),
       uv: layout.tertiaryUv,
       inset: material.tintInset,

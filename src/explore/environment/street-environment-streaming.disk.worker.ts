@@ -4,6 +4,7 @@ import { openArchives } from "../../map/recover";
 import type { Event, Request } from "../../viewer/protocol";
 import { StreetAssetCache } from "../assets/street-asset-cache.idb";
 import { openRpf9Preparer, rpf9ExecutableName } from "../../archives/rpf9-prepare";
+import { loadWindResponse } from "../foliage/street-wind-response.disk";
 import { loadStreetEnvironment } from "./street-environment";
 import { withStreetSkyScattering } from "./street-sky-scattering";
 import { loadStreetWaterOptics } from "../water/street-water-optics";
@@ -29,6 +30,7 @@ export function createStreetEnvironmentStreaming(
   },
 ) {
   let environment: ReturnType<typeof loadStreetEnvironment> | undefined;
+  let windResponse: ReturnType<typeof loadWindResponse> | undefined;
   let environmentPrepare: ReturnType<typeof openRpf9Preparer> | undefined;
   let waterSourcesRequested = false;
   let cloudNoiseRequested = false;
@@ -97,6 +99,7 @@ export function createStreetEnvironmentStreaming(
   }
   function reset() {
     environment = undefined;
+    windResponse = undefined;
     environmentPrepare = undefined;
     waterSourcesRequested = false;
     cloudNoiseRequested = false;
@@ -133,95 +136,123 @@ export function createStreetEnvironmentStreaming(
     const pending = readEnvironment();
     const prepare = environmentPrepare;
     const exe = currentFiles[rpf9ExecutableName];
-    void pending.then((environment) => {
-      if (scene.files() !== currentFiles) return;
-      send({ kind: "streetEnvironment", environment });
-      if (waterSourcesRequested) return;
-      waterSourcesRequested = true;
-      const textureFile = currentFiles["textures.rpf"];
-      if (request.nativeClouds && environment?.nativeClouds && textureFile && exe) {
-        const names = [
-          "cloud_map_lut",
-          "weather_gradient",
-          ...environment.clouds.flatMap((layer) => layer.maps ?? []),
-        ];
-        try {
-          const worker = traceExploreWorker(
-            new Worker(new URL("./street-cloud-worker.js", import.meta.url), {
-              type: "module",
-            }),
-            "Cloud assets worker",
-          );
-          cloudWorker = worker;
-          const finish = () => {
-            worker.terminate();
-            if (cloudWorker === worker) cloudWorker = undefined;
-          };
-          worker.onmessage = ({ data }: MessageEvent<CloudAssetReply>) => {
-            finish();
-            if (scene.files() === currentFiles && data.assets) {
-              const { assets } = data;
-              send({ kind: "streetCloudAssets", assets }, [
-                assets.noise.buffer,
-                ...assets.maps.map((map) => map.bytes.buffer),
-              ]);
-            }
-          };
-          worker.onerror = finish;
-          worker.postMessage({ textures: textureFile, exe, names } satisfies CloudAssetRequest);
-        } catch {
-          cloudWorker?.terminate();
-          cloudWorker = undefined;
-        }
-      }
-      if (request.hdrSky && environment)
-        void withStreetSkyScattering(environment, () => scene.files() === currentFiles)
-          .then((lighting) => {
-            if (lighting && scene.files() === currentFiles)
-              send({ kind: "streetEnvironment", environment: lighting });
-          })
-          .catch(() => {});
-      const grids = environment?.waterGrids,
-        found = scene.textures();
-      const textures = found
-        ? Promise.resolve(found)
-        : openArchives(currentFiles, (path) => path === "textures.rpf", false, false).then(
-            ({ archives }) => archives.get("textures.rpf"),
-          );
-      if (!prepare) return;
-      const resources = Promise.all([textures, prepare]).then(([source, reader]) =>
-        source && scene.files() === currentFiles
-          ? { source, ...openStreetWaterResources(source, reader) }
-          : undefined,
-      );
-      if (grids)
-        void resources
-          .then(async (resource) => {
-            if (!resource || scene.files() !== currentFiles) return;
-            const { source, read, tiles } = resource;
-            const optics = await loadStreetWaterOptics(read, grids);
-            if (!optics || scene.files() !== currentFiles) return;
-            if (optics.tileSize)
-              waterTiles = { source, members: tiles, optics: structuredClone(optics) };
-            send({ kind: "streetWaterOptics", optics }, [
-              optics.scattering.bytes.buffer,
-              optics.extinction.bytes.buffer,
-            ]);
-            streamWaterTiles();
-          })
-          .catch(() => {});
-      void resources
-        .then((resource) => (scene.files() === currentFiles ? resource?.read("water") : undefined))
-        .then((dictionary) => dictionary && readStreetWaterMaterials(dictionary))
-        .then((materials) => {
-          if (materials && scene.files() === currentFiles)
-            send(
-              { kind: "streetWaterMaterials", materials },
-              [...materials.bump, ...materials.foam].map((level) => level.bytes.buffer),
+    const data = currentFiles["data.rpf"];
+    if (request.plantMotion && data && prepare) {
+      windResponse ??= prepare
+        .then((reader) => loadWindResponse(data, reader))
+        .catch(() => undefined);
+    }
+    void Promise.all([pending, request.plantMotion ? windResponse : undefined]).then(
+      ([base, curves]) => {
+        if (scene.files() !== currentFiles) return;
+        const environment = base && curves ? { ...base, windResponse: curves } : base;
+        send({ kind: "streetEnvironment", environment });
+        if (waterSourcesRequested) return;
+        waterSourcesRequested = true;
+        const textureFile = currentFiles["textures.rpf"];
+        const clouds = request.nativeClouds && environment?.nativeClouds;
+        if ((clouds || request.plantMotion || request.terrainNoise) && textureFile && exe) {
+          const names = clouds
+            ? [
+                "cloud_map_lut",
+                "weather_gradient",
+                ...environment.clouds.flatMap((layer) => layer.maps ?? []),
+              ]
+            : undefined;
+          try {
+            const worker = traceExploreWorker(
+              new Worker(new URL("./street-cloud-worker.js", import.meta.url), {
+                type: "module",
+              }),
+              "Cloud assets worker",
             );
-        })
-        .catch(() => {});
-    });
+            cloudWorker = worker;
+            const finish = () => {
+              worker.terminate();
+              if (cloudWorker === worker) cloudWorker = undefined;
+            };
+            worker.onmessage = ({ data }: MessageEvent<CloudAssetReply>) => {
+              finish();
+              if (scene.files() !== currentFiles) return;
+              if (data.motion)
+                send({ kind: "streetPlantMotion", motion: data.motion }, [data.motion.buffer]);
+              if (data.terrainNoise)
+                send({ kind: "streetTerrainNoise", noise: data.terrainNoise }, [
+                  data.terrainNoise.buffer,
+                ]);
+              if (data.assets) {
+                const { assets } = data;
+                send({ kind: "streetCloudAssets", assets }, [
+                  assets.noise.buffer,
+                  assets.shadowNoise.buffer,
+                  ...assets.maps.map((map) => map.bytes.buffer),
+                ]);
+              }
+            };
+            worker.onerror = finish;
+            worker.postMessage({
+              textures: textureFile,
+              exe,
+              names,
+              plantMotion: request.plantMotion,
+              terrainNoise: request.terrainNoise,
+            } satisfies CloudAssetRequest);
+          } catch {
+            cloudWorker?.terminate();
+            cloudWorker = undefined;
+          }
+        }
+        if (request.hdrSky && environment)
+          void withStreetSkyScattering(environment, () => scene.files() === currentFiles)
+            .then((lighting) => {
+              if (lighting && scene.files() === currentFiles)
+                send({ kind: "streetEnvironment", environment: lighting });
+            })
+            .catch(() => {});
+        const grids = environment?.waterGrids,
+          found = scene.textures();
+        const textures = found
+          ? Promise.resolve(found)
+          : openArchives(currentFiles, (path) => path === "textures.rpf", false, false).then(
+              ({ archives }) => archives.get("textures.rpf"),
+            );
+        if (!prepare) return;
+        const resources = Promise.all([textures, prepare]).then(([source, reader]) =>
+          source && scene.files() === currentFiles
+            ? { source, ...openStreetWaterResources(source, reader) }
+            : undefined,
+        );
+        if (grids)
+          void resources
+            .then(async (resource) => {
+              if (!resource || scene.files() !== currentFiles) return;
+              const { source, read, tiles } = resource;
+              const optics = await loadStreetWaterOptics(read, grids);
+              if (!optics || scene.files() !== currentFiles) return;
+              if (optics.tileSize)
+                waterTiles = { source, members: tiles, optics: structuredClone(optics) };
+              send({ kind: "streetWaterOptics", optics }, [
+                optics.scattering.bytes.buffer,
+                optics.extinction.bytes.buffer,
+              ]);
+              streamWaterTiles();
+            })
+            .catch(() => {});
+        void resources
+          .then((resource) =>
+            scene.files() === currentFiles ? resource?.read("water") : undefined,
+          )
+          .then((dictionary) => dictionary && readStreetWaterMaterials(dictionary))
+          .then((materials) => {
+            if (materials && scene.files() === currentFiles)
+              send(
+                { kind: "streetWaterMaterials", materials },
+                [...materials.bump, ...materials.foam].map((level) => level.bytes.buffer),
+              );
+          })
+          .catch(() => {});
+      },
+    );
   }
 
   return { streamWaterTiles, reset, request, readEnvironment };

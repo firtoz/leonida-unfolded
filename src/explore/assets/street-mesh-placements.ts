@@ -12,11 +12,7 @@ import { waterScumTexturePrefix } from "../terrain/street-terrain-material";
 import { readPlacement, type Placement } from "./street-placement";
 import type { StreetSignFont } from "../materials/street-sign-font";
 import { readStreetRoller, rollerDrawable } from "../world/street-roller";
-import {
-  readVegetationBatch,
-  readVegetationGraphics,
-  type VegetationModel,
-} from "../foliage/street-vegetation";
+import { readVegetationBatch, readVegetationGraphics } from "../foliage/street-vegetation";
 import type {
   StreetAsset,
   AppearanceBuilder,
@@ -39,47 +35,6 @@ import { placedVertex } from "./street-drawable-vertices";
 export async function loadPropAsset(archive: Archive, asset: StreetAsset) {
   if (!asset.batchStreams) throw new Error("Missing prop placement streams.");
   return loadStreetAsset(archive, asset, true);
-}
-
-export async function loadVegetationGeometry(
-  archive: Archive,
-  model: VegetationModel,
-  indexed = false,
-  coarseGeometry = false,
-  authoredTreeNormals = false,
-) {
-  const blocks = await (indexed
-    ? indexedDrawableBlocks(archive, model)
-    : drawableBlocks(archive, model.streams, model.system));
-  const vertices: number[] = [],
-    indices: number[] = [];
-  const appearance: AppearanceBuilder = {
-    uv: [],
-    spans: [],
-    normals: [],
-    foliage: true,
-    authoredTreeNormals,
-    coarseGeometry,
-  };
-  const identity: Placement = { position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1] };
-  appendDrawable(
-    blocks,
-    model,
-    0,
-    0,
-    identity,
-    identity.position,
-    66,
-    vertices,
-    indices,
-    true,
-    appearance,
-    undefined,
-    model.geometryDescriptor ?? (indexed ? indexedDescriptor(blocks.metadata, model) : undefined),
-  );
-  if (!indices.length || !appearance.spans.some((span) => span.texture || span.vertexPalette))
-    throw new Error("Missing vegetation geometry or material.");
-  return chunk(model.name, "foliage", identity.position, vertices, indices, appearance);
 }
 
 async function legacyPropPlacements(
@@ -653,6 +608,11 @@ export function chunk(
     for (const { first, values } of appearance.terrainSecondaryTangents)
       terrainSecondaryTangents.set(values, first * 4);
   }
+  let terrainControls: Uint16Array<ArrayBuffer> | undefined;
+  if (appearance?.terrainControls?.length) {
+    terrainControls = new Uint16Array(vertices.length / 4);
+    for (const { first, values } of appearance.terrainControls) terrainControls.set(values, first);
+  }
   let decalOpacity: Uint8Array<ArrayBuffer> | undefined;
   if (appearance?.decalOpacity?.length) {
     decalOpacity = new Uint8Array(vertices.length / 4).fill(255);
@@ -681,6 +641,7 @@ export function chunk(
     terrainTintUV,
     terrainTangents,
     terrainSecondaryTangents,
+    terrainControls,
     road,
     decalOpacity,
     decalBlend,

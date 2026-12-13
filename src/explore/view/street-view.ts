@@ -1,3 +1,4 @@
+import type { MemoryListener } from "../webgpu/street-webgpu-memory";
 import { installRendererMethods } from "../renderer-methods";
 import { StreetViewShadowPass } from "./street-view-shadow-pass";
 import { streetMeshMapDefaultZoom } from "../inspection/street-culling-debug-constants";
@@ -23,6 +24,7 @@ import {
   maximumStreetPitch,
   streetDestinationAngles,
   type StreetDestination,
+  type StreetEntry,
 } from "./street-destination";
 import type {
   StreetBlockTexture,
@@ -33,6 +35,7 @@ import type { RoadHeightMip } from "../materials/street-road-material";
 import type { StreetCubeTexture } from "../environment/street-cube-texture";
 import type { StreetPendingBox } from "../streaming/street-priority";
 import type { StreetDebugMode } from "../inspection/street-terrain-debug";
+import type { StreetConditions } from "../lighting/street-conditions";
 import { streetLighting } from "../lighting/street-lighting";
 import type { StreetEnvironment } from "../environment/street-environment";
 import type { StreetWaterOptics } from "../water/street-water-optics";
@@ -126,6 +129,8 @@ export class StreetView {
   documentHidden = false;
   pixelRatio = 1;
   nextHud = 0;
+  fixedFrameSize?: readonly [number, number];
+  cameraRoll = 0;
   canvasSize: readonly [number, number] = [0, 0];
   count = 0;
   time = 0;
@@ -149,6 +154,7 @@ export class StreetView {
   readonly world: StreetWorld | null;
   readonly shadows: StreetShadows;
   distantShadows?: StreetShadows;
+  readonly shadowFloor = { x: 0, y: 0, z: 0, revision: -1, height: null as number | null };
   detailShadows?: StreetShadows;
   overheadOcclusion?: StreetShadows;
   sky?: StreetSky;
@@ -181,9 +187,12 @@ export class StreetView {
     public imagery?: (canvas: HTMLCanvasElement, rect: Rect, useOverview: boolean) => boolean,
     public workerHost?: StreetViewWorkerHost,
   ) {
-    this.reducedMotion = canvas
-      ? matchMedia("(prefers-reduced-motion: reduce)")
-      : { matches: false };
+    this.reducedMotion =
+      "request" in mesh && mesh.initialDestination?.reducedMotion
+        ? { matches: true }
+        : canvas
+          ? matchMedia("(prefers-reduced-motion: reduce)")
+          : { matches: false };
     if (canvas) {
       this.rollerAction = document.createElement("button");
       this.aerialCanvas = document.createElement("canvas");
@@ -766,7 +775,7 @@ export class StreetView {
     return Number.isFinite(best) ? best : null;
   }
 
-  reset(initialDestination?: StreetDestination) {
+  reset(initialDestination?: StreetEntry) {
     this.inspectionCameraLock?.();
     this.world?.resetInteriorCamera();
     this.flying = false;
@@ -779,6 +788,12 @@ export class StreetView {
     const defaultYaw = Math.atan2(forward[1], forward[0]),
       defaultPitch = -0.07;
     if (initialDestination) {
+      this.flying = initialDestination.flying ?? false;
+      if (this.world?.webgpuPreview) {
+        this.world.webgpuPreview.sky.cloudOffsetKm = initialDestination.cloudOffsetKm;
+        this.fixedFrameSize = initialDestination.frameSize;
+        this.cameraRoll = initialDestination.roll ?? 0;
+      }
       const { yaw, pitch, fov } = streetDestinationAngles(initialDestination, {
         yaw: defaultYaw,
         pitch: defaultPitch,
@@ -976,7 +991,10 @@ export class StreetView {
   updateWorkerActivity(hidden: boolean, blurred: boolean, reducedMotion: boolean) {
     this.documentHidden = hidden;
     this.windowBlurred = blurred;
-    if (!("addEventListener" in this.reducedMotion)) this.reducedMotion.matches = reducedMotion;
+    if (!("addEventListener" in this.reducedMotion))
+      this.reducedMotion.matches =
+        reducedMotion ||
+        ("request" in this.mesh && this.mesh.initialDestination?.reducedMotion === true);
     this.updateActivity();
   }
 
@@ -1055,6 +1073,14 @@ export class StreetView {
     this.draw();
   }
 
+  setMemoryListener(listener?: MemoryListener) {
+    if (!("request" in this.mesh) || !this.mesh.webgpuPreview) return false;
+    const preview = this.mesh.webgpuPreview;
+    preview.memoryListener = listener;
+    preview.nextMemorySample = 0;
+    if (listener) this.draw();
+    return true;
+  }
   setSceneDrawListener(listener?: (counts: Readonly<StreetSceneDraws>) => void) {
     if (!("request" in this.mesh) || !this.mesh.webgpuPreview) return false;
     this.mesh.webgpuPreview.setSceneDrawListener(listener);
@@ -1097,9 +1123,22 @@ export class StreetView {
     this.redraw();
   }
 
-  setLighting(enabled: boolean, minute: number, cloudCover = 0.55, environment = this.environment) {
+  setLighting(
+    enabled: boolean,
+    minute: number,
+    cloudCover = 0.55,
+    environment = this.environment,
+    conditions?: StreetConditions,
+  ) {
     this.environment = environment;
-    this.lighting = enabled ? streetLighting(minute, cloudCover, environment) : undefined;
+    this.lighting = enabled
+      ? streetLighting(
+          minute,
+          cloudCover,
+          environment,
+          this.world?.webgpuPreview ? conditions : undefined,
+        )
+      : undefined;
     this.world?.setLighting(this.lighting);
     this.draw();
   }
@@ -1119,6 +1158,13 @@ export class StreetView {
       ? this.world.setCloudNoise(noise)
       : this.sky?.setCloudNoise(noise);
     if (updated) this.draw();
+  }
+
+  setTerrainNoise(source: Uint8Array<ArrayBuffer>) {
+    if (this.world?.setTerrainNoise(source)) this.draw();
+  }
+  setPlantMotion(source: Uint8Array<ArrayBuffer>) {
+    if (this.world?.setPlantMotion(source)) this.draw();
   }
 
   setNativeClouds(assets: StreetCloudAssets) {

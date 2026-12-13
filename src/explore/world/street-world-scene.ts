@@ -237,7 +237,7 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       const chunk = this.locate(mesh);
       this.addVisibilityCell(chunk);
       this.chunks.set(mesh.id, chunk);
-      this.garageReceiverRevision++;
+      this.chunkRevision++;
       this.webgpuPreview?.updateFoliageCoverage(mesh, chunk.bounds);
       const priorMotion = this.rollerMotion.get(mesh.id);
       this.rollerMotion.delete(mesh.id);
@@ -294,7 +294,7 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       this.collision.delete(chunk);
       this.removeVisibilityCell(chunk);
       this.chunks.delete(key);
-      this.garageReceiverRevision++;
+      this.chunkRevision++;
       this.webgpuPreview?.removeFoliageCoverage(key);
       if (this.usesNativeRenderer) {
         this.retireUnreferencedTextures = true;

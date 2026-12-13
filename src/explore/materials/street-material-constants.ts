@@ -1,6 +1,35 @@
 export const vertexBlendedGroundEffect = 0x61e09df7;
 export const vertexBlendedUv3GroundEffect = 0x0ad54cb9;
 export const parallaxUv3GroundEffect = 0x27e5c49d;
+export const terrainVegetationNoise = {
+  name: "terrain_vegetation_noise",
+  side: 256,
+  format: 98, // BC7_UNORM
+  dimension: 1,
+  tileMode: 5,
+  blockBytes: 16,
+  blockSide: 4,
+  // World-space projection for the surface water controls.
+  west: -13312,
+  north: 11264,
+  widthMeters: 18432,
+  heightMeters: 20992,
+} as const;
+
+// The optional surface normal is independent of the four color layers
+// and of the close-range detail array on these terrain materials.
+export const terrainSurfaceNormal = {
+  slot: 8,
+  transform: 0x80,
+  sampling: 0x90,
+  strengths: 0xc0,
+  thirdTangent: 0x48,
+  suppressionComponent: 1, // COLOR2.G
+  suppressionShift: 8,
+  minimumStrength: 0.0001,
+  insetTexels: 1,
+  insetSide: 512,
+} as const;
 export const terrainParallaxControls = {
   center: 0xd0,
   depthScale: 0xe0,
@@ -13,7 +42,10 @@ export const terrainParallaxControls = {
   layerWeightScale: 0.02,
   minimumViewZ: -0.5,
   fixedPrimaryMode: 2,
-  fixedPrimaryFadeComponent: 0,
+  fadeComponent: 0, // COLOR2.R attenuates displacement in both PXM variants.
+  wetnessComponent: 3, // COLOR2.A controls the wet surface independently of layer weights.
+  reliefScale: 0xa0,
+  reliefBias: 0xb0,
   fadeStartMeters: 3,
   fadeSpanMeters: 15,
   baseStepControl: 0.2,
@@ -263,6 +295,9 @@ export const spxUv3StaticLayout = {
   sectorReroute: 0x30,
   normalStrength: 0x60,
   maskAndTintUv: 0x70,
+  sectorSampling: 0x90,
+  projectedColorUv: 2,
+  alternateMaskSampler: 1,
   displacementStrength: 0xc0,
   displacementCenter: 0xd0,
   displacementRefine: 0xe0,
@@ -277,6 +312,8 @@ export const spxUv3StaticLayout = {
   vertexTintAmount: 0x170,
   tintOrder: 0x180,
   tintCoverage: 0x190,
+  grazingRoughness: 0x1a0, // Per-layer grazing gain shared by SPX and PXM.
+  transmission: 0x1e0, // Scales the independently blended material alpha.
   detailSlices: 0x200,
   detailLayer: 0x210,
   detailDefaultSlot: 6,
@@ -322,6 +359,22 @@ export const roadDiffuseDecals = new Map([
 // The renderer submits these values to the GLSL surfacePaletteMode uniform.
 export const surfacePaletteMode = { disabled: 0, mask: 1, full: 2, constant: 3 } as const;
 
+// Single-layer ground decals shape interpolated coverage with material relief.
+export const terrainDecalLayout = {
+  byteLength: 0x100,
+  grazing: 0x20,
+  normalGain: 0x6c,
+  blendSharpness: 0x7c,
+  tintAmount: 0x8c,
+  tintGain: 0x90,
+  heightLow: 0xa0,
+  heightHigh: 0xa4,
+  colorGain: 0xd0,
+  colorExponent: 0xe0,
+  sharpnessRange: 19,
+  heightEpsilon: 0.0001,
+} as const;
+
 export const groundBlendDecalLayout = {
   primaryTintWeight: 0x90,
   alternateTintWeight: 0x94,
@@ -347,21 +400,48 @@ export const layerProjectionBindingSlots = [
 
 export const streetDiffuseCutoutAlpha = 0.5;
 export const grassBatchWindEffect = 0x3b0cbedb;
+export const grassBatchLodWindEffect = 0x59901995;
+export const grassBatchFacingWindEffect = 0x2719c90f;
+export const grassFacingCenters = {
+  descriptor: 0x48,
+  float3: 0x63,
+  components: 3,
+} as const;
+export const grassBatchLodEffect = 0x0a42ec47;
+export const grassBatchTint = {
+  staticEffect: 0x10d73576,
+  bucket: 131,
+  staticStrength: 0x80,
+  windStrength: 0xbc,
+  colorDescriptor: 0x30,
+} as const;
 export const grassBatchCoverage = {
   bufferTableOffset: 8,
   gainOffset: 0xb8,
+  staticGainOffset: 0x7c,
+  bumpStrengthOffset: 0x2c,
+  terrainNormalBlendOffset: 0xb0,
+  staticTerrainNormalBlendOffset: 0x74,
+  grazingOffset: 0x100,
+  staticGrazingOffset: 0xc0,
 } as const;
 export const treeWindCutout = {
   effect: 0x255417c3,
-  bumpBindingHash: 0xc6f46e79,
   bufferTableOffset: 8,
   bumpStrengthOffset: 0x84,
+  grazingRoughnessOffset: 0x88,
   coverageGainOffset: 0x8c,
   baseOffset: 0x9c,
   angleExponentOffset: 0xa0,
   capOffset: 0xa4,
 } as const;
+// Reflection identifies SpecularTex by its name hash. Its table position
+// can differ from the shader's sampling order. BumpTex uses normalBindingHash.
+export const foliageSpecBindingHash = 0xc6f46e79;
 export const treeWindCoverageViewGain = 2;
+// Full coverage in the textured caster passes. Tree cards double coverage
+// before the same alpha comparison used for packed ground vegetation.
+export const plantShadowCoverage = { cutoff: 90 / 255, treeGain: 2 } as const;
 export const streetVegetationDither = { x: 0.06711056, y: 0.00583715, scale: 52.9829189 } as const;
 export const streetLeafBacklight = {
   red: 0.63,
@@ -397,4 +477,17 @@ export const streetDrawColorRoute = {
   canopy: 2,
   refined: 3,
   preferredRefinement: 4,
+} as const;
+
+// This blade atlas has four separate root groups across its lower half.
+// Leave narrow single-blade strips and the irregular upper row alone.
+export const streetBladeAtlas = {
+  texture: "0x4f3574e6e315abdf",
+  columns: 4,
+  lowerRow: 0.5,
+  minimumWidth: 0.1,
+  maximumWidth: 0.25,
+  bentWidth: 0.29,
+  rootStart: 0.94,
+  tipEnd: 0.74,
 } as const;

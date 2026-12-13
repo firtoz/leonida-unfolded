@@ -1,3 +1,4 @@
+import { drawableLevels as levels } from "./street-drawable-constants";
 import { streetInlandWater } from "../water/street-water-constants";
 import { text, view } from "../../archives/archive";
 import type { StreetAsset } from "./street-mesh-types";
@@ -225,31 +226,47 @@ export function descriptorParts(
   return parts;
 }
 
-export function indexedPartGroup(data: DataView, reference: number, coarse = false) {
-  const shader = systemReference(data, reference - 0x98, 28);
-  if (shader < 0) return;
-  const materials = data.getUint16(shader + 24, true);
-  for (let level = 0; level < 4; level++) {
-    const detail = coarse ? 3 - level : level;
-    const lod = systemReference(data, reference - 0x58 + 8 * detail, 12);
-    if (lod < 0) continue;
-    const count = data.getUint16(lod + 8, true);
-    if (!count || count > 64 || data.getUint16(lod + 10, true) !== count) continue;
-    const list = systemReference(data, lod, count * 8);
-    if (list < 0) continue;
-    const parts: number[] = [],
-      ordinals: number[] = [];
-    try {
-      for (let i = 0; i < count; i++) {
-        const descriptor = pointer(data, list + i * 8, system, 40) + 8;
-        const group = descriptorParts(data, descriptor, materials, true);
-        parts.push(...group);
-        ordinals.push(...materialOrdinals(data, descriptor, group, materials));
-      }
-      if (parts.length <= 512) return { parts, ordinals };
-    } catch {
-      /* Try the next authored level when the higher descriptor is incomplete. */
+export type IndexedPartGroup = { parts: number[]; ordinals: number[] };
+
+export function indexedPartLevel(
+  data: DataView,
+  reference: number,
+  detail: number,
+  materials: number,
+): IndexedPartGroup | undefined {
+  const lod = systemReference(data, reference + levels.models + levels.pointerBytes * detail, 12);
+  if (lod < 0) return;
+  const count = data.getUint16(lod + 8, true);
+  if (!count || count > 64 || data.getUint16(lod + 10, true) !== count) return;
+  const list = systemReference(data, lod, count * levels.pointerBytes);
+  if (list < 0) return;
+  const parts: number[] = [],
+    ordinals: number[] = [];
+  try {
+    for (let i = 0; i < count; i++) {
+      const descriptor = pointer(data, list + i * levels.pointerBytes, system, 40) + 8;
+      const group = descriptorParts(data, descriptor, materials, true);
+      parts.push(...group);
+      ordinals.push(...materialOrdinals(data, descriptor, group, materials));
     }
+    if (parts.length <= 512) return { parts, ordinals };
+  } catch {
+    // A partially available model can't stand in for the complete level.
+  }
+}
+
+export function indexedPartGroup(data: DataView, reference: number, coarse = false) {
+  const shader = systemReference(data, reference + levels.shaderGroup, levels.shaderGroupBytes);
+  if (shader < 0) return;
+  const materials = data.getUint16(shader + levels.materialCount, true);
+  for (let level = 0; level < levels.count; level++) {
+    const group = indexedPartLevel(
+      data,
+      reference,
+      coarse ? levels.count - 1 - level : level,
+      materials,
+    );
+    if (group) return group;
   }
 }
 

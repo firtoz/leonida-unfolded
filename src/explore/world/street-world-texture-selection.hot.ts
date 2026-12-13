@@ -80,6 +80,8 @@ import {
   closeMaterialLimit,
 } from "./street-world-render-inputs.hot";
 
+type VisibleMeshMaterial = { score: number; bump?: string; spec?: string };
+
 export interface StreetWorldTextureSelectionHotMethods {
   textureProjector(
     camera: StreetStreamView,
@@ -468,8 +470,10 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         chunk.mesh.terrainTangents &&
         this.lightingMaterials &&
         (chunk.mesh.kind !== "foliage" || this.webgpuPreview?.authoredTreeNormals)
-      )
+      ) {
         promote(sampledCutoutNormals, span.bump, rank);
+        if (span.plantSurface) promote(sampledCutoutNormals, span.plantSurface.spec, rank);
+      }
     }
     const chunkFocus = (chunk: Chunk) => {
       if (occluded?.has(chunk)) return Infinity;
@@ -697,14 +701,14 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       else if (instanced && previous) previous.instanced = true;
     };
     const nearPaletteProps = new Map<string, { range: number; bump?: string; mask?: string }>();
-    const visibleAffine =
-      nativeSurfaceSources && new Map<string, { score: number; bump?: string }>();
-    const visibleRigid =
-      nativeSurfaceSources && new Map<string, { score: number; bump?: string }>();
-    const visibleFoliage =
-      nativeSurfaceSources && new Map<string, { score: number; bump?: string }>();
-    const visiblePackedGrass =
-      nativeSurfaceSources && new Map<string, { score: number; bump?: string }>();
+    const visibleAffine = nativeSurfaceSources && new Map<string, VisibleMeshMaterial>();
+    const visibleRigid = nativeSurfaceSources && new Map<string, VisibleMeshMaterial>();
+    const visibleFoliage = nativeSurfaceSources && new Map<string, VisibleMeshMaterial>();
+    const visiblePackedGrass = nativeSurfaceSources && new Map<string, VisibleMeshMaterial>();
+    const plantLightingInputs =
+      this.webgpuPreview?.authoredTreeNormals && this.lightingMaterials
+        ? new Set(sampledCutoutNormals.keys())
+        : undefined;
     const nearNativeMesh =
       nativeSurfaceSources && streetFrustum(camera, 1, streetWebgpuMeshRecovery.foliageRangeMeters);
     for (const { road, bounds } of groundRoads) {
@@ -792,17 +796,31 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
             if (!(mesh.kind === "foliage" ? nearNativeMesh(extent) : onScreen(extent, horizon)))
               continue;
             const score = materialScore(extent, streetDistance(extent, camera.eye), true);
-            if (score > (selected.get(texture)?.score ?? 0)) selected.set(texture, { score, bump });
+            const spec = bump && span.plantSurface?.spec;
+            if (score > (selected.get(texture)?.score ?? 0))
+              selected.set(texture, { score, bump, spec });
             if (groupInputs) {
               hasCutout ||= Boolean(span.cutout);
               hasOpaque ||= !span.cutout;
               groupInputs.add(texture);
               if (this.closeTextures.get(texture)) groupInputs.add(closeMaterialPrefix + texture);
-              if (bump && this.lightingMaterials) {
-                groupInputs.add(bump);
-                const range = streetDistance(extent, camera.eye);
-                if (range < (objectNormals.get(bump) ?? Infinity)) objectNormals.set(bump, range);
+            }
+            // Both packed and affine foliage need the source maps decoded.
+            // The recovery list below only retains uploads of available maps.
+            if (
+              bump &&
+              this.lightingMaterials &&
+              (groupInputs || selected === visiblePackedGrass)
+            ) {
+              groupInputs?.add(bump);
+              if (spec) groupInputs?.add(spec);
+              if (spec && plantLightingInputs && this.textures.get(texture)) {
+                plantLightingInputs.add(bump);
+                plantLightingInputs.add(spec);
               }
+              const range = streetDistance(extent, camera.eye);
+              promote(objectNormals, bump, range);
+              if (spec) promote(objectNormals, spec, range);
             }
           }
         if (groupInputs?.size)
@@ -1121,7 +1139,11 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
               drawInputs?.push(dirt);
             }
             const normalKeys = this.staticLayerNormalKeys(staticLayers);
-            if (normalKeys) drawInputs?.push(...normalKeys.map((key) => terrainNormalPrefix + key));
+            if (normalKeys) {
+              const normals = normalKeys.map((key) => terrainNormalPrefix + key);
+              demandLayers(normals);
+              drawInputs?.push(...normals);
+            }
             const details = this.staticLayerDetailInputs(staticLayers, ids);
             if (details.length) {
               demandLayers(details);
@@ -1587,6 +1609,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       waterCoverage ? textureOrder(waterCoverage) : undefined,
       visibleSectorPages,
       nativeEarlySurfaceSources,
+      plantLightingInputs,
     );
     if (nativeSurfaceSources && nativeExteriorDecals) {
       for (const id of textureOrder(
@@ -1739,8 +1762,13 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         const ranked = [...materials].sort(
           (a, b) => comparePriority(b[1].score, a[1].score) || compareKeys(a[0], b[0]),
         );
+        const plants = materials === visiblePackedGrass || materials === visibleFoliage;
+        // Only a few foreground groups receive early uploads. A visible
+        // plant outside that group must still be allowed to recover its
+        // inputs when CPU staging evicts them before the first GPU upload.
+        const complete = plants && this.webgpuPreview?.recoverAllNearbyPlantMaps;
         let selected = 0;
-        for (const [id, { bump }] of ranked) {
+        for (const [id, { bump, spec }] of ranked) {
           const color = this.closeTextures.get(id) ? closeMaterialPrefix + id : id;
           if (
             materials === visibleRigid &&
@@ -1749,18 +1777,24 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
           )
             continue;
           if (
-            materials === visiblePackedGrass &&
+            plants &&
             (nativeSurfaceSources.has(color) || nativeMeshSources.has(color)) &&
             (!bump ||
               !this.lightingMaterials ||
               nativeSurfaceSources.has(bump) ||
-              nativeMeshSources.has(bump))
+              nativeMeshSources.has(bump)) &&
+            (!spec ||
+              !this.lightingMaterials ||
+              nativeSurfaceSources.has(spec) ||
+              nativeMeshSources.has(spec))
           )
             continue;
           if (!nativeSurfaceSources.has(color)) nativeMeshSources.add(color);
           if (bump && this.lightingMaterials && !nativeSurfaceSources.has(bump))
             nativeMeshSources.add(bump);
-          if (++selected === limit) break;
+          if (spec && this.lightingMaterials && !nativeSurfaceSources.has(spec))
+            nativeMeshSources.add(spec);
+          if (!complete && ++selected === limit) break;
         }
       }
       const distantFacades = [...(nativeDistantFacades?.values() ?? [])].sort(
@@ -1838,8 +1872,10 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         for (const id of terrain.textures) promote(reloadFocus, id, rank);
         if (terrain.tint) promote(reloadFocus, terrain.tint.texture, rank);
         if (terrain.parallax) promote(reloadFocus, terrain.parallax.control, rank);
-        if (this.lightingMaterials)
+        if (this.lightingMaterials) {
           for (const id of terrain.normals?.textures ?? []) promote(reloadFocus, id, rank);
+          if (terrain.surfaceNormal) promote(reloadFocus, terrain.surfaceNormal.texture, rank);
+        }
       }
       for (const [road, rank] of sampledRoads) {
         for (const id of road.textures) {

@@ -1,3 +1,10 @@
+import { plantWindResponse } from "../foliage/street-wind-response";
+import {
+  type StreetConditions,
+  conditionRanges,
+  lightDirection,
+  plantWindField,
+} from "./street-conditions";
 import type {
   StreetAtmosphere,
   StreetCloudLayer,
@@ -66,7 +73,7 @@ function sampleCloudLayer(
   };
 }
 
-function solarDirection(minute: number, path: StreetEnvironment["solarPath"]): RGB {
+export function solarDirection(minute: number, path: StreetEnvironment["solarPath"]): RGB {
   if (path && Number.isFinite(minute)) {
     const time = ((minute % 1440) + 1440) % 1440;
     const end = path.knots.findIndex(([at]) => at > time);
@@ -86,14 +93,22 @@ function solarDirection(minute: number, path: StreetEnvironment["solarPath"]): R
   ];
 }
 
-export function streetLighting(minute: number, cloudCover = 0.55, environment?: StreetEnvironment) {
-  const sunDirection = solarDirection(minute, environment?.solarPath);
+export function streetLighting(
+  minute: number,
+  cloudCover = 0.55,
+  environment?: StreetEnvironment,
+  conditions?: StreetConditions,
+) {
+  const sunDirection = conditions?.sun
+    ? lightDirection(conditions.sun)
+    : solarDirection(minute, environment?.solarPath);
   const z = sunDirection[2];
   const daylight = smooth(-0.19, 0.2, z);
   const noon = smooth(0.02, 0.6, z);
   const twilight = smooth(-0.26, -0.035, z) * (1 - noon);
   const clear = 1 - smooth(0, 0.55, cloudCover);
   const direct = smooth(-0.025, 0.25, z) * 1.42;
+  let incidentSun: RGB | undefined;
   let sunlight = blend(
     [direct, direct * 0.49, direct * 0.23],
     [direct, direct * 0.93, direct * 0.79],
@@ -179,6 +194,12 @@ export function streetLighting(minute: number, cloudCover = 0.55, environment?: 
       const [red, green, blue, multiplier] = near.sun.map(
         (value, i) => value + (far.sun![i] - value) * ratio,
       );
+      // Surface shaders apply atmospheric transmission at the receiver's altitude.
+      // Keep the low-sun tint for paths without that lookup and for the sky.
+      if (atmosphere) {
+        const scale = direct * multiplier;
+        incidentSun = [red * scale, green * scale, blue * scale];
+      }
       sunlight = [
         sunlight[0] * red * multiplier,
         sunlight[1] * green * multiplier,
@@ -214,7 +235,16 @@ export function streetLighting(minute: number, cloudCover = 0.55, environment?: 
       : undefined;
   return {
     sunDirection,
+    plantWind: conditions?.wind && plantWindField(conditions.wind),
+    plantWindResponse: plantWindResponse(
+      (conditions?.wind?.[1] ?? 0) / conditionRanges.percent,
+      environment?.windResponse,
+    ),
+    plantWindPhase: conditions?.wind?.[1] ? conditions.windPhase : undefined,
+    wetness: (conditions?.wetness ?? 0) / conditionRanges.percent,
+    filmGain: conditions?.exposure === undefined ? 0 : 2 ** conditions.exposure,
     sunlight,
+    incidentSun,
     ambientSkyGain,
     farClip,
     cloudCover,

@@ -85,6 +85,7 @@ export function streetShadowCenter(
   reach: number,
   altitude: number,
   snapMeters: number = streetShadowMap.centerSnapMeters,
+  drop = Math.max(12, Math.min(altitude * 0.68, 120)),
 ): Vec {
   // The same physical view can be entered from a different local scene origin.
   const snap = (value: number, offset: number) =>
@@ -92,7 +93,7 @@ export function streetShadowCenter(
   return [
     snap(eye[0] + Math.cos(yaw) * reach, origin[0]),
     snap(eye[1] + Math.sin(yaw) * reach, origin[1]),
-    snap(eye[2] - Math.max(12, Math.min(altitude * 0.68, 120)), origin[2]),
+    snap(eye[2] - drop, origin[2]),
   ];
 }
 
@@ -117,11 +118,12 @@ export class StreetShadows {
     private readonly projection: "detail" | "overhead" | undefined = undefined,
   ) {
     this.unit = distant ? streetDistantShadowUnit : streetShadowUnit;
-    this.size = projection
-      ? streetLocalShadow.textureSize
-      : distant
-        ? streetShadowMap.distantSize
-        : Math.min(streetBudgets.nearShadowSize, textureLimit);
+    this.size =
+      projection === "overhead"
+        ? streetLocalShadow.textureSize
+        : distant
+          ? streetShadowMap.distantSize
+          : Math.min(streetBudgets.nearShadowSize, textureLimit);
   }
 
   bindSampler(location: WebGLUniformLocation | null) {
@@ -156,6 +158,7 @@ export class StreetShadows {
       target: StreetShadowTarget,
     ) => void,
     recenterInFlight = false,
+    foregroundAngle?: number,
   ) {
     const { gl } = this;
     const enabled = gl ? uniform(this.distant ? "sunDistantShadows" : "sunShadows") : null;
@@ -186,13 +189,23 @@ export class StreetShadows {
     const reach = this.projection
       ? 0
       : (extent - streetShadowMap.groundExtentMeters) * (this.distant ? 0.48 : 0.63);
+    // Aim the small detail map at the nearest visible ground during flight.
+    // Clamp grazing views to keep the shadow footprint local around the camera.
+    const focus = this.projection === "detail" && foregroundAngle !== undefined && altitude > 0;
+    const forward = focus
+      ? Math.min(
+          altitude / Math.tan(Math.min(Math.PI / 2, Math.max(0, foregroundAngle))),
+          streetLocalShadow.halfExtentMeters * 2,
+        )
+      : reach;
     const center = streetShadowCenter(
       eye,
       origin,
       yaw,
-      reach,
+      forward,
       altitude,
       this.projection ? streetLocalShadow.centerSnapMeters : undefined,
+      focus ? altitude : undefined,
     );
     const key = [...center, ...sun, extent, settled].join(",");
     const setAxes = (prefix: string, rows: number[][]) => {

@@ -311,6 +311,7 @@ export async function readPoolBc7Chain(
   texture: Texture,
   format: 98 | 99 = 99,
   allowPartial = false,
+  maximumSide = Math.max(texture.width, texture.height),
 ) {
   if (
     texture.surface?.format !== format ||
@@ -321,7 +322,15 @@ export async function readPoolBc7Chain(
   const levels = [];
   let width = texture.width,
     height = texture.height;
-  for await (const level of readPoolMips(pack, texture, Math.max(width, height), 7)) {
+  // Decode just the resident suffix. Keep the original address calculation
+  // for the shared page that stores the smallest levels.
+  let omitted = 0;
+  while (Math.max(width, height) > maximumSide && omitted < texture.surface.mipLevels) {
+    width = Math.max(1, width >> 1);
+    height = Math.max(1, height >> 1);
+    omitted++;
+  }
+  for await (const level of readPoolMips(pack, texture, maximumSide, 7)) {
     if (level.width !== width || level.height !== height) {
       if (!allowPartial) return null;
       // A missing row must not shift the original scale of later mips.
@@ -333,7 +342,7 @@ export async function readPoolBc7Chain(
     width = Math.max(1, width >> 1);
     height = Math.max(1, height >> 1);
   }
-  return levels.length && (allowPartial || levels.length === texture.surface.mipLevels)
+  return levels.length && (allowPartial || omitted + levels.length === texture.surface.mipLevels)
     ? levels
     : null;
 }

@@ -2,7 +2,8 @@ import type { StreetCloudAssets } from "../environment/street-cloud-assets";
 import type { StreetCloudBlend, StreetCloudConfig } from "../environment/street-cloud-config";
 import { streetCloudVolume } from "../environment/street-sky-constants";
 
-const { mapSide, densitySlices, noiseSide } = streetCloudVolume;
+const { mapSide, densitySlices, noiseSide, shadowNoiseMip } = streetCloudVolume;
+const shadowSide = noiseSide >> shadowNoiseMip;
 const workgroupSide = 8;
 const groupCount = mapSide / workgroupSide;
 const weatherShader = `
@@ -108,7 +109,12 @@ export class StreetWebgpuClouds {
   }
 
   upload(assets: StreetCloudAssets) {
-    if (this.noise || assets.noise.byteLength !== noiseSide ** 3 * 2) return false;
+    if (
+      this.noise ||
+      assets.shadowNoise.byteLength !== shadowSide ** 3 * 2 ||
+      assets.noise.byteLength !== noiseSide ** 3 * 2
+    )
+      return false;
     const { device } = this;
     for (const { name, width, height, format, bytes } of assets.maps) {
       const compressed = format !== 71;
@@ -129,6 +135,7 @@ export class StreetWebgpuClouds {
     const noise = device.createTexture({
       label: "Explore cloud noise",
       size: [noiseSide, noiseSide, noiseSide],
+      mipLevelCount: shadowNoiseMip + 1,
       dimension: "3d",
       format: "rg8unorm",
       usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
@@ -138,6 +145,12 @@ export class StreetWebgpuClouds {
       assets.noise,
       { bytesPerRow: noiseSide * 2, rowsPerImage: noiseSide },
       [noiseSide, noiseSide, noiseSide],
+    );
+    device.queue.writeTexture(
+      { texture: noise, mipLevel: shadowNoiseMip },
+      assets.shadowNoise,
+      { bytesPerRow: shadowSide * 2, rowsPerImage: shadowSide },
+      [shadowSide, shadowSide, shadowSide],
     );
     this.noise = noise.createView();
     const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.STORAGE_BINDING;

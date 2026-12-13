@@ -59,15 +59,15 @@ test("detail overrides inherit their own master and old settings keep stock rend
   });
 });
 
-test("WebGPU antialiasing keeps existing preferences off and preserves supported modes", () => {
-  for (const antialiasing of ["off", "fast", "high"] as const) {
+test("WebGPU uses high AA on first use and preserves explicit modes including off", () => {
+  for (const antialiasing of ["off", "fast", "high", "temporal"] as const) {
     const preference = normalizeStreetWebgpuQuality({ antialiasing, softFoliageEdges: true });
     expect(streetWebgpuQualityOptions(preference)).toMatchObject({
       antialiasing,
       softFoliageEdges: true,
     });
   }
-  expect(normalizeStreetWebgpuQuality({}).antialiasing).toBe("off");
+  expect(normalizeStreetWebgpuQuality({}).antialiasing).toBe("high");
   expect(normalizeStreetWebgpuQuality({ antialiasing: "unknown" }).antialiasing).toBe("off");
 });
 
@@ -95,6 +95,14 @@ test("material foliage ray modes are opt-in and separate from the existing ray o
     directFoliageRayShadows: false,
     skyFoliageRayOcclusion: true,
   });
+});
+
+test("WebGPU defaults to overhead occlusion and keeps an explicit opt-out on reload", () => {
+  expect(normalizeStreetWebgpuQuality(null).overheadOcclusion).toBe(true);
+  const disabled = normalizeStreetWebgpuQuality({ overheadOcclusion: false });
+  expect(streetWebgpuQualityOptions(normalizeStreetWebgpuQuality(disabled)).overheadOcclusion).toBe(
+    false,
+  );
 });
 
 test("directional AO modes select independent sky and ground shading", () => {
@@ -138,7 +146,7 @@ test("legacy ground shading and the standard graphics preference retain their mo
     directionalGroundOcclusion: false,
     subtleRoadWear: false,
     smootherAsphaltTextures: false,
-    overheadOcclusion: false,
+    overheadOcclusion: true,
     highContrastClouds: false,
     fullSkyScattering: false,
   });
@@ -149,7 +157,7 @@ test("cloud contrast is independently opt-in", () => {
   expect(streetWebgpuQualityOptions(quality)).toMatchObject({
     highContrastClouds: true,
     ambientOcclusion: "off",
-    shadowDetail: "standard",
+    shadowDetail: "detail",
     authoredTreeNormals: false,
   });
   expect(normalizeStreetWebgpuQuality({ highContrastClouds: "true" }).highContrastClouds).toBe(
@@ -166,7 +174,7 @@ test("full atmospheric scattering is independently opt-in", () => {
   expect(normalizeStreetWebgpuQuality({ fullSkyScattering: "true" }).fullSkyScattering).toBe(false);
 });
 
-test("soft foliage edges are independently opt-in", () => {
+test("grass edges default to blending and respect explicit cutout or dither preferences", () => {
   const quality = normalizeStreetWebgpuQuality({ softFoliageEdges: true });
   expect(streetWebgpuQualityOptions(quality)).toMatchObject({
     softFoliageEdges: true,
@@ -175,7 +183,8 @@ test("soft foliage edges are independently opt-in", () => {
     foliageRayShadows: false,
     authoredTreeNormals: false,
   });
-  expect(normalizeStreetWebgpuQuality(null).softFoliageEdges).toBe(false);
+  expect(normalizeStreetWebgpuQuality(null).softFoliageEdges).toBe(true);
+  expect(normalizeStreetWebgpuQuality({ softFoliageEdges: false }).softFoliageEdges).toBe(false);
   expect(
     streetWebgpuQualityOptions(normalizeStreetWebgpuQuality({ stableGrassCoverage: true })),
   ).toMatchObject({ stableGrassCoverage: true, softFoliageEdges: false });
@@ -187,7 +196,7 @@ test("depth-aware contacts preserve the existing shadow preferences", () => {
       streetWebgpuQualityOptions(normalizeStreetWebgpuQuality({ shadowDetail })).shadowDetail,
     ).toBe(shadowDetail);
   }
-  expect(normalizeStreetWebgpuQuality({}).shadowDetail).toBe("standard");
+  expect(normalizeStreetWebgpuQuality({}).shadowDetail).toBe("detail");
 });
 
 test("authored detail options can be selected independently", () => {
@@ -228,17 +237,17 @@ test("authored detail options can be selected independently", () => {
   });
 });
 
-test("foliage shadow handoff is independent and opt-in", () => {
-  expect(normalizeStreetWebgpuQuality(null).foliageShadowHandoff).toBe(false);
-  expect(normalizeStreetWebgpuQuality({ foliageShadowHandoff: "true" }).foliageShadowHandoff).toBe(
+test("foliage shadow handoff defaults on and respects an explicit opt-out", () => {
+  expect(normalizeStreetWebgpuQuality(null).foliageShadowHandoff).toBe(true);
+  expect(normalizeStreetWebgpuQuality({ foliageShadowHandoff: false }).foliageShadowHandoff).toBe(
     false,
   );
   expect(
     streetWebgpuQualityOptions(normalizeStreetWebgpuQuality({ foliageShadowHandoff: true })),
   ).toMatchObject({
     foliageShadowHandoff: true,
-    shadowDetail: "standard",
-    overheadOcclusion: false,
+    shadowDetail: "detail",
+    overheadOcclusion: true,
   });
 });
 
@@ -249,9 +258,9 @@ test("terrain lip shadows are independent and opt-in", () => {
     streetWebgpuQualityOptions(normalizeStreetWebgpuQuality({ terrainLipShadows: true })),
   ).toMatchObject({
     terrainLipShadows: true,
-    shadowDetail: "standard",
-    overheadOcclusion: false,
-    foliageShadowHandoff: false,
+    shadowDetail: "detail",
+    overheadOcclusion: true,
+    foliageShadowHandoff: true,
   });
 });
 

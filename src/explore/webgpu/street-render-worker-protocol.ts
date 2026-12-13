@@ -1,3 +1,4 @@
+import type { MemorySample } from "./street-webgpu-memory";
 import type { StreetSceneDraws } from "../inspection/street-draw-chart";
 import type { StreetPipelineConnection } from "../inspection/street-pipeline-trace";
 import type { rendererReview } from "../inspection/street-renderer-review";
@@ -31,6 +32,8 @@ export const streetRenderCommands = [
   "setOceanLevel",
   "setLighting",
   "setCloudNoise",
+  "setPlantMotion",
+  "setTerrainNoise",
   "setNativeClouds",
   "setWaterOptics",
   "setWaterTileRegion",
@@ -87,6 +90,7 @@ export type StreetRenderWorkerRequest =
   | { kind: "activity"; state: [boolean, boolean, boolean] }
   | { kind: "input"; input: StreetViewInput; eventTime?: number }
   | { kind: "measureInput"; enabled: boolean }
+  | { kind: "memory"; enabled: boolean }
   | { kind: "drawCounts"; enabled: boolean };
 
 export type StreetRenderFrame = {
@@ -110,4 +114,5 @@ export type StreetRenderWorkerReply =
   | { kind: "hud"; hud: StreetViewWorkerHud }
   | { kind: "frame"; frame: StreetRenderFrame; presenting: boolean }
   | { kind: "lookConsumed" }
+  | { kind: "memory"; sample: MemorySample }
   | { kind: "drawCounts"; counts: Readonly<StreetSceneDraws> };

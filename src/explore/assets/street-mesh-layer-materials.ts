@@ -12,6 +12,8 @@ import {
   mixedProjectedGroundEffect,
   uv3LandscapeEffect,
   spxUV3LandscapeEffect,
+  spxUv3StaticLayout,
+  terrainSurfaceNormal,
   fixedUVLandscapeEffect,
   uberGroundEffects,
   reflectedGroundDecals,
@@ -47,6 +49,7 @@ import {
 import {
   detailAtlasSlicePrefix,
   terrainTexturePrefix,
+  terrainNormalPrefix,
   terrainWeightPrefix,
   terrainRgbWeightPrefix,
   terrainParallaxControlPrefix,
@@ -62,8 +65,27 @@ export const structureDecals = new Set(["0x388e79a4f59411dd", "0x5cc420b2b8f3eb8
 // Elevated freeway blocks use the same reflected blend on a standalone drawable.
 export const elevatedRoadDrawable = /^[a-z][a-z0-9]*_fw_\d+_block_/i;
 
-export function readGrassCoverageGain(data: DataView, binding: number) {
-  const { bufferTableOffset, gainOffset } = grassBatchCoverage;
+export function readGrassNormalParameters(data: DataView, binding: number, wind: boolean) {
+  const layout = grassBatchCoverage;
+  const mixAt = wind ? layout.terrainNormalBlendOffset : layout.staticTerrainNormalBlendOffset;
+  const grazingAt = wind ? layout.grazingOffset : layout.staticGrazingOffset;
+  const table = systemReference(data, binding + layout.bufferTableOffset, 8);
+  const constants = systemReference(data, table, grazingAt + Float32Array.BYTES_PER_ELEMENT);
+  if (constants < 0) return;
+  const scale = data.getFloat32(constants + layout.bumpStrengthOffset, true);
+  const mix = data.getFloat32(constants + mixAt, true);
+  const grazing = data.getFloat32(constants + grazingAt, true);
+  if (!Number.isFinite(scale) || !Number.isFinite(mix)) return;
+  return {
+    scale,
+    mix: Math.min(1, Math.max(0, mix)),
+    grazing: Number.isFinite(grazing) ? grazing : 0,
+  };
+}
+
+export function readGrassCoverageGain(data: DataView, binding: number, wind = true) {
+  const { bufferTableOffset } = grassBatchCoverage;
+  const gainOffset = wind ? grassBatchCoverage.gainOffset : grassBatchCoverage.staticGainOffset;
   const table = systemReference(data, binding + bufferTableOffset, 8);
   const constants = systemReference(data, table, gainOffset + Float32Array.BYTES_PER_ELEMENT);
   if (constants < 0) return;
@@ -98,6 +120,18 @@ export function readTreeWindCutout(
     return [threshold, 0, threshold];
   }
   return [base, exponent, cap];
+}
+
+export function readTreeGrazingRoughness(data: DataView, binding: number) {
+  const { bufferTableOffset, grazingRoughnessOffset } = treeWindCutout;
+  const table = systemReference(data, binding + bufferTableOffset, 8);
+  const constants = systemReference(
+    data,
+    table,
+    grazingRoughnessOffset + Float32Array.BYTES_PER_ELEMENT,
+  );
+  const gain = constants < 0 ? 0 : data.getFloat32(constants + grazingRoughnessOffset, true);
+  return Number.isFinite(gain) ? gain : 0;
 }
 
 export function readTreeWindBumpStrength(data: DataView, binding: number) {
@@ -218,6 +252,36 @@ export function dpmUv3WeightMask(data: DataView, material: number) {
   if (mask) return terrainWeightPrefix + mask;
 }
 
+export function readTerrainSurfaceNormal(
+  data: DataView,
+  material: number,
+  read: (offset: number) => Readonly<TerrainLayers["primary"]>,
+  fixedPrimary = false,
+): TerrainLayers["surfaceNormal"] {
+  const id = colorBinding(data, material, terrainSurfaceNormal.slot);
+  if (!id) return;
+  const [uv, sampler] = read(terrainSurfaceNormal.sampling);
+  const transform = read(terrainSurfaceNormal.transform);
+  const strengths = read(terrainSurfaceNormal.strengths);
+  if (
+    (uv !== 1 && uv !== 2 && uv !== 3) ||
+    !Number.isFinite(sampler) ||
+    !transform.every(Number.isFinite) ||
+    !strengths.every(Number.isFinite) ||
+    !strengths.some((gain) => gain > 0)
+  )
+    return;
+  return {
+    texture: terrainNormalPrefix + id,
+    uv,
+    transform: [...transform],
+    strengths: [...strengths],
+    repeat: sampler <= 0,
+    inset: sampler > 1,
+    usePrimary: fixedPrimary || uv === 1,
+  };
+}
+
 export function terrainLayers(
   data: DataView,
   material: number,
@@ -254,7 +318,18 @@ export function terrainLayers(
     maskUV === dpm.tertiaryUv &&
     selectors.every((value) => value === dpm.primaryUv) &&
     channels.every((value) => value === 0);
-  const pxm = effect === parallaxUv3GroundEffect || fixedPrimaryPxm;
+  // The uber pass can carry the same UV3 controls on a terrain cell.
+  // Even past the displacement range it selects two signed tangent frames
+  // and reads both tints from the PXM layout.
+  const uberPxm =
+    effect === uberGroundEffect &&
+    hasGroundAtlas &&
+    !vertexWeights &&
+    maskUV === dpm.tertiaryUv &&
+    maskSampling === dpm.repeatMaskSampling &&
+    selectors.every((uv) => uv === dpm.primaryUv || uv === dpm.secondaryUv) &&
+    channels.every((value) => value === 0);
+  const pxm = effect === parallaxUv3GroundEffect || fixedPrimaryPxm || uberPxm;
   if (uberGroundEffects.has(effect) || mixedProjected || spx || pxm || standaloneDpm) {
     const parameters = systemReference(data, material + 0x20, 8 + 17 * 8);
     if (vertexWeights || parameters < 0 || data.getUint8(parameters + 1) < 17) return;
@@ -343,8 +418,23 @@ export function terrainLayers(
     sectorWeight === 0 &&
     complexVertexTint === 0 &&
     [vertexFirst, tintAlpha, vertexAlpha].every((value) => value === 0 || value === 1);
-  // Untinted SPX materials use the road pass, which supports their parallax.
-  if (spx && (!nativeUV3Blend || vec(0x140).every((value) => value === 0))) return;
+  if (spx) {
+    if (!nativeUV3Blend) return;
+    if (vec(spxUv3StaticLayout.sectorTintAmount).every((value) => value === 0)) {
+      // A zero sector tint can still leave active, alpha-masked vertex tint.
+      // The road pass handles a uniform tint and parallax. Keep that route
+      // unless a contributing primary layer needs its own vertex multiplier.
+      const amounts = vec(spxUv3StaticLayout.vertexTintAmount);
+      const scales = vec(spxUv3StaticLayout.vertexTintScale);
+      if (
+        vertexFirst !== 1 ||
+        vertexAlpha !== 1 ||
+        selectors.some((uv) => uv !== dpm.primaryUv) ||
+        !scales.some((scale, i) => scale !== 1 && amounts[i] > 0)
+      )
+        return;
+    }
+  }
   const nativeLocalBlend =
     localEffect &&
     tintSamplingSupported &&
@@ -431,7 +521,12 @@ export function terrainLayers(
         ":" +
         id,
   );
-  const strength = vec(0x60);
+  const strength = vec(spxUv3StaticLayout.normalStrength);
+  const lightingControl = (offset: number) => {
+    if (!(pxm || spx) || systemReference(data, buffers + 8, offset + 16) !== constants) return;
+    const lanes = vec(offset);
+    return lanes.every(Number.isFinite) ? lanes : undefined;
+  };
   const normalKeys = [15, 10, 11, 7].map((slot) => colorBinding(data, material, slot));
   const normals =
     strength.some((v) => v > 0) &&
@@ -442,7 +537,9 @@ export function terrainLayers(
   let tint: TerrainLayers["tint"];
   const authoredTint =
     (vertexWeights || pxm || standaloneDpm) &&
-    (tintSampling === 1 || ((localDpm || pxm || standaloneDpm) && tintSampling === 0)) &&
+    (tintSampling === 1 ||
+      ((localDpm || pxm || standaloneDpm) && tintSampling === 0) ||
+      (pxm && tintSampling === 2)) &&
     (tintUV === 1 || tintUV === 2 || tintUV === 3);
   if (
     !nativeBlend &&
@@ -471,7 +568,8 @@ export function terrainLayers(
     )
       tint = {
         texture: terrainTexturePrefix + "tint:" + key,
-        repeat: (localDpm || pxm || standaloneDpm) && tintSampling === 0 ? true : undefined,
+        // The mask, sector tint and normal map have independent samplers.
+        repeat: (pxm || spx || localDpm || standaloneDpm) && tintSampling === 0 ? true : undefined,
         uv: tintUV === 2 || tintUV === 3 ? tintUV : undefined,
         inset: tintSampling === 2,
         maskAlpha: maskAlpha === 1,
@@ -614,7 +712,9 @@ export function terrainLayers(
     if (
       !dpmFields ||
       !control ||
-      !tint ||
+      // PXM shifts the tint controls one vector earlier. An untinted layer
+      // still has valid height, color and vertex blending inputs.
+      (!tint && tintField(dpm.tintAmount).some((weight) => weight !== 0)) ||
       !vertexTint ||
       ![...center, ...depthScale].every(Number.isFinite)
     )
@@ -642,6 +742,15 @@ export function terrainLayers(
     layerUV: vertexBlend ? secondary : undefined,
     projectedDetail: projectedDetail ? true : undefined,
     nativeLocalBlend: nativeBlend ? true : undefined,
+    spxLocal: spx ? true : undefined,
+    surfaceNormal:
+      (pxm || spx) && normals
+        ? readTerrainSurfaceNormal(data, material, vec, fixedPrimaryPxm)
+        : undefined,
+    grazingRoughness: lightingControl(spxUv3StaticLayout.grazingRoughness),
+    transmission: lightingControl(spxUv3StaticLayout.transmission),
+    reliefScale: parallax ? lightingControl(pxmControls.reliefScale) : undefined,
+    reliefBias: parallax ? lightingControl(pxmControls.reliefBias) : undefined,
     sectorHeightBlend: sectorHeightBlend ? true : undefined,
     detail,
     vertexBlend: vertexBlend ? true : undefined,
@@ -966,9 +1075,11 @@ export function roadLayers(
   }
   let detail: RoadLayers["detail"];
   let normals: RoadLayers["normals"];
-  if (projectedHeight) {
-    const keys = [15, 10, 11, 7].map((slot) => colorBinding(data, material, slot));
-    const strength = vec(0x60);
+  // Local UV3 SPX uses the same four normal inputs as the projected pass.
+  // The mesh reader validates the tangent frames before retaining them.
+  if (projectedHeight || localVertexColor) {
+    const keys = spxUv3StaticLayout.normalSlots.map((slot) => colorBinding(data, material, slot));
+    const strength = vec(spxUv3StaticLayout.normalStrength);
     if (
       keys.every((key): key is string => Boolean(key)) &&
       strength.every((value) => value >= 0 && value <= 4)

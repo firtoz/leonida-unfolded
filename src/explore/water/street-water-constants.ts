@@ -71,6 +71,11 @@ export const streetWaterOwnership = {
   triangleWords: 6,
 } as const;
 export const streetWaterWave = {
+  // Approximate short-fetch water using the depth of the ocean mesh. Keep
+  // some ripples at the shore and recover the full spectrum offshore.
+  shallowSlopeGain: 0.4,
+  shallowMeters: 4,
+  offshoreMeters: 18,
   nearMeters: 35,
   farMeters: 240,
   primary: [0.121, 0.169],

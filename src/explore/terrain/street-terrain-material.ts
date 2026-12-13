@@ -24,6 +24,19 @@ export type StreetTerrainHeightUpload = {
   generateMips: boolean;
 };
 
+// Keep the relief and opacity lanes where the two-channel road path expects
+// them. Only WebGPU layered terrain needs the dry roughness from material G.
+export function terrainSurfaceMip({ width, height, rgba }: Image): RoadHeightMip {
+  const channels = new Uint8Array(width * height * 4);
+  for (let i = 0; i < channels.length; i += 4) {
+    channels[i] = rgba[i + 2];
+    channels[i + 1] = rgba[i + 3];
+    channels[i + 2] = rgba[i + 1];
+    channels[i + 3] = rgba[i];
+  }
+  return { width, height, channels };
+}
+
 export function terrainChannels({ width, height, rgba }: Image, channel: 0 | 2): RoadHeightMip {
   const channels = new Uint8Array(width * height * 2);
   for (let i = 0; i < channels.length; i += 2) {
@@ -70,7 +83,23 @@ export type TerrainLayers = {
   vertexBlend?: true;
   projectedDetail?: true;
   nativeLocalBlend?: true;
+  // Local SPX uses the same two tangent frames as static SPX, without an atlas fallback.
+  spxLocal?: true;
   spxStatic?: true;
+  maskClamp?: true;
+  surfaceNormal?: {
+    texture: string;
+    uv: 1 | 2 | 3;
+    transform: Vec4;
+    strengths: Vec4;
+    repeat: boolean;
+    inset: boolean;
+    usePrimary: boolean;
+  };
+  grazingRoughness?: Vec4;
+  transmission?: Vec4;
+  reliefScale?: Vec4;
+  reliefBias?: Vec4;
   sectorHeightBlend?: true;
   sectorPage?: string;
   sectorBlendPage?: string;

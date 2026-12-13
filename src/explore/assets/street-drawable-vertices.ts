@@ -33,7 +33,15 @@ export function materialVertexChannels(gpu: DataView, vertex: number, count: num
   return { coordinates, weights };
 }
 
-export function hasTerrainSectorWeight(gpu: DataView, vertex: number, count: number) {
+// A layer can redirect its whole contribution to the sector page even on
+// a mesh with no painted fifth weight.
+export function hasTerrainSectorWeight(
+  gpu: DataView,
+  vertex: number,
+  count: number,
+  reroute?: readonly number[],
+) {
+  if (reroute?.some((weight) => weight !== 0)) return true;
   const { vertexDescriptor, blueByte, packedColorBytes, firstNonzeroWeight } =
     terrainSectorWeightChannel;
   const offset = packedVertexColor(gpu, vertex, count, vertexDescriptor);

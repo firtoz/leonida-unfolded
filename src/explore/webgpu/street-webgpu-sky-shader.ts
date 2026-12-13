@@ -1,3 +1,4 @@
+import { filmicShader } from "./street-webgpu-display";
 import { streetSkyScatteringAltitudes } from "../environment/street-sky-scattering";
 import {
   streetSkyEnvironment,
@@ -52,9 +53,11 @@ struct Atmosphere {
   cloudWarp: vec4<f32>,
   cloudContrast: vec2<f32>,
   fullScattering: f32,
-  _padding: f32,
+  shadowExtinction: f32,
   scatter: array<vec4<f32>,${streetSkyScatteringAltitudes}>,
   nativeShapes: array<vec4<f32>,${profiles * controlsPerProfile}>,
+  shadowDensity:vec4f,
+  cloudPlacementKm:vec4f,
 }
 @group(0) @binding(0) var<uniform> sky: Atmosphere;
 @group(0) @binding(1) var cloudNoise: texture_3d<f32>;
@@ -172,7 +175,7 @@ fn cloudBillow(p: vec3<f32>) -> f32 {
   return cloudVolumeNoise(p);
 }
 fn nativeCloudVolume(point: vec3<f32>, altitude: f32,screenCloud: bool) -> f32 {
-  var position=point;
+  var position=point+sky.cloudPlacementKm.xyz;
   let profiles=textureSampleLevel(nativeDensity,densitySampler,vec3(position.xy/32.0+.5,
     (altitude*${densitySlices}.0+1.0)/${densitySlices + 2}.0),0.0);
   if (all(profiles<=vec4(0.0))) { return 0.0; }
@@ -184,10 +187,11 @@ fn nativeCloudVolume(point: vec3<f32>, altitude: f32,screenCloud: bool) -> f32 {
     let warp=(textureSampleLevel(nativeNoise,repeatVolume,position*sky.cloudWarp.z,0.0).rg-.5)*amplitude;
     position+=vec3(warp.x,warp.y,warp.x);
   }
-  let n0=2.0*textureSampleLevel(nativeNoise,repeatVolume,position*sky.cloudFrequency.x,0.0).rg-1.0;
-  let n1=2.0*textureSampleLevel(nativeNoise,repeatVolume,position*sky.cloudFrequency.y,0.0).rg-1.0;
+  let noiseLevel=select(${streetCloudVolume.shadowNoiseMip}.0,0.0,screenCloud);
+  let n0=2.0*textureSampleLevel(nativeNoise,repeatVolume,position*sky.cloudFrequency.x,noiseLevel).rg-1.0;
+  let n1=2.0*textureSampleLevel(nativeNoise,repeatVolume,position*sky.cloudFrequency.y,noiseLevel).rg-1.0;
   var n2=vec2(0.0);
-  if (distance<10.0) { n2=2.0*textureSampleLevel(nativeNoise,repeatVolume,position*sky.cloudFrequency.z,0.0).rg-1.0; }
+  if (screenCloud && distance<10.0) { n2=2.0*textureSampleLevel(nativeNoise,repeatVolume,position*sky.cloudFrequency.z,0.0).rg-1.0; }
   let red=vec3(n0.r,n1.r,n2.r);
   let green=vec3(n0.g,n1.g,n2.g);
   var density=0.0;
@@ -199,7 +203,7 @@ fn nativeCloudVolume(point: vec3<f32>, altitude: f32,screenCloud: bool) -> f32 {
     let g=sky.nativeShapes[shape+3u];
     let gate=sky.nativeShapes[shape+4u];
     let w=mix(sky.nativeShapes[shape],sky.nativeShapes[shape+1u],clamp(altitude*gate.z+gate.y,0.0,1.0));
-    let raw=max(0.0,w.w*clamp(gate.x*p,0.0,1.0)*(dot(w.xyz,red*r.xyz+green*g.xyz)+mix(r.w,g.w,p)));
+    let raw=select(sky.shadowDensity[i],1.0,screenCloud)*max(0.0,w.w*clamp(gate.x*p,0.0,1.0)*(dot(w.xyz,red*r.xyz+green*g.xyz)+mix(r.w,g.w,p)));
     density=max(density,raw*mix(.15,1.0,clamp(1.25*abs(p-raw)-.25,0.0,1.0)));
   }
   return min(density,1.0);
@@ -307,7 +311,9 @@ fn cloudShadow(@builtin(global_invocation_id) id: vec3<u32>) {
     let xy=ground+sky.sun.xy*altitude/elevation;
     density+=cloudVolume(vec3(xy,altitude),2.0,false);
   }
-  let transmission=exp(-density*sky.cloudLayer.z*thickness*.42/elevation);
+  // Native density is extinction per metre. Procedural clouds use normalized opacity.
+  let stepKm=thickness/(${streetCloudShadow.samples}.0*elevation);
+  let transmission=exp(-density*select(sky.cloudLayer.z*thickness*.42/elevation,stepKm*1000.0*sky.shadowExtinction,sky.flags.w>0.0));
   cloudMask[id.y*${streetCloudShadow.side}u+id.x]=round(clamp(transmission,0.0,1.0)*255.0)/255.0;
 }
 `;
@@ -315,6 +321,7 @@ fn cloudShadow(@builtin(global_invocation_id) id: vec3<u32>) {
 const skyScreen = `
 ${fullscreen}
 ${tonemap}
+${filmicShader}
 struct SkyView { orientation: vec4<f32>, scale: vec4<f32>, sun: vec4<f32>, sunlight: vec4<f32> }
 @group(0) @binding(0) var<uniform> view: SkyView;
 @group(0) @binding(1) var environment: texture_2d<f32>;
@@ -330,7 +337,10 @@ struct SkyView { orientation: vec4<f32>, scale: vec4<f32>, sun: vec4<f32>, sunli
   let uv=vec2(atan2(ray.y,ray.x)*(.5/3.14159265)+.5,sqrt(max(0.0,ray.z)));
   var sky=textureSampleLevel(environment,linearSky,uv,0.0).rgb;
   if (view.scale.w>0.0) { sky=mix(sky,textureSampleLevel(previous,linearSky,uv,0.0).rgb,view.scale.w); }
-  if (view.scale.z>0.0) { sky=displaySkyRadiance(sky); }
+  if (view.sunlight.w>0.0) {
+    let raw=select(encodeSkyRadiance(sky),sky,view.scale.z>0.0);
+    sky=srgbColor(filmicLight(raw,view.sunlight.w));
+  } else if (view.scale.z>0.0) { sky=displaySkyRadiance(sky); }
   sky+=view.sunlight.xyz*.65*smoothstep(.99985,.99994,dot(ray,view.sun.xyz));
   return vec4(sky,1.0);
 }

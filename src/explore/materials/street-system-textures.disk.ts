@@ -88,6 +88,8 @@ export async function openStreetSystemTextures(
   return { metadata, readSlice };
 }
 
+export type StreetSystemTextures = Awaited<ReturnType<typeof openStreetSystemTextures>>;
+
 export async function readStreetBlueNoise(
   archive: Archive,
   prepare: Awaited<ReturnType<typeof openRpf9Preparer>>,

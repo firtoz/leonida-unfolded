@@ -22,8 +22,16 @@ import {
 } from "../src/explore/terrain/street-terrain-material";
 import { dpmUv3WeightMask, terrainLayers } from "../src/explore/assets/street-mesh-layer-materials";
 import { system } from "../src/explore/assets/street-drawable-pointers";
+import { hasTerrainSectorWeight } from "../src/explore/assets/street-drawable-vertices";
 import {
   dpmTerrainControls,
+  parallaxUv3GroundEffect,
+  uberGroundEffect,
+  spxUv3StaticLayout,
+  terrainParallaxControls,
+  terrainSurfaceNormal,
+  terrainSectorWeightChannel,
+  fixedUVLandscapeEffect,
   dpmDfmUv3GroundEffect,
   vertexBlendedUv3GroundEffect,
   vertexBlendedGroundEffect,
@@ -476,7 +484,7 @@ test("automatic shared terrain work needs isolation and machine capacity", () =>
   assert.equal(supportsSharedTerrainWork({ ...fast, deviceMemory: 2 }, true), false);
 });
 
-test("standalone DPM materials use reflected UV3 weights and separate packed heights", () => {
+function layeredFixture(effect: number) {
   const data = new DataView(new ArrayBuffer(0x1800));
   const material = 0x20;
   const table = 0x60;
@@ -488,7 +496,7 @@ test("standalone DPM materials use reflected UV3 weights and separate packed hei
     values.forEach((value, lane) => data.setFloat32(constants + offset + lane * 4, value, true));
   const key = (slot: number) => `0x${(slot + 1).toString(16).padStart(16, "0")}`;
 
-  data.setUint32(material, dpmDfmUv3GroundEffect, true);
+  data.setUint32(material, effect, true);
   reference(material + 8, table);
   reference(table + 8, constants);
   reference(material + 0x20, reflection);
@@ -511,6 +519,146 @@ test("standalone DPM materials use reflected UV3 weights and separate packed hei
   vector(dpmTerrainControls.secondaryTransform, [2, 3, 0.1, 0.2]);
   vector(dpmTerrainControls.layerUv, [1, 1, 2, 1]);
   vector(dpmTerrainControls.maskAndTintSampling, [3, 0, 3, 0]);
+  return { data, material, reflection, vector, key };
+}
+
+function pxmFixture(effect = parallaxUv3GroundEffect, atlas = false) {
+  const { data, material, vector, key } = layeredFixture(effect);
+  const read = () => terrainLayers(data, material, false, atlas, {} as Placement);
+  vector(0x150, [1, 1, 1, 1]);
+  vector(0x160, [1, 1, 1, 1]);
+  vector(0x170, [1, 0.3, 1, 1]);
+  vector(0x180, [1, 0, 0, 0]);
+  vector(0x190, [0, 1, 1, 0]);
+  return { read, vector, key };
+}
+
+test("a sector page is needed for either a routed layer or a painted fifth weight", () => {
+  const channel = terrainSectorWeightChannel;
+  const gpu = new DataView(new ArrayBuffer(256));
+  const start = 192;
+  gpu.setUint32(channel.vertexDescriptor, ((start / 2) << 8) | 0x26, true);
+  const last = start + 2 * channel.packedColorBytes;
+  gpu.setUint8(last + channel.blueByte, channel.firstNonzeroWeight - 1);
+  gpu.setUint8(last + 3, 255);
+  assert.equal(hasTerrainSectorWeight(gpu, 0, 3, [0, 0, 0, 0]), false);
+  assert.equal(hasTerrainSectorWeight(gpu, 0, 3, [0, 0, 1, 0]), true);
+  gpu.setUint8(last + channel.blueByte, channel.firstNonzeroWeight);
+  assert.equal(hasTerrainSectorWeight(gpu, 0, 3, [0, 0, 0, 0]), true);
+  assert.equal(hasTerrainSectorWeight(gpu, 0, 2), false);
+});
+
+test("mixed-frame uber terrain keeps the PXM tints and both UV transforms", () => {
+  const { read, vector, key } = pxmFixture(uberGroundEffect, true);
+  const controls = spxUv3StaticLayout;
+  vector(controls.layerFrame, [1, 2, 2, 1]);
+  vector(controls.sectorTintMode, [1, 1, 1, 1]);
+  vector(controls.sectorTintScale, [3, 3.5, 2, 4]);
+  vector(controls.sectorTintAmount, [1, 0.5, 1, 0]);
+  vector(controls.vertexTintMode, [0, 0, 0, 0]);
+  vector(controls.vertexTintScale, [3, 4, 2, 5]);
+  vector(controls.grazingRoughness, [-0.25, 0.125, 0, 0.25]);
+  const layer = read();
+  assert.ok(layer?.parallax && layer.vertexTint && layer.tint);
+  assert.deepEqual(layer.layerUV, [0, 1, 1, 0]);
+  assert.deepEqual(layer.primary, [128, 96, 0.25, -0.25]);
+  assert.deepEqual(layer.secondaryTransform?.slice(0, 2), [2, 3]);
+  assert.equal(layer.maskUV, 3);
+  assert.equal(layer.tint.texture, terrainTexturePrefix + "tint:" + key(16));
+  assert.equal(layer.tint.uv, 3);
+  assert.equal(layer.tint.inset, false);
+  assert.equal(layer.tint.maskAlpha, true);
+  assert.equal(layer.tint.repeat, true);
+  assert.deepEqual(layer.tint.amount, [1, 0.5, 1, 0]);
+  assert.deepEqual(layer.vertexTint.scale, [3, 4, 2, 5]);
+  assert.equal(layer.vertexTint.beforeSector, true);
+  assert.deepEqual(layer.vertexTint.invertAlpha, [0, 0, 0, 0]);
+  assert.deepEqual(layer.grazingRoughness, [-0.25, 0.125, 0, 0.25]);
+
+  vector(controls.maskAndTintUv, [3, 0, 3, 1]);
+  assert.equal(read()?.tint?.repeat, undefined);
+  assert.equal(read()?.tint?.inset, false);
+  vector(controls.maskAndTintUv, [3, 0, 3, 2]);
+  assert.equal(read()?.tint?.inset, true);
+  assert.equal(read()?.tint?.repeat, undefined);
+  vector(controls.sectorReroute, [0, 1, 0, 0]);
+  assert.equal(read(), undefined);
+});
+
+test("surface normal sampling stays independent of the layer UVs, tint and height", () => {
+  const { read, vector, key } = pxmFixture();
+  const controls = terrainSurfaceNormal;
+  vector(spxUv3StaticLayout.normalStrength, [1, 1, 2, 1]);
+  vector(spxUv3StaticLayout.layerFrame, [1, 1, 1, 1]);
+  vector(controls.transform, [1, 1.5, 0, -0.25]);
+  vector(controls.strengths, [0, 1, 0.5, 1]);
+  for (const sampler of [0, 1, 2]) {
+    vector(controls.sampling, [3, sampler, 0, 0]);
+    const terrain = read();
+    assert.ok(terrain?.normals);
+    assert.deepEqual(terrain.layerUV, [0, 0, 0, 0]);
+    assert.deepEqual(terrain.surfaceNormal, {
+      texture: terrainTexturePrefix + "normal:" + key(8),
+      uv: 3,
+      transform: [1, 1.5, 0, -0.25],
+      strengths: [0, 1, 0.5, 1],
+      repeat: sampler <= 0,
+      inset: sampler > 1,
+      usePrimary: false,
+    });
+    assert.deepEqual(terrain.normals.strength, [1, 1, 2, 1]);
+  }
+  vector(controls.transform, [Number.NaN, 1, 0, 0]);
+  assert.equal(read()?.surfaceNormal, undefined);
+  assert.ok(read()?.parallax);
+});
+
+test("fixed primary terrain samples the second UV in its original normal frame", () => {
+  const { read, vector } = pxmFixture(fixedUVLandscapeEffect, true);
+  vector(spxUv3StaticLayout.layerFrame, [1, 1, 1, 1]);
+  vector(spxUv3StaticLayout.normalStrength, [1, 1, 1, 1]);
+  vector(terrainSurfaceNormal.sampling, [2, 1, 0, 0]);
+  vector(terrainSurfaceNormal.transform, [1, 1, 0, 0]);
+  vector(terrainSurfaceNormal.strengths, [1, 1, 1, 1]);
+  const result = read();
+  assert.equal(result?.surfaceNormal?.usePrimary, true);
+  assert.equal(result?.surfaceNormal?.uv, 2);
+});
+
+test("PXM retains layers with disabled texture tint but rejects malformed active tint", () => {
+  const { read, vector } = pxmFixture();
+  const amount = dpmTerrainControls.tintAmount - terrainParallaxControls.tintFieldShift;
+  const layers = read();
+  assert.ok(layers?.parallax && layers.vertexTint);
+  assert.equal(layers.tint, undefined);
+  assert.equal(layers.textures.length, 9);
+  vector(amount, [0.5, 0, 0, 0]);
+  assert.ok(read()?.tint);
+  vector(amount, [Number.NaN, 0, 0, 0]);
+  assert.equal(read(), undefined);
+});
+
+test("PXM keeps signed relief controls separate from layer selection and normal gain", () => {
+  const { read, vector } = pxmFixture();
+  const { reliefScale, reliefBias } = terrainParallaxControls;
+  const gain = [0.25, 0.5, 1, 0.125];
+  const offset = [-0.25, 0.125, 0, -0.5];
+  vector(reliefScale, gain);
+  vector(reliefBias, offset);
+  const layers = read();
+  assert.ok(layers?.parallax);
+  assert.deepEqual(layers.reliefScale, gain);
+  assert.deepEqual(layers.reliefBias, offset);
+
+  vector(reliefScale, [Number.NaN, 0, 0, 0]);
+  const withoutGain = read();
+  assert.ok(withoutGain);
+  assert.equal(withoutGain.reliefScale, undefined);
+  assert.deepEqual(withoutGain.reliefBias, offset);
+});
+
+test("standalone DPM materials use reflected UV3 weights and separate packed heights", () => {
+  const { data, material, reflection, vector, key } = layeredFixture(dpmDfmUv3GroundEffect);
   vector(dpmTerrainControls.tintMode, [1, 1, 1, 1]);
   vector(dpmTerrainControls.tintAmount, [0, 0.13, 0.13, 0.13]);
 

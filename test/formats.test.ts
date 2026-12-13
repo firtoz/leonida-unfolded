@@ -514,6 +514,27 @@ test("weather uses the authored global cloud layer and skips unplaced time keys"
   expect(fog[0]).toBeCloseTo(0.0001125, 8);
   expect(fog.slice(1)).toEqual([106.25, 406.25]);
   const atmosphere = streetLighting(180, 0.5, timed).atmosphere;
+  const withSun = readStreetEnvironment(
+    [clock, ...documents].map((doc) =>
+      doc.replace(
+        '<region name="GLOBAL">',
+        `<region name="GLOBAL">
+          <light_dir_col_r>1 1</light_dir_col_r>
+          <light_dir_col_g>.8 .8</light_dir_col_g>
+          <light_dir_col_b>.6 .6</light_dir_col_b>
+          <light_dir_mult>2 2</light_dir_mult>`,
+      ),
+    ),
+  );
+  const morning = streetLighting(480, 0.5, withSun);
+  const incident = morning.incidentSun!;
+  expect(incident[0]).toBeGreaterThan(0);
+  expect(incident[0]).toBeCloseTo(morning.sunlight[0]);
+  expect(incident[1] / incident[0]).toBeCloseTo(0.8);
+  expect(incident[2] / incident[0]).toBeCloseTo(0.6);
+  expect(incident[2]).toBeGreaterThan(morning.sunlight[2]);
+  expect(morning.solarTransmittance[2]).toBeLessThan(morning.solarTransmittance[0]!);
+  expect(streetLighting(480, 0.5, timed).incidentSun).toBeUndefined();
   expect(atmosphere?.height).toBe(100);
   expect(atmosphere?.rayleigh[2]).toBeCloseTo(0.0331, 4);
   expect(atmosphere?.absorption[3]).toBe(0.7798);
@@ -1251,6 +1272,16 @@ test("native block reload prefers its GPU payload when decoded color is cached",
   const reload = { ...request, nativeReload: 1 };
   expect((await loader.read(reload)).event.compressed).toBe(blocks);
   expect(reads).toBe(0);
+  savedBlocks = {
+    format: "bc7",
+    alphaCutout: true,
+    levels: [
+      { width: 8, height: 8, blocks: new Uint8Array(64) },
+      { width: 4, height: 4, blocks: new Uint8Array(16) },
+    ],
+  };
+  expect((await loader.read(reload)).event.compressed).toBe(savedBlocks);
+  expect(reads).toBe(0);
   savedBlocks = undefined;
   expect((await loader.read(reload)).event.compressed).toBe(blocks);
   expect(reads).toBe(1);
@@ -1288,4 +1319,37 @@ test("a partial region keeps a nearby structure whose placement was outside the 
   expect(
     keepStreetStructureAcrossPartialRegion(point, { bounds: [112, 0, -3, 240, 20, 6] }, 110, 450),
   ).toBe(true);
+});
+
+test("in-flight detail shadows cover the visible foreground on elevated terrain", () => {
+  const textureLimit = 1024;
+  const shadows = new StreetShadows(null, false, textureLimit, "detail");
+  const centers: number[][] = [];
+  function update(pitchDown: number) {
+    shadows.update(
+      [0, 0, 0],
+      [0, 0, 418],
+      [0.6, 0, 0.8],
+      1,
+      0,
+      1000,
+      true,
+      0,
+      24,
+      () => null,
+      (center, _inside, _axes, target) => {
+        expect(target.size).toBe(textureLimit);
+        expect(target.detail).toBe(true);
+        centers.push([...center]);
+      },
+      false,
+      pitchDown,
+    );
+  }
+  update(Math.PI / 4);
+  update(Math.PI / 2);
+  expect(centers).toEqual([
+    [24, 0, -24],
+    [0, 0, -24],
+  ]);
 });

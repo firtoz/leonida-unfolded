@@ -11,6 +11,7 @@ import { streetCameraClipDepths } from "../view/street-camera-projection.hot";
 import { streetAffineInstanceLayout } from "../world/street-instance-layout";
 
 export type StreetStreamView = {
+  roll?: number;
   eye: readonly [number, number, number];
   yaw: number;
   pitch: number;

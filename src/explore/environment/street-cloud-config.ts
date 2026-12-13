@@ -3,6 +3,7 @@ type WindRange = { bottom: number; top: number; falloff: number };
 export type StreetCloudWind = WindRange & { angle: number };
 export type StreetCloudConfig = {
   layers: Float32Array;
+  shadowDensity?: Float32Array;
   frequency: readonly [number, number, number];
   warp: readonly [start: number, range: number, frequency: number];
   tightness: number;
@@ -38,7 +39,8 @@ export function readStreetCloudConfig(xml: string): StreetCloudConfig | undefine
     warpEnd <= warpStart
   )
     return;
-  const layers: number[] = [];
+  const layers: number[] = [],
+    scales: number[] = [];
   for (const name of ["Nimbus", "Cumulus", "Stratus", "Alto"]) {
     const body = new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(xml)?.[1];
     if (!body) return;
@@ -69,6 +71,8 @@ export function readStreetCloudConfig(xml: string): StreetCloudConfig | undefine
       displacement < 0
     )
       return;
+    const scale = attributes(body, "LightingDensityScale", 1)?.[0];
+    scales.push(scale !== undefined && scale >= 0 ? scale : 1);
     const invRange = 1 / (heights[1] - heights[0]);
     layers.push(
       ...low,
@@ -87,6 +91,7 @@ export function readStreetCloudConfig(xml: string): StreetCloudConfig | undefine
   }
   return {
     layers: new Float32Array(layers),
+    shadowDensity: new Float32Array(scales),
     frequency: [1000 / periods[0], 1000 / periods[1], 1000 / periods[2]],
     warp: [warpStart / 1000, 1000 / (warpEnd - warpStart), 1000 / warpPeriod],
     tightness,

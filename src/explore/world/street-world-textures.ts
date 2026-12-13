@@ -20,6 +20,7 @@ import {
   terrainNormalPrefix,
   terrainParallaxControlPrefix,
   terrainChannels,
+  terrainSurfaceMip,
   terrainHeightPrefix,
   terrainTexturePrefix,
   terrainWeightPrefix,
@@ -61,9 +62,19 @@ import {
   terrainTintPrefix,
 } from "./street-world-render-inputs.hot";
 
+type LightingState = Pick<
+  StreetLighting,
+  | "sunDirection"
+  | "sunlight"
+  | "waveStrength"
+  | "plantWind"
+  | "plantWindPhase"
+  | "plantWindResponse"
+>;
+
 export interface StreetWorldTexturesMethods {
   refreshTextures(): void;
-  setLighting(lighting?: Pick<StreetLighting, "sunDirection" | "sunlight" | "waveStrength">): void;
+  setLighting(lighting?: LightingState): void;
   setLiveGraphicsQuality(quality: StreetWebgpuQualityOptions): StreetWebgpuPreview | undefined;
   setWaterOptics(source: StreetWaterOptics): boolean;
   setWaterTileRegion(source?: StreetWaterOptics): boolean;
@@ -168,9 +179,18 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
     this.terrainTextureBytes = 0;
   },
 
-  setLighting(lighting?: Pick<StreetLighting, "sunDirection" | "sunlight" | "waveStrength">) {
+  setLighting(lighting?: LightingState) {
     const enabled = lighting !== undefined;
     const direction = lighting && lighting.sunlight[0] > 0 ? lighting.sunDirection : undefined;
+    const wind = lighting?.plantWind;
+    const response = lighting?.plantWindResponse;
+    const windChanged =
+      this.shadowWindPhase !== lighting?.plantWindPhase ||
+      response?.[0] !== this.shadowWindResponse?.[0] ||
+      response?.[1] !== this.shadowWindResponse?.[1] ||
+      response?.[2] !== this.shadowWindResponse?.[2] ||
+      wind?.[0] !== this.shadowWind?.[0] ||
+      wind?.[1] !== this.shadowWind?.[1];
     const previous = this.shadowLightDirection;
     const sameDirection =
       direction === previous ||
@@ -179,11 +199,18 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
     if (
       this.lightingMaterials === enabled &&
       sameDirection &&
+      !windChanged &&
       waveStrength === this.occlusionWaveStrength
     )
       return;
     this.lightingMaterials = enabled;
     this.shadowLightDirection = direction;
+    if (windChanged) {
+      this.shadowWind = wind;
+      this.shadowWindResponse = response;
+      this.shadowWindPhase = lighting?.plantWindPhase;
+      this.shadowRevision++;
+    }
     this.occlusionWaveStrength = waveStrength;
     this.streamShadowAxes = undefined;
     this.invalidateRenderingDepth();
@@ -542,9 +569,12 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
           const mips = image.baseLevelOnly ? [] : (image.authoredMips ?? []);
           preview.installRoadHeight(
             handle,
-            [image, ...mips].map((level) => terrainChannels(level, recipe.channel)),
+            [image, ...mips].map((level) =>
+              recipe.channel === 2 ? terrainSurfaceMip(level) : terrainChannels(level, 0),
+            ),
             !image.baseLevelOnly && !mips.length,
             id,
+            true,
           );
         }
         break;
@@ -812,7 +842,10 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
         twoChannels && this.webgpuPreview && !compressed ? ([] as RoadHeightMip[]) : undefined;
       const uploadLevel = (level: number, { width, height, rgba }: StreetTextureImage) => {
         if (twoChannels) {
-          const packed = terrainChannels({ width, height, rgba }, normal ? 0 : 2);
+          const packed =
+            nativePacked && !normal
+              ? terrainSurfaceMip({ width, height, rgba })
+              : terrainChannels({ width, height, rgba }, normal ? 0 : 2);
           if (legacy)
             gl.texImage2D(
               gl.TEXTURE_2D,
@@ -823,7 +856,9 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
               0,
               gl.RG,
               gl.UNSIGNED_BYTE,
-              packed.channels,
+              nativePacked && !normal
+                ? terrainChannels({ width, height, rgba }, 2).channels
+                : packed.channels,
             );
           if (!baseLevelOnly || level === 0) nativePacked?.push(packed);
         } else if (legacy)
@@ -859,7 +894,7 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
           else gl.generateMipmap(gl.TEXTURE_2D);
         }
         for (const [level, mip] of mips.entries()) uploadLevel(level + 1, mip);
-        const pixelBytes = twoChannels ? 2 : 4;
+        const pixelBytes = normal || (twoChannels && !nativePacked) ? 2 : 4;
         bytes = authoredChain
           ? mips.reduce((size, mip) => size + mip.width * mip.height, image.width * image.height) *
             pixelBytes

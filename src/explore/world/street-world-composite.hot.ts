@@ -402,6 +402,7 @@ export function finishStreetWorldFrame(
       singleSided,
       layers,
       nativeLayerKey,
+      terrainDecal,
       retroBlend,
       retroPrimaryUV0,
       tintMasks,
@@ -444,6 +445,7 @@ export function finishStreetWorldFrame(
                 nativeLayerKey,
                 retroBlend ?? 0,
                 Boolean(retroPrimaryUV0),
+                terrainDecal,
                 tintMasks,
                 ranges,
               )
