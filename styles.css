@@ -1547,6 +1547,56 @@ progress {
 #street-terrain-priority-option[hidden] {
   display: none;
 }
+#street-startup {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  margin: auto;
+  height: fit-content;
+  width: min(23rem, calc(100% - 2rem));
+  padding: 1.1rem 1.2rem;
+  border-radius: 0.85rem;
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 28px #100a1b85;
+  background: var(--panel);
+  pointer-events: none;
+}
+#street-startup > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.65rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+#street-startup-label {
+  display: block;
+  margin: 0.65rem 0;
+  font-size: 1.1rem;
+  font-weight: 650;
+}
+#street-startup-detail:not(:empty),
+#street-startup-count:not(:empty) {
+  margin-top: 0.55rem;
+}
+#street-startup-count {
+  white-space: nowrap;
+}
+#street-startup:not([hidden]) ~ .street-minimap {
+  display: none;
+}
+@container (36rem <= width < 58rem) {
+  #street-startup:has(~ #street-sidebar:not([hidden])) {
+    right: 17rem;
+    width: min(23rem, calc(100% - 19rem));
+  }
+}
+@container (width < 36rem) {
+  #street-startup:not([hidden]) ~ #street-sidebar {
+    max-height: max(4rem, 50% - 7rem);
+  }
+}
 #street-webgpu-failure {
   position: absolute;
   inset: 0;
@@ -1789,7 +1839,7 @@ progress {
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
-.load-overlay progress {
+:is(.load-overlay, #street-startup) progress {
   display: block;
   height: 0.32rem;
   margin-top: 0.24rem;
@@ -1797,22 +1847,22 @@ progress {
   border-radius: 1rem;
   overflow: hidden;
 }
-.load-overlay progress::-webkit-progress-bar {
+:is(.load-overlay, #street-startup) progress::-webkit-progress-bar {
   background: #4c3858;
 }
-.load-overlay progress::-webkit-progress-value {
+:is(.load-overlay, #street-startup) progress::-webkit-progress-value {
   background: linear-gradient(90deg, #ee91be, #ffd394);
 }
-.load-overlay progress::-moz-progress-bar {
+:is(.load-overlay, #street-startup) progress::-moz-progress-bar {
   background: linear-gradient(90deg, #ee91be, #ffd394);
 }
-.load-overlay progress:indeterminate {
+:is(.load-overlay, #street-startup) progress:indeterminate {
   appearance: none;
   background: #4c3858 linear-gradient(90deg, transparent, #ee91be, #ffd394, transparent) 0 0 / 40%
     100% no-repeat;
   animation: load-progress 1.45s ease-in-out infinite alternate;
 }
-.load-overlay progress:indeterminate::-webkit-progress-bar {
+:is(.load-overlay, #street-startup) progress:indeterminate::-webkit-progress-bar {
   background: transparent;
 }
 .load-overlay li.paused progress {
@@ -1824,7 +1874,7 @@ progress {
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .load-overlay progress:indeterminate {
+  :is(.load-overlay, #street-startup) progress:indeterminate {
     animation: none;
   }
 }

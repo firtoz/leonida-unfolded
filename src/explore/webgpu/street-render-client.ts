@@ -1,4 +1,5 @@
 import type { MemoryListener } from "./street-webgpu-memory";
+import type { StreetWebgpuStartup } from "./street-webgpu-startup";
 import type { StreetSceneDraws } from "../inspection/street-draw-chart";
 import {
   streetRenderCommands,
@@ -77,7 +78,10 @@ export async function mountStreetRenderWorker(
   hud: StreetViewHud,
   settings: AsyncRendererSettings,
   onError: (message: string) => void,
+  startupSignal: AbortSignal,
+  onStartup?: (progress: StreetWebgpuStartup) => void,
 ): Promise<MountedStreetRenderWorker> {
+  startupSignal.throwIfAborted();
   const worker = new Worker(new URL("./street-render-worker.js", import.meta.url), {
     type: "module",
   });
@@ -104,8 +108,10 @@ export async function mountStreetRenderWorker(
   input.after(roller);
   const restoreMinimap = hud.minimap.cloneNode(true) as HTMLCanvasElement;
   const dispose = () => {
+    if (signal.aborted) return;
     resize.disconnect();
     listeners.abort();
+    worker.onmessage = worker.onerror = null;
     worker.terminate();
     roller.remove();
     canvas.remove();
@@ -125,6 +131,11 @@ export async function mountStreetRenderWorker(
   let memoryListener: MemoryListener | undefined;
   let drawListener: ((counts: Readonly<StreetSceneDraws>) => void) | undefined;
   const startup = Promise.withResolvers<Ready>();
+  const cancel = () => {
+    // Return the transferred minimap before another attempt can start.
+    dispose();
+    startup.reject(startupSignal.reason);
+  };
   let initialized = false;
   const fail = (message: string) =>
     initialized ? onError(message) : startup.reject(new Error(message));
@@ -134,7 +145,11 @@ export async function mountStreetRenderWorker(
   };
   worker.onmessage = ({ data }: MessageEvent<StreetRenderWorkerReply>) => {
     switch (data.kind) {
+      case "startup":
+        onStartup?.(data.progress);
+        break;
       case "ready":
+        onStartup = undefined;
         initialized = true;
         pose = data.pose;
         destination = data.destination;
@@ -284,6 +299,7 @@ export async function mountStreetRenderWorker(
   reducedMotion.addEventListener("change", sendActivity, { signal });
 
   try {
+    startupSignal.addEventListener("abort", cancel, { signal });
     const offscreen = canvas.transferControlToOffscreen();
     const minimap = hud.minimap.transferControlToOffscreen();
     const { origin, initialDestination, pickedSpawn, karstYaw, ocean } = source;
@@ -301,6 +317,8 @@ export async function mountStreetRenderWorker(
       [offscreen, minimap],
     );
     const capabilities = await startup.promise;
+    startupSignal.removeEventListener("abort", cancel);
+    startupSignal.throwIfAborted();
     resize.observe(input);
     sendActivity();
 

@@ -3,6 +3,7 @@ import { solarDirection } from "./explore/lighting/street-lighting";
 import { streetLink, pastedStreetLink, formatStreetLink } from "./explore/view/street-link";
 import type { MemorySample } from "./explore/webgpu/street-webgpu-memory";
 import { createStreetQualityControls } from "./explore/view/street-quality-controls";
+import { createStreetStartup } from "./explore/view/street-startup";
 import {
   mountStreetRenderWorker,
   type StreetRenderClientView,
@@ -122,6 +123,7 @@ pauseMapBuildingLegend.style.setProperty(
   `rgb(${pauseMapBuildingPalette.ordinary.join(" ")})`,
 );
 const streetDialog = get<HTMLDialogElement>("street-view");
+const streetStartup = createStreetStartup(get);
 const streetControls = get<HTMLDialogElement>("street-controls");
 const streetControlsButton = button("street-controls-open");
 const streetControlsKey = "terrain-atlas.explore-controls-seen";
@@ -750,6 +752,7 @@ function changedInputs() {
   if (streetControls.open) streetControls.close();
   if (mapDestination.open) mapDestination.close();
   if (streetDialog.open) streetDialog.close();
+  streetStartup.stop();
   if (street) releaseStreet();
   worldEntry = null;
   worldSerial++;
@@ -3075,8 +3078,7 @@ function openStreetWorld(
     setPauseMapHidden(true);
     streetDialog.showModal();
   }
-  loading.attach(get("street-loading-host"));
-  streetStatus.textContent = "Reading gameplay terrain";
+  streetStatus.textContent = "";
   resetStreetRoadName();
   const destination = (streetOpeningDestination = Array.isArray(entry) ? undefined : entry);
   if (useWebgpu) {
@@ -3096,6 +3098,9 @@ function startStreetView(
   preview?: StreetWebgpuPreview,
   renderWorker?: StreetRenderClientView,
 ) {
+  streetStartup.stop();
+  loading.attach(get("street-loading-host"));
+  streetStatus.textContent = "Reading gameplay terrain";
   mountStreet(destination, preview, renderWorker);
   if (street && !skipExploreControls && !streetControlsSeen && !streetControls.open)
     showStreetControls();
@@ -3109,7 +3114,7 @@ async function openStreetWebgpuPreview(
   let activeBindless = false;
   const quality = streetQuality.preference();
   const source = get("street-source");
-  source.textContent = "Starting WebGPU";
+  source.textContent = "WebGPU";
   showStreetRenderer("Starting WebGPU");
   const current = () =>
     streetWebgpuAttempt === attempt && streetDialog.open && !streetWebgpuFailure;
@@ -3172,12 +3177,18 @@ async function openStreetWebgpuPreview(
     return;
   }
   let canvas: HTMLCanvasElement;
+  const startup = streetStartup.start();
+  let retryDetail: string | undefined;
   if (
     (automatic || streetRendererPreference() === streetWebgpuWorkerRendererValue) &&
     typeof HTMLCanvasElement.prototype.transferControlToOffscreen === "function" &&
     worldEntry &&
     karstYaw === undefined
   ) {
+    const onStartup = startup.begin("Render worker", {
+      label: "Starting the render worker",
+      detail: "Loading the WebGPU renderer",
+    });
     const canvas = document.createElement("canvas");
     canvas.className = "street-webgpu-preview";
     canvas.hidden = true;
@@ -3203,6 +3214,8 @@ async function openStreetWebgpuPreview(
           pipelineTrace: streetPipeline?.connection(),
         },
         stopped,
+        startup.signal,
+        onStartup,
       );
       workerView = view;
       if (!current() || street) {
@@ -3223,6 +3236,7 @@ async function openStreetWebgpuPreview(
       workerView?.dispose();
       canvas.remove();
       if (!current()) return;
+      retryDetail = "The render worker could not start.";
       console.warn("Explore render worker setup failed. Starting main-thread WebGPU.", error);
     }
   }
@@ -3230,10 +3244,15 @@ async function openStreetWebgpuPreview(
   let supportedBindless = false;
   let fellBack = false;
   try {
+    let onStartup = startup.begin("Main thread", {
+      label: retryDetail ? "Retrying on the main thread" : "Loading the WebGPU renderer",
+      detail: retryDetail,
+    });
     const { StreetWebgpuPreview } = await import("./explore/webgpu/street-webgpu-preview");
     if (!current()) return;
     let adapter: GPUAdapter;
     try {
+      onStartup({ label: "Requesting a graphics adapter", detail: retryDetail });
       adapter = await StreetWebgpuPreview.requestCompatibleAdapter();
     } catch (error) {
       if (!current()) return;
@@ -3265,6 +3284,7 @@ async function openStreetWebgpuPreview(
         selectedAdapter,
         bindless,
         streetWebgpuQualityOptions(quality),
+        onStartup,
       );
       if (startupError) {
         renderer.dispose();
@@ -3279,6 +3299,10 @@ async function openStreetWebgpuPreview(
     } catch (error) {
       if (!current()) return;
       if (!requestedBindless) throw error;
+      onStartup = startup.begin("Main thread", {
+        label: "Retrying without bindless textures",
+        detail: "Requesting a new graphics adapter",
+      });
       const ordinaryAdapter = await StreetWebgpuPreview.requestCompatibleAdapter();
       if (!current()) return;
       ({ canvas, preview } = await startPreview(ordinaryAdapter, false));
@@ -3292,6 +3316,7 @@ async function openStreetWebgpuPreview(
     preview.dispose();
     return;
   }
+  startup.begin("Main thread", { label: "Opening the scene" });
   get("street-canvas").after(canvas);
   streetQuality.show(preview, quality);
   if (fellBack) saveStreetBindlessPreference(false);
@@ -3899,6 +3924,7 @@ workspace.addEventListener("keydown", (event) => {
 streetDialog.addEventListener("close", () => {
   if (!pausedLocation && !streetDialog.open && street) releaseStreet();
   else if (!street && !streetDialog.open) {
+    streetStartup.stop();
     loading.attach(workspace);
     setPauseMapHidden(false);
     syncProjection();
@@ -3908,6 +3934,7 @@ function releaseStreet() {
   streetPipeline?.setExpanded(false);
   drawChart.setEnabled(false);
   streetWebgpuAttempt++;
+  streetStartup.stop();
   controlsCollapse?.remove();
   controlsCollapse = undefined;
   clearPausedLocation();

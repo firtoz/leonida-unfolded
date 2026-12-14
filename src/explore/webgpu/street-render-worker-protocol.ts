@@ -10,6 +10,7 @@ import type {
 } from "../view/street-view";
 import type { StreetWebgpuResidency } from "./street-webgpu-constants";
 import type { StreetWebgpuQualityOptions } from "./street-webgpu-quality";
+import type { StreetWebgpuStartup } from "./street-webgpu-startup";
 
 export const streetRenderCommands = [
   "reset",
@@ -101,6 +102,7 @@ export type StreetRenderFrame = {
 };
 export type StreetRenderWorkerReply =
   | RenderRequestMessage
+  | { kind: "startup"; progress: StreetWebgpuStartup }
   | {
       kind: "ready";
       supportsBindless: boolean;

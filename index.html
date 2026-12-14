@@ -338,6 +338,22 @@
               aria-label="First-person view of recovered gameplay geometry"
             ></canvas>
             <canvas id="street-terrain-priority-overlay" aria-hidden="true" hidden></canvas>
+            <div id="street-startup" hidden>
+              <div>
+                <span id="street-startup-path" class="eyebrow"></span>
+                <span id="street-startup-elapsed"></span>
+              </div>
+              <span id="street-startup-label" role="status"></span>
+              <progress
+                id="street-startup-progress"
+                aria-labelledby="street-startup-label"
+                aria-describedby="street-startup-detail"
+              ></progress>
+              <div>
+                <span id="street-startup-detail"></span>
+                <span id="street-startup-count" aria-hidden="true"></span>
+              </div>
+            </div>
             <section
               id="street-webgpu-failure"
               aria-labelledby="street-webgpu-failure-title"
