@@ -50,7 +50,9 @@ import {
   readInteriorRoomVolumes,
   readStreetInteriorInstances,
   readStreetInteriors,
+  interiorFinishOriginTolerance,
   streetInteriorScene,
+  type InteriorMembership,
   type InteriorRoomVolumes,
   type StreetInterior,
   type StreetInteriorInstance,
@@ -221,7 +223,15 @@ export function placeInteriorAssets({
     entity,
     id: `base-${index}`,
     rooms: [...ownership[index]],
+    finish: false,
   }));
+  // A set piece placed exactly on a base piece covers that piece's surfaces.
+  const onBasePiece = ({ placement: { position } }: (typeof definition.entities)[number]) =>
+    definition.entities.some(
+      ({ placement }) =>
+        Math.hypot(...placement.position.map((value, axis) => value - position[axis])) <
+        interiorFinishOriginTolerance,
+    );
   definition.sets.forEach((set, index) => {
     if (!defaults.has(set.name)) return;
     set.entities.forEach((entity, ordinal) => {
@@ -230,10 +240,11 @@ export function placeInteriorAssets({
         entity,
         id: `set-${index}-${ordinal}`,
         rooms: room !== undefined && room < scene.rooms.length ? [room] : [],
+        finish: onBasePiece(entity),
       });
     });
   });
-  return entities.flatMap(({ entity, id, rooms }, at) => {
+  return entities.flatMap(({ entity, id, rooms, finish }, at) => {
     const placement = composePlacement(instance.placement, entity.placement);
     const asset = streetAsset(models.get(entity.key), {
       at,
@@ -242,7 +253,8 @@ export function placeInteriorAssets({
       placement,
     });
     if (!asset) return [];
-    return [{ ...asset, id: `interior:${scene.id}-${id}`, interior: { scene, rooms } }];
+    const interior: InteriorMembership = { scene, rooms, ...(finish && { finish: true }) };
+    return [{ ...asset, id: `interior:${scene.id}-${id}`, interior }];
   });
 }
 

@@ -65,7 +65,15 @@ export type InteriorScene = {
     plane: [number, number, number, number];
   }[];
 };
-export type InteriorMembership = { scene: InteriorScene; rooms: number[] };
+export type InteriorMembership = {
+  scene: InteriorScene;
+  rooms: number[];
+  /** A chosen-set surface lying on top of a shell surface, such as a floor colour. */
+  finish?: true;
+};
+// Finishes repeat the shell's triangles to within micrometres, so lift them clear.
+export const interiorFinishLift = 0.001;
+export const interiorFinishOriginTolerance = 0.01;
 
 export function streetInteriorScene(
   id: string,

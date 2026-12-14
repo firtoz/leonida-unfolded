@@ -1366,7 +1366,10 @@ export async function loadStreetRegion(
         : "";
       const waterSchema =
         kind === "water" ? `:inland-water-v${streetMeshCacheVersions.inlandWater}` : "";
-      const key = `object-v${version}:${Number(withMaterials)}:${id}:${resource}:${asset.geometryDescriptor ?? ""}:${kind}:${members}${asset.drawable === undefined ? "" : `:${asset.drawable}`}${aggregate ? ":aggregate" : ""}${deckSchema}${groupSchema}${tintSchema}${boundsSchema}${rollerSchema}${fontSchema}${affineSchema}${waterSchema}`;
+      const finishSchema = asset.interior?.finish
+        ? `:interior-finish-v${streetMeshCacheVersions.interiorFinish}`
+        : "";
+      const key = `object-v${version}:${Number(withMaterials)}:${id}:${resource}:${asset.geometryDescriptor ?? ""}:${kind}:${members}${asset.drawable === undefined ? "" : `:${asset.drawable}`}${aggregate ? ":aggregate" : ""}${deckSchema}${groupSchema}${tintSchema}${boundsSchema}${rollerSchema}${fontSchema}${affineSchema}${waterSchema}${finishSchema}`;
       const pending: MeshLookup = { key, result: assetCache.get("mesh", key), input: "cache" };
       lookup = pending;
       meshLookups.set(id, pending);
