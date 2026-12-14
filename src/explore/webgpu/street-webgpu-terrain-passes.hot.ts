@@ -583,6 +583,10 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
     };
     if (!batch) {
       if (!allowBuild) return report("Rebuild paused during movement or loading");
+      // Material arrays duplicate resident textures. Leave room for new
+      // scene textures by drawing further runs with their original bindings.
+      if (this.terrainTableTextureBytes >= terrainTable.textureCopyThresholdBytes)
+        return report("Terrain table copy budget in use");
       if (this.textureUploadBytes)
         return report("Table build deferred while scene textures upload");
       // An obsolete allocation for this same run can be replaced without

@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { TerrainTableRuns } from "../src/explore/webgpu/street-webgpu-terrain-passes.hot";
-import type { ResidentTerrainTable } from "../src/explore/webgpu/street-webgpu-resources";
+import {
+  streetWebgpuTerrainPassesHot,
+  TerrainTableRuns,
+} from "../src/explore/webgpu/street-webgpu-terrain-passes.hot";
+import type {
+  PreparedLayeredTerrain,
+  ResidentTerrainTable,
+} from "../src/explore/webgpu/street-webgpu-resources";
 import {
   streetWebgpuLayeredMaterialFloats,
   streetWebgpuTerrainTable as layout,
@@ -58,6 +64,44 @@ test("terrain runs find every reusable block once and keep retirement order", ()
   assert.deepEqual(runs.candidates(first.vertices, sampler), [b, c]);
   assert.equal(runs.replacement(first, sampler), c);
   assert.equal(runs.replacement({ ...first, first: 0 }, sampler), undefined);
+});
+
+test("terrain at the table copy threshold still submits every layer in order", () => {
+  const original = globalThis.GPUBufferUsage;
+  globalThis.GPUBufferUsage = { COPY_SRC: 1 } as typeof GPUBufferUsage;
+  try {
+    const submitted: number[] = [];
+    const vertex = { usage: GPUBufferUsage.COPY_SRC };
+    const state = {
+      terrainTableTextureBytes: layout.textureCopyThresholdBytes,
+      terrainTableBatches: new Set(),
+      terrainTablePipeline: {},
+      terrainTableDetailSources: new Map(),
+      pass: {},
+      drawTerrainTableRun: streetWebgpuTerrainPassesHot.drawTerrainTableRun,
+      drawSeparateTerrain: streetWebgpuTerrainPassesHot.drawSeparateTerrain,
+      submitPreparedLayeredTerrain({ first }: { first: number }) {
+        submitted.push(first);
+      },
+    };
+    const layer = (first: number) =>
+      ({
+        kind: "layered",
+        geometry: { vertices: vertex, road: vertex },
+        first,
+        count: 3,
+        spans: 1,
+        bindings: { views: [], words: new Uint32Array() },
+        material: { texture: {} },
+      }) as unknown as PreparedLayeredTerrain;
+    const draws = [layer(0), layer(3), layer(6)];
+    streetWebgpuTerrainPassesHot.drawPartialTerrainCellBatch.call(state, draws, true);
+    assert.deepEqual(submitted, [0, 3, 6]);
+    assert.equal(state.terrainTableBatches.size, 0);
+  } finally {
+    if (original) globalThis.GPUBufferUsage = original;
+    else Reflect.deleteProperty(globalThis, "GPUBufferUsage");
+  }
 });
 
 test("terrain table updates preserve primitive order and separate material rows", () => {

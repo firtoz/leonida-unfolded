@@ -393,6 +393,7 @@ export const streetWebgpuTerrainTable = {
   clampMaskBit: 8,
   idleFrames: 180,
   maxGeometryBuildBytes: 32 * 1024 * 1024,
+  textureCopyThresholdBytes: 1536 * 1024 * 1024,
 } as const;
 export const streetWebgpuOrderedMeshBatch = {
   textureBanks: 4,
