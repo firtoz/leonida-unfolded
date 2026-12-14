@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
+import { TerrainTableRuns } from "../src/explore/webgpu/street-webgpu-terrain-passes.hot";
+import type { ResidentTerrainTable } from "../src/explore/webgpu/street-webgpu-resources";
 import {
   streetWebgpuLayeredMaterialFloats,
   streetWebgpuTerrainTable as layout,
@@ -12,6 +14,51 @@ import {
 } from "../src/explore/webgpu/street-webgpu-terrain-table.hot";
 
 const tableLimits = { banks: 16, layersPerBank: 256 };
+
+test("terrain runs find every reusable block once and keep retirement order", () => {
+  const origin = [10, 20, 30] as const;
+  const sampler = {} as GPUSampler;
+  const first = { vertices: {}, mesh: {}, first: 12 } as TerrainTableInput;
+  const second = { vertices: {}, mesh: {}, first: 0 } as TerrainTableInput;
+  const makeTable = (...inputs: TerrainTableInput[]) =>
+    ({
+      frame: 4,
+      inputs,
+      blocks: inputs.map((input) => ({ input })),
+      origin: [...origin],
+      surfaceSampler: sampler,
+    }) as ResidentTerrainTable;
+  const a = makeTable(first, second, first);
+  const b = makeTable(second, first);
+  const c = makeTable(first);
+  const retired = makeTable(first);
+  const used = makeTable(first);
+  used.frame = 5;
+  const moved = makeTable(first);
+  moved.origin = [10, 20, 31];
+  const other = makeTable(first);
+  other.surfaceSampler = {} as GPUSampler;
+  const tables = new Set([used, moved, other, a, b, retired, c]);
+  const runs = new TerrainTableRuns(
+    { terrainTableBatches: tables, frame: 5, worldOrigin: origin },
+    false,
+  );
+
+  assert.deepEqual(runs.candidates(first.vertices, sampler), [a, b, retired, c]);
+  assert.deepEqual(runs.candidates(second.vertices, sampler), [a, b]);
+  assert.deepEqual(runs.candidates(first.vertices, other.surfaceSampler), [other]);
+  assert.deepEqual(runs.candidates({} as GPUBuffer, sampler), []);
+  assert.equal(runs.replacement({ ...first, vertices: {} as GPUBuffer }, sampler), a);
+
+  a.frame = 5;
+  tables.delete(a);
+  tables.add(a);
+  tables.delete(retired);
+  b.inputs = [second];
+  assert.deepEqual(runs.candidates(first.vertices, sampler), [b, c]);
+  assert.equal(runs.replacement(first, sampler), c);
+  assert.equal(runs.replacement({ ...first, first: 0 }, sampler), undefined);
+});
 
 test("terrain table updates preserve primitive order and separate material rows", () => {
   const mesh = {

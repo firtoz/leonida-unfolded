@@ -61,6 +61,12 @@ import {
 } from "./street-webgpu-resources";
 import { type StreetWebgpuPreview } from "./street-webgpu-preview";
 
+function sameBindings<T>(a: readonly T[], b: readonly T[]) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 export interface StreetWebgpuLayeredPassHotMethods {
   decalColorGroup(
     material: GpuDiffuse,
@@ -98,6 +104,11 @@ export interface StreetWebgpuLayeredPassHotMethods {
     surface: StreetWebgpuSurface,
     inputs: StreetWebgpuTerrainInputs,
   ): boolean;
+  prepareLayeredTerrain(
+    mesh: StreetChunk,
+    inputs: StreetWebgpuTerrainInputs,
+    firstMip: number,
+  ): GPUBindGroup | undefined;
   drawTerrainLodDiffuse(
     mesh: StreetChunk,
     first: number,
@@ -252,9 +263,18 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
     if (!this.pass || !this.roadPipelines.has(surface) || colors.length !== 4) return false;
     const handles = [
       mask,
-      ...colors,
-      ...Array.from({ length: 4 }, (_, i) => heights?.[i] ?? colors[3]),
-      ...Array.from({ length: 4 }, (_, i) => normals?.[i]),
+      colors[0],
+      colors[1],
+      colors[2],
+      colors[3],
+      heights?.[0] ?? colors[3],
+      heights?.[1] ?? colors[3],
+      heights?.[2] ?? colors[3],
+      heights?.[3] ?? colors[3],
+      normals?.[0],
+      normals?.[1],
+      normals?.[2],
+      normals?.[3],
       control ?? tint,
     ];
     const bound = this.layeredViews(handles, details, false, false, {
@@ -436,6 +456,50 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
     surface: StreetWebgpuSurface,
     inputs: StreetWebgpuTerrainInputs,
   ) {
+    if (!this.pass || !this.terrainPipelines.has(surface) || inputs.colors.length !== 4)
+      return false;
+    const firstMip = this.textureFirstMip(mesh);
+    const previous = this.layeredMaterials.get(inputs.material)?.[firstMip];
+    let group: GPUBindGroup | undefined;
+    if (previous?.terrain?.inputs === inputs && !this.inspection?.active) {
+      const { sources } = previous.terrain;
+      group = previous.group;
+      // Check every input before touching residency. A missing layer can
+      // defer the whole draw, even when the other textures are available.
+      for (const { handle, diffuse } of sources) {
+        if (this.textures.get(handle) !== diffuse) {
+          group = undefined;
+          break;
+        }
+      }
+      if (group)
+        for (const { handle, diffuse } of sources) {
+          // A mip promotion can replace the texture during this call.
+          if (this.textureForDraw(handle) !== diffuse) {
+            group = undefined;
+            break;
+          }
+          diffuse.surfaceFrame = this.frame;
+        }
+    }
+    group ??= this.prepareLayeredTerrain(mesh, inputs, firstMip);
+    if (!group) return false;
+    return this.draw(
+      mesh,
+      first,
+      count,
+      inputs.sectorBlend?.texture ?? inputs.atlas ?? null,
+      singleSided,
+      false,
+      surface,
+      Boolean(inputs.atlas),
+      group,
+      undefined,
+      true,
+    );
+  },
+
+  prepareLayeredTerrain(mesh, inputs, firstMip) {
     const {
       material,
       colors,
@@ -449,10 +513,9 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
       tint,
       vertexTint,
     } = inputs;
-    if (!this.pass || !this.terrainPipelines.has(surface) || colors.length !== 4) return false;
     // Request the control even if another texture will defer this draw.
     this.useTextureInput(parallaxControl);
-    if (sectorBlend && (!heights || !this.useTextureInput(sectorBlend.texture))) return false;
+    if (sectorBlend && (!heights || !this.useTextureInput(sectorBlend.texture))) return;
     const parallax = parallaxControl ? material.parallax : undefined;
     const normal =
       this.supportsTerrainSurfaceNormal &&
@@ -466,30 +529,31 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
     const normals = inputs.normals?.map((normal) =>
       normal && this.textures.has(normal) ? normal : undefined,
     );
+    const handles = [
+      mask,
+      colors[0],
+      colors[1],
+      colors[2],
+      colors[3],
+      heights?.[0],
+      heights?.[1],
+      heights?.[2],
+      heights?.[3],
+      normals?.[0],
+      normals?.[1],
+      normals?.[2],
+      normals?.[3],
+      tint,
+    ];
     const bound = this.layeredViews(
-      [
-        mask,
-        colors[0],
-        colors[1],
-        colors[2],
-        colors[3],
-        heights?.[0],
-        heights?.[1],
-        heights?.[2],
-        heights?.[3],
-        normals?.[0],
-        normals?.[1],
-        normals?.[2],
-        normals?.[3],
-        tint,
-      ],
+      handles,
       details,
       false,
       false,
-      { firstMip: this.textureFirstMip(mesh), slots: fourLayerColorSlots },
+      { firstMip, slots: fourLayerColorSlots },
       parallaxControl,
     );
-    if (!bound) return false;
+    if (!bound) return;
     for (const normal of inputs.normals ?? [])
       if (normal && !this.textures.has(normal) && this.useTextureInput(normal))
         this.textureForDraw(normal);
@@ -497,7 +561,7 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
       material.spxStatic &&
       material.normals?.strength.some((gain, i) => gain > 0 && !normals?.[i])
     )
-      return false;
+      return;
     const parallaxMode = parallax?.fixedPrimary
       ? terrainParallaxControls.fixedPrimaryMode
       : Number(Boolean(parallax));
@@ -606,19 +670,25 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
       normal?.view,
       overlay?.repeat,
     );
-    return this.draw(
-      mesh,
-      first,
-      count,
-      sectorBlend?.texture ?? atlas ?? null,
-      singleSided,
-      false,
-      surface,
-      Boolean(atlas),
-      group,
-      undefined,
-      true,
-    );
+    // Detail arrays, relief and overlay textures have separate residency
+    // rules. Leave those and any incomplete normal sets on the full path.
+    if (
+      !details &&
+      !parallaxControl &&
+      !sectorBlend &&
+      !inputs.surfaceNormal &&
+      !inputs.normals?.some((normal, i) => normal && !normals?.[i])
+    ) {
+      const sources: { handle: StreetTextureHandle; diffuse: GpuDiffuse }[] = [];
+      for (const handle of handles) {
+        if (!handle) continue;
+        const diffuse = this.textures.get(handle);
+        if (!diffuse) return group;
+        sources.push({ handle, diffuse });
+      }
+      this.layeredMaterials.get(material)![firstMip].terrain = { inputs, sources };
+    }
+    return group;
   },
 
   drawTerrainLodDiffuse(mesh, first, count, singleSided, surface, material, primary, secondary) {
@@ -945,8 +1015,9 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
           ? this.colorMipMaterial(texture, colorMip.firstMip).view
           : texture.view;
       views[i < detailIndex ? i : i + 1] = view;
+      if (this.layeredViewTextures.has(view)) continue;
       this.layeredViewTextures.set(view, texture.texture);
-      if (this.terrainTablePipeline && !this.terrainTableSources.has(view)) {
+      if (this.terrainTablePipeline) {
         const mip =
           view === texture.view
             ? 0
@@ -1012,8 +1083,7 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
       resident.maskSampler === maskSampler &&
       resident.surfaceSampler === surfaceSampler &&
       resident.terrainNormal === terrainNormal &&
-      views.length === resident.views.length &&
-      views.every((view, i) => view === resident.views[i])
+      sameBindings(views, resident.views)
     ) {
       if (inspectionLayers) this.inspectionLayers.set(resident.group, inspectionLayers);
       return resident.group;

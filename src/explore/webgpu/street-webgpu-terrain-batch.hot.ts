@@ -232,16 +232,17 @@ export function packTerrainBatchIndices(
       for (let i = first; i < first + count; i++) packed[next++] = base + input.mesh.indices[i];
 }
 
-export function packOverviewTerrainIndices(
-  meshes: readonly Pick<StreetChunk, "indices">[],
-  bases: readonly number[],
-  count: number,
+export function packOverviewTerrainIndices<Mesh extends Pick<StreetChunk, "indices">>(
+  packed: Uint32Array,
+  meshes: readonly Mesh[],
+  blocks: ReadonlyMap<Mesh, { base: number }>,
 ) {
-  const indices = new Uint32Array(count);
   let at = 0;
-  for (const [i, mesh] of meshes.entries())
-    for (const index of mesh.indices) indices[at++] = bases[i] + index;
-  return indices;
+  for (const mesh of meshes) {
+    const base = blocks.get(mesh)!.base;
+    const source = mesh.indices;
+    for (let i = 0; i < source.length; i++) packed[at++] = base + source[i];
+  }
 }
 
 export function packOverviewTerrainCoverage(

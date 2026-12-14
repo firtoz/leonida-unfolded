@@ -35,7 +35,6 @@ import {
   terrainDetailUnits,
   terrainNormalPrefix,
   terrainTexturePrefix,
-  terrainWeightPrefix,
 } from "../terrain/street-terrain-material";
 import { roadTintPrefix } from "../materials/street-road-material";
 import { streetDistance, type StreetStreamView } from "../streaming/street-priority";
@@ -733,81 +732,31 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
               continue;
             }
           }
-          const layers = material.textures.map((id) => this.terrainTextures.get(id));
           const blendPage = material.sectorBlendPage && this.textures.get(material.sectorBlendPage);
-          const sectorBlend =
-            previewChunk && blendPage && span.textureBounds
-              ? { texture: blendPage, bounds: span.textureBounds }
-              : undefined;
-          const tint = material.tint,
-            tintTexture = tint && this.terrainTextures.get(tint.texture);
-          const parallaxControl =
-            material.parallax && this.terrainTextures.get(material.parallax.control);
-          const needsAtlas = material.projectedDetail || material.spxStatic;
-          const atlas = needsAtlas && span.fallback && this.groundTextures.get(span.fallback);
-          if (
-            (!material.sectorBlendPage || sectorBlend) &&
-            (!material.parallax || (parallaxControl && (tintTexture || (previewChunk && !tint)))) &&
-            (!needsAtlas || atlas) &&
-            layers.every((layer) => layer) &&
-            (!(material.vertexWeightUV || material.nativeLocalBlend || material.standaloneDpm) ||
-              !tint ||
-              tintTexture)
-          ) {
+          const atlas =
+            (material.projectedDetail || material.spxStatic) &&
+            span.fallback &&
+            this.groundTextures.get(span.fallback);
+          const selection = this.terrainTextures.resolve(
+            chunk.mesh,
+            span,
+            material,
+            Boolean(this.terrainDetailSupported),
+            Boolean(previewChunk),
+            atlas || undefined,
+            blendPage || undefined,
+          );
+          if (selection) {
             flush();
-            const vertexWeightUV = material.vertexWeightUV;
-            const firstLayer = vertexWeightUV ? 0 : 1;
-            const hasHeights = layers.length === firstLayer + 8;
-            const nativeBlend = Boolean(material.nativeLocalBlend);
-            const wrapMask =
-              material.standaloneDpm ||
-              ((nativeBlend || material.parallax) && material.maskUV === 3);
-            const detail = material.detail;
-            const maps = this.terrainDetailSupported
-              ? detail?.textures.map((id) => this.terrainTextures.get(id))
-              : undefined;
-            const readyDetails = maps?.every(Boolean) ? (maps as StreetTextureHandle[]) : undefined;
-            const normal = material.normals;
-            const normalMaps =
-              chunk.mesh.terrainTangents &&
-              normal?.textures.map((id, i) =>
-                normal.strength[i] > 0 ? this.terrainTextures.get(id) : undefined,
-              );
-            const hasNormalMaps = Boolean(normalMaps && normalMaps.some(Boolean));
-            const readySpxNormals =
-              !material.spxStatic ||
-              (normalMaps && normal?.strength.every((gain, i) => gain === 0 || normalMaps[i]));
-            const vertexTint = material.vertexTint;
             if (
-              readySpxNormals &&
+              selection.readySpxNormals &&
               previewChunk?.drawLayeredTerrain(
                 chunk.mesh,
                 span.first,
                 span.count,
                 Boolean(span.singleSided),
                 nativeSurface,
-                {
-                  material,
-                  colors: layers.slice(firstLayer, firstLayer + 4) as StreetTextureHandle[],
-                  heights: hasHeights
-                    ? (layers.slice(firstLayer + 4) as StreetTextureHandle[])
-                    : undefined,
-                  mask: vertexWeightUV ? undefined : layers[0],
-                  maskClamp:
-                    material.maskClamp ||
-                    (!wrapMask && material.textures[0]?.startsWith(terrainWeightPrefix)),
-                  atlas: atlas || undefined,
-                  sectorBlend,
-                  parallaxControl: parallaxControl || undefined,
-                  surfaceNormal:
-                    hasNormalMaps && material.surfaceNormal
-                      ? this.terrainTextures.get(material.surfaceNormal.texture)
-                      : undefined,
-                  details: readyDetails,
-                  normals: hasNormalMaps ? normalMaps || undefined : undefined,
-                  tint: tintTexture,
-                  vertexTint: Boolean(vertexTint && chunk.mesh.terrainColors),
-                },
+                selection.inputs,
               )
             ) {
               if (trackNativeDetail) nativeDetailIndices += span.count;
@@ -822,6 +771,12 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
             if (material.spxStatic || fixedPrimaryPreview || (material.standaloneDpm && preview))
               break layeredTerrain;
             if (!drawLegacyOpaque) continue;
+            const { layers, wrapMask, inputs } = selection;
+            const { vertexWeightUV, tint, vertexTint, detail, normals: normal } = material;
+            const { details: readyDetails, tint: tintTexture, normals: normalMaps } = inputs;
+            const hasHeights = Boolean(inputs.heights);
+            const nativeBlend = Boolean(material.nativeLocalBlend);
+            const hasNormalMaps = Boolean(normalMaps);
             useDetailNormal();
             for (const [i, layer] of layers.entries()) {
               legacyGl?.activeTexture(legacyGl.TEXTURE2 + i + Number(Boolean(vertexWeightUV)));

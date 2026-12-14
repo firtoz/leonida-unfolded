@@ -204,7 +204,15 @@ test("seabed batch preserves distinct tile index order and refuses invalid geome
 test("overview batches change visible order without moving the resident tile rows", () => {
   const a = { indices: new Uint16Array([2, 1, 0]) };
   const b = { indices: new Uint32Array([3, 0, 2]) };
-  assert.deepEqual([...packOverviewTerrainIndices([b, a], [8, 0], 6)], [11, 8, 10, 2, 1, 0]);
+  const blocks = new Map([
+    [a, { base: 0 }],
+    [b, { base: 8 }],
+  ]);
+  const packed = new Uint32Array(6);
+  packOverviewTerrainIndices(packed, [b, a], blocks);
+  assert.deepEqual([...packed], [11, 8, 10, 2, 1, 0]);
+  packOverviewTerrainIndices(packed, [a], blocks);
+  assert.deepEqual([...packed.subarray(0, 3)], [2, 1, 0]);
 
   const data = packOverviewTerrainCoverage(
     [
