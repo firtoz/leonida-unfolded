@@ -1,6 +1,7 @@
-import type { Bounds } from "../../map/native-spatial";
+import { extendBounds, type Bounds } from "../../map/native-spatial";
 import type { Chunk, VisibilityCell } from "./street-world-types";
 import type { StreetWorld } from "./street-world";
+import { packedVisibilityCellMeters } from "./street-grid";
 
 export interface StreetWorldVisibilityIndexHotMethods {
   paintMinimap(
@@ -70,6 +71,23 @@ export const streetWorldVisibilityIndexHot: StreetWorldVisibilityIndexHotMethods
       [left, bottom, , right, top] = bounds;
     this.visibilityOrder = undefined;
     if (mesh.kind === "collision") return;
+    // Packed batches span large areas, but their tiles share many spatial
+    // cells with other models. Keep tile order and enclose every footprint.
+    if (mesh.packedSlodCenter && chunk.tiles) {
+      const [originX, originY] = this.origin;
+      chunk.packedTileCells = chunk.tiles.map(({ bounds }) => {
+        const x = (bounds[0] + bounds[3]) * 0.5 + originX;
+        const y = (bounds[1] + bounds[4]) * 0.5 + originY;
+        const key = `${Math.floor(x / packedVisibilityCellMeters)},${Math.floor(y / packedVisibilityCellMeters)}`;
+        let cell = this.packedTileCells.get(key);
+        if (!cell) {
+          cell = { key, bounds: [...bounds], count: 0, visible: false, priorityDistance: 0 };
+          this.packedTileCells.set(key, cell);
+        } else extendBounds(cell.bounds, bounds);
+        cell.count++;
+        return cell;
+      });
+    }
     if (right - left > 192 || top - bottom > 192) {
       this.visibilityFallback.add(chunk);
       return;
@@ -107,6 +125,9 @@ export const streetWorldVisibilityIndexHot: StreetWorldVisibilityIndexHotMethods
 
   removeVisibilityCell(chunk: Chunk) {
     this.visibilityOrder = undefined;
+    if (chunk.packedTileCells)
+      for (const cell of chunk.packedTileCells)
+        if (!--cell.count) this.packedTileCells.delete(cell.key);
     const fallback = this.visibilityFallback.delete(chunk);
     const cell = chunk.visibilityCell;
     if (cell) {

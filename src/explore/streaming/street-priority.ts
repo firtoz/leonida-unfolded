@@ -103,12 +103,11 @@ export function streetFrustum(
   });
 }
 
-export function streetDistance(bounds: Bounds, [x, y, z]: StreetStreamView["eye"]) {
-  return (
-    Math.max(0, bounds[0] - x, x - bounds[3]) ** 2 +
-    Math.max(0, bounds[1] - y, y - bounds[4]) ** 2 +
-    Math.max(0, bounds[2] - z, z - bounds[5]) ** 2
-  );
+export function streetDistance(bounds: Bounds, eye: StreetStreamView["eye"]) {
+  const dx = Math.max(0, bounds[0] - eye[0], eye[0] - bounds[3]);
+  const dy = Math.max(0, bounds[1] - eye[1], eye[1] - bounds[4]);
+  const dz = Math.max(0, bounds[2] - eye[2], eye[2] - bounds[5]);
+  return dx * dx + dy * dy + dz * dz;
 }
 
 export function streetTerrainRange(view: StreetStreamView) {

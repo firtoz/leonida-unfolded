@@ -475,27 +475,49 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         if (span.plantSurface) promote(sampledCutoutNormals, span.plantSurface.spec, rank);
       }
     }
+    // Texture preloading uses a wider frustum than drawing. Compute its
+    // own lower bound on the score of every tile in each packed cell.
+    for (const cell of this.packedTileCells.values()) {
+      cell.priorityDistance = inView(cell.bounds, Infinity)
+        ? streetDistance(cell.bounds, eye)
+        : Infinity;
+    }
+    // A moving view ranks each tile once. Retain the projection cache for
+    // shared chunk and material extents and for stationary replans.
+    const tileFocus =
+      nativeRenderer && deferEdgeSamples
+        ? streetFocusPriority(camera, streetScreenProjector(camera, true))
+        : focus;
     const chunkFocus = (chunk: Chunk) => {
       if (occluded?.has(chunk)) return Infinity;
       const sampled = sampledChunks.get(chunk);
       if (sampled !== undefined) return sampled;
       let score = Infinity;
-      for (const { bounds } of chunk.tiles ?? []) {
+      const tiles = chunk.tiles;
+      if (!tiles?.length) return focus(chunk.bounds);
+      const cells = chunk.packedTileCells;
+      for (let i = 0; i < tiles.length; i++) {
+        if (cells && cells[i].priorityDistance >= score) continue;
+        const { bounds } = tiles[i];
         // Distance is a lower bound on the focus score.
         const distance = streetDistance(bounds, eye);
         if (distance >= score || !inView(bounds, chunk.horizon)) continue;
-        score = Math.min(score, focus(bounds, distance));
+        score = Math.min(score, tileFocus(bounds, distance));
       }
       return Number.isFinite(score) ? score : focus(chunk.bounds);
     };
     const distance = ([left, bottom, , right, top]: Bounds) =>
       Math.max(0, left - x, x - right) ** 2 + Math.max(0, bottom - y, y - top) ** 2;
     const ordered = visible
-      .map((chunk) => ({ chunk, range: chunkFocus(chunk) }))
+      .map((chunk) => ({
+        chunk,
+        skyline: Number(chunk.mesh.kind === "skyline"),
+        range: Math.fround(chunkFocus(chunk)),
+      }))
       .sort(
         (a, b) =>
-          Number(a.chunk.mesh.kind === "skyline") - Number(b.chunk.mesh.kind === "skyline") ||
-          comparePriority(a.range, b.range) ||
+          a.skyline - b.skyline ||
+          a.range - b.range ||
           compareKeys(a.chunk.mesh.id, b.chunk.mesh.id),
       )
       .map(({ chunk }) => chunk);

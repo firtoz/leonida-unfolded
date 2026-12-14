@@ -47,6 +47,7 @@ import type {
   StreamingDebugItem,
   StreetDrawSpan,
   CenterSurfaceHit,
+  PackedTileCell,
   VisibilityCell,
 } from "./street-world-types";
 import type { ResolvedStaticSpans } from "./street-world-object-spans.hot";
@@ -337,6 +338,7 @@ export class StreetWorld {
   occlusionReview?: StreetOcclusionReview;
   occlusionRevision = 0;
   occlusionLighting?: StreetLighting;
+  readonly packedTileCells = new Map<string, PackedTileCell>();
   visibilityCells?: Map<string, VisibilityCell>;
   readonly visibilityFallback = new Set<Chunk>();
   visibilityOrder?: {

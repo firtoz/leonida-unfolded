@@ -1,0 +1,87 @@
+import { expect, test } from "bun:test";
+import type { Bounds } from "../src/map/native-spatial";
+import type { StreetChunk } from "../src/explore/assets/street-mesh";
+import { streetFocusPriority, streetFrustum } from "../src/explore/streaming/street-priority";
+import { streetAffineInstanceLayout } from "../src/explore/world/street-instance-layout";
+import { StreetWorld } from "../src/explore/world/street-world";
+import { vegetationDistance } from "../src/explore/foliage/street-vegetation";
+
+function packed(id: string, offset: number): StreetChunk {
+  const tiles = Array.from({ length: 97 }, (_, i) => {
+    const x = (((i * 7) % 11) - 5) * 180 + offset;
+    const y = (Math.floor(i / 11) - 4) * 170;
+    const bounds: Bounds = [x, y, 0, x + 35, y + 25, 22];
+    return { first: i * 2, count: 2, bounds };
+  });
+  return {
+    id,
+    kind: "foliage",
+    origin: [0, 0, 0],
+    bounds: [-1100, -900, 0, 1100, 900, 22],
+    vegetation: 975,
+    packedSlodCenter: [0, 0, 0],
+    textureDemand: { canopy: [id] },
+    instances: {
+      tiles,
+      poses: new Float32Array(streetAffineInstanceLayout.strideFloats * 2 * tiles.length),
+      affine: true,
+    },
+    vertices: new Float32Array(),
+    indices: new Uint16Array(),
+  };
+}
+
+test("packed foliage cells preserve exact draw ranges and independent texture priorities", () => {
+  const world = new StreetWorld(
+    null,
+    [64, -96, 7],
+    () => {},
+    () => {},
+  );
+  Object.defineProperty(world, "usesNativeRenderer", { value: true });
+  world.install(null, [packed("a", -20), packed("b", 90), packed("c", 40)]);
+  for (let i = 0; i < 28; i++) {
+    if (i === 14) world.install(null, [packed("b", -110)]);
+    const batches = [...world.chunks.values()];
+    const camera = {
+      yaw: (i * Math.PI) / 14,
+      pitch: 0.22 * Math.sin(i),
+      aspect: 1.6,
+      fov: 55,
+      farPlane: 560,
+      eye: [Math.cos(i / 4) * 225, Math.sin(i / 5) * 360, 12] as const,
+    };
+    const plan = world.visibleChunks(camera, streetFrustum(camera), true);
+    const draw = streetFrustum(camera, 1, camera.farPlane);
+    const preload = streetFrustum(camera, 1.18);
+    const focus = streetFocusPriority(camera);
+    const priorities = batches.map((chunk) => {
+      const expected: { first: number; count: number }[] = [];
+      const [x, y] = camera.eye;
+      let best = Infinity;
+      for (const { first, count, bounds } of chunk.tiles!) {
+        if (preload(bounds, chunk.horizon)) best = Math.min(best, focus(bounds));
+        if (
+          !draw(bounds, chunk.horizon) ||
+          vegetationDistance(x, y, bounds[0], bounds[1], bounds[3], bounds[4]) > chunk.horizon
+        )
+          continue;
+        const prior = expected.at(-1);
+        if (prior && prior.first + prior.count === first) prior.count += count;
+        else expected.push({ first, count });
+      }
+      expect(plan.instanceRanges.get(chunk) ?? []).toEqual(expected);
+      return {
+        id: chunk.mesh.id,
+        priority: Math.fround(Number.isFinite(best) ? best : focus(chunk.bounds)),
+      };
+    });
+    world.prepareTextures(batches, camera, preload, [], true);
+    priorities.sort((a, b) => a.priority - b.priority || a.id.localeCompare(b.id));
+    expect([...world.canopyWanted]).toEqual(priorities.map((p) => p.id));
+  }
+  world.install(["a"], [], undefined, "vegetation");
+  expect(world.packedTileCells.size).toBeGreaterThan(0);
+  world.install([], [], undefined, "vegetation");
+  expect(world.packedTileCells.size).toBe(0);
+});

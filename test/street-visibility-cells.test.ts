@@ -146,3 +146,34 @@ test("inside a room, only the authored coarse parent is paired with its visible 
   expect(clip?.length).toBe(16);
   expect(portalPlan.interiorClipEdges).toContain(clip!);
 });
+
+test("distance bands retain separate mesh, vegetation and fallback horizons", () => {
+  const scene = world();
+  const bounds: Bounds = [41, -2, 8, 43, 2, 12];
+  const model = mesh("structure", bounds);
+  model.drawDistance = 32;
+  const named = mesh("tree", bounds);
+  named.modelName = "veg_tree";
+  named.drawDistance = 50;
+  const detail = mesh("detail", bounds, "foliage");
+  detail.vegetation = 50;
+  const fallback = mesh("fallback", bounds, "foliage");
+  fallback.vegetation = 50;
+  fallback.vegetationLod = { key: "tree", level: 1, count: 1, fallback: true };
+  scene.install(null, [model, named, detail, fallback]);
+  Object.defineProperty(scene, "webgpuPreview", {
+    value: {
+      meshLodScale: 1.35,
+      foliageLodScale: 1,
+      distanceQuality: { nearMeters: 10, farMeters: 30 },
+      modelLodScaleAt: (distance: number, foliage = false) =>
+        foliage && distance > 30 ** 2 ? 0.7 : foliage ? 1 : 1.35,
+    },
+  });
+  const visible = (x: number) => {
+    const view = { ...camera, eye: [x, 0, 10] as const };
+    return scene.visibleChunks(view, streetFrustum(view), true).visible.map(({ mesh }) => mesh.id);
+  };
+  expect(visible(0)).toEqual(["structure", "tree", "fallback"]);
+  expect(visible(20)).toEqual(["structure", "tree", "detail", "fallback"]);
+});

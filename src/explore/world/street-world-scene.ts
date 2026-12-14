@@ -135,9 +135,31 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
         fullTileRange = { bounds, ranges: [{ first, count: next - first }] };
       }
     }
+    const foliage =
+      mesh.kind === "foliage" ||
+      mesh.vegetation !== undefined ||
+      mesh.modelName?.startsWith("veg_");
+    const placedFoliage =
+      !mesh.vegetationLod &&
+      !mesh.interior &&
+      ((mesh.kind === "foliage" && instances && !instances.affine) ||
+        (ordinaryStructure && mesh.modelName?.startsWith("veg_")));
     return {
       mesh,
       bounds: local(bounds),
+      rigidProp: Boolean(rigidProp),
+      placedFoliageName: placedFoliage ? mesh.modelName : undefined,
+      // Explicit vegetation radii can shrink as well as grow. Other models
+      // can only extend their authored horizon with a higher detail setting.
+      rangeScale: foliage
+        ? mesh.vegetationLod?.fallback
+          ? undefined
+          : mesh.vegetation === undefined
+            ? "foliage"
+            : "vegetation"
+        : mesh.kind === "structure" || mesh.kind === "prop"
+          ? "mesh"
+          : undefined,
       visibilityPass: 0,
       horizon: meshHorizon(mesh),
       visibilityPlacement: visibilityPlacement(mesh),

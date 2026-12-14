@@ -156,6 +156,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         flightTerrain: this.flightTerrain,
         pass: ++this.visibilityPass,
         cells: this.visibilityCells,
+        packedTileCells: this.packedTileCells,
         fallbackCount: this.visibilityFallback.size,
         allChunks: this.chunks.values(),
         navigation: this.navigation,
