@@ -397,7 +397,20 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
       if (waterAnimating) this.scheduleWaterFrame();
       return;
     }
-    if (this.world?.deferNativeFrame(() => this.draw())) {
+    if (
+      this.world?.deferNativeFrame(() => {
+        if (!this.workerHost) {
+          this.draw();
+          return;
+        }
+        // A display tick already requested this frame. Resume it as soon
+        // as the GPU frees a slot, coalescing any input received meanwhile.
+        if (this.paused || this.backgrounded || this.events.signal.aborted) return;
+        this.cancelRenderFrame();
+        this.sceneDirty = true;
+        this.render(performance.now());
+      })
+    ) {
       this.sceneDirty ||= sceneChanged;
       return;
     }
