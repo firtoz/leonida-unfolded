@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { Bounds } from "../src/map/native-spatial";
+import { emptyBounds, extendBounds, type Bounds } from "../src/map/native-spatial";
 import type { StreetChunk } from "../src/explore/assets/street-mesh";
 import { streetFocusPriority, streetFrustum } from "../src/explore/streaming/street-priority";
 import { streetAffineInstanceLayout } from "../src/explore/world/street-instance-layout";
@@ -84,6 +84,69 @@ test("packed foliage cells preserve exact draw ranges and independent texture pr
   expect(world.packedTileCells.size).toBeGreaterThan(0);
   world.install([], [], undefined, "vegetation");
   expect(world.packedTileCells.size).toBe(0);
+});
+
+test("packed texture focus follows new tile bounds at rest and a moving camera", () => {
+  const world = new StreetWorld(
+    null,
+    [0, 0, 0],
+    () => {},
+    () => {},
+  );
+  Object.defineProperty(world, "usesNativeRenderer", { value: true });
+  function batch(id: string, points: [number, number][]) {
+    const mesh = packed(id, 0);
+    const instances = mesh.instances!;
+    instances.poses = new Float32Array(points.length * streetAffineInstanceLayout.strideFloats);
+    instances.tiles = points.map(([x, y], first) => ({
+      first,
+      count: 1,
+      bounds: [x, y, 0, x + 1, y + 1, 1],
+    }));
+    mesh.bounds = emptyBounds();
+    for (const tile of instances.tiles) extendBounds(mesh.bounds, tile.bounds);
+    return mesh;
+  }
+  const view = {
+    yaw: 0,
+    pitch: 0,
+    aspect: 1.5,
+    fov: 70,
+    eye: [0, 0, 0] as const,
+  };
+  const plan = (x: number, moving: boolean) => {
+    const camera = { ...view, eye: [x, 0, 0] as const };
+    world.prepareTextures(
+      [...world.chunks.values()],
+      camera,
+      streetFrustum(camera, 1.18),
+      [],
+      moving,
+    );
+  };
+  world.install(null, [batch("edge", [[80, 58]])]);
+  plan(0, false);
+  const [cell] = world.packedTileCells.values();
+  const priority = cell.minimumPriority;
+  world.install(null, [
+    batch("pair", [
+      [90, 0],
+      [80, 0],
+    ]),
+    batch("middle", [[85, 0]]),
+  ]);
+  plan(0, false);
+  const pair = world.chunks.get("pair")!;
+  expect(pair.packedTileCells![1]).toBe(cell);
+  expect(cell.minimumPriority).toBeLessThan(priority);
+  expect(pair.focusTile).toBe(pair.tiles![1]);
+  expect([...world.canopyWanted].slice(0, 2)).toEqual(["pair", "middle"]);
+  plan(83, true);
+  expect(pair.focusTile).toBe(pair.tiles![0]);
+  expect([...world.canopyWanted].slice(0, 2)).toEqual(["middle", "pair"]);
+  plan(0, true);
+  expect(pair.focusTile).toBe(pair.tiles![1]);
+  expect([...world.canopyWanted].slice(0, 2)).toEqual(["pair", "middle"]);
 });
 
 test("packed tiles preserve gaps, depth boundaries and fallback child order", () => {

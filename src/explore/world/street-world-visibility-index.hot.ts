@@ -87,7 +87,7 @@ export const streetWorldVisibilityIndexHot: StreetWorldVisibilityIndexHotMethods
             count: 0,
             visible: false,
             coveredRadius: Infinity,
-            priorityDistance: 0,
+            minimumPriority: 0,
           };
           this.packedTileCells.set(key, cell);
         } else extendBounds(cell.bounds, bounds);

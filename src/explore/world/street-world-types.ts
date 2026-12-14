@@ -16,7 +16,7 @@ export type PackedTileCell = {
   count: number;
   visible: boolean;
   coveredRadius: number;
-  priorityDistance: number;
+  minimumPriority: number;
 };
 
 export type VisibilityCell = {
@@ -60,6 +60,7 @@ export type Chunk = {
   tiles?: InstanceTile[];
   visibilityTiles?: Float64Array;
   packedTileCells?: PackedTileCell[];
+  focusTile?: InstanceTile;
   sectorPageBounds?: [string, Bounds][];
   fullTileRange?: { bounds: Bounds; ranges: InstanceRange[] };
   textureBounds?: [string, Bounds][];

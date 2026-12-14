@@ -475,19 +475,17 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         if (span.plantSurface) promote(sampledCutoutNormals, span.plantSurface.spec, rank);
       }
     }
-    // Texture preloading uses a wider frustum than drawing. Compute its
-    // own lower bound on the score of every tile in each packed cell.
-    for (const cell of this.packedTileCells.values()) {
-      cell.priorityDistance = inView(cell.bounds, Infinity)
-        ? streetDistance(cell.bounds, eye)
-        : Infinity;
-    }
     // A moving view ranks each tile once. Retain the projection cache for
     // shared chunk and material extents and for stationary replans.
-    const tileFocus =
-      nativeRenderer && deferEdgeSamples
-        ? streetFocusPriority(camera, streetScreenProjector(camera, true))
-        : focus;
+    const cellFocus = streetFocusPriority(camera, streetScreenProjector(camera, true));
+    const tileFocus = nativeRenderer && deferEdgeSamples ? cellFocus : focus;
+    // A packed cell encloses each tile in space and on screen. Its distance
+    // and center offset are lower bounds in the wider preload frustum too.
+    // Boxes crossing the near plane receive no offset penalty. Always reproject
+    // cells since incoming tiles can expand their bounds with the camera still.
+    for (const cell of this.packedTileCells.values()) {
+      cell.minimumPriority = inView(cell.bounds, Infinity) ? cellFocus(cell.bounds) : Infinity;
+    }
     const chunkFocus = (chunk: Chunk) => {
       if (occluded?.has(chunk)) return Infinity;
       const sampled = sampledChunks.get(chunk);
@@ -496,13 +494,21 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       const tiles = chunk.tiles;
       if (!tiles?.length) return focus(chunk.bounds);
       const cells = chunk.packedTileCells;
+      // Start with the previous winner, but always score it in the current view.
+      const previous = cells && chunk.focusTile;
+      if (previous && inView(previous.bounds, chunk.horizon)) score = tileFocus(previous.bounds);
       for (let i = 0; i < tiles.length; i++) {
-        if (cells && cells[i].priorityDistance >= score) continue;
+        if (cells && cells[i].minimumPriority >= score) continue;
+        if (tiles[i] === previous) continue;
         const { bounds } = tiles[i];
         // Distance is a lower bound on the focus score.
         const distance = streetDistance(bounds, eye);
         if (distance >= score || !inView(bounds, chunk.horizon)) continue;
-        score = Math.min(score, tileFocus(bounds, distance));
+        const candidate = tileFocus(bounds, distance);
+        if (candidate < score) {
+          score = candidate;
+          if (cells) chunk.focusTile = tiles[i];
+        }
       }
       return Number.isFinite(score) ? score : focus(chunk.bounds);
     };

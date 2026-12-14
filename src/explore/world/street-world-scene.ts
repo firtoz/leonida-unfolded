@@ -181,6 +181,7 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       horizon: meshHorizon(mesh),
       visibilityPlacement: visibilityPlacement(mesh),
       tiles,
+      focusTile: undefined,
       visibilityTiles,
       fullTileRange,
       textureBounds,
