@@ -7,6 +7,7 @@ type TextureCandidate = { id: string; overlay?: boolean; webgpuOnly?: true };
 export type StreetTextureDemand = {
   ground?: TextureCandidate[];
   material?: TextureCandidate[];
+  roadInputs?: (string | readonly string[])[];
   canopy?: string[];
   foliage?: string[];
   objectSpans?: number[];
@@ -44,6 +45,15 @@ export function prepareStreetTextureDemand(mesh: StreetChunk): StreetTextureDema
     if (texture && (mesh.vegetation !== undefined || mesh.packedSlodCenter)) {
       if (atlas) canopy.add(texture);
       else if (mesh.vegetation !== undefined) foliage.add(texture);
+    }
+    // Road layers must be available as a group. Decals and overlays
+    // retain their individual admission and their original span order.
+    if (kind === "road" || mesh.decalBlend) {
+      if (overlay && texture && (kind === "road" || span.decalLayers))
+        (demand.roadInputs ??= []).push(texture);
+      if (span.decalLayers)
+        for (const id of span.decalLayers) if (id) (demand.roadInputs ??= []).push(id);
+      if (span.road) (demand.roadInputs ??= []).push(span.road.textures);
     }
     if (object && !noDecalColor) {
       if (

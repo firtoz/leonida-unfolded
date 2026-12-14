@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
+import { streetWorldTextureDemandHot } from "../src/explore/world/street-world-texture-demand.hot";
+import type { Chunk } from "../src/explore/world/street-world-types";
 import { canopyAtlasPrefix } from "../src/explore/foliage/street-canopy-atlas";
 import type { StreetChunk } from "../src/explore/assets/street-mesh";
-import { dynamicTerrainPrefix } from "../src/explore/terrain/street-terrain-material";
+import {
+  dynamicTerrainPrefix,
+  type TerrainLayers,
+} from "../src/explore/terrain/street-terrain-material";
 import { prepareStreetTextureDemand } from "../src/explore/streaming/street-texture-demand";
 
 type Span = NonNullable<StreetChunk["appearance"]>["spans"][number];
@@ -121,4 +126,101 @@ test("canopy and foliage requests preserve the first occurrence across repeated 
   );
   expect(packed?.canopy).toEqual([atlas]);
   expect(packed?.foliage).toBeUndefined();
+});
+
+test("road overlays and decals keep span order and skip an incomplete layer group", () => {
+  const road: NonNullable<Span["road"]> = {
+    textures: ["a", "b", "c", "d"],
+    primary: [1, 1, 1, 1],
+    secondary: [1, 1, 1, 1],
+    powers: [1, 1, 1, 1],
+  };
+  const model = mesh("road", [
+    { texture: "stripe", overlay: true, decalLayers: ["asphalt", "blend"] },
+    { texture: null, road },
+    { texture: "paving", overlay: true },
+  ]);
+  const textureDemand = prepareStreetTextureDemand(model);
+  expect(textureDemand?.roadInputs).toEqual([
+    "stripe",
+    "asphalt",
+    "blend",
+    road.textures,
+    "paving",
+  ]);
+  const chunk = { mesh: model, textureDemand } as Chunk;
+  const textures = new Map<string, null>();
+  const plan = () =>
+    streetWorldTextureDemandHot.planTextureSet.call(
+      { textures, pending: new Set<string>(), loading: false },
+      [chunk],
+      false,
+      [],
+    );
+  textures.set("c", null);
+  expect(plan().queue).toEqual(["stripe", "asphalt", "blend", "paving"]);
+  textures.delete("c");
+  expect(plan().queue).toEqual(["stripe", "asphalt", "blend", "a", "b", "c", "d", "paving"]);
+});
+
+test("a decal blend on a non-road mesh only prioritizes overlays with layers", () => {
+  const model = mesh("structure", [
+    { texture: "paint", overlay: true },
+    { texture: "stripe", overlay: true, decalLayers: ["weathering"] },
+    { texture: "wall", decalLayers: ["base", "mask"] },
+  ]);
+  expect(prepareStreetTextureDemand(model)?.roadInputs).toBeUndefined();
+  model.decalBlend = new Uint8Array(3);
+  expect(prepareStreetTextureDemand(model)?.roadInputs).toEqual([
+    "stripe",
+    "weathering",
+    "base",
+    "mask",
+  ]);
+});
+
+test("terrain priorities retain complete groups without adding control maps to the mesh", () => {
+  const unit: TerrainLayers["primary"] = [1, 1, 1, 1];
+  const terrain: TerrainLayers = {
+    primary: unit,
+    heightGain: unit,
+    heightBias: unit,
+    powers: unit,
+    textures: ["mask", "a", "b", "c", "d"],
+    parallax: { control: "height", center: unit, depthScale: unit },
+    normals: { textures: ["normal", "unused"], strength: [1, 0, 0, 0] },
+    sectorBlendPage: "blend",
+  };
+  const state = {
+    terrainMissing: new Set<string>(),
+    terrainTextures: new Map([["mask", {}]]),
+    terrainWeightSizes: new Map<string, number>(),
+    terrainWanted: new Set<string>(),
+    foregroundTerrainTextures: [] as string[],
+    trimTerrainTextures() {},
+    loading: false,
+  };
+  const collect = () => {
+    const sources = new Set<string>();
+    const early = new Set(["blend"]);
+    streetWorldTextureDemandHot.prepareTerrainTextures.call(
+      state,
+      [{ terrain }],
+      [],
+      [],
+      sources,
+      [],
+      undefined,
+      early,
+    );
+    return { sources: [...sources], early: [...early] };
+  };
+  const group = ["mask", "a", "b", "c", "d", "height"];
+  expect(collect()).toEqual({ sources: [...group, "normal"], early: ["blend", ...group] });
+  expect(state.foregroundTerrainTextures).toEqual(group);
+  expect([...state.terrainWanted]).toEqual([...group, "normal"]);
+  state.terrainMissing.add("height");
+  expect(collect()).toEqual({ sources: [], early: ["blend"] });
+  expect(state.foregroundTerrainTextures).toEqual([]);
+  expect(terrain.textures).toEqual(["mask", "a", "b", "c", "d"]);
 });
