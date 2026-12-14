@@ -65,22 +65,40 @@ function faces(cache: CollisionCache, chunk: CollisionChunk): CollisionIndex {
   return index;
 }
 
-export function* collisionFaces(
+function* crossingFaces(
+  { buckets, wide }: CollisionIndex,
+  left: number,
+  right: number,
+  top: number,
+  bottom: number,
+) {
+  for (let y = top; y <= bottom; y++)
+    for (let x = left; x <= right; x++) yield* buckets.get(`${x},${y}`) ?? [];
+  yield* wide;
+}
+
+export function collisionFaces(
   cache: CollisionCache,
   chunk: CollisionChunk,
   minX: number,
   minY: number,
   maxX = minX,
   maxY = minY,
-) {
-  const { buckets, wide, side } = faces(cache, chunk);
+): Iterable<Face> {
+  const index = faces(cache, chunk);
+  const { buckets, wide, side } = index;
   const left = Math.floor(minX / side),
     right = Math.floor(maxX / side);
   const top = Math.floor(minY / side),
     bottom = Math.floor(maxY / side);
-  for (let y = top; y <= bottom; y++)
-    for (let x = left; x <= right; x++) yield* buckets.get(`${x},${y}`) ?? [];
-  yield* wide;
+  // Walking usually stays in one bucket. Let the caller scan that
+  // array directly instead of resuming a generator for every triangle.
+  if (left === right && top === bottom) {
+    const bucket = buckets.get(`${left},${top}`);
+    if (!bucket) return wide;
+    if (!wide.length) return bucket;
+  }
+  return crossingFaces(index, left, right, top, bottom);
 }
 
 export function findFloor(
@@ -101,19 +119,20 @@ export function findFloor(
     coarse = -Infinity,
     blend = -Infinity;
   for (const chunk of chunks) {
+    // Ignore distant surfaces before looking up terrain replacements.
+    const b = chunk.bounds;
+    if (x < b[0] || x > b[3] || y < b[1] || y > b[4] || b[2] > ceiling) continue;
     const { mesh } = chunk;
     if (mesh.visualOnly) continue;
     const native = mesh.kind === "collision";
     const roadMesh = mesh.kind === "road";
-    const lowerDetail = superseded(mesh);
-    let highest = native ? original : roadMesh ? road : lowerDetail ? coarse : best;
     const karstFloor =
       karstWalk && !mesh.collision && mesh.normals && mesh.id.startsWith("lo_slv_01_karst_tunnel_");
     if (karstOnly && !karstFloor && !native) continue;
-    if (mesh.kind !== "terrain" && mesh.kind !== "road" && !mesh.collision && !karstFloor) continue;
+    if (mesh.kind !== "terrain" && !roadMesh && !mesh.collision && !karstFloor) continue;
+    const lowerDetail = superseded(mesh);
     if (lowerDetail && karstWalk) continue;
-    const [x0, y0, z0, x1, y1] = chunk.bounds;
-    if (x < x0 || x > x1 || y < y0 || y > y1 || z0 > ceiling) continue;
+    let highest = native ? original : roadMesh ? road : lowerDetail ? coarse : best;
     for (const face of collisionFaces(cache, chunk, x, y)) {
       if (
         karstFloor &&
@@ -201,10 +220,9 @@ export function ceiling(
 ) {
   let lowest = Infinity;
   for (const chunk of chunks) {
-    const {
-      mesh,
-      bounds: [x0, y0, z0, x1, y1, z1],
-    } = chunk;
+    const b = chunk.bounds;
+    if (x < b[0] || x > b[3] || y < b[1] || y > b[4] || b[2] > to || b[5] < from) continue;
+    const { mesh } = chunk;
     if (mesh.visualOnly) continue;
     if (
       !mesh.collision &&
@@ -213,7 +231,7 @@ export function ceiling(
       mesh.kind !== "terrain"
     )
       continue;
-    if (x < x0 || x > x1 || y < y0 || y > y1 || z0 > to || z1 < from || superseded(mesh)) continue;
+    if (superseded(mesh)) continue;
     for (const face of collisionFaces(cache, chunk, x, y)) {
       if (face.groundBlend) continue;
       const [fx0, fy0, fz0, fx1, fy1, fz1] = face.bounds;
@@ -238,49 +256,32 @@ export function blocked(
 ) {
   const dx = nx - x,
     dy = ny - y;
+  const left = Math.min(x, nx);
+  const right = Math.max(x, nx);
+  const bottom = Math.min(y, ny);
+  const top = Math.max(y, ny);
+  const low = z + 0.35;
+  const high = z + 1.4;
+  const outside = (b: Bounds) =>
+    right < b[0] || left > b[3] || top < b[1] || bottom > b[4] || high < b[2] || low > b[5];
   const authored =
     karstWalk &&
     [...chunks.values()].some(
       ({ mesh, bounds: [x0, y0, z0, x1, y1, z1] }) =>
         mesh.kind === "collision" &&
-        Math.min(x, nx) >= x0 &&
-        Math.max(x, nx) <= x1 &&
-        Math.min(y, ny) >= y0 &&
-        Math.max(y, ny) <= y1 &&
+        left >= x0 &&
+        right <= x1 &&
+        bottom >= y0 &&
+        top <= y1 &&
         z + 0.64 >= z0 &&
         z - 0.8 <= z1,
     );
   for (const chunk of chunks.values()) {
+    if (outside(chunk.bounds)) continue;
     if (chunk.mesh.kind !== "structure" && chunk.mesh.kind !== "collision") continue;
     if (authored && chunk.mesh.id.startsWith("lo_slv_01_karst_tunnel_")) continue;
-    const [x0, y0, z0, x1, y1, z1] = chunk.bounds;
-    if (
-      Math.max(x, nx) < x0 ||
-      Math.min(x, nx) > x1 ||
-      Math.max(y, ny) < y0 ||
-      Math.min(y, ny) > y1 ||
-      z + 1.4 < z0 ||
-      z + 0.35 > z1
-    )
-      continue;
-    for (const face of collisionFaces(
-      cache,
-      chunk,
-      Math.min(x, nx),
-      Math.min(y, ny),
-      Math.max(x, nx),
-      Math.max(y, ny),
-    )) {
-      const [x0, y0, z0, x1, y1, z1] = face.bounds;
-      if (
-        Math.max(x, nx) < x0 ||
-        Math.min(x, nx) > x1 ||
-        Math.max(y, ny) < y0 ||
-        Math.min(y, ny) > y1 ||
-        z + 1.4 < z0 ||
-        z + 0.35 > z1
-      )
-        continue;
+    for (const face of collisionFaces(cache, chunk, left, bottom, right, top)) {
+      if (outside(face.bounds)) continue;
       const [ax, ay, az] = collisionVertex(chunk, face.a),
         [bx, by, bz] = collisionVertex(chunk, face.b),
         [cx, cy, cz] = collisionVertex(chunk, face.c);
