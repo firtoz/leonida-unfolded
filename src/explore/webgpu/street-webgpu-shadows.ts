@@ -3,6 +3,7 @@ import { trimStreetShadowInstanceRanges } from "../lighting/street-shadow-receiv
 import type { StreetInstanceRange } from "../world/street-visible-instances";
 import { coverPlantShadowInstances } from "./street-webgpu-shadow-coverage.hot";
 import { streetWebgpuCanopyShadowShader } from "./street-webgpu-canopy-shadow";
+import { streetWebgpuStartupBatch, type StreetWebgpuStartup } from "./street-webgpu-startup";
 import { motionFieldLayout, type StreetWebgpuMotionField } from "./street-webgpu-motion-field";
 import { branchWindShader } from "./street-webgpu-branch-wind";
 import {
@@ -526,7 +527,9 @@ export class StreetWebgpuShadows {
     localDetail = false,
     overheadOcclusion = false,
     terrainLipShadows = false,
+    onStartup?: (progress: StreetWebgpuStartup) => void,
   ) {
+    const shadows = streetWebgpuStartupBatch("Compiling shadow shaders", onStartup);
     const projectionLayout = device.createBindGroupLayout({
       entries: [
         ...motionFieldLayout(),
@@ -655,14 +658,17 @@ export class StreetWebgpuShadows {
           });
         const { cutoff, treeGain } = plantShadowCoverage;
         const [depth, cutout, tree] = await Promise.all([
-          build(),
-          build(affine ? cutoff : streetDiffuseCutoutAlpha),
-          affine ? build(cutoff / treeGain) : undefined,
+          shadows.track("solid objects", build()),
+          shadows.track("objects with cutouts", build(affine ? cutoff : streetDiffuseCutoutAlpha)),
+          affine ? shadows.track("trees", build(cutoff / treeGain)) : undefined,
         ]);
         return [mode, { depth, cutout, treeCutout: tree ?? cutout }] as const;
       }),
     );
-    const [resolved, canopyPipeline] = await Promise.all([variants, canopy]);
+    const [resolved, canopyPipeline] = await shadows.all([
+      variants,
+      shadows.track("tree canopies", canopy),
+    ]);
     return new StreetWebgpuShadows(
       device,
       motionField,

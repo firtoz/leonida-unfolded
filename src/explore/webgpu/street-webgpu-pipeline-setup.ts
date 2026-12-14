@@ -9,6 +9,7 @@ import {
   type StreetGpuResourceTable,
 } from "./street-webgpu-bindless";
 import type { StreetWebgpuQualityOptions } from "./street-webgpu-quality";
+import { streetWebgpuStartupBatch, type StreetWebgpuStartup } from "./street-webgpu-startup";
 import { StreetWebgpuDirectionalAmbient } from "./street-webgpu-directional-ambient";
 import { StreetWebgpuContactShadows } from "./street-webgpu-contact-shadows";
 import { streetFoliageCoverage } from "../foliage/street-foliage-coverage-constants";
@@ -106,6 +107,7 @@ export async function prepareStreetWebgpu(
   adapter: GPUAdapter,
   enableBindless: boolean,
   quality?: StreetWebgpuQualityOptions,
+  onStartup?: (progress: StreetWebgpuStartup) => void,
 ) {
   const context = canvas.getContext("webgpu");
   if (!context) throw Error("The WebGPU canvas is unavailable.");
@@ -147,6 +149,7 @@ export async function prepareStreetWebgpu(
   // Keep existing shadow support when only the base terrain layers fit.
   const layeredTextures = streetWebgpuRoadTextureBindings + otherTerrainTextures;
   const supportsTerrainSurfaceNormal = maxTextureSlots > layeredTextures;
+  onStartup?.({ label: "Requesting the GPU device" });
   const device = await adapter.requestDevice({
     requiredFeatures,
     requiredLimits:
@@ -162,7 +165,8 @@ export async function prepareStreetWebgpu(
   try {
     ExploreMemory.install(device);
     const format = navigator.gpu.getPreferredCanvasFormat();
-    const sky = await StreetWebgpuSky.create(device, format, quality);
+    const sky = await StreetWebgpuSky.create(device, format, quality, onStartup);
+    onStartup?.({ label: "Preparing scene lighting" });
     const foliageCoverage = new StreetWebgpuFoliageCoverage(device);
     const directionalAmbient = new StreetWebgpuDirectionalAmbient(
       device,
@@ -289,6 +293,7 @@ export async function prepareStreetWebgpu(
           localShadows,
           overheadOcclusion,
           supportsTerrainLipShadows,
+          onStartup,
         )
       : undefined;
     const emptyLayout = shadows ? device.createBindGroupLayout({ entries: [] }) : undefined;
@@ -726,6 +731,7 @@ export async function prepareStreetWebgpu(
     const descriptors = new WeakMap<GPURenderPipeline, GPURenderPipelineDescriptor>();
     let overviewBatchPipeline: StreetWebgpuPreview["overviewBatchPipeline"];
     if (rendererReview.terrainFillBatch) {
+      onStartup?.({ label: "Compiling distant terrain shaders" });
       const coverageLayout = device.createBindGroupLayout({
         entries: [
           {
@@ -801,6 +807,7 @@ export async function prepareStreetWebgpu(
     }
     let terrainTablePipeline: StreetWebgpuPreview["terrainTablePipeline"];
     if (rendererReview.layeredTerrainTable) {
+      onStartup?.({ label: "Compiling terrain shaders", detail: "Blending ground textures" });
       device.pushErrorScope("validation");
       const arrayBindings = terrainTableArrayBindings(
         device.limits.maxSampledTexturesPerShaderStage - otherTerrainTextures,
@@ -948,6 +955,7 @@ export async function prepareStreetWebgpu(
           }),
         ),
       );
+    onStartup?.({ label: "Compiling terrain shaders", detail: "Preparing terrain tiles" });
     const terrainCellVariants = await makeCellVariants("terrain", arrayPipelineLayout);
     let orderedSurfacePipelines: StreetWebgpuPreview["orderedSurfacePipelines"];
     if (
@@ -955,6 +963,7 @@ export async function prepareStreetWebgpu(
       rendererReview.terrainDecalBatch ||
       rendererReview.terrainOpaqueBatch
     ) {
+      onStartup?.({ label: "Compiling surface shaders" });
       device.pushErrorScope("validation");
       const bindings = Array.from({ length: orderedMesh.textureBanks }, (_, i) => i);
       const layout = device.createBindGroupLayout({
@@ -1011,6 +1020,7 @@ ${bindings
       if (!error && pipelines) orderedSurfacePipelines = new Map(pipelines);
       else console.warn("Explore ordered surface batches unavailable", error);
     }
+    onStartup?.({ label: "Compiling terrain shaders", detail: "Combining roads and terrain" });
     device.pushErrorScope("validation");
     const unifiedLayout = device.createBindGroupLayout({
       entries: [
@@ -1287,6 +1297,7 @@ ${bindings
       label: "Explore RGBA mip generation",
       code: mipShader,
     });
+    const scene = streetWebgpuStartupBatch("Preparing scene shader groups", onStartup);
     const surfaces = Object.keys(surfacesByKind) as StreetWebgpuSurface[];
     const surfacePromises = surfaces.map(async (surface) => {
       if (surface === "overview") return [surface, deferredVariants(surface, false)] as const;
@@ -1420,74 +1431,90 @@ ${bindings
       compactMip,
       blockUntile,
       vertexPacker,
-    ] = await Promise.all([
-      Promise.all(surfacePromises),
-      layeredPipelines([...roadSurfaces, "object"], "road"),
-      layeredPipelines([...roadSurfaces, "object"], "terrain"),
-      layeredPipelines([...roadSurfaces, "object"], "static"),
-      layeredPipelines(["groundDecal", "decal", "frontDecal"], "decal"),
-      layeredPipelines(["decal", "frontDecal"], "compactDecal"),
-      Promise.all(
-        mipFormats.map(
-          async (format) =>
-            [
-              format,
-              await device.createRenderPipelineAsync({
-                layout: "auto",
-                vertex: { module: mipModule, entryPoint: "vertexMain" },
-                fragment: {
-                  module: mipModule,
-                  entryPoint: "fragmentMain",
-                  targets: [{ format }],
-                },
-              }),
-            ] as const,
+    ] = await scene.all([
+      scene.track("surfaces", Promise.all(surfacePromises)),
+      scene.track("roads", layeredPipelines([...roadSurfaces, "object"], "road")),
+      scene.track("terrain", layeredPipelines([...roadSurfaces, "object"], "terrain")),
+      scene.track("structures", layeredPipelines([...roadSurfaces, "object"], "static")),
+      scene.track("decals", layeredPipelines(["groundDecal", "decal", "frontDecal"], "decal")),
+      scene.track("decals", layeredPipelines(["decal", "frontDecal"], "compactDecal")),
+      scene.track(
+        "textures",
+        Promise.all(
+          mipFormats.map(
+            async (format) =>
+              [
+                format,
+                await device.createRenderPipelineAsync({
+                  layout: "auto",
+                  vertex: { module: mipModule, entryPoint: "vertexMain" },
+                  fragment: {
+                    module: mipModule,
+                    entryPoint: "fragmentMain",
+                    targets: [{ format }],
+                  },
+                }),
+              ] as const,
+          ),
         ),
       ),
-      (async () => {
-        const coverage = rendererReview.waterHeightCoverage;
-        const shadowsInLayout = shadows
-          ? streetWebgpuShadowMapTextureCount +
-            Number(localShadows) +
-            Number(overheadOcclusion) +
-            Number(supportsTerrainLipShadows)
-          : 0;
-        const { smooth, additional } = streetWaterRoughness.textureSlots;
-        const required = smooth + additional + Number(coverage) + shadowsInLayout;
-        const moments =
-          device.limits.maxSampledTexturesPerShaderStage >= required
-            ? await StreetWebgpuWaterMoments.create(device).catch(() => undefined)
-            : undefined;
-        return StreetWebgpuWater.create(
+      scene.track(
+        "water",
+        (async () => {
+          const coverage = rendererReview.waterHeightCoverage;
+          const shadowsInLayout = shadows
+            ? streetWebgpuShadowMapTextureCount +
+              Number(localShadows) +
+              Number(overheadOcclusion) +
+              Number(supportsTerrainLipShadows)
+            : 0;
+          const { smooth, additional } = streetWaterRoughness.textureSlots;
+          const required = smooth + additional + Number(coverage) + shadowsInLayout;
+          const moments =
+            device.limits.maxSampledTexturesPerShaderStage >= required
+              ? await StreetWebgpuWaterMoments.create(device).catch(() => undefined)
+              : undefined;
+          return StreetWebgpuWater.create(
+            device,
+            format,
+            device.createShaderModule({
+              label: "Explore water",
+              code: waterShader(receiveShadows, localShadows, Boolean(moments)),
+            }),
+            cameraLayout,
+            shadows?.samplingLayout,
+            coverage,
+            moments,
+          );
+        })(),
+      ),
+      scene.track(
+        "reflections",
+        StreetWebgpuWaterReflection.create(
           device,
-          format,
           device.createShaderModule({
-            label: "Explore water",
-            code: waterShader(receiveShadows, localShadows, Boolean(moments)),
+            label: "Explore reflection",
+            code: frameShader + colorShader + atmosphereShader + streetWebgpuReflectionShader,
           }),
           cameraLayout,
-          shadows?.samplingLayout,
-          coverage,
-          moments,
-        );
-      })(),
-      StreetWebgpuWaterReflection.create(
-        device,
-        device.createShaderModule({
-          label: "Explore reflection",
-          code: frameShader + colorShader + atmosphereShader + streetWebgpuReflectionShader,
-        }),
-        cameraLayout,
-        textureLayout,
+          textureLayout,
+        ),
       ),
-      compileSurface(canopyDescriptor(false)),
-      canopyRemapLayout ? compileSurface(canopyDescriptor(true)).catch(() => undefined) : undefined,
-      StreetWebgpuContactShadows.create(device, format),
+      scene.track("trees", compileSurface(canopyDescriptor(false))),
+      canopyRemapLayout
+        ? scene.track(
+            "trees",
+            compileSurface(canopyDescriptor(true)).catch(() => undefined),
+          )
+        : undefined,
+      scene.track("contact shadows", StreetWebgpuContactShadows.create(device, format)),
       // The existing URL AO diagnostic takes precedence over the quality preference.
-      !rendererReview.ambientOcclusion ? StreetWebgpuFoliageRays.create(device, format) : undefined,
-      StreetWebgpuCompactMip.create(device),
-      StreetWebgpuBlockUntile.create(device),
-      StreetWebgpuVertexPacker.create(device),
+      !rendererReview.ambientOcclusion
+        ? scene.track("foliage", StreetWebgpuFoliageRays.create(device, format))
+        : undefined,
+      scene.track("textures", StreetWebgpuCompactMip.create(device)),
+      scene.track("textures", StreetWebgpuBlockUntile.create(device)),
+      scene.track("geometry", StreetWebgpuVertexPacker.create(device)),
     ]);
     const pipelines = new Map<StreetWebgpuSurface, SurfacePipeline[]>(entries);
     const propPipelines = new Map<PropVertexMode, SurfacePipeline[]>([
@@ -1511,6 +1538,7 @@ ${bindings
     const sampler = device.createSampler(repeatSampler);
     let bindless: BindlessOpaque | undefined;
     if (useBindless) {
+      onStartup?.({ label: "Compiling shared texture shaders" });
       let table: StreetGpuResourceTable | undefined;
       device.pushErrorScope("validation");
       try {

@@ -62,6 +62,7 @@ import {
   streetTerrainNoise,
 } from "./street-webgpu-constants";
 import { prepareStreetWebgpu } from "./street-webgpu-pipeline-setup";
+import type { StreetWebgpuStartup } from "./street-webgpu-startup";
 import type {
   OrderedMeshSurface,
   StreetFocusCutoutDraw,
@@ -533,6 +534,7 @@ export class StreetWebgpuPreview {
     adapter: GPUAdapter,
     enableBindless: boolean,
     quality?: StreetWebgpuQualityOptions,
+    onStartup?: (progress: StreetWebgpuStartup) => void,
   ) {
     const resources = await prepareStreetWebgpu(
       canvas,
@@ -541,8 +543,10 @@ export class StreetWebgpuPreview {
       adapter,
       enableBindless,
       quality,
+      onStartup,
     );
     try {
+      onStartup?.({ label: "Finalizing the renderer" });
       const preview = new StreetWebgpuPreview(...resources.constructorArgs);
       preview.inspectionDescriptors = resources.descriptors;
       preview.terrainTablePipeline = resources.terrainTablePipeline;

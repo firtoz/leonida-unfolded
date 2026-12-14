@@ -20,6 +20,7 @@ import {
   streetWebgpuSkyIrradianceProjection,
 } from "./street-webgpu-sky-irradiance";
 import type { StreetWebgpuQualityOptions } from "./street-webgpu-quality";
+import { streetWebgpuStartupBatch, type StreetWebgpuStartup } from "./street-webgpu-startup";
 import type { StreetWebgpuWaterSky } from "./street-webgpu-water";
 import { StreetWebgpuClouds } from "./street-webgpu-clouds";
 import {
@@ -141,7 +142,9 @@ export class StreetWebgpuSky {
     device: GPUDevice,
     format: GPUTextureFormat,
     quality?: Pick<StreetWebgpuQualityOptions, "highContrastClouds" | "fullSkyScattering">,
+    onStartup?: (progress: StreetWebgpuStartup) => void,
   ) {
+    const sky = streetWebgpuStartupBatch("Compiling sky shaders", onStartup);
     const pipeline = (variant: keyof typeof streetWebgpuSkyShaders, target: GPUTextureFormat) => {
       const label = "Explore sky " + variant;
       const module = device.createShaderModule({ label, code: streetWebgpuSkyShaders[variant] });
@@ -161,31 +164,37 @@ export class StreetWebgpuSky {
             : undefined,
       });
     };
-    const [bake, screen, mip, irradiance, clouds, shadow, environmentBrdf] = await Promise.all([
-      pipeline("bake", skyFormat),
-      pipeline("screen", format),
-      pipeline("mip", skyFormat),
-      device.createComputePipelineAsync({
-        label: "Explore diffuse sky irradiance",
-        layout: "auto",
-        compute: {
-          module: device.createShaderModule({ code: streetWebgpuSkyIrradianceProjection }),
-          entryPoint: "project",
-        },
-      }),
-      StreetWebgpuClouds.create(device),
-      device.createComputePipelineAsync({
-        label: "Explore cloud sunlight bake",
-        layout: "auto",
-        compute: {
-          module: device.createShaderModule({
-            label: "Explore cloud sunlight bake",
-            code: streetWebgpuSkyShaders.bake,
-          }),
-          entryPoint: "cloudShadow",
-        },
-      }),
-      bakeEnvironmentBrdf(device),
+    const [bake, screen, mip, irradiance, clouds, shadow, environmentBrdf] = await sky.all([
+      sky.track("the sky lighting map", pipeline("bake", skyFormat)),
+      sky.track("the sky backdrop", pipeline("screen", format)),
+      sky.track("sky texture levels", pipeline("mip", skyFormat)),
+      sky.track(
+        "ambient light",
+        device.createComputePipelineAsync({
+          label: "Explore diffuse sky irradiance",
+          layout: "auto",
+          compute: {
+            module: device.createShaderModule({ code: streetWebgpuSkyIrradianceProjection }),
+            entryPoint: "project",
+          },
+        }),
+      ),
+      sky.track("clouds", StreetWebgpuClouds.create(device)),
+      sky.track(
+        "cloud shadows",
+        device.createComputePipelineAsync({
+          label: "Explore cloud sunlight bake",
+          layout: "auto",
+          compute: {
+            module: device.createShaderModule({
+              label: "Explore cloud sunlight bake",
+              code: streetWebgpuSkyShaders.bake,
+            }),
+            entryPoint: "cloudShadow",
+          },
+        }),
+      ),
+      sky.track("reflections", bakeEnvironmentBrdf(device)),
     ]);
     return new StreetWebgpuSky(
       device,
