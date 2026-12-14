@@ -3,7 +3,12 @@ import type { StreetWebgpuAntialiasing } from "./street-webgpu-quality";
 
 type EnabledAntialiasing = Exclude<StreetWebgpuAntialiasing, "off">;
 
-const fastFilter = { contrastFloor: 0.045, relativeContrast: 0.14, maxSpanTexels: 5 };
+const fastFilter = {
+  contrastFloor: 0.045,
+  relativeContrast: 0.14,
+  maxSpanTexels: 5,
+  speckStrength: 0.9,
+};
 const highFilter = {
   contrastFloor: 0.032,
   relativeContrast: 0.11,
@@ -50,7 +55,17 @@ fn luma(rgb: vec3f) -> f32 {
   let narrow = (color(uv - direction / 6.0) + color(uv + direction / 6.0)) * .5;
   let wide = narrow * .5 + (color(uv - direction * .5) + color(uv + direction * .5)) * .25;
   let filtered = luma(wide);
-  return vec4f(select(wide, narrow, filtered < low || filtered > high), 1.0);
+  let edge = select(wide, narrow, filtered < low || filtered > high);
+  // A line thinner than a pixel lands as separate dots, darker or lighter than
+  // everything diagonal to them. The edge blend finds no direction there, so
+  // soften those specks with a 3x3 tent. Pixels on an ordinary edge stay as is.
+  let outlier = max(min(min(nw, ne), min(sw, se)) - mid, mid - max(max(nw, ne), max(sw, se)));
+  let speck = clamp(outlier / (high - low), 0.0, 1.0) * ${fastFilter.speckStrength};
+  if (speck == 0.0) { return vec4f(edge, 1.0); }
+  let half = texel * .5;
+  let tent = (color(uv - half) + color(uv + half) + color(uv + vec2f(half.x, -half.y)) +
+    color(uv + vec2f(-half.x, half.y))) * .25;
+  return vec4f(mix(edge, tent, speck), 1.0);
 }
 
 const searchDistances = array<f32, ${highFilter.searchDistancesTexels.length}>(
