@@ -351,7 +351,6 @@ let terrainSource: TerrainSource | null = null,
   terrain: TerrainView | null = null;
 let nativeLoading = false,
   nativeReady = false,
-  nativeMapComplete = false,
   raised = false,
   first3D = true;
 let nativeScene: NativeScene | null = null;
@@ -780,7 +779,6 @@ function changedInputs() {
   worldSerial++;
   nativeLoading = false;
   nativeReady = false;
-  nativeMapComplete = false;
   raised = false;
   first3D = true;
   terrainTilt.value = "0";
@@ -1118,7 +1116,6 @@ function handle(event: Event) {
       }
       break;
     case "nativeMapDone":
-      nativeMapComplete = Boolean(nativeScene);
       stopNativeMapWorker();
       break;
     case "nativeMapEntries":
@@ -1807,11 +1804,12 @@ function syncProjection(force = false) {
     terrain.tilt = tilt;
     terrain.relief = Number(terrainRelief.value);
     terrain.waterEffects = terrainWater.checked;
-    if (nativeScene && !nativeReady) {
+    if (native && nativeScene && !nativeReady) {
       try {
         terrain.installNative(nativeScene);
         nativeReady = true;
       } catch (error) {
+        // This switches to another base map, which syncs the projection again.
         nativeFailed((error as Error).message);
         return;
       }

@@ -121,7 +121,8 @@ export function searchInWorkers(): PauseMapSearcher {
             if (done === stretches) resolve();
             else assign(worker);
           };
-          worker.onerror = (event) => reject(new Error(event.message));
+          worker.onerror = (event) =>
+            reject(new Error(event.message || "The pause-map search worker could not start."));
           assign(worker);
         }
       });
