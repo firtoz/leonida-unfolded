@@ -53,6 +53,7 @@ host.onmessage = ({ data }: MessageEvent<StreetRenderWorkerRequest>) => {
     if (renderTrace?.enabled) setStreetRendererTrace(renderTrace);
     if (gpuTrace?.enabled) setStreetGpuTrace(gpuTrace);
     void (async () => {
+      send({ kind: "startup", progress: { label: "Requesting a graphics adapter" } });
       const adapter = await StreetWebgpuPreview.requestCompatibleAdapter();
       const supportsBindless = adapter.features.has(streetWebgpuBindless.feature as GPUFeatureName);
       const preview = await StreetWebgpuPreview.create(
@@ -62,7 +63,9 @@ host.onmessage = ({ data }: MessageEvent<StreetRenderWorkerRequest>) => {
         adapter,
         data.bindless && supportsBindless,
         data.quality,
+        (progress) => send({ kind: "startup", progress }),
       );
+      send({ kind: "startup", progress: { label: "Opening the scene" } });
       preview.setWorkerFrameListener((submittedAt) => {
         send({
           kind: "frame",
