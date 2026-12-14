@@ -85,3 +85,98 @@ test("soft foliage retains authored grass and litter coverage through both passe
     expect(drawPlant({ grassCoverageGain }, false).draws).toEqual([undefined]);
   }
 });
+
+test("edge and temporal passes use the core material, attributes and exact pose ranges", () => {
+  for (const packed of [true, false]) {
+    const draws: number[][] = [];
+    const stages: number[] = [];
+    const bindings: string[] = [];
+    let resolves = 0,
+      prepared = 0;
+    const encoded = (pass: number) => ({
+      drawIndexed(...args: number[]) {
+        draws.push([pass, ...args]);
+      },
+    });
+    const state = {
+      ...pass,
+      pass: encoded(0),
+      portalIndex: 0,
+      sceneDraws: { foliage: 0 },
+      quality: { softFoliageEdges: true },
+      waterFrame: { camera: { eye: [0, 0, 0] } },
+      worldOrigin: [0, 0, 0],
+      antialiasingFrame: { mode: "temporal" },
+      foliageEdgeDraws: [] as { paint: (stage: number) => void }[],
+      usesAsyncInstancePreparation: true,
+      propPipelines: new Map(),
+      surfacePipeline: () => "base",
+      useTextureInput: () => true,
+      hasTextureInput: () => true,
+      mesh: () => ({ poses: "poses", tangents: "normal", packedVegetationTint: "tint" }),
+      textureForDraw: () => ({ texture: { mipLevelCount: 1 } }),
+      ensurePropGeometry: () => true,
+      propGroup() {
+        resolves++;
+        return "surface";
+      },
+      packVisiblePoses() {
+        prepared++;
+        return packed ? { buffer: "packed", count: 8 } : undefined;
+      },
+      foliageEdgePipeline: (_base: unknown, stage: number) => stage,
+      bindInteriorClip() {},
+      bindDrawGeometry(_pass: unknown, stage: number) {
+        stages.push(stage);
+      },
+      bindAuxiliaryVertexBuffer(_pass: unknown, _slot: number, buffer: string) {
+        bindings.push(buffer);
+      },
+      bindDrawSurface(_pass: unknown, group: string) {
+        bindings.push(group);
+      },
+    };
+    const ranges = [
+      { first: 3, count: 1 },
+      { first: 6, count: 2 },
+    ];
+    const mesh = {
+      kind: "foliage",
+      origin: [0, 0, 0],
+      bounds: [0, 0, 0, 1, 1, 1],
+      terrainTangents: new Int16Array(12),
+      packedVegetationTint: true,
+      vertices: new Float32Array(12),
+      terrainTintUV: new Float32Array(6),
+      instances: { affine: true, poses: new Float32Array(16 * 8) },
+    } as Prop[0];
+    expect(
+      pass.drawProp.call(state, mesh, 6, 3, {} as Prop[3], false, true, {
+        ranges,
+        normal: {} as Prop[6]["normal"],
+        grassCoverageGain: 1,
+        plantLevel: { first: 5, count: 3, ranges, packedRanges: [{ first: 0, count: 8 }] },
+      }),
+    ).toBe(true);
+    pass.drawFoliageEdges.call(state);
+    state.pass = encoded(1);
+    for (const { paint } of state.foliageEdgeDraws) paint(streetWebgpuFoliageEdgePass.historyDepth);
+    expect(resolves).toBe(1);
+    expect(prepared).toBe(1);
+    expect(stages).toEqual([
+      streetWebgpuFoliageEdgePass.core,
+      streetWebgpuFoliageEdgePass.edge,
+      streetWebgpuFoliageEdgePass.historyDepth,
+    ]);
+    expect(bindings).toEqual(
+      stages.flatMap(() => [packed ? "packed" : "poses", "normal", "tint", "surface"]),
+    );
+    const expected = packed ? [{ first: 5, count: 3 }] : ranges;
+    expect(draws).toEqual(
+      [0, 0, 1].flatMap((pass) =>
+        expected.map((range) => [pass, 3, range.count, 6, 0, range.first]),
+      ),
+    );
+    expect(state.sceneDraws.foliage).toBe(draws.length);
+  }
+});

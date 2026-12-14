@@ -18,6 +18,8 @@ import { streetDistance } from "../streaming/street-priority";
 import {
   streetCanopyExtentBytes,
   streetCanopyParameterBytes,
+  streetCanopyParameterFloats,
+  streetCanopyParameterLayout as canopyLayout,
   type StreetWebgpuCanopyEnvironment,
 } from "./street-webgpu-canopy";
 import {
@@ -55,6 +57,59 @@ import type {
   OrderedMeshArray,
 } from "./street-webgpu-resources";
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
+
+// Staged once per draw. Each resident buffer keeps its own last upload.
+const canopyValues = new Float32Array(streetCanopyParameterFloats);
+function sameCanopyValues(previous: Float32Array) {
+  for (let i = 0; i < canopyValues.length; i++) if (previous[i] !== canopyValues[i]) return false;
+  return true;
+}
+
+type FoliageEdgeCapture = { paint?: (stage: FoliageEdgePass) => void };
+
+// The core and translucent edge use the same resolved input for this frame.
+// Keep the bindings and instance selection, but fetch the current render pass
+// when painting. Temporal history depth starts a new pass after the color.
+function resolvedFoliageEdge(
+  preview: StreetWebgpuPreview,
+  pipeline: GPURenderPipeline,
+  geometry: GpuGeometry,
+  group: GPUBindGroup | undefined,
+  first: number,
+  count: number,
+  inputs: StreetWebgpuPropInputs,
+  poseCount: number,
+  packed: ReturnType<StreetWebgpuPreview["packVisiblePoses"]>,
+  tangents: GPUBuffer | undefined,
+  tint: GPUBuffer | undefined,
+): (stage: FoliageEdgePass) => void {
+  const buffer = packed?.buffer ?? geometry.poses!;
+  const ranges = packed ? undefined : inputs.ranges;
+  const firstInstance = packed ? (inputs.plantLevel?.first ?? 0) : 0;
+  const instances = packed ? (inputs.plantLevel?.count ?? packed.count) : poseCount;
+  return (stage) => {
+    const pass = preview.pass;
+    if (!pass) return;
+    preview.bindInteriorClip(pass, 0);
+    preview.bindDrawGeometry(pass, preview.foliageEdgePipeline(pipeline, stage), geometry);
+    preview.bindAuxiliaryVertexBuffer(pass, 1, buffer);
+    if (tangents) preview.bindAuxiliaryVertexBuffer(pass, 2, tangents);
+    if (tint) preview.bindAuxiliaryVertexBuffer(pass, tangents ? 3 : 2, tint);
+    preview.bindDrawSurface(pass, group, surfacesByKind.object.reference);
+    if (preview.sceneDraws) preview.sceneDraws.foliage += ranges?.length ?? 1;
+    if (ranges) {
+      for (const range of ranges) pass.drawIndexed(count, range.count, first, 0, range.first);
+    } else pass.drawIndexed(count, instances, first, 0, firstInstance);
+  };
+}
+
+function softFoliageSpan(mesh: StreetChunk, first: number, count: number) {
+  const spans = mesh.appearance?.spans;
+  if (!spans) return false;
+  for (const span of spans)
+    if (span.softFoliageEdges && span.first === first && span.count === count) return true;
+  return false;
+}
 
 export interface StreetWebgpuObjectPassHotMethods {
   readonly activeBindless: BindlessOpaque | undefined;
@@ -119,6 +174,7 @@ export interface StreetWebgpuObjectPassHotMethods {
     skylineCoarse?: StreetTextureHandle,
     foliagePass?: FoliageEdgePass,
     terrainRanges?: readonly StreetTerrainIndexRange[],
+    edge?: FoliageEdgeCapture,
   ): boolean;
   drawSkyline(
     mesh: StreetChunk,
@@ -613,6 +669,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     skylineCoarse?: StreetTextureHandle,
     foliagePass: FoliageEdgePass = streetWebgpuFoliageEdgePass.cutout,
     terrainRanges?: readonly StreetTerrainIndexRange[],
+    edge?: FoliageEdgeCapture,
   ) {
     const instances = prop && mesh.instances,
       poses = instances?.poses,
@@ -1064,6 +1121,21 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       this.sceneDraws[category] += poses && prop?.ranges && !packedPoses ? prop.ranges.length : 1;
     }
     if (poses) {
+      if (edge && instances.affine && !this.meshDebugDraws && !this.inspection?.active) {
+        edge.paint = resolvedFoliageEdge(
+          this,
+          base,
+          geometry,
+          group,
+          first,
+          count,
+          prop!,
+          poses.length / streetAffineInstanceLayout.strideFloats,
+          packedPoses,
+          tangents && geometry.tangents,
+          packedTint && geometry.packedVegetationTint,
+        );
+      }
       if (packedPoses && prop?.plantLevel)
         pass.drawIndexed(count, prop.plantLevel.count, first, 0, prop.plantLevel.first);
       else if (packedPoses) pass.drawIndexed(count, packedPoses.count, first);
@@ -1374,24 +1446,6 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     // The packed route does not have a regular crop handoff. The same
     // uniform lanes hold its per-tag projection spans.
     const packedProjection = mesh.packedSlodProjection;
-    const values = [
-      ...(mesh.packedSlodCenter ?? [0, 0, 0]),
-      Number(Boolean(mesh.packedSlodCenter)),
-      ...(fade ?? [0, 0, 0]),
-      0,
-      mesh.packedSlodCenter ? (packedProjection?.[0] ?? 1) : cropStart,
-      mesh.packedSlodCenter ? (packedProjection?.[1] ?? 1) : cropEnd,
-      mode,
-      Number(Boolean(detail)),
-      ...(environment?.octaViewWeights ?? [0, 0, 0, 0]),
-      ...(tint?.rgb ?? [1, 1, 1]),
-      0,
-      tint?.start ?? 0,
-      tint ? 1 / tint.range : 0,
-      coverage?.[0] ?? 0,
-      coverage?.[1] ?? 0,
-    ];
-    const signature = values.join(",");
     let parameters = this.canopyParameters.get(mesh);
     if (!parameters) {
       const buffer = this.device.createBuffer({
@@ -1404,7 +1458,6 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
           layout: this.canopyLayout,
           entries: [{ binding: 0, resource: { buffer } }],
         }),
-        signature: "",
         hasExtents: false,
       };
       this.canopyParameters.set(mesh, parameters);
@@ -1413,9 +1466,35 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       this.device.queue.writeBuffer(parameters.buffer, streetCanopyParameterBytes, extents);
       parameters.hasExtents = true;
     }
-    if (parameters.signature !== signature) {
-      this.device.queue.writeBuffer(parameters.buffer, 0, new Float32Array(values));
-      parameters.signature = signature;
+    const center = mesh.packedSlodCenter;
+    const weights = environment?.octaViewWeights;
+    const values = canopyValues;
+    values[canopyLayout.center] = center?.[0] ?? 0;
+    values[canopyLayout.center + 1] = center?.[1] ?? 0;
+    values[canopyLayout.center + 2] = center?.[2] ?? 0;
+    values[canopyLayout.center + 3] = Number(Boolean(center));
+    values[canopyLayout.fade] = fade?.[0] ?? 0;
+    values[canopyLayout.fade + 1] = fade?.[1] ?? 0;
+    values[canopyLayout.fade + 2] = fade?.[2] ?? 0;
+    values[canopyLayout.cropRange] = center ? (packedProjection?.[0] ?? 1) : cropStart;
+    values[canopyLayout.cropRange + 1] = center ? (packedProjection?.[1] ?? 1) : cropEnd;
+    values[canopyLayout.cropRange + 2] = mode;
+    values[canopyLayout.cropRange + 3] = Number(Boolean(detail));
+    values[canopyLayout.viewWeights] = weights?.[0] ?? 0;
+    values[canopyLayout.viewWeights + 1] = weights?.[1] ?? 0;
+    values[canopyLayout.viewWeights + 2] = weights?.[2] ?? 0;
+    values[canopyLayout.viewWeights + 3] = weights?.[3] ?? 0;
+    values[canopyLayout.diffuseTint] = tint?.rgb[0] ?? 1;
+    values[canopyLayout.diffuseTint + 1] = tint?.rgb[1] ?? 1;
+    values[canopyLayout.diffuseTint + 2] = tint?.rgb[2] ?? 1;
+    values[canopyLayout.tintRampAndCoverage] = tint?.start ?? 0;
+    values[canopyLayout.tintRampAndCoverage + 1] = tint ? 1 / tint.range : 0;
+    values[canopyLayout.tintRampAndCoverage + 2] = coverage?.[0] ?? 0;
+    values[canopyLayout.tintRampAndCoverage + 3] = coverage?.[1] ?? 0;
+    if (!parameters.values || !sameCanopyValues(parameters.values)) {
+      this.device.queue.writeBuffer(parameters.buffer, 0, values);
+      if (parameters.values) parameters.values.set(values);
+      else parameters.values = values.slice();
     }
     const remap =
       mesh.packedSlodCenter && this.canopyRemap
@@ -1581,9 +1660,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       !inputs.instancePalette &&
       (inputs.diffuseCutout?.[3] !== undefined ||
         inputs.grassCoverageGain !== undefined ||
-        mesh.appearance?.spans.some(
-          (span) => span.softFoliageEdges && span.first === first && span.count === count,
-        ));
+        softFoliageSpan(mesh, first, count));
     if (!soften) {
       return this.draw(
         mesh,
@@ -1602,8 +1679,9 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       );
     }
 
-    const paint = (pass: FoliageEdgePass) =>
-      this.draw(
+    const edge: FoliageEdgeCapture = {};
+    if (
+      !this.draw(
         mesh,
         first,
         count,
@@ -1619,9 +1697,12 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
         inputs,
         undefined,
         undefined,
-        pass,
-      );
-    if (!paint(streetWebgpuFoliageEdgePass.core)) return false;
+        streetWebgpuFoliageEdgePass.core,
+        undefined,
+        edge,
+      )
+    )
+      return false;
 
     const { bounds, origin } = mesh;
     const eye = frame.camera.eye;
@@ -1631,6 +1712,26 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       origin[2] - this.worldOrigin[2] + (bounds[2] + bounds[5]) * 0.5 - eye[2],
     );
     // Blended edges use the opaque depth buffer and compose after the background.
+    const paint =
+      edge.paint ??
+      this.draw.bind(
+        this,
+        mesh,
+        first,
+        count,
+        texture,
+        singleSided,
+        cutout,
+        "object",
+        false,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        inputs,
+        undefined,
+        undefined,
+      );
     this.foliageEdgeDraws.push({ distance, paint });
     return true;
   },
