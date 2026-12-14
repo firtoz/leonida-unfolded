@@ -914,7 +914,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
           handle: texture,
           texture: material.texture,
           vertices: geometry.vertices,
-          mip: Math.min(firstMip, material.texture.mipLevelCount - 1),
+          mip: firstMip ? Math.min(firstMip, material.texture.mipLevelCount - 1) : 0,
           singleSided,
           atlasIndex,
           ranges: terrainRanges ?? [{ first, count }],

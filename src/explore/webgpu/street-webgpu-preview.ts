@@ -251,6 +251,8 @@ export class StreetWebgpuPreview {
   staticSpanCapture?: { mesh: StreetChunk; draw?: ResolvedOpaqueDraw };
   readonly oceanDrawBatch = new StreetOceanDrawBatch();
   readonly textures = new Map<NativeTextureInput, GpuDiffuse>();
+  // A later source or eviction may invalidate a touch earlier in this frame.
+  textureInputChangeFrame = 0;
   readonly textureAdmission?: StreetWebgpuTextureAdmission<NativeTextureInput, GpuDiffuse>;
   readonly textureRecoveryLeases = new StreetWebgpuTextureRecoveryLeases<
     StreetTextureHandle,
@@ -394,6 +396,7 @@ export class StreetWebgpuPreview {
       terrain?: {
         inputs: StreetWebgpuTerrainInputs;
         sources: { handle: StreetTextureHandle; diffuse: GpuDiffuse }[];
+        control?: GpuDiffuse;
       };
       group: GPUBindGroup;
     }[]

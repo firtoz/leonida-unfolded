@@ -462,18 +462,26 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
     const previous = this.layeredMaterials.get(inputs.material)?.[firstMip];
     let group: GPUBindGroup | undefined;
     if (previous?.terrain?.inputs === inputs && !this.inspection?.active) {
-      const { sources } = previous.terrain;
+      const { sources, control } = previous.terrain;
+      const { parallaxControl } = inputs;
       group = previous.group;
+      if (parallaxControl && this.textures.get(parallaxControl) !== control) group = undefined;
       // Check every input before touching residency. A missing layer can
       // defer the whole draw, even when the other textures are available.
+      const unchanged = this.textureInputChangeFrame < this.frame;
+      let refresh = false;
       for (const { handle, diffuse } of sources) {
+        if (unchanged && diffuse.surfaceFrame === this.frame) continue;
+        refresh = true;
         if (this.textures.get(handle) !== diffuse) {
           group = undefined;
           break;
         }
       }
-      if (group)
+      if (group && refresh)
         for (const { handle, diffuse } of sources) {
+          if (this.textureInputChangeFrame < this.frame && diffuse.surfaceFrame === this.frame)
+            continue;
           // A mip promotion can replace the texture during this call.
           if (this.textureForDraw(handle) !== diffuse) {
             group = undefined;
@@ -481,6 +489,8 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
           }
           diffuse.surfaceFrame = this.frame;
         }
+      if (group && parallaxControl && this.textureForDraw(parallaxControl) !== control)
+        group = undefined;
     }
     group ??= this.prepareLayeredTerrain(mesh, inputs, firstMip);
     if (!group) return false;
@@ -670,23 +680,26 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
       normal?.view,
       overlay?.repeat,
     );
-    // Detail arrays, relief and overlay textures have separate residency
-    // rules. Leave those and any incomplete normal sets on the full path.
+    // Cache only complete groups. Preserve the original touch order, with
+    // the surface normal first and the non-surface control texture last.
     if (
       !details &&
-      !parallaxControl &&
       !sectorBlend &&
-      !inputs.surfaceNormal &&
+      (!inputs.surfaceNormal || normal) &&
       !inputs.normals?.some((normal, i) => normal && !normals?.[i])
     ) {
       const sources: { handle: StreetTextureHandle; diffuse: GpuDiffuse }[] = [];
+      if (inputs.surfaceNormal && normal)
+        sources.push({ handle: inputs.surfaceNormal, diffuse: normal });
       for (const handle of handles) {
         if (!handle) continue;
         const diffuse = this.textures.get(handle);
         if (!diffuse) return group;
         sources.push({ handle, diffuse });
       }
-      this.layeredMaterials.get(material)![firstMip].terrain = { inputs, sources };
+      const control = parallaxControl && this.textures.get(parallaxControl);
+      if (parallaxControl && !control) return group;
+      this.layeredMaterials.get(material)![firstMip].terrain = { inputs, sources, control };
     }
     return group;
   },

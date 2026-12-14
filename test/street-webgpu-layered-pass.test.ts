@@ -28,6 +28,7 @@ test("layered terrain reuses resident groups until a source, mip or inspection c
     ...streetWebgpuLayeredPassHot,
     pass: {},
     frame: 1,
+    textureInputChangeFrame: 0,
     inspection: { active: false },
     terrainPipelines: new Set(["terrain"]),
     textureFirstMip: () => mip,
@@ -73,7 +74,10 @@ test("layered terrain reuses resident groups until a source, mip or inspection c
   assert.equal(touches, 5);
   for (const texture of textures.values()) assert.equal(texture.surfaceFrame, 2);
 
+  assert.ok(draw());
+  assert.equal(touches, 5);
   textures.delete(colors[3]);
+  preview.textureInputChangeFrame = preview.frame;
   assert.equal(draw(), false);
   assert.equal(touches, 5);
   textures.set(colors[3], { surfaceFrame: 0 });
@@ -88,4 +92,82 @@ test("layered terrain reuses resident groups until a source, mip or inspection c
   preview.inspection.active = true;
   assert.ok(draw());
   assert.equal(preparations, 8);
+});
+
+test("terrain controls follow the surface layers and an arriving normal refreshes the group", () => {
+  const control = { webgl: null };
+  const normal = { webgl: null };
+  const colors = Array.from({ length: 4 }, () => ({ webgl: null }));
+  const inputs = {
+    material: { surfaceNormal: {}, parallax: {} },
+    colors,
+    surfaceNormal: normal,
+    parallaxControl: control,
+    maskClamp: false,
+    vertexTint: false,
+  } as StreetWebgpuTerrainInputs;
+  const image = () => ({ texture: { createView: () => ({}) }, view: {}, surfaceFrame: 0 });
+  const textures = new Map<StreetTextureHandle, ReturnType<typeof image>>(
+    [...colors, control].map((key) => [key, image()]),
+  );
+  const layeredMaterials = new WeakMap<object, { group: object }[]>();
+  const touches: StreetTextureHandle[] = [];
+  let group: unknown;
+  let promote = false;
+  const preview = {
+    ...streetWebgpuLayeredPassHot,
+    frame: 1,
+    textureInputChangeFrame: 0,
+    pass: {},
+    terrainPipelines: new Set(["terrain"]),
+    textureFirstMip: () => 0,
+    supportsTerrainSurfaceNormal: true,
+    textures,
+    fallback: image(),
+    layeredViewTextures: new WeakMap(),
+    parallaxControlViews: new WeakMap(),
+    layeredMaterials,
+    useTextureInput: (handle?: StreetTextureHandle) => !handle || textures.has(handle),
+    textureForDraw(handle: StreetTextureHandle) {
+      touches.push(handle);
+      if (handle === control && promote) {
+        textures.set(handle, image());
+        promote = false;
+      }
+      return textures.get(handle);
+    },
+    layeredGroup(material: object) {
+      const group = {};
+      layeredMaterials.set(material, [{ group }]);
+      return group;
+    },
+    draw(...args: unknown[]) {
+      group = args[8];
+      return true;
+    },
+  };
+  const draw = () => preview.drawLayeredTerrain({} as StreetChunk, 0, 3, false, "terrain", inputs);
+  assert.ok(draw());
+  const partial = group;
+  textures.set(normal, image());
+  assert.ok(draw());
+  const complete = group;
+  assert.notEqual(complete, partial);
+  preview.frame++;
+  touches.length = 0;
+  assert.ok(draw());
+  assert.equal(group, complete);
+  const order = [normal, ...colors, control];
+  assert.equal(touches.length, order.length);
+  for (const [index, handle] of order.entries()) assert.equal(touches[index], handle);
+  assert.equal(textures.get(normal)!.surfaceFrame, preview.frame);
+  assert.equal(textures.get(control)!.surfaceFrame, 0);
+
+  preview.frame++;
+  promote = true;
+  assert.ok(draw());
+  assert.notEqual(group, complete);
+  textures.delete(control);
+  preview.textureInputChangeFrame = preview.frame;
+  assert.equal(draw(), false);
 });

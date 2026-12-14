@@ -148,8 +148,8 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
 
   hasTextureInput(handle: NativeTextureInput) {
     return (
-      this.textureSources.has(handle) ||
       this.textures.has(handle) ||
+      this.textureSources.has(handle) ||
       this.textureAdmission?.pending(handle) === true ||
       this.textureRecoverySource(handle) !== undefined
     );
@@ -178,8 +178,11 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
   },
 
   textureForDraw(handle: NativeTextureInput) {
-    const resident = this.textures.get(handle),
-      staged = this.textureSources.get(handle);
+    const resident = this.textures.get(handle);
+    // The first draw already refreshed both maps.
+    if (resident?.frame === this.frame && this.textureInputChangeFrame < this.frame)
+      return resident;
+    const staged = this.textureSources.get(handle);
     // Refresh each order once per frame even when many spans use a texture.
     if (staged && staged.frame !== this.frame) {
       staged.frame = this.frame;

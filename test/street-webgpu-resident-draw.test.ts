@@ -28,7 +28,9 @@ function residentDraw(kind: "structure" | "terrain", levels: number) {
     textureSources: new Map(),
     textures: new Map([[handle, material]]),
     geometry: new Map([[mesh, geometry]]),
-    colorMipMaterials: new WeakMap([[material, new Map([[2, { group: lower }]])]]),
+    colorMipMaterials: new WeakMap([
+      [material, new Map([[2, { group: lower, texture: material.texture }]])],
+    ]),
     pipelines: new Map([
       ["object", variants],
       ["terrain", variants],
@@ -82,4 +84,18 @@ test("queued terrain fallback retains the original subrange and material", () =>
   expect(calls).toHaveLength(1);
   expect(calls[0][0]).toBe(original);
   expect(calls[0].slice(1)).toEqual([12, 1, 6, 0, 0]);
+});
+
+test("queued terrain skips mip metadata at full resolution and clamps reduced levels", () => {
+  for (const levels of [1, 3]) {
+    const { gpu, mesh, handle, mipReads } = residentDraw("terrain", levels);
+    gpu.pendingTerrain = { draws: [] };
+    const draw = () => gpu.draw(mesh, 6, 12, handle, false, false, "terrain");
+    expect(draw()).toBeTrue();
+    expect(gpu.pendingTerrain.draws[0].mip).toBe(0);
+    expect(mipReads()).toBe(0);
+    gpu.quality.textureQuality = "low";
+    expect(draw()).toBeTrue();
+    expect(gpu.pendingTerrain.draws[1].mip).toBe(levels - 1);
+  }
 });
