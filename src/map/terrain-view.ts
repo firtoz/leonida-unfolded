@@ -2,6 +2,7 @@ import { MapDepth, type ProjectedAnchor } from "./map-depth";
 import { CELL, type Rect } from "./recover";
 import { ocean, type NativeScene } from "./native-map";
 import { NativeView } from "./native-view";
+import { pauseMapLoading } from "./pause-map-constants";
 import {
   makeProgram,
   overlaySampling,
@@ -108,6 +109,9 @@ export class TerrainView {
   angle = 0;
   private native: NativeView | null = null;
   showNative = false;
+  expectNative = false;
+  private riseSince: number | undefined;
+  private readonly reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   tilt = 0;
   raised = false;
   relief = 3;
@@ -253,6 +257,17 @@ export class TerrainView {
       elevation,
     );
     this.draw();
+  }
+
+  // How far the land has risen, from 0 to 1. Only the first showing animates.
+  private rise() {
+    const now = performance.now();
+    this.riseSince ??= now;
+    const t = this.reducedMotion.matches
+      ? 1
+      : Math.min(1, (now - this.riseSince) / pauseMapLoading.riseMs);
+    if (t < 1) this.draw();
+    return 1 - (1 - t) ** 3;
   }
 
   installNative(scene: NativeScene) {
@@ -505,7 +520,10 @@ export class TerrainView {
   private suspended = false;
   setSuspended(suspended: boolean) {
     this.suspended = suspended;
-    if (suspended) this.cancelDraw();
+    if (!suspended) return;
+    this.cancelDraw();
+    // Coming back to the map shows it as it is.
+    this.riseSince = -Infinity;
   }
 
   draw() {
@@ -554,7 +572,9 @@ export class TerrainView {
     this.depth.begin(w, h);
     gl.viewport(0, 0, w, h);
     const native = this.showNative ? this.native : null;
-    if (native) gl.clearColor(ocean[0] / 255, ocean[1] / 255, ocean[2] / 255, 1);
+    // The sea is there from the start, ready for the land to arrive.
+    if (native || this.expectNative)
+      gl.clearColor(ocean[0] / 255, ocean[1] / 255, ocean[2] / 255, 1);
     else gl.clearColor(0.09, 0.067, 0.137, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     const focal = this.focalLength(),
@@ -587,7 +607,7 @@ export class TerrainView {
     }
     if (native) {
       gl.clear(gl.DEPTH_BUFFER_BIT);
-      native.paint(camera, overlay, this.roadRect, this.roadOpacity);
+      native.paint(camera, overlay, this.roadRect, this.roadOpacity, this.rise());
     }
     this.depth.present();
     this.afterPaint();

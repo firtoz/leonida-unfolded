@@ -29,7 +29,7 @@ import {
 import { overviewLayers } from "../map/layers";
 import { loadDistricts, loadEnglish } from "../map/districts";
 import { loadPlaces } from "../map/places";
-import { loadNativeMap } from "../map/native-map.disk";
+import { loadNativeMap, searchInWorkers } from "../map/native-map.disk";
 import type { NativePart } from "../map/native-spatial";
 import { bc1, bitmap, sample, type Image } from "../textures/texture";
 import { readMip } from "../textures/texture-pack.disk";
@@ -43,7 +43,7 @@ const yieldTask = () => new Promise<void>((done) => setTimeout(done, 0));
 const stamp = () => performance.now();
 let state: ImportState | undefined;
 let pauseMap:
-  | (Pick<ImportState, "archives"> & { world: ImportState["atlas"]["world"] })
+  | (Pick<ImportState, "archives"> & { world?: ImportState["atlas"]["world"] })
   | undefined;
 let importedAt = 0,
   ranking = 0;
@@ -703,14 +703,14 @@ worker.onmessage = (event: MessageEvent<Request>) => {
     void loadNativeMap(
       archive,
       (done, total) => {
-        if (!request.entriesOnly && active()) send({ kind: "nativeProgress", done, total });
+        if (active()) send({ kind: "nativeProgress", done, total });
       },
       entries ? (part, first) => buildingParts.set(part, first) : undefined,
+      searchInWorkers(),
     )
       .then(async (scene) => {
         if (!active()) return;
-        if (!request.entriesOnly)
-          send({ kind: "nativeMap", scene }, [scene.vertices, scene.indices.buffer]);
+        send({ kind: "nativeMap", scene }, [scene.vertices, scene.indices.buffer]);
         if (entries)
           await entries
             .then(async (mapped) => {

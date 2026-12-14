@@ -563,6 +563,19 @@ progress {
 #map.projected {
   opacity: 0;
 }
+#district-overlay.arriving {
+  animation: district-arrive 0.8s ease-out;
+}
+@keyframes district-arrive {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #district-overlay.arriving {
+    animation: none;
+  }
+}
 #road-overlay,
 #district-overlay {
   position: absolute;

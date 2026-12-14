@@ -8,7 +8,7 @@ export type NativePart = {
   name: string;
   vertices: Float32Array<ArrayBuffer>;
   indices: Uint32Array<ArrayBuffer>;
-  spans: { first: number; count: number }[];
+  spans: { first: number; count: number; bounds?: Bounds }[];
   bounds: Bounds;
 };
 

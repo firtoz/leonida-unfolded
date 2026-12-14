@@ -351,7 +351,6 @@ let terrainSource: TerrainSource | null = null,
   terrain: TerrainView | null = null;
 let nativeLoading = false,
   nativeReady = false,
-  nativeMapComplete = false,
   raised = false,
   first3D = true;
 let nativeScene: NativeScene | null = null;
@@ -480,6 +479,8 @@ let worker: Worker | null = null,
   board: Board | null = null,
   atlas: Atlas | null = null;
 let pauseMapWorker: Worker | null = null;
+// The pause map has its own worker, so it keeps loading behind Explore.
+let nativeWorker: Worker | null = null;
 let images: Images | null = null,
   readyEvent: Extract<Event, { kind: "ready" }> | null = null;
 let imageryRequest: Promise<boolean> | null = null,
@@ -553,8 +554,9 @@ function nextStreetTextureEpoch() {
 }
 const textureJob = (id: string, ground: boolean) => `${ground}:${id}`;
 const send = (message: Request, transfer: Transferable[] = []) => {
+  // Labels load beside the map geometry, so parsing them cannot delay it.
   const mapOnly =
-    message.kind === "nativeMap" || (message.kind === "mapLayer" && message.name !== "road-names");
+    message.kind === "mapLayer" && !["districts", "places", "road-names"].includes(message.name);
   if (mapOnly && streetDialog.open) return;
   const target = mapOnly
     ? startPauseMapWorker()
@@ -569,9 +571,6 @@ const send = (message: Request, transfer: Transferable[] = []) => {
         : worker;
   if (!target) return;
   switch (message.kind) {
-    case "nativeMap":
-      if (!message.entriesOnly) loading.set("native", "Pause-map geometry");
-      break;
     case "imagery":
       loading.set("imagery", "Satellite tile index");
       break;
@@ -628,16 +627,12 @@ function startPauseMapWorker() {
     }
     if (data.kind === "layer" || data.kind === "layerFailure")
       pendingPauseMapLayers.delete(data.name);
-    if (data.kind === "districts" || data.kind === "places")
-      pendingPauseMapLayers.delete(data.kind);
     handle(data);
   };
   source.onerror = (event) => {
     if (pauseMapWorker !== source) return;
-    const nativeWasLoading = nativeLoading;
     stopPauseMapWorker();
-    if (nativeWasLoading && !nativeReady) nativeFailed(event.message);
-    else notice(event.message);
+    notice(event.message);
   };
   source.postMessage({ kind: "pauseMapImport", files, world: atlas.world } satisfies Request);
   return source;
@@ -646,13 +641,36 @@ function startPauseMapWorker() {
 function stopPauseMapWorker() {
   pauseMapWorker?.terminate();
   pauseMapWorker = null;
-  nativeLoading = false;
-  loading.clear("native");
   for (const name of pendingPauseMapLayers) {
     requestedLayers.delete(name);
     loading.clear(`layer:${name}`);
   }
   pendingPauseMapLayers.clear();
+}
+
+// Starts as soon as the files are known, alongside the rest of the import.
+function loadPauseMap() {
+  if (nativeWorker || !files["levels.rpf"]) return;
+  const source = (nativeWorker = makeWorker());
+  nativeLoading = true;
+  loading.set("native", "Pause-map geometry");
+  source.onmessage = ({ data }: MessageEvent<Event>) => {
+    if (nativeWorker === source) handle(data);
+  };
+  source.onerror = (event) => {
+    if (nativeWorker !== source) return;
+    stopNativeMapWorker();
+    if (!nativeScene) nativeFailed(event.message);
+  };
+  source.postMessage({ kind: "pauseMapImport", files } satisfies Request);
+  source.postMessage({ kind: "nativeMap" } satisfies Request);
+}
+
+function stopNativeMapWorker() {
+  nativeWorker?.terminate();
+  nativeWorker = null;
+  nativeLoading = false;
+  loading.clear("native");
 }
 
 function setPauseMapHidden(hidden: boolean) {
@@ -701,6 +719,8 @@ function status(label: string, done?: number, total?: number) {
   progress.value = done;
 }
 function importFailure(message: string, issues: Issue[] = []) {
+  stopNativeMapWorker();
+  nativeScene = null;
   get("progress-panel").hidden = true;
   const error = get("import-error");
   error.textContent = message;
@@ -719,6 +739,7 @@ function changedInputs() {
   pendingTextures.clear();
   pendingNativeTextureReloads.clear();
   stopPauseMapWorker();
+  stopNativeMapWorker();
   importToken++;
   worker?.terminate();
   worker = null;
@@ -758,7 +779,6 @@ function changedInputs() {
   worldSerial++;
   nativeLoading = false;
   nativeReady = false;
-  nativeMapComplete = false;
   raised = false;
   first3D = true;
   terrainTilt.value = "0";
@@ -821,6 +841,7 @@ async function importFiles(list: File[]) {
   const token = importToken;
   get("import-error").hidden = true;
   get("issues").hidden = true;
+  loadPauseMap();
   status("Checking the Xbox Series executable");
   try {
     await verifyRpf9Executable(files[rpf9ExecutableName]);
@@ -1057,6 +1078,7 @@ function handle(event: Event) {
       districts.districts = event.districts;
       districts.mapLabels = event.mapLabels;
       updateAvailable("districts", event.districts.length > 0);
+      get("district-overlay").classList.add("arriving");
       drawDistricts();
       break;
     case "places":
@@ -1094,8 +1116,7 @@ function handle(event: Event) {
       }
       break;
     case "nativeMapDone":
-      nativeLoading = false;
-      nativeMapComplete = nativeReady;
+      stopNativeMapWorker();
       break;
     case "nativeMapEntries":
       if (nativeScene) {
@@ -1123,9 +1144,8 @@ function handle(event: Event) {
       }
       break;
     case "nativeFailure":
-      loading.clear("native");
-      nativeLoading = false;
-      if (nativeReady) notice(event.message);
+      stopNativeMapWorker();
+      if (nativeScene) notice(event.message);
       else nativeFailed(event.message);
       break;
     case "streetFailure":
@@ -1784,7 +1804,18 @@ function syncProjection(force = false) {
     terrain.tilt = tilt;
     terrain.relief = Number(terrainRelief.value);
     terrain.waterEffects = terrainWater.checked;
+    if (native && nativeScene && !nativeReady) {
+      try {
+        terrain.installNative(nativeScene);
+        nativeReady = true;
+      } catch (error) {
+        // This switches to another base map, which syncs the projection again.
+        nativeFailed((error as Error).message);
+        return;
+      }
+    }
     terrain.showNative = native && nativeReady;
+    terrain.expectNative = native;
     terrain.roadOpacity = board.opacity.roads;
   } else if (board.projected && terrain) {
     board.scale = terrain.scale;
@@ -1805,10 +1836,7 @@ function syncProjection(force = false) {
   if (native) {
     if (nativeReady) terrainMessage("Native geometry · viewer colors");
     else terrainMessage("Reading pause-map geometry");
-    if (!nativeMapComplete && !nativeLoading) {
-      nativeLoading = true;
-      send({ kind: "nativeMap", entriesOnly: nativeReady ? true : undefined });
-    }
+    if (!nativeScene && !nativeLoading) loadPauseMap();
   } else terrainMessage("");
   loadVisibleLayers();
   board.draw();
@@ -1816,7 +1844,8 @@ function syncProjection(force = false) {
 }
 
 function nativeFailed(message: string) {
-  nativeLoading = false;
+  stopNativeMapWorker();
+  nativeScene = null;
   nativeReady = false;
   if (board?.opacity.native) {
     choosePreset("photo");

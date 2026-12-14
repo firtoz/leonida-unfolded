@@ -24,3 +24,14 @@ export const pauseMapWater = {
   // Pause Map can offset its overlapping deep and shallow layers by centimeters.
   adjoiningAltitudeToleranceMeters: 0.15,
 } as const;
+
+export const pauseMapLoading = {
+  // The file is searched in parallel, leaving cores for the page and the reader.
+  maxWorkers: 6,
+  // More stretches than workers, so one busy stretch does not hold up the rest.
+  stretchesPerWorker: 3,
+  // More than the largest resource takes up in the file.
+  resourceBytes: 2 * 1024 * 1024,
+  // The land rises into place once, when a folder's map is first shown.
+  riseMs: 450,
+} as const;

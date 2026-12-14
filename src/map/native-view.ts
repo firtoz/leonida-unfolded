@@ -16,12 +16,13 @@ precision highp float;
 layout(location=0) in vec3 world;
 layout(location=1) in vec4 tint;
 uniform float relief;
+uniform float risen;
 ${projection}
 out vec3 location;
 out vec3 rgb;
 flat out int surface;
 void main(){
-  location=vec3(world.xy,world.z*relief);
+  location=vec3(world.xy,world.z*relief*risen);
   rgb=tint.rgb;
   surface=int(round(tint.a*255.0));
   gl_Position=projectMap(location);
@@ -153,12 +154,13 @@ export class NativeView {
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, vertices);
   }
 
-  paint(camera: Camera, bounds: Rect, roadRect: Rect, roadOpacity: number) {
+  paint(camera: Camera, bounds: Rect, roadRect: Rect, roadOpacity: number, risen = 1) {
     const { gl } = this;
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
     setCamera(gl, this.uniform, camera);
     gl.uniform1f(this.uniform("relief"), camera.relief);
+    gl.uniform1f(this.uniform("risen"), risen);
     gl.uniform1i(this.uniform("mapColor"), 1);
     gl.uniform1i(this.uniform("roadMask"), 2);
     gl.uniform4f(this.uniform("roadRect"), ...roadRect);
