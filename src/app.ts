@@ -3460,6 +3460,9 @@ function showStreetDestination(open: boolean) {
 button("street-go-to").onclick = () => showStreetDestination(streetDestination.hidden);
 button("street-copy-view").onclick = () => copyStreetView(false);
 button("street-copy-link").onclick = () => copyStreetView(true);
+function streetPoseSpeed({ flying, flightSpeed, walkSpeed }: StreetPose) {
+  return flying ? flightSpeed : walkSpeed;
+}
 async function copyStreetView(full: boolean) {
   if (!street) return;
   const control = button(full ? "street-copy-link" : "street-copy-view");
@@ -3468,6 +3471,7 @@ async function copyStreetView(full: boolean) {
     ? formatStreetLink(location.href, view, {
         entry: streetOpeningDestination,
         flying: street.savePose().flying,
+        speed: streetPoseSpeed(street.savePose()),
         renderer: streetRendererPreference(),
         quality: streetQuality.preference(),
         minute: input("street-time").valueAsNumber,
@@ -3520,6 +3524,7 @@ function openLinkedStreet(link: NonNullable<ReturnType<typeof streetLink>>) {
   if (reusable && street) {
     const pose = streetDestinationAngles(destination, street.savePose());
     if (street.relocate(destination.position, pose.yaw, pose.pitch, pose.fov)) {
+      if (destination.speed !== undefined) street.setMovementSpeed(destination.speed);
       updateStreetLighting();
       showStreetDestination(false);
       get("street-canvas").focus();

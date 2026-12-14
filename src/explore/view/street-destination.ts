@@ -11,6 +11,8 @@ export type StreetEntry = StreetDestination & {
   roll?: number;
   frameSize?: readonly [number, number];
   flying?: boolean;
+  /** Metres per second, for flight or walking according to `flying`. */
+  speed?: number;
 };
 
 const number = /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/i;

@@ -15,6 +15,8 @@ test("linked Explore cameras keep precision, render dimensions, flight, lighting
   expect(link.destination.reducedMotion).toBe(true);
   expect(link.destination.roll).toBeCloseTo((2.5 * Math.PI) / 180, 10);
   expect(link.quality?.antialiasing).toBe("temporal");
+  expect(link.destination.speed).toBeUndefined();
+  expect(streetLink(new URLSearchParams("view=1,2,3&speed=0.71"))?.destination.speed).toBe(0.71);
   expect([link.minute, link.clouds]).toEqual([600, 65]);
 });
 test("ordinary views and invalid links do not apply capture overrides", () => {
@@ -42,6 +44,11 @@ test("ordinary views and invalid links do not apply capture overrides", () => {
     "view=0,1,2&flight=x",
     "view=0,1,2&cloudOffsetKm=,2",
     "view=0,1,2&aa=invalid",
+    "view=0,1,2&speed=",
+    "view=0,1,2&speed=0",
+    "view=0,1,2&speed=-1",
+    "view=0,1,2&speed=fast",
+    "view=0,1,2&speed=Infinity",
   ])
     expect(streetLink(new URLSearchParams(params))).toBeUndefined();
 });
@@ -84,6 +91,7 @@ test("full Explore links round trip live settings and discard unrelated host que
       reducedMotion: true,
     },
     flying: true,
+    speed: 0.71234,
     quality,
     renderer: "webgpu-worker",
     minute: 600,
@@ -106,6 +114,7 @@ test("full Explore links round trip live settings and discard unrelated host que
     ...view,
     frameSize: [3840, 2160],
     flying: true,
+    speed: 0.712,
     reducedMotion: true,
     cloudOffsetKm: [-9, 6],
   });

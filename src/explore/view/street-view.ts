@@ -789,6 +789,12 @@ export class StreetView {
       defaultPitch = -0.07;
     if (initialDestination) {
       this.flying = initialDestination.flying ?? false;
+      if (initialDestination.speed !== undefined) {
+        const { minimum, maximum } = this.movementSpeedRange;
+        const speed = clamp(initialDestination.speed, minimum, maximum);
+        if (this.flying) this.flightSpeed = speed;
+        else this.walkSpeed = speed;
+      }
       if (this.world?.webgpuPreview) {
         this.world.webgpuPreview.sky.cloudOffsetKm = initialDestination.cloudOffsetKm;
         this.fixedFrameSize = initialDestination.frameSize;
