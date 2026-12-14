@@ -57,6 +57,7 @@ import { type StreetWorld } from "./street-world";
 import {
   chunkSize,
   nativeMeshFoliage,
+  hasNearbyFoliagePlacement,
   overviewCellsPerSide,
 } from "./street-world-render-inputs.hot";
 
@@ -469,6 +470,18 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
       if (native || drawLegacyOpaque) drawnOpaque = true;
       else {
         deferredOpaque = true;
+        if (
+          meshFoliage &&
+          propDraw &&
+          texture &&
+          !this.loading &&
+          previewProp?.canRecoverVisiblePlantColor &&
+          previewProp.requestedTextureInputs.has(texture) &&
+          hasNearbyFoliagePlacement(chunk.mesh, colorRanges, eye)
+        ) {
+          previewProp.requestVisiblePlantColor(texture);
+          (this.nearbyFoliageInputs ??= new Set()).add(texture);
+        }
         if (handoffParent && texture && preview?.wantsVisibleColorTexture(texture))
           this.nativeLodHandoffInputs.set(texture, chunk.drawDistance);
       }

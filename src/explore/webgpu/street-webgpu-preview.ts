@@ -636,13 +636,18 @@ export class StreetWebgpuPreview {
     return this.quality.authoredTreeNormals === true;
   }
 
-  get recoverAllNearbyPlantMaps() {
+  private get uncappedTextureBudget() {
     // After an allocation failure, stay within the learned working set.
-    return (
-      this.authoredTreeNormals &&
-      !Number.isFinite(this.residency.textureBytes) &&
-      !Number.isFinite(this.pressure.limit)
-    );
+    return !Number.isFinite(this.residency.textureBytes) && !Number.isFinite(this.pressure.limit);
+  }
+
+  get recoverAllNearbyPlantMaps() {
+    return this.authoredTreeNormals && this.uncappedTextureBudget;
+  }
+
+  get canRecoverVisiblePlantColor() {
+    // The new limit is unknown while an allocation failure is being handled.
+    return !this.pressure.recovery && this.uncappedTextureBudget;
   }
 
   get usesFoliageCoverage() {

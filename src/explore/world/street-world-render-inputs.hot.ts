@@ -16,7 +16,9 @@ import {
   streetBlueNoiseId,
   terrainTexturePrefix,
 } from "../terrain/street-terrain-material";
-import { streetHorizon } from "../streaming/street-priority";
+import { streetHorizon, type StreetStreamView } from "../streaming/street-priority";
+import { streetWebgpuMeshRecovery } from "../webgpu/street-webgpu-constants";
+import type { InstanceRange } from "./street-world-types";
 import { streetBudgets } from "../streaming/street-capacity";
 import { canopyAtlasPrefix, nativeCanopyAtlasPrefix } from "../foliage/street-canopy-atlas";
 import { comparePriority, compareKeys } from "./street-world-visibility.hot";
@@ -91,6 +93,35 @@ export const nativeMeshFoliage = (mesh: StreetChunk) =>
   !mesh.cropCanopy &&
   !mesh.packedSlodCenter &&
   !mesh.appearance?.spans.some((span) => span.texture?.startsWith(canopyAtlasPrefix));
+
+export function hasNearbyFoliagePlacement(
+  mesh: StreetChunk,
+  ranges: readonly InstanceRange[] | undefined,
+  eye: StreetStreamView["eye"],
+) {
+  const { instances } = mesh;
+  if (!instances?.affine) return false;
+
+  // A single batch can span a hillside. Test only the selected source
+  // placements, whose translations share the camera's coordinate system.
+  const { poses } = instances;
+  const stride = streetAffineInstanceLayout.strideFloats;
+  const limit = streetWebgpuMeshRecovery.foliageRetryMeters ** 2;
+  const runs = ranges?.length ?? 1;
+  for (let i = 0; i < runs; i++) {
+    const range = ranges?.[i];
+    const start = range ? range.first * stride : 0;
+    const end = range ? start + range.count * stride : poses.length;
+    for (let at = start; at < end; at += stride) {
+      const x = poses[at] - eye[0],
+        y = poses[at + 1] - eye[1],
+        z = poses[at + 2] - eye[2];
+      if (x * x + y * y + z * z <= limit) return true;
+    }
+  }
+  return false;
+}
+
 export const rigidAttributes = [
   [2, 3, streetRigidInstanceLayout.positionOffsetBytes],
   [3, 4, streetRigidInstanceLayout.rotationOffsetBytes],

@@ -127,6 +127,8 @@ export class StreetWorld {
   nativeSkylineReloadWanted: ReadonlyMap<string, number> = new Map();
   readonly nativeReloads = new Map<number, NativeTextureReload>();
   readonly nativeLodHandoffInputs = new Map<StreetTextureHandle, number>();
+  nearbyFoliageInputs?: Set<StreetTextureHandle>;
+  yieldToVisibleQueue = false;
   readonly nativeReloadAfter = new WeakMap<StreetTextureHandle, number>();
   readonly visibleReloadOrder = new WeakMap<StreetTextureHandle, number>();
   nativeReloadSerial = 0;

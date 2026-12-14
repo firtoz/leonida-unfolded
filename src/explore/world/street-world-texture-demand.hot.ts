@@ -175,6 +175,24 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
         comparePriority(handoffRank(a), handoffRank(b)) ||
         this.visibleReloadOrder.get(a.handle)! - this.visibleReloadOrder.get(b.handle)!,
     );
+    // Bring one nearby miss forward within the visible queue. Leave the
+    // next ordinary turn in FIFO order, even if an LOD handoff intervenes.
+    const nearby = this.nearbyFoliageInputs;
+    const head = visibleCandidates[0];
+    let promoted: NativeTextureReload | undefined;
+    if (
+      nearby?.size &&
+      !this.yieldToVisibleQueue &&
+      visibleCandidates.length > 1 &&
+      handoffRank(head) === Infinity
+    ) {
+      const index = visibleCandidates.findIndex(({ handle }) => nearby.has(handle));
+      if (index > 0) {
+        promoted = visibleCandidates[index];
+        visibleCandidates.copyWithin(1, 0, index);
+        visibleCandidates[0] = promoted;
+      }
+    }
     let planned = 0,
       visible = 0;
     // Serve the sampled surfaces first, then alternate planned and visible
@@ -224,6 +242,9 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
           ? recipe.mipSide
           : undefined;
       if (reload.visibleColor) {
+        // A busy canopy can force a skip. Only the ordinary head counts.
+        if (reload === promoted) this.yieldToVisibleQueue = true;
+        else if (reload === head && visibleRank === Infinity) this.yieldToVisibleQueue = false;
         this.visibleReloadOrder.delete(handle);
         this.visibleReloadNext = false;
       } else if (visibleReady) this.visibleReloadNext = true;

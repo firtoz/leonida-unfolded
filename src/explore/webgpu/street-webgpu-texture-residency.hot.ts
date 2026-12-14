@@ -35,6 +35,7 @@ export interface StreetWebgpuTextureResidencyHotMethods {
   colorMipMaterial(material: GpuDiffuse, requestedMip: number, preserveAtlas?: boolean): GpuDiffuse;
   hasResidentModel(mesh: StreetChunk, textures: readonly StreetTextureHandle[]): boolean;
   useTextureInput(handle: StreetTextureHandle | null | undefined): boolean;
+  requestVisiblePlantColor(handle: StreetTextureHandle): void;
   hasTextureInput(handle: NativeTextureInput): boolean;
   hasResidentTexture(handle: StreetTextureHandle): boolean;
   needsCoarsePromotion(resident: GpuDiffuse): boolean;
@@ -144,6 +145,10 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
     if (!handle || this.hasTextureInput(handle)) return true;
     this.missingTextureInputs.add(handle);
     return false;
+  },
+
+  requestVisiblePlantColor(handle: StreetTextureHandle) {
+    this.missingVisibleColorInputs.add(handle);
   },
 
   hasTextureInput(handle: NativeTextureInput) {

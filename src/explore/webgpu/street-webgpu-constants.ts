@@ -544,6 +544,7 @@ export const streetWebgpuCoarseProps = {
 } as const;
 export const streetWebgpuMeshRecovery = {
   foliageRangeMeters: 64,
+  foliageRetryMeters: 20,
   affineMaterials: 3,
   rigidMaterials: 8,
   foliageMaterials: 3,

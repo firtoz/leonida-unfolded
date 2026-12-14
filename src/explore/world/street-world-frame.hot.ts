@@ -1151,6 +1151,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
     const motionOcclusion = moving ? validGarageMotion : undefined;
     const handoffParents = new Map<Chunk, Chunk>();
     this.nativeLodHandoffInputs.clear();
+    this.nearbyFoliageInputs?.clear();
     if (preview && !drawLegacyOpaque && !preview.filtersInspectedScene)
       for (const [parent, children] of replacements) {
         const [child] = children;
