@@ -191,9 +191,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       if (hit === undefined) {
         hit = null;
         let closestDepth = Infinity;
-        const spans = (mesh.appearance?.spans ?? []).flatMap((span, index) =>
-          span.overlay || span.water || span.cutout ? [] : [{ span, index }],
-        );
+        const spans = mesh.appearance?.spans ?? [];
         let ranges = this.focusTriangleRanges.get(chunk);
         // A roller can deform its vertex stream in place between renders.
         if (!ranges && !mesh.roller) {
@@ -201,7 +199,9 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
           this.focusTriangleRanges.set(chunk, ranges);
         }
         const trace = (local: Pick<typeof ray, "intersects" | "boundsEntry" | "depth">) => {
-          for (const { index, span } of spans) {
+          for (let index = 0; index < spans.length; index++) {
+            const span = spans[index];
+            if (span.overlay || span.water || span.cutout) continue;
             const bounds = mesh.instances ? span.textureBounds : chunk.spanBounds?.[index];
             if (bounds && !local.intersects(bounds, closestDepth)) continue;
             const range =
@@ -223,7 +223,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
           }
         };
         if (!mesh.instances) trace(ray);
-        else if (spans.length) {
+        else if (spans.some((span) => !span.overlay && !span.water && !span.cutout)) {
           const { poses, affine } = mesh.instances;
           const stride = (affine ? streetAffineInstanceLayout : streetRigidInstanceLayout)
             .strideFloats;
