@@ -751,7 +751,9 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
           });
       }
     }
-    for (const chunk of visible) {
+    // Keep the per-chunk scan independently optimizable from plan setup and
+    // ranking. They share the same accumulators for this view.
+    const collectChunkMaterials = (chunk: Chunk) => {
       const { mesh, bounds, spanBounds, textureDemand } = chunk;
       if (
         nativeCanopyScores &&
@@ -877,8 +879,9 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       if (mesh.kind === "skyline") {
         const selected =
           mesh.drawDistance === lowSkylineHorizon ? lowSkylineMaterials : skylineMaterials;
-        for (const [i, { texture, overlay, ground }] of (mesh.appearance?.spans ?? []).entries()) {
-          if (!texture || overlay || ground || this.textures.get(texture) === null) continue;
+        for (const i of textureDemand?.skylineSpans ?? []) {
+          const texture = mesh.appearance!.spans[i].texture!;
+          if (this.textures.get(texture) === null) continue;
           const extent = spanBounds?.[i] ?? bounds;
           if (!onScreen(extent, meshHorizon(mesh))) continue;
           const score = materialScore(extent, streetDistance(extent, camera.eye), true);
@@ -899,10 +902,10 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
             nativeSkylineScores.set(texture, Math.max(area, nativeSkylineScores.get(texture) ?? 0));
           }
         }
-        continue;
+        return;
       }
       if (mesh.kind === "water") {
-        if (!onScreen(bounds)) continue;
+        if (!onScreen(bounds)) return;
         const range = streetDistance(bounds, camera.eye);
         if (waterCoverage)
           for (const part of mesh.inlandWater?.parts ?? []) {
@@ -922,15 +925,21 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
             range < (waterDecals.get(texture) ?? Infinity)
           )
             waterDecals.set(texture, range);
-        continue;
+        return;
       }
       const bridgeMaterials =
         mesh.kind === "road" && this.webgpuPreview?.authoredBridgeMaterials === true;
       if (mesh.kind === "terrain" || bridgeMaterials) {
-        for (const [
-          i,
-          { texture, ground, overlay, fallback, decalTintMasks, staticLayers, surfacePalette },
-        ] of (mesh.appearance?.spans ?? []).entries()) {
+        for (const i of textureDemand?.groundMaterialSpans ?? []) {
+          const {
+            texture,
+            ground,
+            overlay,
+            fallback,
+            decalTintMasks,
+            staticLayers,
+            surfacePalette,
+          } = mesh.appearance!.spans[i];
           const extent = spanBounds?.[i] ?? bounds;
           const range = streetDistance(extent, camera.eye);
           if (
@@ -991,9 +1000,9 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
           )
             nearbyGroundMaterials.set(texture, range);
         }
-        continue;
+        return;
       }
-      if (mesh.kind !== "structure" && mesh.kind !== "prop") continue;
+      if (mesh.kind !== "structure" && mesh.kind !== "prop") return;
       const horizon = meshHorizon(mesh);
       const objectRange = streetDistance(bounds, camera.eye),
         objectInFrame = onScreen(bounds, horizon);
@@ -1441,7 +1450,8 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         propTextures.delete(propSurface);
         nearbyProps.push({ range: propRange, surface: propSurface, other: [...propTextures] });
       }
-    }
+    };
+    for (const chunk of visible) collectChunkMaterials(chunk);
     // Keep small nearby facade pieces from losing every slot to larger roofs and walls.
     const nearLimit = Math.floor(streetBudgets.materialTextures * 0.16);
     const nearby = textureOrder(nearbyMaterials, nearLimit);

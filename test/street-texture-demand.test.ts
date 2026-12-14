@@ -61,6 +61,46 @@ test("worker demand keeps visible layer-only spans and filters ordinary object c
   expect(demand?.nativeMeshSpans).toEqual([2]);
 });
 
+test("material ranking visits terrain overlays, layers and authored replacements in draw order", () => {
+  const layers = {
+    textures: ["a", "b", "c", "d", "control"] as const,
+    weightPower: 1,
+    layerControl: 1,
+  };
+  const replacement = { texture: "gravel", ground: false, fallback: "base" };
+  const terrain = mesh("terrain", [
+    { texture: "ordinary" },
+    { texture: null, staticLayers: layers },
+    { texture: null, overlay: true, decalTintMasks: ["m1", "m2"] },
+    { texture: "palette", surfacePalette: true },
+    { texture: null, surfacePalette: "colors" },
+    { ...replacement, texture: dynamicTerrainPrefix + "detail" },
+    { ...replacement, overlay: true },
+    replacement,
+  ]);
+  expect(prepareStreetTextureDemand(terrain)?.groundMaterialSpans).toEqual([1, 2, 4]);
+  terrain.replaces = "parent";
+  expect(prepareStreetTextureDemand(terrain)?.groundMaterialSpans).toEqual([1, 2, 4, 7]);
+  const bridge = { ...layers, bridgePalette: true as const };
+  const road = mesh("road", [
+    { texture: null, staticLayers: layers },
+    { texture: null, staticLayers: bridge, overlay: true },
+    { texture: null, staticLayers: bridge },
+  ]);
+  expect(prepareStreetTextureDemand(road)?.groundMaterialSpans).toEqual([2]);
+});
+
+test("skyline ranking retains repeated non-ground opaque spans with separate bounds", () => {
+  const skyline = mesh("skyline", [
+    { texture: "tower" },
+    { texture: null },
+    { texture: "ground", ground: true },
+    { texture: "sign", overlay: true },
+    { texture: "tower" },
+  ]);
+  expect(prepareStreetTextureDemand(skyline)?.skylineSpans).toEqual([0, 4]);
+});
+
 test("an opaque color fallback can still request its authored normal", () => {
   const demand = prepareStreetTextureDemand(
     mesh("prop", [{ texture: null, bump: "authored-normal" }, { texture: null }]),

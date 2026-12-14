@@ -50,6 +50,7 @@ import type {
   VisibilityCell,
 } from "./street-world-types";
 import type { ResolvedStaticSpans } from "./street-world-object-spans.hot";
+import { StreetTerrainTextures } from "./street-world-terrain-layers.hot";
 import { buildAttachedLodFamilies } from "./street-world-visibility.hot";
 import { type StreetWorldFrameHotMethods, streetWorldFrameHot } from "./street-world-frame.hot";
 import {
@@ -151,7 +152,7 @@ export class StreetWorld {
   readonly foregroundRoadPending = new Set<string>();
   readonly groundTextures = new Map<string, StreetTextureHandle | null>();
   readonly groundPending = new Set<string>();
-  readonly terrainTextures = new Map<string, StreetTextureHandle>();
+  readonly terrainTextures = new StreetTerrainTextures();
   readonly nativeStaticTextureOwners = new WeakMap<StreetTextureHandle, Set<string>>();
   readonly materialMaskSlices = new Map<string, number | null>();
   readonly terrainTextureSizes = new Map<string, number>();

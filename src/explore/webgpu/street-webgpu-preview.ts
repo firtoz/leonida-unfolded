@@ -4,6 +4,7 @@ import { ResidencyPressure } from "./street-webgpu-pressure";
 import { installRendererMethods } from "../renderer-methods";
 import { StreetWebgpuPipelineTimer } from "./street-webgpu-pipeline-timer";
 import type { TerrainTableMaterial, TerrainTableTexture } from "./street-webgpu-terrain-table.hot";
+import type { StreetWebgpuTerrainInputs } from "./street-webgpu-terrain";
 import type { StreetSceneDraws } from "../inspection/street-draw-chart";
 import type { StreetTerrainRoadRow } from "./street-webgpu-terrain-batch.hot";
 import { StreetFrameInspector } from "../inspection/street-frame-inspector";
@@ -184,6 +185,7 @@ export class StreetWebgpuPreview {
     vertices: GPUBuffer;
     tileIds: GPUBuffer;
     indices: GPUBuffer;
+    indexScratch?: Uint32Array<ArrayBuffer>;
     coverage: GPUBuffer;
     group: GPUBindGroup;
     vertexCount: number;
@@ -387,6 +389,10 @@ export class StreetWebgpuPreview {
       maskSampler: GPUSampler;
       surfaceSampler: GPUSampler;
       terrainNormal?: GPUTextureView;
+      terrain?: {
+        inputs: StreetWebgpuTerrainInputs;
+        sources: { handle: StreetTextureHandle; diffuse: GpuDiffuse }[];
+      };
       group: GPUBindGroup;
     }[]
   >();

@@ -12,6 +12,8 @@ export type StreetTextureDemand = {
   objectSpans?: number[];
   nativeMeshSpans?: number[];
   groundDecalSpans?: number[];
+  groundMaterialSpans?: number[];
+  skylineSpans?: number[];
 };
 
 export function prepareStreetTextureDemand(mesh: StreetChunk): StreetTextureDemand | undefined {
@@ -58,6 +60,24 @@ export function prepareStreetTextureDemand(mesh: StreetChunk): StreetTextureDema
     }
     if (groundMesh && overlay && !noDecalColor && texture)
       (demand.groundDecalSpans ??= []).push(index);
+    // Only these ground spans have an extra material priority to compute
+    // as the camera moves. Base terrain layers are ranked separately.
+    if (
+      (kind === "road" && span.staticLayers?.bridgePalette && !overlay) ||
+      (kind === "terrain" &&
+        (span.staticLayers ||
+          span.decalTintMasks ||
+          typeof span.surfacePalette === "string" ||
+          (mesh.replaces &&
+            !ground &&
+            !overlay &&
+            span.fallback &&
+            texture &&
+            !texture.startsWith(dynamicTerrainPrefix))))
+    )
+      (demand.groundMaterialSpans ??= []).push(index);
+    if (kind === "skyline" && texture && !overlay && !ground)
+      (demand.skylineSpans ??= []).push(index);
     if (
       (kind === "prop" || kind === "foliage") &&
       texture &&
