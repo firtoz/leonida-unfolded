@@ -31,7 +31,11 @@ type Selection = {
   levels: readonly PlantLevel[];
   draws: PlantLevelDraw[];
   assignments: Uint8Array;
+  // Squared tier distances. nearestFar is zero unless all accepted pivots
+  // were beyond every selection cut at the last full scan.
   cuts: Float64Array;
+  farCut: number;
+  nearestFar: number;
   residentLevels: Uint8Array;
 };
 
@@ -61,11 +65,13 @@ export function residentPlantLevels(
 function configureLevels(state: Selection, scale: number, ready: number) {
   state.scale = scale;
   state.ready = ready;
+  state.farCut = 0;
   let previous = 0;
   for (let i = 0; i < state.levels.length; i++) {
     const end = state.levels[i].endMeters * scale;
     const width = Math.min(plantLevelSettings.maximumBlendMeters[i] ?? 0, (end - previous) / 2);
     state.cuts[i] = (end - width / 2) ** 2;
+    if (i + 1 < state.levels.length) state.farCut = Math.max(state.farCut, state.cuts[i]);
     previous = end;
     // A mesh may change atlases between levels. Fall back to a complete
     // finer model first, then a coarser one, until the requested maps arrive.
@@ -101,6 +107,8 @@ export function selectPlantLevels(
       source: poses,
       levels,
       ready: -1,
+      farCut: 0,
+      nearestFar: 0,
       scale: 0,
       x: NaN,
       y: NaN,
@@ -118,11 +126,26 @@ export function selectPlantLevels(
       state.visible === visible ||
       (visible && state.visible && sameStreetInstanceRanges(visible, state.visible))
     );
+  const far = levels.length - 1;
+  const previousFar = state.residentLevels[far];
   if (state.scale !== scale || state.ready !== ready) configureLevels(state, scale, ready);
   else if (!changed && state.x === eye[0] && state.y === eye[1] && state.z === eye[2])
     return state.draws;
 
-  const { assignments, cuts, residentLevels } = state;
+  const { assignments, cuts, residentLevels, farCut, nearestFar } = state;
+  // Measure from the last scan so skipped moves accumulate. Even if the
+  // range scale changes, every pivot stays in the last tier for moves < d-r.
+  // For prior minimum distance d and new far cut r, (d²-r²)/(2d) <= d-r.
+  if (!changed && nearestFar > farCut && previousFar === residentLevels[far]) {
+    const x = eye[0] - state.x,
+      y = eye[1] - state.y,
+      z = eye[2] - state.z;
+    // Subtract a roundoff margin before squaring. At an exact cut,
+    // cancellation in the difference of two squared distances matters.
+    const gap = nearestFar - farCut - nearestFar * Math.sqrt(Number.EPSILON);
+    if (gap > 0 && 4 * nearestFar * (x * x + y * y + z * z) < gap * gap) return state.draws;
+  }
+  let nearest = Infinity;
   state.x = eye[0];
   state.y = eye[1];
   state.z = eye[2];
@@ -136,8 +159,9 @@ export function selectPlantLevels(
         dy = poses[at + 1] - eye[1],
         dz = poses[at + 2] - eye[2];
       const distance = dx * dx + dy * dy + dz * dz;
-      let level = 0;
-      while (level < levels.length - 1 && distance > cuts[level]) level++;
+      nearest = Math.min(nearest, distance);
+      let level = distance > farCut ? far : 0;
+      while (level < far && distance > cuts[level]) level++;
       const selected = residentLevels[level];
       if (selected !== assignments[i]) {
         assignments[i] = selected;
@@ -145,6 +169,7 @@ export function selectPlantLevels(
       }
     }
   }
+  state.nearestFar = nearest > farCut && Number.isFinite(nearest) ? nearest : 0;
   if (!changed) return state.draws;
 
   // Publish new ranges only on a transition. Previously queued cascades and

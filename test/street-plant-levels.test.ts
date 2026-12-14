@@ -201,3 +201,31 @@ test("a prepared instance buffer and ordinary ranges partition the same filtered
   expect(selectPlantLevels(mesh, eye, 1, visible, 15)).toBe(draws);
   expect(selectPlantLevels(mesh, eye, 1, [], 15).every((l) => !l.count)).toBe(true);
 });
+
+test("distant plant selections follow accumulated motion through the first finer cut", () => {
+  const mesh = garden();
+  const at = (z: number) => selectPlantLevels(mesh, [0, 0, z], 1, undefined, 15);
+  const distant = at(300);
+  expect(distant.map((l) => l.count)).toEqual([0, 0, 0, 6]);
+  for (let z = 301; z <= 372; z++) expect(at(z)).toBe(distant);
+  const cut = 372.5,
+    step = cut * Number.EPSILON;
+  expect(at(cut - step)).toBe(distant);
+  expect(at(cut).map((l) => l.count)).toEqual([0, 0, 1, 5]);
+  expect(at(cut + step).map((l) => l.count)).toEqual([0, 0, 1, 5]);
+  expect(distant[3].ranges).toEqual([{ first: 0, count: 6 }]);
+});
+
+test("distant tiers recheck texture readiness, scale and the selected placements", () => {
+  const mesh = garden();
+  const eye = [0, 0, 350] as const;
+  const counts = (scale: number, ready: number, visible?: { first: number; count: number }[]) =>
+    selectPlantLevels(mesh, eye, scale, visible, ready).map((l) => l.count);
+  expect(counts(1, 15)).toEqual([0, 0, 0, 6]);
+  expect(counts(1, 7)).toEqual([0, 0, 6, 0]);
+  expect(counts(1, 15)).toEqual([0, 0, 0, 6]);
+  expect(counts(2, 15)).toEqual([0, 0, 1, 5]);
+  expect(counts(1, 15, [{ first: 2, count: 3 }])).toEqual([0, 0, 0, 3]);
+  expect(counts(1, 15, [{ first: 1, count: 1 }])).toEqual([0, 0, 0, 1]);
+  expect(counts(1, 15, [])).toEqual([0, 0, 0, 0]);
+});
