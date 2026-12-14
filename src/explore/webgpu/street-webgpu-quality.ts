@@ -5,6 +5,12 @@ type DetailOverride = StreetDetailLevel | "inherit";
 
 export const streetModelDistanceScale = { low: 0.7, standard: 1, high: 1.35 } as const;
 export const streetTextureFirstMip = { low: 2, standard: 1, high: 0 } as const;
+// Keep full terrain on close slopes and in zoomed or high-resolution views.
+export const streetTerrainLodEconomy = {
+  minimumMeters: 200,
+  maximumPixelsPerMeter: 4,
+  entryMarginMeters: 16,
+} as const;
 export const streetMeshLodEconomy = { minimumMeters: 35, maximumPixels: 110 } as const;
 export const streetDistanceQualityDefaults = { nearMeters: 24, farMeters: 85 } as const;
 const streetDistanceQualityLimitMeters = 2000;

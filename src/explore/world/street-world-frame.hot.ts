@@ -77,6 +77,7 @@ import {
   propLayerTextures,
   nativeMeshFoliage,
 } from "./street-world-render-inputs.hot";
+import { distantTerrainMeters, drawDistantTerrainCell } from "./street-world-terrain-lod.hot";
 import { prepareStreetChunkPainter } from "./street-world-chunk-pass.hot";
 import { finishStreetWorldFrame } from "./street-world-composite.hot";
 
@@ -1171,6 +1172,10 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         )
           handoffParents.set(child, parent);
       }
+    const terrainLimit =
+      preview && stencil && !drawLegacyOpaque
+        ? distantTerrainMeters(preview, frameHeight, fov)
+        : Infinity;
     let collectingTerrain = Boolean(preview);
     const paintChunk = prepareStreetChunkPainter({
       get vegetationDraws() {
@@ -1590,6 +1595,20 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       // Foliage occludes by depth. Building receivers keep priority over district proxies.
       const interiorClip = interiorLodClip ?? visibility.interiorClips.get(chunk);
       useInteriorClip(interiorClip);
+      if (ground && preview) {
+        // A successful base draw already covered this fallback in the detail pass.
+        if (fallback && gpu.distantTerrainFrame === this.frame) continue;
+        if (
+          !fallback &&
+          !interiorClip &&
+          chunk.drawDistance >= terrainLimit * terrainLimit &&
+          drawDistantTerrainCell(this, preview, chunk, fallbackTerrain, terrainLimit)
+        ) {
+          groundDraws++;
+          draws++;
+          continue;
+        }
+      }
       const surface =
         foliage || chunk.mesh.kind === "navigation"
           ? 0

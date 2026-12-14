@@ -165,6 +165,7 @@ export type Resident = {
   frame: number;
   viewFrame?: number;
   opaqueCoverageFrame?: number;
+  distantTerrainFrame?: number;
   bytes: number;
   shadowMaterials?: string[];
   shadowOnly?: true;
