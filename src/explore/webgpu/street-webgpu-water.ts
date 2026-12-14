@@ -23,7 +23,11 @@ import { waterStencil } from "../world/street-stencil-constants";
 import type { StreetWaterMaterials } from "../water/street-water-materials";
 import type { StreetWaterOptics } from "../water/street-water-optics";
 import { streetWaveFieldSide, waveSlopes } from "../water/street-water-spectrum";
-import { streetWebgpuDepthFormat, streetWebgpuVertexLayout } from "./street-webgpu-constants";
+import {
+  streetWebgpuDepthCompare,
+  streetWebgpuDepthFormat,
+  streetWebgpuVertexLayout,
+} from "./street-webgpu-constants";
 import {
   streetWebgpuAffineVertexBuffer,
   streetWebgpuRigidVertexBuffer,
@@ -62,7 +66,7 @@ const depthCopyShader = `
 fn main(@builtin(global_invocation_id) id:vec3<u32>){
   if(any(id.xy>=textureDimensions(sceneDepth))){return;}
   let p=vec2<i32>(id.xy);
-  textureStore(opaqueDepth,p,vec4(textureLoad(sceneDepth,p,0)));
+  textureStore(opaqueDepth,p,vec4(1.0-textureLoad(sceneDepth,p,0)));
 }`;
 
 export type StreetWebgpuWaterPacket = {
@@ -336,7 +340,7 @@ export class StreetWebgpuWater {
         depthStencil: {
           format: streetWebgpuDepthFormat,
           depthWriteEnabled: !shade,
-          depthCompare: shade ? "equal" : "less",
+          depthCompare: shade ? "equal" : streetWebgpuDepthCompare,
           stencilFront: shade ? faces : undefined,
           stencilBack: shade ? faces : undefined,
           stencilReadMask: shade ? waterStencil : 0,

@@ -285,6 +285,8 @@ export const layeredGroundEffects = new Set([
   sectorBlendedGroundEffect,
 ]);
 export const mixedProjectedGroundEffect = 0x6f968246;
+// Shader name unknown. Slot zero holds packed data, not ground color.
+export const unrecognizedPackedGroundEffect = 0x1ae17fd6;
 export const uv3LandscapeEffect = 0x27e5c49d; // standard_uber_4lyr_pxm_hbb_uv3
 export const spxUV3LandscapeEffect = 0x76fcff28; // standard_uber_4lyr_spx_dm_hbb_uv3
 export const spxUv3StaticLayout = {

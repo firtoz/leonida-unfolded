@@ -12,6 +12,7 @@ import { waterScumTexturePrefix } from "../terrain/street-terrain-material";
 import { readPlacement, type Placement } from "./street-placement";
 import type { StreetSignFont } from "../materials/street-sign-font";
 import { readStreetRoller, rollerDrawable } from "../world/street-roller";
+import { interiorFinishLift } from "../world/street-interior";
 import { readVegetationBatch, readVegetationGraphics } from "../foliage/street-vegetation";
 import type {
   StreetAsset,
@@ -510,6 +511,7 @@ function decodeStreetAsset(
         : undefined,
     };
   mesh.interior = asset.interior;
+  if (asset.interior?.finish) liftAlongNormals(mesh, interiorFinishLift);
   mesh.modelName = asset.name;
   if (asset.localBounds && rollerDrawable.test(asset.name)) {
     const nameRef = drawableNameReference(blocks.metadata, asset);
@@ -544,6 +546,20 @@ export async function placementTable(
   if (data.byteLength !== size || (!indexed && data.getUint32(0x10, true) !== 0x50524430))
     throw new Error("Invalid gameplay instance resource.");
   return data;
+}
+
+function liftAlongNormals({ vertices, normals, bounds }: StreetChunk, distance: number) {
+  if (!vertices || !normals) return;
+  for (let vertex = 0; vertex < vertices.length / 4; vertex++) {
+    const length = Math.hypot(...normals.subarray(vertex * 3, vertex * 3 + 3));
+    if (!length) continue;
+    for (let axis = 0; axis < 3; axis++)
+      vertices[vertex * 4 + axis] += (normals[vertex * 3 + axis] / length) * distance;
+  }
+  for (let axis = 0; axis < 3; axis++) {
+    bounds[axis] -= distance;
+    bounds[axis + 3] += distance;
+  }
 }
 
 export function chunk(

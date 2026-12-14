@@ -59,6 +59,16 @@ export function streetWebgpuProjection(view: StreetStreamView) {
   ]);
 }
 
+// The same camera with clip depth replaced by clipW - clipZ, so near is 1.
+export function streetReversedDepthProjection(view: StreetStreamView) {
+  const matrix = streetWebgpuProjection(view);
+  const shift = 1 - streetCameraClipDepths(view).scale;
+  for (let column = 0; column < 4; column++)
+    matrix[column * 4 + 2] = shift * matrix[column * 4 + 3];
+  matrix[14] += streetNearPlane;
+  return matrix;
+}
+
 // Eye-relative unprojection of the four NDC corners at each clip plane.
 export function streetCameraFrustumCorners(view: StreetStreamView): Point3[] {
   const { right, up, forward } = streetCameraAxes(view);

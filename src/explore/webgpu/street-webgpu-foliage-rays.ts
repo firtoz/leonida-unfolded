@@ -63,7 +63,7 @@ struct Node {
 fn world(pixel: vec2i) -> vec3f {
   let size = vec2i(params.viewport.xy);
   let coord = clamp(pixel, vec2i(0), size - 1);
-  let raw = textureLoad(depth, coord, 0);
+  let raw = 1.0 - textureLoad(depth, coord, 0);
   let z = params.eye.w / (1.0 - raw + params.sun.w * params.eye.w);
   let uv = (vec2f(coord) + .5) / vec2f(size) * 2.0 - 1.0;
   return params.eye.xyz + z * (params.forward.xyz +

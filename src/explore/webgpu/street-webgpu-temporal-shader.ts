@@ -68,7 +68,7 @@ struct Result {
   let p = vec2i(position.xy);
   let size = vec2f(textureDimensions(scene));
   let rgb = textureLoad(scene,p,0).rgb;
-  let z = textureLoad(depth,p,0);
+  let z = 1.0 - textureLoad(depth,p,0);
   let meters = min(${settings.maxHistoryMeters}.0, ${streetNearPlane} / (camera.scale - z));
   let fresh = Result(vec4f(rgb,1),vec4f(rgb,meters));
   if (camera.weight == 0) { return fresh; }

@@ -25,7 +25,7 @@ fn directionalAmbientWeights(pixel: vec4f, skyWeight: f32) -> vec2f {
   let hemisphere = vec2f(skyWeight,1.0-skyWeight);
   if (directionalAmbient.available == 0.0) { return hemisphere; }
   let d = directionalAmbient;
-  let depth = directionalAmbientDepth(pixel.z, d.inverseFar);
+  let depth = directionalAmbientDepth(1.0-pixel.z, d.inverseFar);
   if (depth >= ${ao.fadeEndMeters}.0) { return hemisphere; }
   let at = pixel.xy/d.viewport*vec2f(d.size)-.5;
   let fraction = fract(at);
@@ -64,7 +64,7 @@ fn clipPixel(xy: vec2i) -> vec2i {
 }
 fn position(at: vec2i) -> vec3f {
   let pixel = clipPixel(at);
-  let d = directionalAmbientDepth(textureLoad(depth,pixel,0),control.inverseFar);
+  let d = directionalAmbientDepth(1.0-textureLoad(depth,pixel,0),control.inverseFar);
   let xy = ((vec2f(pixel)+.5)/control.viewport*2.0-1.0)*vec2f(1.0,-1.0);
   return vec3f(xy*d/control.projection,d);
 }

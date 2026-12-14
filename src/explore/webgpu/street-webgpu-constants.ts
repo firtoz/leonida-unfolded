@@ -1,3 +1,4 @@
+import { streetSkylineDepthBias } from "../world/street-stencil-constants";
 import { terrainVegetationNoise } from "../materials/street-material-constants";
 import { streetSkyIrradiance, streetSolarTransmittance } from "../environment/street-sky-constants";
 // SDR filmic response, simplified for a zero black offset. Both curves
@@ -260,7 +261,17 @@ export const streetWebgpuTextureReloadRetryMs = 1200;
 export const streetWebgpuTextureReloadIntervalMs = 100;
 export const streetWebgpuEarlyUncompressedSurfaceBytes = 1 * 1024 * 1024;
 export const streetWebgpuForegroundTextureHeadroomBytes = 2 * 1024 * 1024;
-export const streetWebgpuDepthFormat = "depth24plus-stencil8";
+// The scene stores reversed depth: 1 at the near plane and 0 at infinity. A float
+// buffer then keeps layers millimetres apart distinct hundreds of metres away.
+// Shaders that read it back use `1.0 - depth` to recover the standard value.
+export const streetWebgpuDepthFormat = "depth32float-stencil8";
+export const streetWebgpuDepthClear = 0;
+export const streetWebgpuDepthCompare = "greater";
+// Float bias units are far finer than the 24-bit units the shared biases assume.
+export const streetWebgpuDepthBiasUnits = 64;
+// A float depth bias shrinks with distance. This fixed offset, in units of the
+// old 24-bit buffer, keeps a skyline stand-in's margin growing as it used to.
+export const streetWebgpuSkylineDepthOffset = streetSkylineDepthBias.constant * 2 ** -24;
 export const streetWebgpuVertexLayout = {
   strideBytes: 36,
   pointOffsetBytes: 0,

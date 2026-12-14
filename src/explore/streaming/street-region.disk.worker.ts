@@ -1366,7 +1366,12 @@ export async function loadStreetRegion(
         : "";
       const waterSchema =
         kind === "water" ? `:inland-water-v${streetMeshCacheVersions.inlandWater}` : "";
-      const key = `object-v${version}:${Number(withMaterials)}:${id}:${resource}:${asset.geometryDescriptor ?? ""}:${kind}:${members}${asset.drawable === undefined ? "" : `:${asset.drawable}`}${aggregate ? ":aggregate" : ""}${deckSchema}${groupSchema}${tintSchema}${boundsSchema}${rollerSchema}${fontSchema}${affineSchema}${waterSchema}`;
+      // Road drawables can take the parallax material path, so rebuild them once.
+      const roadSchema =
+        kind === "road" && withMaterials
+          ? `:road-material-v${streetMeshCacheVersions.roadMaterial}`
+          : "";
+      const key = `object-v${version}:${Number(withMaterials)}:${id}:${resource}:${asset.geometryDescriptor ?? ""}:${kind}:${members}${asset.drawable === undefined ? "" : `:${asset.drawable}`}${aggregate ? ":aggregate" : ""}${deckSchema}${groupSchema}${tintSchema}${boundsSchema}${rollerSchema}${fontSchema}${affineSchema}${waterSchema}${roadSchema}`;
       const pending: MeshLookup = { key, result: assetCache.get("mesh", key), input: "cache" };
       lookup = pending;
       meshLookups.set(id, pending);

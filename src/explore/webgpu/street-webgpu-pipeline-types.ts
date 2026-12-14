@@ -110,6 +110,8 @@ export type PropVertexMode =
   | "rigidPaletteNormal"
   | "maskedPalette"
   | "maskedPaletteNormal"
+  | "rigidMaskedPalette"
+  | "rigidMaskedPaletteNormal"
   | "affine"
   | "affineNormal"
   | "packedTint"

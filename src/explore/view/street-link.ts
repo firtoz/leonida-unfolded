@@ -72,6 +72,9 @@ export function streetLink(query: URLSearchParams) {
   const clouds = query.has("clouds") ? Number(query.get("clouds")) : undefined;
   if (query.has("time") && !time) return;
   if (clouds !== undefined && (!Number.isInteger(clouds) || clouds < 0 || clouds > 100)) return;
+  const speedText = query.get("speed");
+  const speed = speedText === null ? undefined : Number(speedText);
+  if (speed !== undefined && !(speed > 0 && Number.isFinite(speed))) return;
   const aa = query.get("aa");
   const renderer = query.get(streetWebgpuRendererParameter);
   if (renderer !== null && !isStreetRendererPreference(renderer)) return;
@@ -114,6 +117,7 @@ export function streetLink(query: URLSearchParams) {
       frameSize:
         frame === "720p" ? referenceFrameSize : frame === "4k" ? ultraFrameSize : undefined,
       flying: query.get("flight") === "1",
+      speed,
     },
     renderer:
       renderer === streetWebgpuRendererValue && query.get(streetWebgpuWorkerParameter) === "1"
@@ -150,6 +154,7 @@ export function formatStreetLink(
   options: {
     entry?: StreetEntry;
     flying: boolean;
+    speed?: number;
     renderer: StreetRendererPreference;
     quality: StreetWebgpuQualityPreference;
     minute: number;
@@ -191,6 +196,7 @@ export function formatStreetLink(
   if (conditions?.exposure !== undefined) q.set("exposure", String(conditions.exposure));
   if (!options.lighting) q.set("lighting", "0");
   q.set("flight", String(Number(options.flying)));
+  if (options.speed !== undefined) q.set("speed", String(Number(options.speed.toFixed(3))));
   q.set("skipExploreControls", "1");
   if (entry?.cloudOffsetKm) q.set("cloudOffsetKm", entry.cloudOffsetKm.join(","));
   if (entry?.reducedMotion) q.set("reducedMotion", "1");

@@ -8,6 +8,21 @@ description: Validate Leonida Unfolded viewer changes with local browser preview
 - Add `?skipExploreControls=1` to the viewer URL for automated Explore runs. Use `URL.searchParams.set("skipExploreControls", "1")` if the URL already has query parameters. The FPS benchmark supplies this flag automatically.
 - The flag suppresses the automatic first-visit popup for that page load. Keep the flag off when testing onboarding. In a fresh profile, confirm that the popup opens, dismiss it, then reload and enter Explore again to check that the dismissal persists. The Controls button can reopen it.
 
+## Checking shaders
+
+In a new worktree, run `bun install --frozen-lockfile` before the checks.
+
+After changing WGSL, run `bun run check:shaders`. The renderer composes its shaders from TypeScript strings, so the script runs the pipeline setup against a stand-in device and validates each resulting module. It needs no GPU, browser or game files. Pass `--keep` to keep the composed `.wgsl` files for inspection, or `--sites` to list the setup lines that created modules.
+
+The script uses whichever of these tools is on `PATH`. Install both:
+
+- [Naga](https://github.com/gfx-rs/wgpu/tree/trunk/naga-cli), the validator used by wgpu and Firefox: `cargo install naga-cli --locked`.
+- [Tint](https://dawn.googlesource.com/dawn), the compiler used by Chromium browsers: take `bin/tint` from a [Dawn release archive](https://github.com/google/dawn/releases) and put it on `PATH`. Tint also checks modules that use Chrome's experimental WGSL extensions, which Naga cannot parse.
+
+A passing run shows that the WGSL is valid. It does not check bind group layouts against the pipelines or what reaches the screen, so verify rendering changes in a browser too.
+
+When adding a pass that creates its shader module on first use, construct it in the script.
+
 ## GPU rendering
 
 Use a hardware GPU for Explore tests, captures, and benchmarks. On a hybrid Linux workstation configured for NVIDIA PRIME offload, launch the test browser or harness under `prime-run`. On other systems, use the launcher or OS graphics preference that selects the intended hardware GPU.

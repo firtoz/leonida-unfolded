@@ -24,6 +24,6 @@ Run `bun run format` to format the checkout, or `bun run format:check` to check 
 
 Record the origin and license of any reused code or fixture. Check that its terms permit redistribution here, including any attribution requirements. When origin or permission is unclear, leave the material out and describe the gap in the PR.
 
-Run `bun run check`, `bun test`, and `bun run build` for code changes. In the PR, summarize what changed, what you verified, and any gaps. Before committing or sharing, review the actual diff, new files, commit messages, and any attachments or links. For a Pages or release change, review the packaged output too.
+Run `bun run check`, `bun test`, and `bun run build` for code changes. For shader changes, also run `bun run check:shaders` (see the [development skill](.agents/skills/leonida-development/SKILL.md) for the tools it needs). In the PR, summarize what changed, what you verified, and any gaps. Before committing or sharing, review the actual diff, new files, commit messages, and any attachments or links. For a Pages or release change, review the packaged output too.
 
 If restricted material is already in a submission, flag the location to the maintainer without quoting it or reposting the link. Maintainers should remove exposed material where their controls allow and ask for a sanitized replacement. Material in Git history or published artifacts needs separate maintainer review.

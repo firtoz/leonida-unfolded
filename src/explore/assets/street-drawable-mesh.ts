@@ -81,6 +81,7 @@ import {
   singleSidedLandscapeEffects,
   uberGroundEffect,
   uberGroundEffects,
+  unrecognizedPackedGroundEffect,
   reflectedGroundDecals,
   roadDiffuseDecals,
   vertexBlendedGroundEffect,
@@ -1055,9 +1056,10 @@ export function appendDrawable(
           !terrainChannels ||
           auxiliary === undefined ||
           packedVertexColor(gpu, v, vertexCount, 4) === undefined ||
-          // SPX passes the sector weight through to the fragment. A single
+          // SPX and PXM pass the sector weight through to the fragment. A single
           // painted vertex need not discard the local layers for the entire mesh.
           (!spxStreams &&
+            !terrain.parallax &&
             terrainChannels.weights.some(
               (_, i) => i % 4 === 2 && gpu.getUint8(auxiliary + i) >= 16,
             ))
@@ -1168,9 +1170,11 @@ export function appendDrawable(
       )
         texture = null;
       // The uber blend has a different parameter layout and a packed slot zero.
+      // The unrecognized ground pass also keeps packed data there.
       if (
         bucket === 0 &&
-        ((ground === false && uberGroundEffects.has(effect)) ||
+        ((ground === false &&
+          (uberGroundEffects.has(effect) || effect === unrecognizedPackedGroundEffect)) ||
           (ground === undefined && (effect === uv3LandscapeEffect || standaloneDpm)))
       )
         texture = null;

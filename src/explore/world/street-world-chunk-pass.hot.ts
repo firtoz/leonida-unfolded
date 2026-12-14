@@ -1602,8 +1602,12 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
             continue;
           }
         }
+        // Rigid instances keep the prop path, which binds their poses.
+        const maskedPalettePreview =
+          previewChunk ??
+          (chunk.mesh.instances && !chunk.mesh.instances.affine ? previewProp : undefined);
         const nativeMaskedPalette =
-          previewChunk &&
+          maskedPalettePreview &&
           paletteMask &&
           primary &&
           chunk.mesh.terrainColors &&
@@ -1613,14 +1617,17 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
         if (nativeMaskedPalette) {
           flush();
           if (
-            previewChunk.drawProp(
+            maskedPalettePreview.drawProp(
               chunk.mesh,
               span.first,
               span.count,
               primary,
-              Boolean(span.singleSided),
+              Boolean(span.singleSided) && !gpu.instanceMode,
               alphaMasked,
               {
+                ranges: colorRanges,
+                vegetationFade,
+                foliageLighting: frameVariables.foliageLighting,
                 normal:
                   bump ??
                   (chunk.mesh.terrainTangents ? this.detailNormals.get(primary) : undefined),

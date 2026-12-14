@@ -37,7 +37,7 @@ fn depthPixel(p: vec2<f32>) -> vec2<i32> {
   return vec2<i32>(clamp(p*params.screen,vec2(0.0),params.screen-1.0));
 }
 fn depthAtPixel(pixel: vec2<i32>) -> f32 {
-  let raw=textureLoad(sceneDepth,vec2(pixel.x,i32(params.screen.y)-1-pixel.y),0);
+  let raw=1.0-textureLoad(sceneDepth,vec2(pixel.x,i32(params.screen.y)-1-pixel.y),0);
   return ${streetNearPlane}/(1.0-raw+${streetNearPlane}*params.inverseFar);
 }
 fn position(p:vec2<f32>,z:f32) -> vec3<f32> {

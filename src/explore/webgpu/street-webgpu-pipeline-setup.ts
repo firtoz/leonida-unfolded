@@ -45,7 +45,10 @@ import { streetDecalDepthBias } from "../materials/street-material-constants";
 import {
   streetWebgpuBindless,
   streetWebgpuDecalVertexLayout,
+  streetWebgpuDepthBiasUnits,
+  streetWebgpuDepthCompare,
   streetWebgpuDepthFormat,
+  streetWebgpuSkylineDepthOffset,
   streetWebgpuResidency,
   type StreetWebgpuResidency,
   streetWebgpuFrameGpuFloats,
@@ -137,7 +140,7 @@ export async function prepareStreetWebgpu(
         streetWebgpuLocalShadowMapTextureCount;
   const bindlessFeature = streetWebgpuBindless.feature as GPUFeatureName;
   const useBindless = enableBindless && adapter.features.has(bindlessFeature);
-  const requiredFeatures: GPUFeatureName[] = ["texture-compression-bc"];
+  const requiredFeatures: GPUFeatureName[] = ["texture-compression-bc", "depth32float-stencil8"];
   if (useBindless) requiredFeatures.push(bindlessFeature);
   if (adapter.features.has("timestamp-query")) requiredFeatures.push("timestamp-query");
   const otherTerrainTextures =
@@ -466,6 +469,8 @@ export async function prepareStreetWebgpu(
       rigidPaletteNormal: "vertexRigidPaletteNormal",
       maskedPalette: "vertexMain",
       maskedPaletteNormal: "vertexPropNormal",
+      rigidMaskedPalette: "vertexRigid",
+      rigidMaskedPaletteNormal: "vertexRigidNormal",
       affine: "vertexAffine",
       affineNormal: "vertexAffineNormal",
       packedTint: "vertexPackedTint",
@@ -505,18 +510,22 @@ export async function prepareStreetWebgpu(
         prop === "rigidNormal" ||
         prop === "rigidPaletteNormal" ||
         prop === "maskedPaletteNormal" ||
+        prop === "rigidMaskedPaletteNormal" ||
         prop === "affineNormal" ||
         prop === "packedTintNormal";
       const hasPackedTint = prop === "packedTint" || prop === "packedTintNormal";
       const hasPalette = prop === "rigidPalette" || prop === "rigidPaletteNormal";
-      const hasMaskedPalette = prop === "maskedPalette" || prop === "maskedPaletteNormal";
+      const rigidMaskedPalette =
+        prop === "rigidMaskedPalette" || prop === "rigidMaskedPaletteNormal";
+      const hasMaskedPalette =
+        rigidMaskedPalette || prop === "maskedPalette" || prop === "maskedPaletteNormal";
       const affine = prop === "affine" || prop === "affineNormal";
       const instances =
         hasPackedTint || (affine && !layered)
           ? affineControlsBuffer
           : affine
             ? streetWebgpuAffineVertexBuffer
-            : prop === "rigid" || prop === "rigidNormal" || hasPalette
+            : prop === "rigid" || prop === "rigidNormal" || hasPalette || rigidMaskedPalette
               ? streetWebgpuRigidVertexBuffer
               : undefined;
       const compactDecal = layered === "compactDecal";
@@ -710,17 +719,16 @@ export async function prepareStreetWebgpu(
         depthStencil: {
           format: streetWebgpuDepthFormat,
           depthWriteEnabled: !state.blend,
-          depthCompare: "less",
-          depthBias: state.blend
-            ? streetDecalDepthBias.constant
-            : offsetSkyline
-              ? streetSkylineDepthBias.constant
-              : 0,
-          depthBiasSlopeScale: state.blend
+          depthCompare: streetWebgpuDepthCompare,
+          // Negated: with reversed depth a positive bias moves toward the eye.
+          // Skylines take their constant offset in the vertex shader instead.
+          depthBias:
+            -streetWebgpuDepthBiasUnits * (state.blend ? streetDecalDepthBias.constant : 0),
+          depthBiasSlopeScale: -(state.blend
             ? streetDecalDepthBias.slope
             : offsetSkyline
               ? streetSkylineDepthBias.slope
-              : 0,
+              : 0),
           stencilFront: stencilFace,
           stencilBack: stencilFace,
           stencilReadMask: state.readMask ?? 0,
@@ -1287,6 +1295,14 @@ ${bindings
           undefined,
           state.offset,
         );
+        if (state.offset)
+          descriptor.vertex = {
+            ...descriptor.vertex,
+            constants: {
+              ...descriptor.vertex.constants,
+              skylineDepthOffset: streetWebgpuSkylineDepthOffset,
+            },
+          };
         variant = device.createRenderPipeline(descriptor);
         descriptors.set(variant, descriptor);
         skylineVariants.set(key, variant);
@@ -1338,6 +1354,8 @@ ${bindings
         "rigidPaletteNormal",
         "maskedPalette",
         "maskedPaletteNormal",
+        "rigidMaskedPalette",
+        "rigidMaskedPaletteNormal",
         "affine",
         "affineNormal",
         "packedTint",
@@ -1409,7 +1427,7 @@ ${bindings
       primitive: { topology: "triangle-list" },
       depthStencil: {
         format: streetWebgpuDepthFormat,
-        depthCompare: "less",
+        depthCompare: streetWebgpuDepthCompare,
         depthWriteEnabled: true,
         stencilWriteMask: 0,
       },
