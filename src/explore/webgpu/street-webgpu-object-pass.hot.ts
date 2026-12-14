@@ -1,3 +1,4 @@
+import type { StreetScenePass } from "./street-webgpu-scene-bundles.hot";
 import {
   batchTextureFormat,
   copyTerrainArrayLayer,
@@ -58,12 +59,8 @@ import type { StreetWebgpuPreview } from "./street-webgpu-preview";
 
 export interface StreetWebgpuObjectPassHotMethods {
   readonly activeBindless: BindlessOpaque | undefined;
-  bindDrawGeometry(
-    pass: GPURenderPassEncoder,
-    pipeline: GPURenderPipeline,
-    geometry: GpuGeometry,
-  ): void;
-  bindAuxiliaryVertexBuffer(pass: GPURenderPassEncoder, slot: number, buffer: GPUBuffer): void;
+  bindDrawGeometry(pass: StreetScenePass, pipeline: GPURenderPipeline, geometry: GpuGeometry): void;
+  bindAuxiliaryVertexBuffer(pass: StreetScenePass, slot: 1 | 2 | 3, buffer: GPUBuffer): void;
   recordSolidOccluder(
     frame: NonNullable<StreetWebgpuPreview["solidFrame"]>,
     mesh: StreetChunk,
@@ -75,11 +72,7 @@ export interface StreetWebgpuObjectPassHotMethods {
     material: GPUBindGroup | undefined,
     opaqueObjectDepth?: true,
   ): void;
-  bindDrawSurface(
-    pass: GPURenderPassEncoder,
-    group: GPUBindGroup | undefined,
-    reference: number,
-  ): void;
+  bindDrawSurface(pass: StreetScenePass, group: GPUBindGroup | undefined, reference: number): void;
   queueOrderedMesh(input: OrderedMeshInput): void;
   flushOrderedMeshBatch(): void;
   recordOrderedTerrainDepth(inputs: readonly OrderedMeshInput[]): void;
@@ -93,7 +86,7 @@ export interface StreetWebgpuObjectPassHotMethods {
   ): OrderedMeshPage[] | undefined;
   releaseOrderedMeshBatch(batch: OrderedMeshResident): void;
   releaseOrderedMeshBatches(through?: number): void;
-  staticSpanPass(): false | GPURenderPassEncoder | undefined;
+  staticSpanPass(): false | StreetScenePass | undefined;
   beginResolvedOpaqueDrawCapture(mesh: StreetChunk): boolean;
   finishResolvedOpaqueDrawCapture(): ResolvedOpaqueDraw | undefined;
   currentStaticSpanTexture(handle: StreetTextureHandle, expected: GpuDiffuse): boolean;
@@ -181,7 +174,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     return this.bindless;
   },
 
-  bindDrawGeometry(pass: GPURenderPassEncoder, pipeline: GPURenderPipeline, geometry: GpuGeometry) {
+  bindDrawGeometry(pass: StreetScenePass, pipeline: GPURenderPipeline, geometry: GpuGeometry) {
     if (pipeline !== this.pipeline) {
       pass.setPipeline(pipeline);
       this.pipeline = pipeline;
@@ -193,7 +186,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     }
   },
 
-  bindAuxiliaryVertexBuffer(pass: GPURenderPassEncoder, slot: number, buffer: GPUBuffer) {
+  bindAuxiliaryVertexBuffer(pass: StreetScenePass, slot: 1 | 2 | 3, buffer: GPUBuffer) {
     // Material spans often share instance or tangent data. The binding can
     // carry across those draws, but each new pass starts with empty slots.
     if (this.auxiliaryVertexPass !== pass) {
@@ -242,7 +235,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       });
   },
 
-  bindDrawSurface(pass: GPURenderPassEncoder, group: GPUBindGroup | undefined, reference: number) {
+  bindDrawSurface(pass: StreetScenePass, group: GPUBindGroup | undefined, reference: number) {
     if (group && group !== this.diffuse) {
       pass.setBindGroup(1, group);
       this.diffuse = group;
@@ -766,15 +759,10 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       if (normal) normal.objectFrame = this.frame;
     } else sourceMaterial.surfaceFrame = this.frame;
     const firstMip =
-      sourceMaterial.texture.mipLevelCount > 1 &&
-      (!road || surfaceLayer === "decal" || surfaceLayer === "compactDecal")
+      !road || surfaceLayer === "decal" || surfaceLayer === "compactDecal"
         ? this.textureFirstMip(mesh)
         : 0;
-    const material =
-      sourceMaterial.texture.mipLevelCount > 1 &&
-      (!road || surfaceLayer === "decal" || surfaceLayer === "compactDecal")
-        ? this.colorMipMaterial(sourceMaterial, firstMip)
-        : sourceMaterial;
+    const material = firstMip ? this.colorMipMaterial(sourceMaterial, firstMip) : sourceMaterial;
     if (
       this.pendingTerrain &&
       mesh.kind === "terrain" &&
@@ -830,26 +818,27 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
         this.ready = true;
         return true;
       }
-      const fallback = () =>
-        void this.draw(
-          mesh,
-          first,
-          count,
-          texture,
-          singleSided,
-          cutout,
-          surface,
-          projected,
-          road,
-          alternate,
-          terrain,
-          surfaceLayer,
-          prop,
-          skyline,
-          skylineCoarse,
-          foliagePass,
-          terrainRanges,
-        );
+      // Bind here so ordinary draws avoid capturing all the fallback arguments.
+      const fallback = this.draw.bind(
+        this,
+        mesh,
+        first,
+        count,
+        texture,
+        singleSided,
+        cutout,
+        surface,
+        projected,
+        road,
+        alternate,
+        terrain,
+        surfaceLayer,
+        prop,
+        skyline,
+        skylineCoarse,
+        foliagePass,
+        terrainRanges,
+      );
       if (
         primary &&
         texture &&

@@ -1,3 +1,4 @@
+import type { StreetSceneBundles, StreetScenePass } from "./street-webgpu-scene-bundles.hot";
 import type { MemoryListener } from "./street-webgpu-memory";
 import { GeometryAdmission } from "./street-webgpu-geometry-admission.hot";
 import { ResidencyPressure } from "./street-webgpu-pressure";
@@ -372,10 +373,11 @@ export class StreetWebgpuPreview {
   drewWater = false;
   encoder?: GPUCommandEncoder;
   mipEncoder?: GPUCommandEncoder;
-  pass?: GPURenderPassEncoder;
+  sceneBundles?: StreetSceneBundles;
+  pass?: StreetScenePass;
   pipeline?: GPURenderPipeline;
   boundGeometry?: GpuGeometry;
-  auxiliaryVertexPass?: GPURenderPassEncoder;
+  auxiliaryVertexPass?: StreetScenePass;
   readonly auxiliaryVertexBuffers: GPUBuffer[] = [];
   roadGroup?: GPUBindGroup;
   readonly layeredMaterials = new WeakMap<
@@ -826,6 +828,7 @@ export class StreetWebgpuPreview {
     this.textureBytes = 0;
     this.encoder = undefined;
     this.mipEncoder = undefined;
+    this.sceneBundles = undefined;
     this.pass = undefined;
     this.auxiliaryVertexPass = undefined;
     this.auxiliaryVertexBuffers.length = 0;

@@ -1,0 +1,225 @@
+import { expect, test } from "bun:test";
+import {
+  StreetSceneBundles,
+  type StreetScenePass,
+} from "../src/explore/webgpu/street-webgpu-scene-bundles.hot";
+import { streetWebgpuSceneBundle } from "../src/explore/webgpu/street-webgpu-constants";
+
+// Track the effective state of each draw. Executing a bundle resets the native
+// pass's bindings, but does not reset its stencil reference.
+class Trace {
+  pipeline?: GPURenderPipeline;
+  groups: GPUBindGroup[] = [];
+  vertices: GPUBuffer[] = [];
+  indices?: GPUBuffer;
+  format?: GPUIndexFormat;
+  reference = 0;
+  draws: unknown[][] = [];
+  executed = 0;
+  ended = false;
+  setPipeline(pipeline: GPURenderPipeline) {
+    this.pipeline = pipeline;
+  }
+  setBindGroup(slot: number, group: GPUBindGroup) {
+    this.groups[slot] = group;
+  }
+  setVertexBuffer(slot: number, buffer: GPUBuffer) {
+    this.vertices[slot] = buffer;
+  }
+  setIndexBuffer(buffer: GPUBuffer, format: GPUIndexFormat) {
+    this.indices = buffer;
+    this.format = format;
+  }
+  setStencilReference(reference: number) {
+    this.reference = reference;
+  }
+  drawIndexed(count: number, instances = 1, first = 0, base = 0, start = 0) {
+    this.draws.push([
+      this.reference,
+      this.pipeline,
+      this.groups.slice(),
+      this.vertices.slice(),
+      this.indices,
+      this.format,
+      count,
+      instances,
+      first,
+      base,
+      start,
+    ]);
+  }
+  draw(count: number) {
+    this.draws.push([
+      this.reference,
+      this.pipeline,
+      this.groups.slice(),
+      this.vertices.slice(),
+      this.indices,
+      this.format,
+      count,
+    ]);
+  }
+  finish() {
+    return this.draws;
+  }
+  executeBundles(bundles: unknown[][][]) {
+    for (const bundle of bundles) {
+      for (const draw of bundle) this.draws.push([this.reference, ...draw.slice(1)]);
+      this.executed += bundle.length;
+    }
+    this.pipeline = this.indices = this.format = undefined;
+    this.groups = [];
+    this.vertices = [];
+  }
+  end() {
+    this.ended = true;
+  }
+}
+
+function setup() {
+  let built = 0;
+  const device = {
+    createRenderBundleEncoder() {
+      built++;
+      return new Trace();
+    },
+  } as unknown as GPUDevice;
+  const bundles = new StreetSceneBundles(device, "bgra8unorm");
+  return (paint: (pass: StreetScenePass) => void) => {
+    const expected = new Trace();
+    paint(expected);
+    const actual = new Trace();
+    paint(bundles.begin(actual as unknown as GPURenderPassEncoder));
+    expect(actual.draws).toEqual(expected.draws);
+    expect(actual.ended).toBeTrue();
+    return { built, executed: actual.executed };
+  };
+}
+
+const resources = (label: string) => ({
+  pipeline: { label } as GPURenderPipeline,
+  group: { label } as GPUBindGroup,
+  buffer: { label } as GPUBuffer,
+});
+const ordinary = resources("ordinary");
+const alternate = resources("alternate");
+const sky = resources("sky");
+function bind(pass: StreetScenePass) {
+  pass.setPipeline(ordinary.pipeline);
+  pass.setBindGroup(0, ordinary.group);
+  pass.setBindGroup(3, alternate.group);
+  pass.setVertexBuffer(0, ordinary.buffer);
+  pass.setIndexBuffer(ordinary.buffer, "uint32");
+}
+
+test("scene bundles preserve draw order across stencil, sky and command block boundaries", () => {
+  const run = setup();
+  const { minimumDraws, targetDraws } = streetWebgpuSceneBundle;
+  function paint(pass: StreetScenePass) {
+    bind(pass);
+    pass.setStencilReference(4);
+    for (let i = 0; i < targetDraws + minimumDraws; i++) {
+      pass.setBindGroup(1, i % 2 ? ordinary.group : alternate.group);
+      pass.drawIndexed(6, 1, i * 6);
+    }
+    pass.setStencilReference(32);
+    pass.setVertexBuffer(2, alternate.buffer);
+    for (let i = 0; i < minimumDraws; i++) pass.drawIndexed(12, 4, 3, -2, i);
+    pass.setPipeline(sky.pipeline);
+    pass.setBindGroup(0, sky.group);
+    pass.draw(3);
+    pass.setPipeline(ordinary.pipeline);
+    pass.setBindGroup(0, ordinary.group);
+    for (let i = 1; i < minimumDraws; i++) pass.drawIndexed(6);
+    pass.end();
+  }
+  expect(run(paint)).toEqual({ built: 0, executed: 0 });
+  expect(run(paint)).toEqual({ built: 2, executed: targetDraws + 2 * minimumDraws });
+  expect(run(paint)).toEqual({ built: 2, executed: targetDraws + 2 * minimumDraws });
+  run((pass) => pass.end());
+  expect(run(paint).executed).toBe(0);
+});
+
+test("scene bundles do not replay changed bindings, draw arguments or shorter runs", () => {
+  const { minimumDraws } = streetWebgpuSceneBundle;
+  const paint = (changed?: (pass: StreetScenePass) => void) => (pass: StreetScenePass) => {
+    bind(pass);
+    for (let i = 0; i < minimumDraws; i++) pass.drawIndexed(6, 1, 0);
+    if (changed) changed(pass);
+    else pass.drawIndexed(12, 2, 1, 3, 4);
+    pass.end();
+  };
+  const replace = (alter: (pass: StreetScenePass) => void) => (pass: StreetScenePass) => {
+    alter(pass);
+    pass.drawIndexed(12, 2, 1, 3, 4);
+  };
+  const replacement = resources("ordinary");
+  const changes: ((pass: StreetScenePass) => void)[] = [
+    replace((pass) => pass.setPipeline(alternate.pipeline)),
+    replace((pass) => pass.setPipeline(replacement.pipeline)),
+    replace((pass) => pass.setVertexBuffer(1, alternate.buffer)),
+    replace((pass) => pass.setBindGroup(1, alternate.group)),
+    replace((pass) => pass.setVertexBuffer(0, alternate.buffer)),
+    replace((pass) => pass.setVertexBuffer(2, alternate.buffer)),
+    replace((pass) => pass.setVertexBuffer(3, alternate.buffer)),
+    replace((pass) => pass.setIndexBuffer(ordinary.buffer, "uint16")),
+    replace((pass) => pass.setIndexBuffer(alternate.buffer, "uint32")),
+    replace((pass) => pass.setBindGroup(0, alternate.group)),
+    replace((pass) => pass.setBindGroup(2, alternate.group)),
+    replace((pass) => pass.setBindGroup(3, ordinary.group)),
+    (pass) => pass.drawIndexed(9, 2, 1, 3, 4),
+    (pass) => pass.drawIndexed(12, 3, 1, 3, 4),
+    (pass) => pass.drawIndexed(12, 2, 2, 3, 4),
+    (pass) => pass.drawIndexed(12, 2, 1, 2, 4),
+    (pass) => pass.drawIndexed(12, 2, 1, 3, 1),
+    () => {},
+  ];
+  for (const change of changes) {
+    const run = setup();
+    run(paint());
+    expect(run(paint()).executed).toBe(minimumDraws + 1);
+    expect(run(paint(change)).executed).toBe(0);
+    expect(run(paint(change)).executed).toBeGreaterThanOrEqual(minimumDraws);
+    expect(run(paint()).executed).toBe(0);
+  }
+});
+
+test("adding and removing early meshes preserves matching later commands", () => {
+  const run = setup();
+  const { targetDraws } = streetWebgpuSceneBundle;
+  const meshes = Array.from({ length: targetDraws * 3 }, (_, id) => resources("mesh-" + id));
+  const paint = (prefix: number, reference: number) => (pass: StreetScenePass) => {
+    bind(pass);
+    pass.setStencilReference(reference);
+    for (let i = prefix; i < meshes.length; i++) {
+      const mesh = meshes[i];
+      pass.setVertexBuffer(0, mesh.buffer);
+      pass.setIndexBuffer(mesh.buffer, "uint16");
+      pass.setBindGroup(1, mesh.group);
+      pass.drawIndexed(6, 1, i * 6);
+    }
+    pass.end();
+  };
+  run(paint(0, 4));
+  expect(run(paint(0, 4)).executed).toBe(meshes.length);
+  expect(run(paint(1, 9)).executed).toBeGreaterThanOrEqual(targetDraws);
+  expect(run(paint(0, 4)).executed).toBeGreaterThanOrEqual(targetDraws);
+});
+
+test("a mesh can reappear with distinct bindings later in a pass", () => {
+  const run = setup();
+  const { minimumDraws } = streetWebgpuSceneBundle;
+  const paint = (count: number) => (pass: StreetScenePass) => {
+    bind(pass);
+    for (let i = 0; i < count; i++) {
+      pass.setStencilReference(i % 2 ? 3 : 4);
+      pass.setBindGroup(1, i % 2 ? ordinary.group : alternate.group);
+      for (let j = 0; j < minimumDraws; j++) pass.drawIndexed(6, 1, j * 6, 0, i);
+    }
+    pass.end();
+  };
+  run(paint(5));
+  expect(run(paint(5)).executed).toBe(5 * minimumDraws);
+  expect(run(paint(2)).executed).toBe(2 * minimumDraws);
+  expect(run(paint(5)).executed).toBe(2 * minimumDraws);
+});

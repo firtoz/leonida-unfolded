@@ -1,3 +1,4 @@
+import type { StreetScenePass } from "./street-webgpu-scene-bundles.hot";
 import type { MeshRequest } from "./street-webgpu-geometry-admission.hot";
 import { streetRendererTrace } from "../inspection/street-pipeline-trace";
 import { rendererReview } from "../inspection/street-renderer-review";
@@ -39,12 +40,17 @@ export interface StreetWebgpuGeometryHotMethods {
   cameraBindings(index: number): GPUBindGroup;
   createCameraBindings(index: number, origins: GPUBuffer): GPUBindGroup;
   setInteriorClip(edges?: Float32Array): void;
-  bindInteriorClip(pass: GPURenderPassEncoder, index: number): void;
+  bindInteriorClip(pass: StreetScenePass, index: number): void;
   atlasIndex(mesh: StreetChunk): number;
   setPlacedDecalSources(sources: ReadonlySet<string>): void;
   geometryRoom(bytes: number, placedDecal?: boolean): boolean;
   accountGeometryUpload(geometry: GpuGeometry, bytes: number, placedDecal?: boolean): void;
   mesh(mesh: StreetChunk, allowMissingUv: boolean, placedDecal?: boolean): GpuGeometry | undefined;
+  uploadMeshGeometry(
+    mesh: StreetChunk,
+    allowMissingUv: boolean,
+    placedDecal: boolean,
+  ): GpuGeometry | undefined;
   uploadBaseVertices(
     mesh: StreetChunk,
     uv: Float32Array<ArrayBuffer> | undefined,
@@ -190,7 +196,7 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     this.portalIndex = this.interiorClips.index(edges);
   },
 
-  bindInteriorClip(pass: GPURenderPassEncoder, index: number) {
+  bindInteriorClip(pass: StreetScenePass, index: number) {
     if (this.pendingOrderedMeshes?.length) this.flushOrderedMeshBatch();
     if (this.boundPortalIndex === index) return;
     pass.setBindGroup(0, this.cameraBindings(index));
@@ -260,6 +266,10 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
       }
       return resident;
     }
+    return this.uploadMeshGeometry(mesh, allowMissingUv, placedDecal);
+  },
+
+  uploadMeshGeometry(mesh: StreetChunk, allowMissingUv: boolean, placedDecal: boolean) {
     const uv =
       (rendererReview.waterHeightCoverage ? mesh.inlandWater?.uv : undefined) ??
       mesh.appearance?.uv;

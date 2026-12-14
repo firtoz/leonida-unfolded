@@ -41,6 +41,11 @@ export interface StreetWebgpuTextureResidencyHotMethods {
   needsScreenMipPromotion(resident: GpuDiffuse, source?: GpuTextureSource): boolean;
   skylineAtlas(handle: StreetTextureHandle): GpuDiffuse | undefined;
   textureForDraw(handle: NativeTextureInput): GpuDiffuse | undefined;
+  prepareTextureUpload(
+    handle: NativeTextureInput,
+    resident?: GpuDiffuse,
+    staged?: GpuTextureSource,
+  ): GpuDiffuse | undefined;
   textureRecoverySource(handle: NativeTextureInput): GpuTextureSource | undefined;
   reclaimTextureAdmission(bytes: number): Promise<void>;
   writeTextureLevels(texture: GPUTexture, source: GpuTextureSource, layer?: number): void;
@@ -90,6 +95,8 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
   },
 
   colorMipMaterial(material: GpuDiffuse, requestedMip: number, preserveAtlas = false) {
+    // Full resolution needs no texture metadata or alternate view.
+    if (!requestedMip) return material;
     const baseMipLevel = Math.min(requestedMip, material.texture.mipLevelCount - 1);
     if (!baseMipLevel) return material;
     const key = preserveAtlas ? -baseMipLevel : baseMipLevel;
@@ -187,6 +194,15 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
       if (!this.needsCoarsePromotion(resident) && !this.needsScreenMipPromotion(resident, staged))
         return resident;
     }
+    // Keep the upload callbacks and their captured data off the resident path.
+    return this.prepareTextureUpload(handle, resident, staged);
+  },
+
+  prepareTextureUpload(
+    handle: NativeTextureInput,
+    resident?: GpuDiffuse,
+    staged?: GpuTextureSource,
+  ) {
     if (this.pressure?.deferred.has(handle)) {
       this.pressure.deferred.set(handle, this.frame);
       return resident;

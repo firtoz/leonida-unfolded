@@ -1,3 +1,4 @@
+import type { StreetScenePass } from "./street-webgpu-scene-bundles.hot";
 import { bakeEnvironmentBrdf } from "./street-webgpu-environment-brdf";
 import type { StreetCloudAssets } from "../environment/street-cloud-assets";
 import type { StreetCloudConfig } from "../environment/street-cloud-config";
@@ -591,7 +592,7 @@ export class StreetWebgpuSky {
     return this.previousAmount;
   }
 
-  draw(pass: GPURenderPassEncoder) {
+  draw(pass: StreetScenePass) {
     if (!this.available || !this.current) return false;
     this.screenGroup ??= this.device.createBindGroup({
       layout: this.screenPipeline.getBindGroupLayout(0),

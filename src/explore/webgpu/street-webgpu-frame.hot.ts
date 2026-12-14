@@ -1,3 +1,4 @@
+import { StreetSceneBundles, type StreetScenePass } from "./street-webgpu-scene-bundles.hot";
 import { streetMotionBindings } from "./street-webgpu-constants";
 import { exploreMemory, memorySampleIntervalMs } from "./street-webgpu-memory";
 import { submitStreetFrame } from "./street-webgpu-submit.hot";
@@ -68,7 +69,7 @@ export interface StreetWebgpuFrameHotMethods {
     },
   ): void;
   resumeWritableScene(label: string): void;
-  finishScenePass(pass: GPURenderPassEncoder): void;
+  finishScenePass(pass: StreetScenePass): void;
   drawContactShadows(
     revision: number,
     moving: boolean,
@@ -408,7 +409,13 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
         stencilStoreOp: "store",
       },
     };
-    const pass = encoder.beginRenderPass(attachments);
+    const scene = encoder.beginRenderPass(attachments);
+    let pass: StreetScenePass = scene;
+    if (sceneReady && !inspection && !this.activeBindless) {
+      if (this.sceneBundles?.format !== color.format)
+        this.sceneBundles = new StreetSceneBundles(device, color.format);
+      pass = this.sceneBundles.begin(scene);
+    } else this.sceneBundles = undefined;
     pass.setBindGroup(0, this.cameraGroup!);
     if (shadowGroup) pass.setBindGroup(streetWebgpuShadowBindGroup, shadowGroup);
     this.encoder = encoder;
@@ -481,7 +488,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     }
   },
 
-  finishScenePass(pass: GPURenderPassEncoder) {
+  finishScenePass(pass: StreetScenePass) {
     // Pending surface draws belong to this pass, before effects sample its attachments.
     if (this.pendingOrderedMeshes?.length) this.flushOrderedMeshBatch();
     pass.end();

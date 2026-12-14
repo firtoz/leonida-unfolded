@@ -225,6 +225,9 @@ export function isStreetWebgpuResidency(value: string | null): value is StreetWe
 export const streetWebgpuGeometryUploadBytesPerFrame = 16 * 1024 * 1024;
 export const streetWebgpuPlacedDecalGeometryHeadroomBytes = 8 * 1024 * 1024;
 export const streetWebgpuMaxFramesInFlight = 2;
+// Start a new bundle at the next mesh after the target. Shorter runs
+// must still cover the cost of restoring the pass bindings on replay.
+export const streetWebgpuSceneBundle = { minimumDraws: 2, targetDraws: 12 } as const;
 // Allow two 60 Hz refresh intervals before waking a stalled worker callback.
 export const streetWebgpuWorkerFrameWakeMilliseconds = 1000 / 30;
 export const streetWebgpuInstancePreparation = {
