@@ -47,9 +47,11 @@ import type {
   StreamingDebugItem,
   StreetDrawSpan,
   CenterSurfaceHit,
+  PackedTileCell,
   VisibilityCell,
 } from "./street-world-types";
 import type { ResolvedStaticSpans } from "./street-world-object-spans.hot";
+import { StreetTerrainTextures } from "./street-world-terrain-layers.hot";
 import { buildAttachedLodFamilies } from "./street-world-visibility.hot";
 import { type StreetWorldFrameHotMethods, streetWorldFrameHot } from "./street-world-frame.hot";
 import {
@@ -125,6 +127,8 @@ export class StreetWorld {
   nativeSkylineReloadWanted: ReadonlyMap<string, number> = new Map();
   readonly nativeReloads = new Map<number, NativeTextureReload>();
   readonly nativeLodHandoffInputs = new Map<StreetTextureHandle, number>();
+  nearbyFoliageInputs?: Set<StreetTextureHandle>;
+  yieldToVisibleQueue = false;
   readonly nativeReloadAfter = new WeakMap<StreetTextureHandle, number>();
   readonly visibleReloadOrder = new WeakMap<StreetTextureHandle, number>();
   nativeReloadSerial = 0;
@@ -151,7 +155,7 @@ export class StreetWorld {
   readonly foregroundRoadPending = new Set<string>();
   readonly groundTextures = new Map<string, StreetTextureHandle | null>();
   readonly groundPending = new Set<string>();
-  readonly terrainTextures = new Map<string, StreetTextureHandle>();
+  readonly terrainTextures = new StreetTerrainTextures();
   readonly nativeStaticTextureOwners = new WeakMap<StreetTextureHandle, Set<string>>();
   readonly materialMaskSlices = new Map<string, number | null>();
   readonly terrainTextureSizes = new Map<string, number>();
@@ -191,7 +195,8 @@ export class StreetWorld {
     readyParents: Set<Chunk>;
     cameraOcclusion?: Set<Chunk>;
   };
-  textureSelectionDirty = false;
+  // True requests a full priority update, including any outstanding movement.
+  textureSelectionDirty: boolean | "camera" = false;
   readonly anisotropy: EXT_texture_filter_anisotropic | null;
   readonly groundAnisotropy: number;
   wrappingTerrainMask?: WebGLSampler;
@@ -336,6 +341,7 @@ export class StreetWorld {
   occlusionReview?: StreetOcclusionReview;
   occlusionRevision = 0;
   occlusionLighting?: StreetLighting;
+  readonly packedTileCells = new Map<string, PackedTileCell>();
   visibilityCells?: Map<string, VisibilityCell>;
   readonly visibilityFallback = new Set<Chunk>();
   visibilityOrder?: {

@@ -1,9 +1,11 @@
+import type { StreetSceneBundles, StreetScenePass } from "./street-webgpu-scene-bundles.hot";
 import type { MemoryListener } from "./street-webgpu-memory";
 import { GeometryAdmission } from "./street-webgpu-geometry-admission.hot";
 import { ResidencyPressure } from "./street-webgpu-pressure";
 import { installRendererMethods } from "../renderer-methods";
 import { StreetWebgpuPipelineTimer } from "./street-webgpu-pipeline-timer";
 import type { TerrainTableMaterial, TerrainTableTexture } from "./street-webgpu-terrain-table.hot";
+import type { StreetWebgpuTerrainInputs } from "./street-webgpu-terrain";
 import type { StreetSceneDraws } from "../inspection/street-draw-chart";
 import type { StreetTerrainRoadRow } from "./street-webgpu-terrain-batch.hot";
 import { StreetFrameInspector } from "../inspection/street-frame-inspector";
@@ -60,6 +62,7 @@ import {
   streetTerrainNoise,
 } from "./street-webgpu-constants";
 import { prepareStreetWebgpu } from "./street-webgpu-pipeline-setup";
+import type { StreetWebgpuStartup } from "./street-webgpu-startup";
 import type {
   OrderedMeshSurface,
   StreetFocusCutoutDraw,
@@ -184,6 +187,7 @@ export class StreetWebgpuPreview {
     vertices: GPUBuffer;
     tileIds: GPUBuffer;
     indices: GPUBuffer;
+    indexScratch?: Uint32Array<ArrayBuffer>;
     coverage: GPUBuffer;
     group: GPUBindGroup;
     vertexCount: number;
@@ -235,7 +239,7 @@ export class StreetWebgpuPreview {
     {
       buffer: GPUBuffer;
       group: GPUBindGroup;
-      signature: string;
+      values?: Float32Array;
       hasExtents: boolean;
     }
   >();
@@ -248,6 +252,8 @@ export class StreetWebgpuPreview {
   staticSpanCapture?: { mesh: StreetChunk; draw?: ResolvedOpaqueDraw };
   readonly oceanDrawBatch = new StreetOceanDrawBatch();
   readonly textures = new Map<NativeTextureInput, GpuDiffuse>();
+  // A later source or eviction may invalidate a touch earlier in this frame.
+  textureInputChangeFrame = 0;
   readonly textureAdmission?: StreetWebgpuTextureAdmission<NativeTextureInput, GpuDiffuse>;
   readonly textureRecoveryLeases = new StreetWebgpuTextureRecoveryLeases<
     StreetTextureHandle,
@@ -372,10 +378,11 @@ export class StreetWebgpuPreview {
   drewWater = false;
   encoder?: GPUCommandEncoder;
   mipEncoder?: GPUCommandEncoder;
-  pass?: GPURenderPassEncoder;
+  sceneBundles?: StreetSceneBundles;
+  pass?: StreetScenePass;
   pipeline?: GPURenderPipeline;
   boundGeometry?: GpuGeometry;
-  auxiliaryVertexPass?: GPURenderPassEncoder;
+  auxiliaryVertexPass?: StreetScenePass;
   readonly auxiliaryVertexBuffers: GPUBuffer[] = [];
   roadGroup?: GPUBindGroup;
   readonly layeredMaterials = new WeakMap<
@@ -387,6 +394,11 @@ export class StreetWebgpuPreview {
       maskSampler: GPUSampler;
       surfaceSampler: GPUSampler;
       terrainNormal?: GPUTextureView;
+      terrain?: {
+        inputs: StreetWebgpuTerrainInputs;
+        sources: { handle: StreetTextureHandle; diffuse: GpuDiffuse }[];
+        control?: GpuDiffuse;
+      };
       group: GPUBindGroup;
     }[]
   >();
@@ -524,6 +536,7 @@ export class StreetWebgpuPreview {
     adapter: GPUAdapter,
     enableBindless: boolean,
     quality?: StreetWebgpuQualityOptions,
+    onStartup?: (progress: StreetWebgpuStartup) => void,
   ) {
     const resources = await prepareStreetWebgpu(
       canvas,
@@ -532,8 +545,10 @@ export class StreetWebgpuPreview {
       adapter,
       enableBindless,
       quality,
+      onStartup,
     );
     try {
+      onStartup?.({ label: "Finalizing the renderer" });
       const preview = new StreetWebgpuPreview(...resources.constructorArgs);
       preview.inspectionDescriptors = resources.descriptors;
       preview.terrainTablePipeline = resources.terrainTablePipeline;
@@ -627,13 +642,18 @@ export class StreetWebgpuPreview {
     return this.quality.authoredTreeNormals === true;
   }
 
-  get recoverAllNearbyPlantMaps() {
+  private get uncappedTextureBudget() {
     // After an allocation failure, stay within the learned working set.
-    return (
-      this.authoredTreeNormals &&
-      !Number.isFinite(this.residency.textureBytes) &&
-      !Number.isFinite(this.pressure.limit)
-    );
+    return !Number.isFinite(this.residency.textureBytes) && !Number.isFinite(this.pressure.limit);
+  }
+
+  get recoverAllNearbyPlantMaps() {
+    return this.authoredTreeNormals && this.uncappedTextureBudget;
+  }
+
+  get canRecoverVisiblePlantColor() {
+    // The new limit is unknown while an allocation failure is being handled.
+    return !this.pressure.recovery && this.uncappedTextureBudget;
   }
 
   get usesFoliageCoverage() {
@@ -828,6 +848,7 @@ export class StreetWebgpuPreview {
     this.textureBytes = 0;
     this.encoder = undefined;
     this.mipEncoder = undefined;
+    this.sceneBundles = undefined;
     this.pass = undefined;
     this.auxiliaryVertexPass = undefined;
     this.auxiliaryVertexBuffers.length = 0;

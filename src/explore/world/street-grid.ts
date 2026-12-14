@@ -1,6 +1,8 @@
 export type DetailCell = readonly [number, number];
 export const streetTerrainTileSize = 128;
 export const detailCellSize = 8;
+// Broad-phase spacing for tile groups. Individual tile bounds still decide each cut.
+export const packedVisibilityCellMeters = 256;
 export const oceanRadius = 3600;
 export const overviewTerrainRadius = 3200;
 export const flightTerrainRadius = 840;

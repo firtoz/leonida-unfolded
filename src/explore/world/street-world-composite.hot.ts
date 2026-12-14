@@ -28,8 +28,7 @@ import {
 import { endOpaque } from "../webgl/street-opaque-program";
 import { rendererReview } from "../inspection/street-renderer-review";
 import type { StreetChunk } from "../assets/street-mesh";
-import type { Bounds } from "../../map/native-spatial";
-import type { StreetStreamView } from "../streaming/street-priority";
+import type { streetFrustum, StreetStreamView } from "../streaming/street-priority";
 import { streetWaterReflection as reflectionSettings } from "../water/street-water-constants";
 import { waterHeightCoverageKey } from "../water/street-inland-water";
 import { createStreetWaveTexture } from "../water/street-water-spectrum";
@@ -115,10 +114,10 @@ type FinishStreetWorldFrameInputs = {
   vegetationRange: WebGLUniformLocation | null;
   cropFadeEnd: number;
   cropChildRange: WebGLUniformLocation | null;
-  inView: ((bounds: Bounds, horizon?: number) => boolean) & { contains(bounds: Bounds): boolean };
+  inView: ReturnType<typeof streetFrustum>;
   visibleCount: number;
   visibleBytes: number;
-  planInterval: 100 | 200;
+  planInterval: number;
   draws: number;
   textured: number;
   detailDraws: number;

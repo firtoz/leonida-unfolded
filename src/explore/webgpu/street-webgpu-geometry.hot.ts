@@ -1,3 +1,4 @@
+import type { StreetScenePass } from "./street-webgpu-scene-bundles.hot";
 import type { MeshRequest } from "./street-webgpu-geometry-admission.hot";
 import { streetRendererTrace } from "../inspection/street-pipeline-trace";
 import { rendererReview } from "../inspection/street-renderer-review";
@@ -23,6 +24,7 @@ import {
   streetWebgpuMaskedPaletteUniform,
   streetWebgpuRoadVertexLayout,
   streetWebgpuSurfaceMaterialBytes,
+  streetWebgpuPropMaterial as propLayout,
   streetWebgpuSurfaceCutout,
   streetWebgpuPropNormalMode,
   streetWebgpuPlantSurface,
@@ -31,20 +33,39 @@ import {
   streetTerrainNoise,
 } from "./street-webgpu-constants";
 import type { SurfacePipeline } from "./street-webgpu-pipeline-types";
-import type { GpuGeometry, StreetWebgpuPropInputs, GpuDiffuse } from "./street-webgpu-resources";
+import type {
+  GpuGeometry,
+  StreetWebgpuPropInputs,
+  GpuDiffuse,
+  GpuPropGroups,
+} from "./street-webgpu-resources";
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
+
+// Compare the bytes consumed by the shader, including rounded floats.
+// Do not retain the scratch array or the per-frame prop inputs on a hit.
+const propWords = new Uint32Array(streetWebgpuSurfaceMaterialBytes / Uint32Array.BYTES_PER_ELEMENT);
+const propValues = new Float32Array(propWords.buffer);
+function samePropWords(previous: Uint32Array) {
+  for (let i = 0; i < propWords.length; i++) if (previous[i] !== propWords[i]) return false;
+  return true;
+}
 
 export interface StreetWebgpuGeometryHotMethods {
   reserveAtlasOrigins(requested: number): void;
   cameraBindings(index: number): GPUBindGroup;
   createCameraBindings(index: number, origins: GPUBuffer): GPUBindGroup;
   setInteriorClip(edges?: Float32Array): void;
-  bindInteriorClip(pass: GPURenderPassEncoder, index: number): void;
+  bindInteriorClip(pass: StreetScenePass, index: number): void;
   atlasIndex(mesh: StreetChunk): number;
   setPlacedDecalSources(sources: ReadonlySet<string>): void;
   geometryRoom(bytes: number, placedDecal?: boolean): boolean;
   accountGeometryUpload(geometry: GpuGeometry, bytes: number, placedDecal?: boolean): void;
   mesh(mesh: StreetChunk, allowMissingUv: boolean, placedDecal?: boolean): GpuGeometry | undefined;
+  uploadMeshGeometry(
+    mesh: StreetChunk,
+    allowMissingUv: boolean,
+    placedDecal: boolean,
+  ): GpuGeometry | undefined;
   uploadBaseVertices(
     mesh: StreetChunk,
     uv: Float32Array<ArrayBuffer> | undefined,
@@ -190,7 +211,7 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     this.portalIndex = this.interiorClips.index(edges);
   },
 
-  bindInteriorClip(pass: GPURenderPassEncoder, index: number) {
+  bindInteriorClip(pass: StreetScenePass, index: number) {
     if (this.pendingOrderedMeshes?.length) this.flushOrderedMeshBatch();
     if (this.boundPortalIndex === index) return;
     pass.setBindGroup(0, this.cameraBindings(index));
@@ -260,6 +281,10 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
       }
       return resident;
     }
+    return this.uploadMeshGeometry(mesh, allowMissingUv, placedDecal);
+  },
+
+  uploadMeshGeometry(mesh: StreetChunk, allowMissingUv: boolean, placedDecal: boolean) {
     const uv =
       (rendererReview.waterHeightCoverage ? mesh.inlandWater?.uv : undefined) ??
       mesh.appearance?.uv;
@@ -712,18 +737,18 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
       normal && inputs.plantSpec && this.useTextureInput(inputs.plantSpec)
         ? this.textureForDraw(inputs.plantSpec)?.view
         : undefined;
-    let groups;
+    let groups: GpuPropGroups | undefined;
     if (spec) {
       const plants = (material.plantGroups ??= new WeakMap());
       groups = plants.get(spec);
       if (!groups) {
-        groups = new WeakMap<GPUTextureView, Map<string, GPUBindGroup>>();
+        groups = new WeakMap();
         plants.set(spec, groups);
       }
     } else groups = material.propGroups ??= new WeakMap();
     let variants = groups.get(view);
     if (!variants) {
-      variants = new Map();
+      variants = [];
       groups.set(view, variants);
     }
     const mode = normal
@@ -737,18 +762,13 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
               : streetWebgpuPropNormalMode.authoredTree
             : streetWebgpuPropNormalMode.authored
       : streetWebgpuPropNormalMode.none;
-    const key = `${Number(Boolean(inputs.fullPalette))}:${mode}:${inputs.strength ?? 1}:${inputs.vegetationFade ?? ""}:${Number(Boolean(inputs.foliageLighting))}:${Number(filterVegetation)}:${inputs.diffuseCutout ?? ""}:${inputs.grassCoverageGain ?? ""}:${inputs.maskedPalette?.maskScale ?? ""}:${inputs.maskedPalette?.backBlend ?? ""}:${inputs.plantSurface?.grazing ?? ""}:${inputs.plantSurface?.terrainNormalBlend ?? ""}`;
-    const resident = variants.get(key);
-    if (resident) return resident;
-    const data = new ArrayBuffer(streetWebgpuSurfaceMaterialBytes);
-    new Uint32Array(data).set([
-      Number(material !== this.fallback),
-      0,
-      Number(Boolean(inputs.fullPalette)),
-      mode,
-    ]);
-    const values = new Float32Array(data);
-    values[8] = inputs.strength ?? 1;
+    const data = propWords.buffer;
+    const values = propValues;
+    propWords.fill(0);
+    propWords[propLayout.texturedWord] = Number(material !== this.fallback);
+    propWords[propLayout.fullPaletteWord] = Number(Boolean(inputs.fullPalette));
+    propWords[propLayout.normalModeWord] = mode;
+    values[propLayout.strengthWord] = inputs.strength ?? 1;
     if (inputs.plantSurface?.terrainNormalBlend !== undefined) {
       values[streetWebgpuPlantSurface.terrainNormalBlendWord] =
         inputs.plantSurface.terrainNormalBlend;
@@ -769,11 +789,22 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
       values[streetWebgpuSurfaceCutout.modeWord] = streetWebgpuSurfaceCutout.treeCoverage;
     } else if (inputs.diffuseCutout) {
       const [base, exponent, cap] = inputs.diffuseCutout;
-      values.set([base, exponent, cap], streetWebgpuSurfaceCutout.parametersWord);
+      const offset = streetWebgpuSurfaceCutout.parametersWord;
+      values[offset] = base;
+      values[offset + 1] = exponent;
+      values[offset + 2] = cap;
       values[streetWebgpuSurfaceCutout.modeWord] = streetWebgpuSurfaceCutout.authoredThreshold;
     }
-    if (inputs.vegetationFade) values.set(inputs.vegetationFade, 12);
-    values[15] = Number(Boolean(inputs.foliageLighting));
+    if (inputs.vegetationFade) {
+      values[propLayout.fadeWord] = inputs.vegetationFade[0];
+      values[propLayout.fadeWord + 1] = inputs.vegetationFade[1];
+      values[propLayout.fadeWord + 2] = inputs.vegetationFade[2];
+    }
+    values[propLayout.foliageLightingWord] = Number(Boolean(inputs.foliageLighting));
+    for (const variant of variants) {
+      if (variant.filterVegetation === filterVegetation && samePropWords(variant.words))
+        return variant.group;
+    }
     const buffer = this.device.createBuffer({
       size: data.byteLength,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -799,7 +830,7 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
       layout: normal ? this.propTextureLayout : this.textureLayout,
       entries,
     });
-    variants.set(key, group);
+    variants.push({ filterVegetation, words: propWords.slice(), group });
     return group;
   },
 

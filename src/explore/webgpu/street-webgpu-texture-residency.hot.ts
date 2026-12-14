@@ -35,12 +35,18 @@ export interface StreetWebgpuTextureResidencyHotMethods {
   colorMipMaterial(material: GpuDiffuse, requestedMip: number, preserveAtlas?: boolean): GpuDiffuse;
   hasResidentModel(mesh: StreetChunk, textures: readonly StreetTextureHandle[]): boolean;
   useTextureInput(handle: StreetTextureHandle | null | undefined): boolean;
+  requestVisiblePlantColor(handle: StreetTextureHandle): void;
   hasTextureInput(handle: NativeTextureInput): boolean;
   hasResidentTexture(handle: StreetTextureHandle): boolean;
   needsCoarsePromotion(resident: GpuDiffuse): boolean;
   needsScreenMipPromotion(resident: GpuDiffuse, source?: GpuTextureSource): boolean;
   skylineAtlas(handle: StreetTextureHandle): GpuDiffuse | undefined;
   textureForDraw(handle: NativeTextureInput): GpuDiffuse | undefined;
+  prepareTextureUpload(
+    handle: NativeTextureInput,
+    resident?: GpuDiffuse,
+    staged?: GpuTextureSource,
+  ): GpuDiffuse | undefined;
   textureRecoverySource(handle: NativeTextureInput): GpuTextureSource | undefined;
   reclaimTextureAdmission(bytes: number): Promise<void>;
   writeTextureLevels(texture: GPUTexture, source: GpuTextureSource, layer?: number): void;
@@ -90,6 +96,8 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
   },
 
   colorMipMaterial(material: GpuDiffuse, requestedMip: number, preserveAtlas = false) {
+    // Full resolution needs no texture metadata or alternate view.
+    if (!requestedMip) return material;
     const baseMipLevel = Math.min(requestedMip, material.texture.mipLevelCount - 1);
     if (!baseMipLevel) return material;
     const key = preserveAtlas ? -baseMipLevel : baseMipLevel;
@@ -139,10 +147,14 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
     return false;
   },
 
+  requestVisiblePlantColor(handle: StreetTextureHandle) {
+    this.missingVisibleColorInputs.add(handle);
+  },
+
   hasTextureInput(handle: NativeTextureInput) {
     return (
-      this.textureSources.has(handle) ||
       this.textures.has(handle) ||
+      this.textureSources.has(handle) ||
       this.textureAdmission?.pending(handle) === true ||
       this.textureRecoverySource(handle) !== undefined
     );
@@ -171,8 +183,11 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
   },
 
   textureForDraw(handle: NativeTextureInput) {
-    const resident = this.textures.get(handle),
-      staged = this.textureSources.get(handle);
+    const resident = this.textures.get(handle);
+    // The first draw already refreshed both maps.
+    if (resident?.frame === this.frame && this.textureInputChangeFrame < this.frame)
+      return resident;
+    const staged = this.textureSources.get(handle);
     // Refresh each order once per frame even when many spans use a texture.
     if (staged && staged.frame !== this.frame) {
       staged.frame = this.frame;
@@ -187,6 +202,15 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
       if (!this.needsCoarsePromotion(resident) && !this.needsScreenMipPromotion(resident, staged))
         return resident;
     }
+    // Keep the upload callbacks and their captured data off the resident path.
+    return this.prepareTextureUpload(handle, resident, staged);
+  },
+
+  prepareTextureUpload(
+    handle: NativeTextureInput,
+    resident?: GpuDiffuse,
+    staged?: GpuTextureSource,
+  ) {
     if (this.pressure?.deferred.has(handle)) {
       this.pressure.deferred.set(handle, this.frame);
       return resident;

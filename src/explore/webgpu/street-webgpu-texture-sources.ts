@@ -716,6 +716,7 @@ export const streetWebgpuTextureSources: StreetWebgpuTextureSourcesMethods &
       }
     }
     if (!room()) return;
+    this.textureInputChangeFrame = this.frame;
     this.textureSources.set(handle, {
       format,
       levels,
@@ -838,6 +839,7 @@ export const streetWebgpuTextureSources: StreetWebgpuTextureSourcesMethods &
         (this.retiredTerrainTextures ??= []).push(diffuse.texture);
       else diffuse.texture.destroy();
     }
+    this.textureInputChangeFrame = this.frame;
     this.textures.delete(handle);
     this.textureBytes -= diffuse.bytes;
   },

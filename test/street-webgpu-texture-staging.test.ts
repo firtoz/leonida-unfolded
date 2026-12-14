@@ -151,3 +151,34 @@ test("canopy-only staging pressure keeps this frame's visible reload pending", (
   expect(preview["textureSources"].has(arrival)).toBeTrue();
   expect(preview["canopyAtlasSourceBytes"]).toBe(source.levels[0].bytes.byteLength);
 });
+
+test("repeating a draw refreshes a replacement source installed in the same frame", () => {
+  const { preview, target } = stagingFixture();
+  const sources = preview["textureSources"];
+  const initial = sources.get(target)!;
+  const resident = {
+    frame: 0,
+    bytes: initial.bytes,
+    texture: { destroy() {} } as GPUTexture,
+    view: {} as GPUTextureView,
+    group: {} as GPUBindGroup,
+  };
+  preview["textures"].set(target, resident);
+  preview["textureBytes"] = resident.bytes;
+  preview["frame"]++;
+  const draw = () => preview["textureForDraw"](target);
+  expect(draw()).toBe(resident);
+  expect(initial.frame).toBe(preview["frame"]);
+  expect(draw()).toBe(resident);
+  preview["installTextureSource"](target, initial.levels, "rgba8unorm", 1, 4, false, "target");
+  const replacement = sources.get(target)!;
+  expect(replacement).not.toBe(initial);
+  expect(replacement.frame).toBe(0);
+  expect(draw()).toBe(resident);
+  expect(replacement.frame).toBe(preview["frame"]);
+
+  Object.assign(preview, { residentEarlyTextures: new Set() });
+  preview["frame"]++;
+  preview["evictTexture"](target, resident);
+  expect(preview["textureInputChangeFrame"]).toBe(preview["frame"]);
+});

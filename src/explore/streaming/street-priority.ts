@@ -78,21 +78,27 @@ export function streetFrustum(
         -farDepth,
       ),
     );
-  const visible = (bounds: Bounds, horizon = streetHorizon) => {
+  const visibleTile = (bounds: Bounds | Float64Array, horizon = streetHorizon, offset = 0) => {
     if (
-      x + horizon < bounds[0] ||
-      x - horizon > bounds[3] ||
-      y + horizon < bounds[1] ||
-      y - horizon > bounds[4]
+      x + horizon < bounds[offset] ||
+      x - horizon > bounds[offset + 3] ||
+      y + horizon < bounds[offset + 1] ||
+      y - horizon > bounds[offset + 4]
     )
       return false;
     for (let i = 0; i < planes.length; i++) {
       const p = planes[i];
-      if (p[0] * bounds[p[4]] + p[1] * bounds[p[5]] + p[2] * bounds[p[6]] < p[3]) return false;
+      if (
+        p[0] * bounds[offset + p[4]] + p[1] * bounds[offset + p[5]] + p[2] * bounds[offset + p[6]] <
+        p[3]
+      )
+        return false;
     }
     return true;
   };
+  const visible = (bounds: Bounds, horizon = streetHorizon) => visibleTile(bounds, horizon, 0);
   return Object.assign(visible, {
+    visibleTile,
     contains(bounds: Bounds) {
       for (let i = 0; i < planes.length; i++) {
         const p = planes[i];
@@ -103,12 +109,11 @@ export function streetFrustum(
   });
 }
 
-export function streetDistance(bounds: Bounds, [x, y, z]: StreetStreamView["eye"]) {
-  return (
-    Math.max(0, bounds[0] - x, x - bounds[3]) ** 2 +
-    Math.max(0, bounds[1] - y, y - bounds[4]) ** 2 +
-    Math.max(0, bounds[2] - z, z - bounds[5]) ** 2
-  );
+export function streetDistance(bounds: Bounds, eye: StreetStreamView["eye"]) {
+  const dx = Math.max(0, bounds[0] - eye[0], eye[0] - bounds[3]);
+  const dy = Math.max(0, bounds[1] - eye[1], eye[1] - bounds[4]);
+  const dz = Math.max(0, bounds[2] - eye[2], eye[2] - bounds[5]);
+  return dx * dx + dy * dy + dz * dz;
 }
 
 export function streetTerrainRange(view: StreetStreamView) {

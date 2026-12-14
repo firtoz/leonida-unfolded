@@ -156,6 +156,8 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
     this.nativeReloads.clear();
     this.nativeReloadFocus.clear();
     this.visibleReloadNext = false;
+    this.yieldToVisibleQueue = false;
+    this.nearbyFoliageInputs?.clear();
     this.textures.clear();
     this.pending.clear();
     this.materialMipTargets.clear();

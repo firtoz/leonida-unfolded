@@ -53,6 +53,64 @@ import type {
 } from "./street-webgpu-resources";
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
 
+// A table can only serve a run if it contains the run's first vertex buffer.
+// Index every block because the first draw can change as cells enter the view.
+export class TerrainTableRuns {
+  private byVertices?: Map<GPUBuffer, ResidentTerrainTable[]>;
+
+  constructor(
+    private readonly preview: Pick<
+      StreetWebgpuPreview,
+      "terrainTableBatches" | "frame" | "worldOrigin"
+    >,
+    readonly allowBuild: boolean,
+  ) {}
+
+  candidates(vertices: GPUBuffer, sampler: GPUSampler) {
+    const { terrainTableBatches, frame, worldOrigin } = this.preview;
+    if (!this.byVertices) {
+      this.byVertices = new Map();
+      for (const batch of terrainTableBatches) {
+        if (batch.frame === frame || !batch.origin.every((value, i) => value === worldOrigin[i]))
+          continue;
+        for (const { input } of batch.blocks) {
+          const matches = this.byVertices.get(input.vertices);
+          if (!matches) this.byVertices.set(input.vertices, [batch]);
+          else if (matches[matches.length - 1] !== batch) matches.push(batch);
+        }
+      }
+    }
+    // New tables already belong to this frame. Older ones may have been
+    // retired or submitted since indexing, in which case their indices are busy.
+    return (
+      this.byVertices
+        .get(vertices)
+        ?.filter(
+          (batch) =>
+            batch.frame !== frame &&
+            batch.surfaceSampler === sampler &&
+            terrainTableBatches.has(batch),
+        ) ?? []
+    );
+  }
+
+  replacement(first: TerrainTableInput, sampler: GPUSampler) {
+    // A replacement may have a new vertex buffer. Preserve retirement order.
+    const { terrainTableBatches, frame, worldOrigin } = this.preview;
+    for (const batch of terrainTableBatches) {
+      const previous = batch.inputs[0];
+      if (
+        batch.frame !== frame &&
+        batch.surfaceSampler === sampler &&
+        previous.mesh === first.mesh &&
+        previous.first === first.first &&
+        batch.origin.every((value, i) => value === worldOrigin[i])
+      )
+        return batch;
+    }
+  }
+}
+
 export interface StreetWebgpuTerrainPassesHotMethods {
   beginTerrainCellBatch(allowBuild: boolean): void;
   endTerrainCellBatch(): { ground: number; roads: number; layered: number } | undefined;
@@ -66,7 +124,7 @@ export interface StreetWebgpuTerrainPassesHotMethods {
   drawTerrainTableRun(
     draws: readonly PendingTerrainEntry[],
     start: number,
-    allowBuild: boolean,
+    runs: TerrainTableRuns,
     includeBase?: boolean,
   ): { length: number; layered: number; ground: number; roads: number } | undefined;
   updateTerrainTableDraw(
@@ -165,20 +223,21 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
     // Layered materials retain their original order with each other. The
     // batch preserves the simple range order and fills the base ground after.
     const residual = draws.filter((draw) => draw.kind !== "batch" || (draw.road && !unified));
+    const runs = new TerrainTableRuns(this, allowBuild);
     if (
       this.terrainTablePipeline &&
       !roads.length &&
       residual.length &&
       residual.every((draw) => draw.kind === "layered")
     ) {
-      const combined = this.drawTerrainTableRun([...residual, ...base], 0, allowBuild, true);
+      const combined = this.drawTerrainTableRun([...residual, ...base], 0, runs, true);
       if (combined) return { ground: combined.ground, roads: 0, layered: combined.layered };
     }
     let layered = 0;
     let layeredGround = 0;
     let tableRoads = 0;
     for (let i = 0; i < residual.length;) {
-      const table = this.drawTerrainTableRun(residual, i, allowBuild);
+      const table = this.drawTerrainTableRun(residual, i, runs);
       if (table) {
         layered += table.layered;
         layeredGround += table.ground;
@@ -278,6 +337,7 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
     const best = draws.slice(start, start + length).filter((draw) => draw.kind === "batch");
     const partial =
       resident && best.length > 1 && this.updateTerrainCellBatchIndices(resident, best);
+    const runs = new TerrainTableRuns(this, allowBuild);
     let submitted = false;
     let layered = 0;
     let layeredGround = 0;
@@ -288,7 +348,7 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
         submitted = true;
         i += best.length - 1;
       } else {
-        const table = this.drawTerrainTableRun(draws, i, allowBuild);
+        const table = this.drawTerrainTableRun(draws, i, runs);
         if (table) {
           layered += table.layered;
           layeredGround += table.ground;
@@ -316,9 +376,10 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
   drawTerrainTableRun(
     draws: readonly PendingTerrainEntry[],
     start: number,
-    allowBuild: boolean,
+    runs: TerrainTableRuns,
     includeBase = false,
   ): { length: number; layered: number; ground: number; roads: number } | undefined {
+    const { allowBuild } = runs;
     const report = (reason: string) => {
       this.inspection?.terrainTable(reason);
       return undefined;
@@ -493,19 +554,10 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
     }
     // Each run keeps its own index buffer until submission. Queue writes to an
     // earlier run's buffer would be visible to both draws in this command buffer.
-    const reusable = [...this.terrainTableBatches].filter(
-      (batch) =>
-        batch.frame !== this.frame &&
-        batch.origin.every((value, i) => value === this.worldOrigin[i]) &&
-        batch.surfaceSampler === surfaceSampler,
-    );
+    const reusable = runs.candidates(inputs[0].vertices, surfaceSampler);
     let batch =
       reusable.find((entry) => terrainTableMatches(entry.inputs, inputs)) ??
-      reusable.find(
-        (entry) =>
-          entry.blocks.some(({ input }) => input.vertices === inputs[0].vertices) &&
-          this.updateTerrainTableDraw(entry, inputs),
-      );
+      reusable.find((entry) => this.updateTerrainTableDraw(entry, inputs));
     if (!batch && !includeBase) {
       // Keep the largest resident prefix. Cells beyond it can stream in and
       // use their own run without replanning an oversized allocation every frame.
@@ -527,19 +579,19 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       this.inspection?.terrainTable(reason);
       if (includeBase || compatible.length <= 2) return;
       const length = Math.max(2, Math.floor(compatible.length / 2));
-      return this.drawTerrainTableRun(draws.slice(0, start + length), start, allowBuild);
+      return this.drawTerrainTableRun(draws.slice(0, start + length), start, runs);
     };
     if (!batch) {
       if (!allowBuild) return report("Rebuild paused during movement or loading");
+      // Material arrays duplicate resident textures. Leave room for new
+      // scene textures by drawing further runs with their original bindings.
+      if (this.terrainTableTextureBytes >= terrainTable.textureCopyThresholdBytes)
+        return report("Terrain table copy budget in use");
       if (this.textureUploadBytes)
         return report("Table build deferred while scene textures upload");
       // An obsolete allocation for this same run can be replaced without
       // disturbing any of the draws that already referenced a table.
-      const firstInput = inputs[0];
-      const replace = reusable.find((entry) => {
-        const previous = entry.inputs[0];
-        return previous.mesh === firstInput.mesh && previous.first === firstInput.first;
-      });
+      const replace = runs.replacement(inputs[0], surfaceSampler);
       const limits = this.device.limits;
       const plan = planTerrainTable(inputs, {
         banks: setup.arrayBindings.length,
@@ -1466,12 +1518,9 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       );
     }
     if (!stableSelection) {
-      const bases = meshes.map((mesh) => batch!.blocks.get(mesh)!.base);
-      this.device.queue.writeBuffer(
-        batch.indices,
-        0,
-        packOverviewTerrainIndices(meshes, bases, indices),
-      );
+      batch.indexScratch ??= new Uint32Array(batch.indices.size / indexBytes);
+      packOverviewTerrainIndices(batch.indexScratch, meshes, batch.blocks);
+      this.device.queue.writeBuffer(batch.indices, 0, batch.indexScratch, 0, indices);
     }
     if (!stableCoverage) {
       const tiles = meshes.map((mesh, i) => ({

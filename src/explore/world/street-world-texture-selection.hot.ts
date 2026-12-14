@@ -191,9 +191,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       if (hit === undefined) {
         hit = null;
         let closestDepth = Infinity;
-        const spans = (mesh.appearance?.spans ?? []).flatMap((span, index) =>
-          span.overlay || span.water || span.cutout ? [] : [{ span, index }],
-        );
+        const spans = mesh.appearance?.spans ?? [];
         let ranges = this.focusTriangleRanges.get(chunk);
         // A roller can deform its vertex stream in place between renders.
         if (!ranges && !mesh.roller) {
@@ -201,7 +199,9 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
           this.focusTriangleRanges.set(chunk, ranges);
         }
         const trace = (local: Pick<typeof ray, "intersects" | "boundsEntry" | "depth">) => {
-          for (const { index, span } of spans) {
+          for (let index = 0; index < spans.length; index++) {
+            const span = spans[index];
+            if (span.overlay || span.water || span.cutout) continue;
             const bounds = mesh.instances ? span.textureBounds : chunk.spanBounds?.[index];
             if (bounds && !local.intersects(bounds, closestDepth)) continue;
             const range =
@@ -223,7 +223,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
           }
         };
         if (!mesh.instances) trace(ray);
-        else if (spans.length) {
+        else if (spans.some((span) => !span.overlay && !span.water && !span.cutout)) {
           const { poses, affine } = mesh.instances;
           const stride = (affine ? streetAffineInstanceLayout : streetRigidInstanceLayout)
             .strideFloats;
@@ -475,27 +475,55 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         if (span.plantSurface) promote(sampledCutoutNormals, span.plantSurface.spec, rank);
       }
     }
+    // A moving view ranks each tile once. Retain the projection cache for
+    // shared chunk and material extents and for stationary replans.
+    const cellFocus = streetFocusPriority(camera, streetScreenProjector(camera, true));
+    const tileFocus = nativeRenderer && deferEdgeSamples ? cellFocus : focus;
+    // A packed cell encloses each tile in space and on screen. Its distance
+    // and center offset are lower bounds in the wider preload frustum too.
+    // Boxes crossing the near plane receive no offset penalty. Always reproject
+    // cells since incoming tiles can expand their bounds with the camera still.
+    for (const cell of this.packedTileCells.values()) {
+      cell.minimumPriority = inView(cell.bounds, Infinity) ? cellFocus(cell.bounds) : Infinity;
+    }
     const chunkFocus = (chunk: Chunk) => {
       if (occluded?.has(chunk)) return Infinity;
       const sampled = sampledChunks.get(chunk);
       if (sampled !== undefined) return sampled;
       let score = Infinity;
-      for (const { bounds } of chunk.tiles ?? []) {
+      const tiles = chunk.tiles;
+      if (!tiles?.length) return focus(chunk.bounds);
+      const cells = chunk.packedTileCells;
+      // Start with the previous winner, but always score it in the current view.
+      const previous = cells && chunk.focusTile;
+      if (previous && inView(previous.bounds, chunk.horizon)) score = tileFocus(previous.bounds);
+      for (let i = 0; i < tiles.length; i++) {
+        if (cells && cells[i].minimumPriority >= score) continue;
+        if (tiles[i] === previous) continue;
+        const { bounds } = tiles[i];
         // Distance is a lower bound on the focus score.
         const distance = streetDistance(bounds, eye);
         if (distance >= score || !inView(bounds, chunk.horizon)) continue;
-        score = Math.min(score, focus(bounds, distance));
+        const candidate = tileFocus(bounds, distance);
+        if (candidate < score) {
+          score = candidate;
+          if (cells) chunk.focusTile = tiles[i];
+        }
       }
       return Number.isFinite(score) ? score : focus(chunk.bounds);
     };
     const distance = ([left, bottom, , right, top]: Bounds) =>
       Math.max(0, left - x, x - right) ** 2 + Math.max(0, bottom - y, y - top) ** 2;
     const ordered = visible
-      .map((chunk) => ({ chunk, range: chunkFocus(chunk) }))
+      .map((chunk) => ({
+        chunk,
+        skyline: Number(chunk.mesh.kind === "skyline"),
+        range: Math.fround(chunkFocus(chunk)),
+      }))
       .sort(
         (a, b) =>
-          Number(a.chunk.mesh.kind === "skyline") - Number(b.chunk.mesh.kind === "skyline") ||
-          comparePriority(a.range, b.range) ||
+          a.skyline - b.skyline ||
+          a.range - b.range ||
           compareKeys(a.chunk.mesh.id, b.chunk.mesh.id),
       )
       .map(({ chunk }) => chunk);
@@ -751,7 +779,9 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
           });
       }
     }
-    for (const chunk of visible) {
+    // Keep the per-chunk scan independently optimizable from plan setup and
+    // ranking. They share the same accumulators for this view.
+    const collectChunkMaterials = (chunk: Chunk) => {
       const { mesh, bounds, spanBounds, textureDemand } = chunk;
       if (
         nativeCanopyScores &&
@@ -877,8 +907,9 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       if (mesh.kind === "skyline") {
         const selected =
           mesh.drawDistance === lowSkylineHorizon ? lowSkylineMaterials : skylineMaterials;
-        for (const [i, { texture, overlay, ground }] of (mesh.appearance?.spans ?? []).entries()) {
-          if (!texture || overlay || ground || this.textures.get(texture) === null) continue;
+        for (const i of textureDemand?.skylineSpans ?? []) {
+          const texture = mesh.appearance!.spans[i].texture!;
+          if (this.textures.get(texture) === null) continue;
           const extent = spanBounds?.[i] ?? bounds;
           if (!onScreen(extent, meshHorizon(mesh))) continue;
           const score = materialScore(extent, streetDistance(extent, camera.eye), true);
@@ -899,10 +930,10 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
             nativeSkylineScores.set(texture, Math.max(area, nativeSkylineScores.get(texture) ?? 0));
           }
         }
-        continue;
+        return;
       }
       if (mesh.kind === "water") {
-        if (!onScreen(bounds)) continue;
+        if (!onScreen(bounds)) return;
         const range = streetDistance(bounds, camera.eye);
         if (waterCoverage)
           for (const part of mesh.inlandWater?.parts ?? []) {
@@ -922,15 +953,21 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
             range < (waterDecals.get(texture) ?? Infinity)
           )
             waterDecals.set(texture, range);
-        continue;
+        return;
       }
       const bridgeMaterials =
         mesh.kind === "road" && this.webgpuPreview?.authoredBridgeMaterials === true;
       if (mesh.kind === "terrain" || bridgeMaterials) {
-        for (const [
-          i,
-          { texture, ground, overlay, fallback, decalTintMasks, staticLayers, surfacePalette },
-        ] of (mesh.appearance?.spans ?? []).entries()) {
+        for (const i of textureDemand?.groundMaterialSpans ?? []) {
+          const {
+            texture,
+            ground,
+            overlay,
+            fallback,
+            decalTintMasks,
+            staticLayers,
+            surfacePalette,
+          } = mesh.appearance!.spans[i];
           const extent = spanBounds?.[i] ?? bounds;
           const range = streetDistance(extent, camera.eye);
           if (
@@ -991,9 +1028,9 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
           )
             nearbyGroundMaterials.set(texture, range);
         }
-        continue;
+        return;
       }
-      if (mesh.kind !== "structure" && mesh.kind !== "prop") continue;
+      if (mesh.kind !== "structure" && mesh.kind !== "prop") return;
       const horizon = meshHorizon(mesh);
       const objectRange = streetDistance(bounds, camera.eye),
         objectInFrame = onScreen(bounds, horizon);
@@ -1441,7 +1478,8 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         propTextures.delete(propSurface);
         nearbyProps.push({ range: propRange, surface: propSurface, other: [...propTextures] });
       }
-    }
+    };
+    for (const chunk of visible) collectChunkMaterials(chunk);
     // Keep small nearby facade pieces from losing every slot to larger roofs and walls.
     const nearLimit = Math.floor(streetBudgets.materialTextures * 0.16);
     const nearby = textureOrder(nearbyMaterials, nearLimit);

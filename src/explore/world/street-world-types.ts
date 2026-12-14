@@ -10,6 +10,15 @@ import { streetLodVariant } from "./street-lod";
 import type { IndoorFoliageRoom } from "../foliage/street-indoor-foliage";
 import { visibilityPlacement } from "./street-world-placement";
 
+export type PackedTileCell = {
+  key: string;
+  bounds: Bounds;
+  count: number;
+  visible: boolean;
+  coveredRadius: number;
+  minimumPriority: number;
+};
+
 export type VisibilityCell = {
   key: string;
   bounds: Bounds;
@@ -49,12 +58,18 @@ export type Chunk = {
   mesh: StreetChunk;
   bounds: Bounds;
   tiles?: InstanceTile[];
+  visibilityTiles?: Float64Array;
+  packedTileCells?: PackedTileCell[];
+  focusTile?: InstanceTile;
   sectorPageBounds?: [string, Bounds][];
   fullTileRange?: { bounds: Bounds; ranges: InstanceRange[] };
   textureBounds?: [string, Bounds][];
   visibilityCell?: VisibilityCell;
   visibilityPass: number;
   horizon: number;
+  rangeScale?: "vegetation" | "foliage" | "mesh";
+  rigidProp: boolean;
+  placedFoliageName?: string;
   visibilityPlacement?: ReturnType<typeof visibilityPlacement>;
   terrainLayers?: { terrain: TerrainLayers; bounds?: Bounds }[];
   groundRoads?: { road: RoadLayers; bounds: Bounds }[];
@@ -150,6 +165,7 @@ export type Resident = {
   frame: number;
   viewFrame?: number;
   opaqueCoverageFrame?: number;
+  distantTerrainFrame?: number;
   bytes: number;
   shadowMaterials?: string[];
   shadowOnly?: true;

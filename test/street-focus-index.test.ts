@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { StreetFocusTriangleRange } from "../src/explore/streaming/street-focus-index";
 import { streetCenterSurface } from "../src/explore/streaming/street-priority";
 import { streetStreamingFocus } from "../src/explore/streaming/street-streaming-constants";
+import { StreetWorld } from "../src/explore/world/street-world";
+import type { StreetDrawSpan } from "../src/explore/world/street-world-types";
 
 type Triangle = readonly [number, number, number, number, number, number, number, number, number];
 
@@ -81,4 +83,43 @@ test("focus triangle ranges preserve depth under scaled, sheared and mirrored po
   const cameraRay = streetCenterSurface(view);
   expect(index.depth(cameraRay.rigidPose(rigid, 0)!, Infinity)).toBe(9);
   expect(index.depth(cameraRay.affinePose(affine, 0)!, Infinity)).toBe(4);
+});
+
+test("center focus skips masked spans and preserves the opaque span index across placements", () => {
+  const world = new StreetWorld(
+    null,
+    [0, 0, 0],
+    () => {},
+    () => {},
+  );
+  const faces = [1, 2, 3, 4, 6];
+  for (const instanced of [false, true]) {
+    const spans: StreetDrawSpan[] = faces.map((x, index) => ({
+      first: index * 3,
+      count: 3,
+      texture: String(x),
+      textureBounds: [x, -1, -1, x, 1, 1],
+      overlay: index === 0,
+      water: index === 1,
+      cutout: index === 2,
+    }));
+    const chunk = world.locate({
+      id: "surface",
+      kind: "prop",
+      origin: [0, 0, 0],
+      ...geometry(faces.map((x) => panel(x, -1, 1))),
+      bounds: [1, -1, -1, 18, 1, 1],
+      appearance: { uv: new Float32Array(faces.length * 6), spans },
+      instances: instanced
+        ? { poses: new Float32Array([12, 0, 0, 0, 0, 0, 1, 1, 1, 2, 0, 0, 0, 0, 0, 1, 1, 1]) }
+        : undefined,
+    });
+    world.textureProjector(view);
+    const candidates = world.centerSurfaceCandidates([chunk]);
+    const ray = streetCenterSurface(view);
+    const result = world.closestCenterSurface(candidates, ray, 0);
+    expect(result?.span).toBe(spans[3]);
+    expect(result?.depth).toBe(instanced ? 6 : 4);
+    expect(world.closestCenterSurface(candidates, ray, 0)).toBe(result);
+  }
 });

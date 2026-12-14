@@ -175,6 +175,24 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
         comparePriority(handoffRank(a), handoffRank(b)) ||
         this.visibleReloadOrder.get(a.handle)! - this.visibleReloadOrder.get(b.handle)!,
     );
+    // Bring one nearby miss forward within the visible queue. Leave the
+    // next ordinary turn in FIFO order, even if an LOD handoff intervenes.
+    const nearby = this.nearbyFoliageInputs;
+    const head = visibleCandidates[0];
+    let promoted: NativeTextureReload | undefined;
+    if (
+      nearby?.size &&
+      !this.yieldToVisibleQueue &&
+      visibleCandidates.length > 1 &&
+      handoffRank(head) === Infinity
+    ) {
+      const index = visibleCandidates.findIndex(({ handle }) => nearby.has(handle));
+      if (index > 0) {
+        promoted = visibleCandidates[index];
+        visibleCandidates.copyWithin(1, 0, index);
+        visibleCandidates[0] = promoted;
+      }
+    }
     let planned = 0,
       visible = 0;
     // Serve the sampled surfaces first, then alternate planned and visible
@@ -224,6 +242,9 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
           ? recipe.mipSide
           : undefined;
       if (reload.visibleColor) {
+        // A busy canopy can force a skip. Only the ordinary head counts.
+        if (reload === promoted) this.yieldToVisibleQueue = true;
+        else if (reload === head && visibleRank === Infinity) this.yieldToVisibleQueue = false;
         this.visibleReloadOrder.delete(handle);
         this.visibleReloadNext = false;
       } else if (visibleReady) this.visibleReloadNext = true;
@@ -308,15 +329,18 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
     let weightPixels = 0;
     for (const { terrain, focus } of ordered) {
       const tint = terrain.tint?.texture;
-      const required = [...terrain.textures];
+      let required = terrain.textures;
       const requiredTint =
         terrain.vertexWeightUV ||
         terrain.nativeLocalBlend ||
         terrain.parallax ||
         terrain.standaloneDpm;
-      if (requiredTint && tint) required.push(tint);
-      if (terrain.parallax) required.push(terrain.parallax.control);
-      if (required.some((id) => this.terrainMissing.has(id))) continue;
+      if ((requiredTint && tint) || terrain.parallax) {
+        required = required.slice();
+        if (requiredTint && tint) required.push(tint);
+        if (terrain.parallax) required.push(terrain.parallax.control);
+      }
+      if (this.terrainMissing.size && required.some((id) => this.terrainMissing.has(id))) continue;
       const mask = terrain.vertexWeightUV ? undefined : terrain.textures[0];
       const extra =
         !mask || masks.has(mask) ? 0 : (this.terrainWeightSizes.get(mask) ?? largestTerrainWeight);
@@ -328,17 +352,16 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
         continue;
       if (mask) masks.add(mask);
       weightPixels += extra;
+      const early =
+        terrain.sectorBlendPage && nativeEarlySurfaceSources?.has(terrain.sectorBlendPage);
       for (const id of required) {
         wanted.add(id);
         promote(id, focus);
+        if (!foreground.length && !this.terrainTextures.has(id)) foreground = required;
+        // Groups outside road detail priority still cover visible ground.
+        nativeSurfaceSources?.add(id);
+        if (early) nativeEarlySurfaceSources!.add(id);
       }
-      if (!foreground.length && required.some((id) => !this.terrainTextures.has(id)))
-        foreground = required;
-      // A terrain group can be far enough to miss road detail priority and
-      // still cover visible ground. Preserve the inputs of planned groups.
-      if (nativeSurfaceSources) for (const id of required) nativeSurfaceSources.add(id);
-      if (terrain.sectorBlendPage && nativeEarlySurfaceSources?.has(terrain.sectorBlendPage))
-        for (const id of required) nativeEarlySurfaceSources.add(id);
       if (
         tint &&
         !terrain.vertexWeightUV &&
@@ -360,18 +383,17 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
         nativeSurfaceSources?.add(surface);
       }
       const normal = terrain.normals;
-      normal?.textures.forEach((id, i) => {
-        if (
-          (!this.loading || normals.size < terrainNormalLimit) &&
-          normal.strength[i] > 0 &&
-          !this.terrainMissing.has(id)
-        ) {
-          normals.add(id);
-          nativeSurfaceSources?.add(id);
+      if (normal)
+        for (let i = 0; i < normal.textures.length; i++) {
+          if (this.loading && normals.size >= terrainNormalLimit) break;
+          const id = normal.textures[i];
+          if (normal.strength[i] > 0 && !this.terrainMissing.has(id)) {
+            normals.add(id);
+            nativeSurfaceSources?.add(id);
+          }
         }
-      });
-      if (nativeSurfaceSources)
-        for (const id of terrain.detail?.textures ?? []) nativeSurfaceSources.add(id);
+      if (nativeSurfaceSources && terrain.detail)
+        for (const id of terrain.detail.textures) nativeSurfaceSources.add(id);
     }
     for (const tint of tints) wanted.add(tint);
     for (const normal of normals) wanted.add(normal);
@@ -531,22 +553,16 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
     const hasStructures =
       !ground && ordered.some(({ mesh }) => mesh.kind !== "terrain" && mesh.appearance);
     if (!ground) {
-      for (const { mesh } of ordered) {
-        if (mesh.kind !== "road" && !mesh.decalBlend) continue;
-        for (const { road, texture, overlay, decalLayers } of mesh.appearance?.spans ?? []) {
-          if (
-            overlay &&
-            texture &&
-            (mesh.kind === "road" || decalLayers) &&
-            wanted.size < wantLimit &&
-            textures.get(texture) !== null
-          )
-            wanted.add(texture);
-          if (decalLayers)
-            for (const id of decalLayers)
-              if (id && wanted.size < wantLimit && textures.get(id) !== null) wanted.add(id);
-          if (!road || road.textures.some((id) => textures.get(id) === null)) continue;
-          for (const id of road.textures) if (wanted.size < wantLimit) wanted.add(id);
+      for (const { textureDemand } of ordered) {
+        const inputs = textureDemand?.roadInputs;
+        if (!inputs) continue;
+        for (const input of inputs) {
+          if (wanted.size >= wantLimit) break;
+          if (typeof input === "string") {
+            if (textures.get(input) !== null) wanted.add(input);
+          } else if (!input.some((id) => textures.get(id) === null)) {
+            for (const id of input) if (wanted.size < wantLimit) wanted.add(id);
+          }
         }
       }
       for (const { road } of groundRoads) {
@@ -596,10 +612,10 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
       objectOverlays = 0;
     for (const { mesh, textureDemand } of ordered) {
       if (bounded && mesh.replaces && hasStructures && detailTextures.size >= 64) continue;
+      const inputs = ground ? textureDemand?.ground : textureDemand?.material;
+      if (!inputs) continue;
       const terrain = mesh.kind === "terrain";
-      for (const { id, overlay, webgpuOnly } of (ground
-        ? textureDemand?.ground
-        : textureDemand?.material) ?? []) {
+      for (const { id, overlay, webgpuOnly } of inputs) {
         if (webgpuOnly && !webgpu) continue;
         // A detailed ground cell can have dozens of overlays. Keep a separate
         // allowance so its materials don't crowd out nearby structure decals.

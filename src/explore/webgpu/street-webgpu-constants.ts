@@ -225,6 +225,9 @@ export function isStreetWebgpuResidency(value: string | null): value is StreetWe
 export const streetWebgpuGeometryUploadBytesPerFrame = 16 * 1024 * 1024;
 export const streetWebgpuPlacedDecalGeometryHeadroomBytes = 8 * 1024 * 1024;
 export const streetWebgpuMaxFramesInFlight = 2;
+// Start a new bundle at the next mesh after the target. Shorter runs
+// must still cover the cost of restoring the pass bindings on replay.
+export const streetWebgpuSceneBundle = { minimumDraws: 2, targetDraws: 12 } as const;
 // Allow two 60 Hz refresh intervals before waking a stalled worker callback.
 export const streetWebgpuWorkerFrameWakeMilliseconds = 1000 / 30;
 export const streetWebgpuInstancePreparation = {
@@ -397,6 +400,7 @@ export const streetWebgpuTerrainTable = {
   clampMaskBit: 8,
   idleFrames: 180,
   maxGeometryBuildBytes: 32 * 1024 * 1024,
+  textureCopyThresholdBytes: 1536 * 1024 * 1024,
 } as const;
 export const streetWebgpuOrderedMeshBatch = {
   textureBanks: 4,
@@ -411,6 +415,14 @@ export const streetWebgpuOrderedMeshBatch = {
   idleFrames: 180,
 } as const;
 export const streetWebgpuSurfaceMaterialBytes = 64;
+export const streetWebgpuPropMaterial = {
+  texturedWord: 0,
+  fullPaletteWord: 2,
+  normalModeWord: 3,
+  strengthWord: 8,
+  fadeWord: 12,
+  foliageLightingWord: 15,
+} as const;
 export const streetWebgpuSurfaceCutout = {
   parametersWord: 4,
   modeWord: 10,
@@ -539,6 +551,7 @@ export const streetWebgpuCoarseProps = {
 } as const;
 export const streetWebgpuMeshRecovery = {
   foliageRangeMeters: 64,
+  foliageRetryMeters: 20,
   affineMaterials: 3,
   rigidMaterials: 8,
   foliageMaterials: 3,

@@ -1,5 +1,5 @@
 import { streetPipelineClock, streetRendererTrace } from "../inspection/street-pipeline-trace";
-import { streetRigidInstanceLayout } from "./street-instance-layout";
+import { streetRigidInstanceLayout, streetTileVisibilityLayout } from "./street-instance-layout";
 import { skylineCoverageBits } from "./street-stencil-constants";
 import type { StreetWebgpuPreview } from "../webgpu/street-webgpu-preview";
 import type { StreetChunk } from "../assets/street-mesh";
@@ -36,7 +36,13 @@ import {
   terrainSectorLod,
 } from "./street-lod";
 import { indoorFoliageRoom, type IndoorFoliageRoom } from "../foliage/street-indoor-foliage";
-import type { Chunk, VisibilityPlan, VisibilityCell, InstanceRange } from "./street-world-types";
+import type {
+  Chunk,
+  PackedTileCell,
+  VisibilityPlan,
+  VisibilityCell,
+  InstanceRange,
+} from "./street-world-types";
 
 export const compareKeys = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 export const comparePriority = (a: number, b: number) => Math.fround(a) - Math.fround(b);
@@ -89,6 +95,7 @@ type StreetVisibilityInputs = {
   flightTerrain: boolean;
   pass: number;
   cells: Map<string, VisibilityCell> | undefined;
+  packedTileCells: ReadonlyMap<string, PackedTileCell>;
   fallbackCount: number;
   allChunks: Iterable<Chunk>;
   navigation: ReadonlyMap<string, Chunk>;
@@ -98,6 +105,59 @@ type StreetVisibilityInputs = {
   canopyTransformMatches: WeakMap<Chunk, WeakMap<Chunk, boolean>>;
   attachedFamilies: () => ReturnType<typeof buildAttachedLodFamilies>;
 };
+
+function selectTileRanges(
+  chunk: Chunk,
+  view: ReturnType<typeof streetFrustum>,
+  x: number,
+  y: number,
+  horizon: number,
+  radius: number | undefined,
+) {
+  const full = chunk.fullTileRange;
+  if (full) {
+    const bounds = full.bounds;
+    const farX = Math.max(Math.abs(bounds[0] - x), Math.abs(bounds[3] - x));
+    const farY = Math.max(Math.abs(bounds[1] - y), Math.abs(bounds[4] - y));
+    // A batch cut by a frustum plane can still be entirely in range.
+    if (radius !== undefined && Math.hypot(farX, farY) <= radius) radius = undefined;
+    if (farX <= horizon && farY <= horizon && radius === undefined && view.contains(bounds))
+      return full.ranges;
+  }
+  const ranges: InstanceRange[] = [];
+  let prior: InstanceRange | undefined;
+  const cutoff = Math.min(horizon, radius ?? Infinity);
+  const tileCells = chunk.packedTileCells;
+  const data = chunk.visibilityTiles!;
+  const { stride, first: tileFirst, count: tileCount } = streetTileVisibilityLayout;
+  for (let i = 0, offset = 0; offset < data.length; i++, offset += stride) {
+    const cell = tileCells?.[i];
+    if (cell && !cell.visible) continue;
+    if (!cell || cell.coveredRadius >= cutoff) {
+      if (
+        !view.visibleTile(data, horizon, offset) ||
+        (radius !== undefined &&
+          vegetationDistance(
+            x,
+            y,
+            data[offset],
+            data[offset + 1],
+            data[offset + 3],
+            data[offset + 4],
+          ) > radius)
+      )
+        continue;
+    }
+    const first = data[offset + tileFirst],
+      count = data[offset + tileCount];
+    if (prior && prior.first + prior.count === first) prior.count += count;
+    else {
+      prior = { first, count };
+      ranges.push(prior);
+    }
+  }
+  return ranges;
+}
 
 export function selectStreetVisibility(
   camera: StreetStreamView,
@@ -110,6 +170,7 @@ export function selectStreetVisibility(
     flightTerrain,
     pass,
     cells,
+    packedTileCells,
     fallbackCount,
     allChunks,
     navigation,
@@ -142,6 +203,19 @@ export function selectStreetVisibility(
   const terrainInView = streetTerrainFrustum({ ...camera, flightTerrain: flightTerrain });
   const instanceRanges = new Map<Chunk, InstanceRange[]>();
   const packedInView = streetFrustum(camera, 1, camera.farPlane);
+  for (const cell of packedTileCells.values()) {
+    cell.visible = packedInView(cell.bounds, Infinity);
+    if (!cell.visible) continue;
+    const b = cell.bounds;
+    // A completely enclosed cell can bypass per-tile frustum tests
+    // when the batch also reaches its farthest corner in the XY plane.
+    cell.coveredRadius = packedInView.contains(b)
+      ? Math.hypot(
+          Math.max(Math.abs(b[0] - x), Math.abs(b[3] - x)),
+          Math.max(Math.abs(b[1] - y), Math.abs(b[4] - y)),
+        )
+      : Infinity;
+  }
   const interiorRooms = new Map<string, ReturnType<typeof visibleInteriorRooms>>();
   const interiorCamera = new Map<string, InteriorCamera>();
   let interiorLodRooms:
@@ -175,30 +249,18 @@ export function selectStreetVisibility(
       const { mesh } = chunk;
       const { kind } = mesh;
       if (kind === "collision") continue;
-      const foliage =
-        kind === "foliage" || mesh.vegetation !== undefined || mesh.modelName?.startsWith("veg_");
-      const adjustFoliage = foliage && !mesh.vegetationLod?.fallback;
-      const adjustMesh = !foliage && (kind === "structure" || kind === "prop");
-      const distance =
-        bands && (adjustFoliage || (adjustMesh && fixedMeshScale > 1))
-          ? streetDistance(chunk.bounds, camera.eye)
-          : undefined;
-      const foliageScale = !adjustFoliage
+      const { rangeScale } = chunk;
+      const foliage = rangeScale === "vegetation" || rangeScale === "foliage";
+      const scaled = foliage || (rangeScale === "mesh" && fixedMeshScale > 1);
+      const distance = bands && scaled ? streetDistance(chunk.bounds, camera.eye) : undefined;
+      const scale = !scaled
         ? 1
-        : distance === undefined
-          ? fixedFoliageScale
-          : detail!.modelLodScaleAt(distance, true);
-      const meshScale =
-        adjustMesh && fixedMeshScale > 1
-          ? Math.max(1, distance === undefined ? fixedMeshScale : detail!.modelLodScaleAt(distance))
-          : 1;
-      const horizon =
-        chunk.horizon *
-        (foliage
-          ? mesh.vegetation === undefined
-            ? Math.max(1, foliageScale)
-            : foliageScale
-          : meshScale);
+        : distance !== undefined
+          ? detail!.modelLodScaleAt(distance, foliage)
+          : foliage
+            ? fixedFoliageScale
+            : fixedMeshScale;
+      const horizon = chunk.horizon * (rangeScale === "vegetation" ? scale : Math.max(1, scale));
       const scene = mesh.interior?.scene;
       if (scene && !interiorCamera.has(scene.id))
         interiorCamera.set(
@@ -207,8 +269,7 @@ export function selectStreetVisibility(
         );
       const cell = horizon === chunk.horizon ? chunk.visibilityCell : undefined;
       const [left, bottom, , right, top] = chunk.bounds;
-      const radius =
-        mesh.vegetation === undefined ? mesh.drawDistance : mesh.vegetation * foliageScale;
+      const radius = mesh.vegetation === undefined ? mesh.drawDistance : mesh.vegetation * scale;
       if (kind === "terrain") {
         if (!terrainInView(chunk.bounds, mesh.overview)) continue;
       } else if (cell && !cell.visible) continue;
@@ -287,47 +348,18 @@ export function selectStreetVisibility(
         const clip = clipsByMembership.get(key);
         if (clip) interiorClips.set(chunk, clip);
       }
-      const rigidProp = mesh.kind === "prop" && !mesh.instances?.affine;
+      const { rigidProp } = chunk;
       if (chunk.tiles && (!rigidProp || (!cell?.contained && !inView.contains(chunk.bounds)))) {
         const tileInView = mesh.packedSlodCenter ? packedInView : inView;
-        const full = chunk.fullTileRange;
-        let ranges: InstanceRange[] | undefined;
-        if (full) {
-          const bounds = full.bounds;
-          const farX = Math.max(Math.abs(bounds[0] - x), Math.abs(bounds[3] - x));
-          const farY = Math.max(Math.abs(bounds[1] - y), Math.abs(bounds[4] - y));
-          if (
-            farX <= horizon &&
-            farY <= horizon &&
-            (radius === undefined || Math.hypot(farX, farY) <= radius) &&
-            tileInView.contains(bounds)
-          )
-            ranges = full.ranges;
-        }
-        if (!ranges) {
-          ranges = [];
-          // Rigid props keep the batch's distance and LOD policy. Their
-          // tighter bounds only discard instances outside the view.
-          for (const tile of chunk.tiles) {
-            if (
-              !tileInView(tile.bounds, rigidProp ? Infinity : horizon) ||
-              (!rigidProp &&
-                radius !== undefined &&
-                vegetationDistance(
-                  x,
-                  y,
-                  tile.bounds[0],
-                  tile.bounds[1],
-                  tile.bounds[3],
-                  tile.bounds[4],
-                ) > radius)
-            )
-              continue;
-            const prior = ranges.at(-1);
-            if (prior && prior.first + prior.count === tile.first) prior.count += tile.count;
-            else ranges.push({ first: tile.first, count: tile.count });
-          }
-        }
+        // Rigid props only use tile bounds to discard offscreen instances.
+        const ranges = selectTileRanges(
+          chunk,
+          tileInView,
+          x,
+          y,
+          rigidProp ? Infinity : horizon,
+          rigidProp ? undefined : radius,
+        );
         if (!ranges.length && !rigidProp) continue;
         instanceRanges.set(chunk, ranges);
       }
@@ -364,16 +396,10 @@ export function selectStreetVisibility(
       if (canopy?.fallback)
         canopyParents.set(canopy.key, canopyParents.has(canopy.key) ? null : chunk);
       if (canopy?.parent) canopyChildren.push(chunk);
-      if (
-        !canopy &&
-        !mesh.interior &&
-        mesh.modelName &&
-        ((mesh.kind === "foliage" && mesh.instances && !mesh.instances.affine) ||
-          (mesh.kind === "structure" && !mesh.instances && mesh.modelName.startsWith("veg_")))
-      ) {
-        const group = placedFoliage.get(mesh.modelName);
+      if (chunk.placedFoliageName) {
+        const group = placedFoliage.get(chunk.placedFoliageName);
         if (group) group.push(chunk);
-        else placedFoliage.set(mesh.modelName, [chunk]);
+        else placedFoliage.set(chunk.placedFoliageName, [chunk]);
       }
     }
   trace?.(

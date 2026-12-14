@@ -104,6 +104,87 @@ test("persistent visible reloads get a turn even if only one slot becomes free",
   expect(world["nativeReloads"].has(longRequest.serial)).toBeTrue();
 });
 
+test("nearby foliage yields an ordinary turn across handoffs, focus and repeated retries", () => {
+  const { world, inputs, demand, batch } = reloadFixture();
+  const occupied = demand("occupied", "planned");
+  batch();
+  inputs.delete(occupied);
+
+  demand("ordinary", "visible");
+  demand("waiting", "visible");
+  const near = demand("near", "visible");
+  const second = demand("second", "visible");
+  world.nearbyFoliageInputs = new Set([second, near]);
+  demand("planned", "planned");
+  const turn = () => {
+    const requests = batch();
+    expect(requests).toHaveLength(1);
+    const [{ id, serial }] = requests;
+    world.nativeReloads.delete(serial);
+    return id;
+  };
+
+  expect(turn()).toBe("planned");
+  expect(turn()).toBe("near");
+  // The first nearby request failed and its cooldown has elapsed.
+  world.nativeReloadAfter.set(near, 0);
+  const handoff = demand("handoff", "visible");
+  world.nativeLodHandoffInputs.set(handoff, 1);
+  demand("center", "visible");
+  world.nativeReloadFocus.set("center", 0);
+  expect(turn()).toBe("handoff");
+  expect(turn()).toBe("center");
+  expect(turn()).toBe("ordinary");
+  expect(turn()).toBe("second");
+  expect(turn()).toBe("waiting");
+  expect(turn()).toBe("near");
+});
+
+test("a blocked canopy retains its visible turn after a nearby promotion", () => {
+  const { world, inputs, demand, batch } = reloadFixture();
+  const occupied = demand("occupied", "planned");
+  const [initial] = batch();
+  inputs.delete(occupied);
+
+  const waiting = nativeCanopyAtlasPrefix + "waiting";
+  const active = nativeCanopyAtlasPrefix + "planned";
+  demand(waiting, "visible");
+  const near = demand("near", "visible");
+  world.nearbyFoliageInputs = new Set([near]);
+  const [first] = batch();
+  expect(first.id).toBe("near");
+
+  world.nativeReloads.delete(initial.serial);
+  demand(active, "planned");
+  const [canopy] = batch();
+  expect(canopy.id).toBe(active);
+
+  // A second atlas must wait while the planned one is in flight.
+  world.nativeReloads.delete(first.serial);
+  demand("ordinary", "visible");
+  world.nearbyFoliageInputs.add(demand("next", "visible"));
+  expect(batch()[0].id).toBe("ordinary");
+  world.nativeReloads.delete(canopy.serial);
+  expect(batch()[0].id).toBe(waiting);
+});
+
+test("refreshing textures drops the old visible turn and nearby handles", () => {
+  const { world, inputs, demand, batch } = reloadFixture();
+  demand("plan", "planned");
+  demand("ordinary", "visible");
+  const near = demand("near", "visible");
+  world.nearbyFoliageInputs = new Set([near]);
+  expect(batch().map(({ id }) => id)).toEqual(["plan", "near"]);
+
+  world.refreshTextures();
+  inputs.clear();
+  demand("new plan", "planned");
+  demand("new ordinary", "visible");
+  world.nearbyFoliageInputs.add(demand("new near", "visible"));
+  expect(batch().map(({ id }) => id)).toEqual(["new plan", "new near"]);
+  expect(world.nearbyFoliageInputs.has(near)).toBeFalse();
+});
+
 test("two free reload slots serve both lanes while preserving planned priority", () => {
   const { world, demand, batch } = reloadFixture();
   demand("normal plan", "planned");

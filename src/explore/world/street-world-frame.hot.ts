@@ -37,7 +37,7 @@ import { flightTerrainRadius } from "./street-grid";
 import { preferAuthoredWater } from "../water/street-pause-map-water.hot";
 import { roadSurfacePrefix } from "../materials/street-road-material";
 import { uncoveredVegetationRanges } from "../foliage/street-vegetation";
-import { streetTexturePlanning } from "../streaming/street-streaming-constants";
+import { streetTexturePlanTiming } from "./street-texture-plan-timing.hot";
 import {
   streetDistance,
   streetScreenProjector,
@@ -49,6 +49,7 @@ import {
 import { closeMaterialPrefix, streetBudgets } from "../streaming/street-capacity";
 import { clonedPrefabName, singleStreetLodReplacement } from "./street-lod";
 import { plantProjectionScale } from "./street-plant-levels.hot";
+import { hasStreetCanopyDetail } from "./street-canopy-detail.hot";
 import { defaultStreetFov } from "../view/street-destination";
 import {
   streetWaterReflectionCandidate,
@@ -76,6 +77,7 @@ import {
   propLayerTextures,
   nativeMeshFoliage,
 } from "./street-world-render-inputs.hot";
+import { distantTerrainMeters, drawDistantTerrainCell } from "./street-world-terrain-lod.hot";
 import { prepareStreetChunkPainter } from "./street-world-chunk-pass.hot";
 import { finishStreetWorldFrame } from "./street-world-composite.hot";
 
@@ -155,6 +157,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         flightTerrain: this.flightTerrain,
         pass: ++this.visibilityPass,
         cells: this.visibilityCells,
+        packedTileCells: this.packedTileCells,
         fallbackCount: this.visibilityFallback.size,
         allChunks: this.chunks.values(),
         navigation: this.navigation,
@@ -199,12 +202,8 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       ? [legacyGl.drawingBufferWidth, legacyGl.drawingBufferHeight]
       : viewport;
     const projectCanopyBounds = nativeRenderer ? streetScreenProjector(camera) : undefined;
-    const needsCanopyDetail = (bounds: Bounds) => {
-      if (
-        streetDistance(bounds, eye) >= streetWebgpuCanopyResidency.detailRangeMeters ** 2 ||
-        !inView(bounds)
-      )
-        return false;
+    const projectedCanopyDetail = (bounds: Bounds) => {
+      if (!inView(bounds)) return false;
       const screen = projectCanopyBounds?.(bounds);
       // A close visible tile can straddle the near plane even if much of
       // its canopy is on screen. Do not reject it as unprojectable.
@@ -215,16 +214,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       );
     };
     const hasVisibleCanopyDetail = (chunk: Chunk, ranges: InstanceRange[] | undefined) =>
-      chunk.tiles?.length
-        ? chunk.tiles.some(
-            ({ first, count, bounds }) =>
-              (!ranges ||
-                ranges.some(
-                  (range) => first < range.first + range.count && range.first < first + count,
-                )) &&
-              needsCanopyDetail(bounds),
-          )
-        : needsCanopyDetail(chunk.bounds);
+      hasStreetCanopyDetail(chunk, ranges, eye, projectedCanopyDetail);
     legacyGl?.activeTexture(legacyGl.TEXTURE1);
     const canopySampleCoverage = legacyGl
       ? (this.canopySampleCoverage ??= legacyGl.getParameter(legacyGl.SAMPLES) > 1)
@@ -761,43 +751,17 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       previous = this.textureView;
     const cameraOcclusion = occluded?.size ? occluded : undefined;
     // A solid proof validated later in the frame cannot trim this texture plan.
-    if (previous && previous.cameraOcclusion !== cameraOcclusion) this.textureSelectionDirty = true;
     const centerCutout = this.focusCutoutProof?.hits[0]?.span;
-    const planInterval =
-      nativeRenderer && !this.loading
-        ? streetTexturePlanning.warmWebgpuMilliseconds
-        : streetTexturePlanning.regularMilliseconds;
-    const changed =
-      previous &&
-      (x !== previous.x ||
-        y !== previous.y ||
-        z !== previous.z ||
-        yaw !== previous.yaw ||
-        pitch !== previous.pitch);
-    // Retain small camera changes until the throttled replan can run, even if
-    // nothing else will redraw the settled view.
-    if (changed || (previous && fov !== previous.fov)) this.textureSelectionDirty = true;
-    if (
-      previous &&
-      (readyParents.size !== previous.readyParents.size ||
-        [...readyParents].some((parent) => !previous.readyParents.has(parent)))
-    )
-      this.textureSelectionDirty = true;
-    // Keep refilling the existing queues during small movements. The first view,
-    // larger camera changes and viewport resizes still need current priorities.
-    if (
-      !previous ||
-      (centerCutout && centerCutout !== previous.centerCutout) ||
-      (!moving && previous.deferredEdgeSamples) ||
-      aspect !== previous.aspect ||
-      camera.pixelHeight !== previous.pixelHeight ||
-      Math.abs(fov - previous.fov) > streetTexturePlanning.immediateZoomDegrees ||
-      (previous.x - x) ** 2 + (previous.y - y) ** 2 + (previous.z - z) ** 2 >
-        streetTexturePlanning.immediateMoveMeters ** 2 ||
-      Math.abs(previous.yaw - yaw) + Math.abs(previous.pitch - pitch) >
-        streetTexturePlanning.immediateTurnRadians ||
-      (time - previous.time >= planInterval && this.textureSelectionDirty)
-    ) {
+    const { interval: planInterval, due } = streetTexturePlanTiming(
+      this,
+      camera,
+      moving,
+      time,
+      readyParents,
+      cameraOcclusion,
+      centerCutout,
+    );
+    if (due) {
       const preload = streetFrustum(camera, 1.18);
       const approaching = this.usesNativeRenderer
         ? []
@@ -1187,6 +1151,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
     const motionOcclusion = moving ? validGarageMotion : undefined;
     const handoffParents = new Map<Chunk, Chunk>();
     this.nativeLodHandoffInputs.clear();
+    this.nearbyFoliageInputs?.clear();
     if (preview && !drawLegacyOpaque && !preview.filtersInspectedScene)
       for (const [parent, children] of replacements) {
         const [child] = children;
@@ -1208,6 +1173,10 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         )
           handoffParents.set(child, parent);
       }
+    const terrainLimit =
+      preview && stencil && !drawLegacyOpaque
+        ? distantTerrainMeters(preview, frameHeight, fov)
+        : Infinity;
     let collectingTerrain = Boolean(preview);
     const paintChunk = prepareStreetChunkPainter({
       get vegetationDraws() {
@@ -1627,6 +1596,20 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       // Foliage occludes by depth. Building receivers keep priority over district proxies.
       const interiorClip = interiorLodClip ?? visibility.interiorClips.get(chunk);
       useInteriorClip(interiorClip);
+      if (ground && preview) {
+        // A successful base draw already covered this fallback in the detail pass.
+        if (fallback && gpu.distantTerrainFrame === this.frame) continue;
+        if (
+          !fallback &&
+          !interiorClip &&
+          chunk.drawDistance >= terrainLimit * terrainLimit &&
+          drawDistantTerrainCell(this, preview, chunk, fallbackTerrain, terrainLimit)
+        ) {
+          groundDraws++;
+          draws++;
+          continue;
+        }
+      }
       const surface =
         foliage || chunk.mesh.kind === "navigation"
           ? 0
