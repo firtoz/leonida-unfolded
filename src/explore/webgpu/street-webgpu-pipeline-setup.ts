@@ -461,6 +461,8 @@ export async function prepareStreetWebgpu(
       rigidPaletteNormal: "vertexRigidPaletteNormal",
       maskedPalette: "vertexMain",
       maskedPaletteNormal: "vertexPropNormal",
+      rigidMaskedPalette: "vertexRigid",
+      rigidMaskedPaletteNormal: "vertexRigidNormal",
       affine: "vertexAffine",
       affineNormal: "vertexAffineNormal",
       packedTint: "vertexPackedTint",
@@ -500,18 +502,22 @@ export async function prepareStreetWebgpu(
         prop === "rigidNormal" ||
         prop === "rigidPaletteNormal" ||
         prop === "maskedPaletteNormal" ||
+        prop === "rigidMaskedPaletteNormal" ||
         prop === "affineNormal" ||
         prop === "packedTintNormal";
       const hasPackedTint = prop === "packedTint" || prop === "packedTintNormal";
       const hasPalette = prop === "rigidPalette" || prop === "rigidPaletteNormal";
-      const hasMaskedPalette = prop === "maskedPalette" || prop === "maskedPaletteNormal";
+      const rigidMaskedPalette =
+        prop === "rigidMaskedPalette" || prop === "rigidMaskedPaletteNormal";
+      const hasMaskedPalette =
+        rigidMaskedPalette || prop === "maskedPalette" || prop === "maskedPaletteNormal";
       const affine = prop === "affine" || prop === "affineNormal";
       const instances =
         hasPackedTint || (affine && !layered)
           ? affineControlsBuffer
           : affine
             ? streetWebgpuAffineVertexBuffer
-            : prop === "rigid" || prop === "rigidNormal" || hasPalette
+            : prop === "rigid" || prop === "rigidNormal" || hasPalette || rigidMaskedPalette
               ? streetWebgpuRigidVertexBuffer
               : undefined;
       const compactDecal = layered === "compactDecal";
@@ -1327,6 +1333,8 @@ ${bindings
         "rigidPaletteNormal",
         "maskedPalette",
         "maskedPaletteNormal",
+        "rigidMaskedPalette",
+        "rigidMaskedPaletteNormal",
         "affine",
         "affineNormal",
         "packedTint",

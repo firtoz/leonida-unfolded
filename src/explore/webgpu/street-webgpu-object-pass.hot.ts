@@ -631,7 +631,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     const palette = prop?.instancePalette;
     const maskedPalette = prop?.maskedPalette;
     if (palette && (!instances || instances.affine)) return false;
-    if (maskedPalette && (instances || !texture)) return false;
+    if (maskedPalette && (instances?.affine || !texture)) return false;
     const propMode = packedTint
       ? tangents
         ? "packedTintNormal"
@@ -641,9 +641,13 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
           ? "rigidPaletteNormal"
           : "rigidPalette"
         : maskedPalette
-          ? tangents
-            ? "maskedPaletteNormal"
-            : "maskedPalette"
+          ? poses
+            ? tangents
+              ? "rigidMaskedPaletteNormal"
+              : "rigidMaskedPalette"
+            : tangents
+              ? "maskedPaletteNormal"
+              : "maskedPalette"
           : instances?.affine
             ? tangents
               ? "affineNormal"
