@@ -383,6 +383,8 @@ fn fallbackColor(v: Vertex, n: vec3<f32>, distance: f32) -> vec3<f32> {
 fn projectedVertex(v: Vertex) -> bool {
   return (v.flags & ${streetWebgpuVertexFlags.projected}u) != 0u;
 }
+// Set on skyline stand-in pipelines so nearby detail wins at any distance.
+override skylineDepthOffset: f32 = 0.0;
 fn buildVertex(point: vec4<f32>, uv: vec2<f32>,
   normal: vec4<f32>, tint: vec4<f32>, atlasIndex: u32) -> Vertex {
   var color = tint;
@@ -397,7 +399,9 @@ fn buildVertex(point: vec4<f32>, uv: vec2<f32>,
   let decalOffset = select(vec3(0.0),safeNormalize(normal.xyz) * ${streetFrontDecalNormalOffsetMeters},frontOnlyDecal);
   let navigationOffset = select(0.0,${streetNavigationStyle.offsetMeters},point.w == ${streetNavigationStyle.materialId}.0);
   let clipPoint = point.xyz + decalOffset + vec3(0.0,0.0,navigationOffset);
-  return Vertex(frame.camera * vec4(clipPoint, 1.0), materialUv, point.xyz, normal.xyz, color, point.w, u32(atlasIndex != 0u) * ${streetWebgpuVertexFlags.projected}u, vec4(vec3(0.0),normal.w * ${streetWebgpuOpacitySnormDecode}), vec4f(0.), vec3f(0.), vec4(0.0), vec4f(materialUv,0.0,0.0), vec4(0.0), vec4(0.0), vec4f(0.0, 1.0, 0.0, 0.0), 1.0);
+  var clip = frame.camera * vec4(clipPoint, 1.0);
+  clip.z -= skylineDepthOffset * clip.w;
+  return Vertex(clip, materialUv, point.xyz, normal.xyz, color, point.w, u32(atlasIndex != 0u) * ${streetWebgpuVertexFlags.projected}u, vec4(vec3(0.0),normal.w * ${streetWebgpuOpacitySnormDecode}), vec4f(0.), vec3f(0.), vec4(0.0), vec4f(materialUv,0.0,0.0), vec4(0.0), vec4(0.0), vec4f(0.0, 1.0, 0.0, 0.0), 1.0);
 }
 @vertex fn vertexMain(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
   @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>,

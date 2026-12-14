@@ -29,7 +29,6 @@ import {
 import {
   streetCameraClipDepths,
   streetReversedDepthProjection,
-  streetWebgpuProjection,
 } from "../view/street-camera-projection.hot";
 import type { StreetLighting } from "../lighting/street-lighting";
 import type { StreetChunk } from "../assets/street-mesh";

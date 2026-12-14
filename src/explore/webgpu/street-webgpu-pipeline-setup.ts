@@ -48,6 +48,7 @@ import {
   streetWebgpuDepthBiasUnits,
   streetWebgpuDepthCompare,
   streetWebgpuDepthFormat,
+  streetWebgpuSkylineDepthOffset,
   streetWebgpuResidency,
   type StreetWebgpuResidency,
   streetWebgpuFrameGpuFloats,
@@ -720,13 +721,9 @@ export async function prepareStreetWebgpu(
           depthWriteEnabled: !state.blend,
           depthCompare: streetWebgpuDepthCompare,
           // Negated: with reversed depth a positive bias moves toward the eye.
+          // Skylines take their constant offset in the vertex shader instead.
           depthBias:
-            -streetWebgpuDepthBiasUnits *
-            (state.blend
-              ? streetDecalDepthBias.constant
-              : offsetSkyline
-                ? streetSkylineDepthBias.constant
-                : 0),
+            -streetWebgpuDepthBiasUnits * (state.blend ? streetDecalDepthBias.constant : 0),
           depthBiasSlopeScale: -(state.blend
             ? streetDecalDepthBias.slope
             : offsetSkyline
@@ -1298,6 +1295,14 @@ ${bindings
           undefined,
           state.offset,
         );
+        if (state.offset)
+          descriptor.vertex = {
+            ...descriptor.vertex,
+            constants: {
+              ...descriptor.vertex.constants,
+              skylineDepthOffset: streetWebgpuSkylineDepthOffset,
+            },
+          };
         variant = device.createRenderPipeline(descriptor);
         descriptors.set(variant, descriptor);
         skylineVariants.set(key, variant);

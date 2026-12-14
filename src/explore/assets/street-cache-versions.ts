@@ -3,6 +3,7 @@ export const streetMeshCacheVersions = {
   detailedTerrain: 95,
   overviewTerrain: 8,
   materialObject: 71,
+  roadMaterial: 1,
   bridgeMaterial: 2,
   object: 34,
   inlandWater: 2,
