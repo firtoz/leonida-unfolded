@@ -109,8 +109,7 @@ export class TerrainView {
   angle = 0;
   private native: NativeView | null = null;
   showNative = false;
-  previewNative = false;
-  private parts: NativeView[] = [];
+  expectNative = false;
   private riseSince: number | undefined;
   private readonly reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   tilt = 0;
@@ -260,18 +259,6 @@ export class TerrainView {
     this.draw();
   }
 
-  // Pieces of a map that is still being read. The full scene replaces them.
-  installNativePart(scene: NativeScene) {
-    this.parts.push(new NativeView(this.gl, scene));
-    this.draw();
-  }
-
-  clearNativeParts() {
-    for (const view of this.parts) view.dispose();
-    this.parts = [];
-    this.draw();
-  }
-
   // How far the land has risen, from 0 to 1. Only the first showing animates.
   private rise() {
     const now = performance.now();
@@ -288,7 +275,6 @@ export class TerrainView {
     const next = new NativeView(this.gl, scene);
     this.native?.dispose();
     this.native = next;
-    this.clearNativeParts();
     this.draw();
   }
 
@@ -586,9 +572,8 @@ export class TerrainView {
     this.depth.begin(w, h);
     gl.viewport(0, 0, w, h);
     const native = this.showNative ? this.native : null;
-    const parts = !native && this.previewNative ? this.parts : [];
     // The sea is there from the start, ready for the land to arrive.
-    if (native || this.previewNative)
+    if (native || this.expectNative)
       gl.clearColor(ocean[0] / 255, ocean[1] / 255, ocean[2] / 255, 1);
     else gl.clearColor(0.09, 0.067, 0.137, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
@@ -620,11 +605,9 @@ export class TerrainView {
       this.drawOverlay(overlay);
       gl.disable(gl.BLEND);
     }
-    const views = native ? [native] : parts;
-    if (views.length) {
+    if (native) {
       gl.clear(gl.DEPTH_BUFFER_BIT);
-      const risen = this.rise();
-      for (const view of views) view.paint(camera, overlay, this.roadRect, this.roadOpacity, risen);
+      native.paint(camera, overlay, this.roadRect, this.roadOpacity, this.rise());
     }
     this.depth.present();
     this.afterPaint();
@@ -633,7 +616,6 @@ export class TerrainView {
   dispose() {
     this.cancelDraw();
     this.resize.disconnect();
-    for (const view of this.parts) view.dispose();
     this.native?.dispose();
     this.depth.dispose();
     for (const texture of this.textures) this.gl.deleteTexture(texture);

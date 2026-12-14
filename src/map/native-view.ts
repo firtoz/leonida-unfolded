@@ -112,20 +112,6 @@ function classify(bounds: Bounds, planes: Plane[]) {
   return fullyVisible ? 1 : 0;
 }
 
-// Every piece of a loading map shares one program.
-const programs = new WeakMap<
-  WebGL2RenderingContext,
-  { program: WebGLProgram; uniform: ReturnType<typeof uniforms> }
->();
-function nativeProgram(gl: WebGL2RenderingContext) {
-  let shared = programs.get(gl);
-  if (!shared) {
-    const program = makeProgram(gl, vertex, fragment);
-    programs.set(gl, (shared = { program, uniform: uniforms(gl, program) }));
-  }
-  return shared;
-}
-
 export class NativeView {
   private readonly program: WebGLProgram;
   private readonly vao: WebGLVertexArrayObject;
@@ -138,9 +124,8 @@ export class NativeView {
     private readonly gl: WebGL2RenderingContext,
     scene: NativeScene,
   ) {
-    const shared = nativeProgram(gl);
-    this.program = shared.program;
-    this.uniform = shared.uniform;
+    this.program = makeProgram(gl, vertex, fragment);
+    this.uniform = uniforms(gl, this.program);
     this.tiles = scene.tiles;
     this.vao = gl.createVertexArray();
     this.vertices = gl.createBuffer();
@@ -212,5 +197,6 @@ export class NativeView {
     gl.deleteBuffer(this.vertices);
     gl.deleteBuffer(this.indices);
     gl.deleteVertexArray(this.vao);
+    gl.deleteProgram(this.program);
   }
 }

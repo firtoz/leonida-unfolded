@@ -159,7 +159,6 @@ export type Event =
   | { kind: "places"; places: Place[] }
   | { kind: "roadNames"; roads: NamedRoad[] }
   | { kind: "nativeProgress"; done: number; total: number }
-  | { kind: "nativeMapPart"; scene: NativeScene }
   | { kind: "nativeMap"; scene: NativeScene }
   | { kind: "nativeMapEntries"; buildings: number; vertices: Uint32Array<ArrayBuffer> }
   | { kind: "nativeMapDone" }

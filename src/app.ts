@@ -482,7 +482,6 @@ let worker: Worker | null = null,
 let pauseMapWorker: Worker | null = null;
 // The pause map has its own worker, so it keeps loading behind Explore.
 let nativeWorker: Worker | null = null;
-let heldNativeParts: NativeScene[] = [];
 let images: Images | null = null,
   readyEvent: Extract<Event, { kind: "ready" }> | null = null;
 let imageryRequest: Promise<boolean> | null = null,
@@ -672,7 +671,6 @@ function stopNativeMapWorker() {
   nativeWorker?.terminate();
   nativeWorker = null;
   nativeLoading = false;
-  heldNativeParts = [];
   loading.clear("native");
 }
 
@@ -743,7 +741,6 @@ function changedInputs() {
   pendingNativeTextureReloads.clear();
   stopPauseMapWorker();
   stopNativeMapWorker();
-  terrain?.clearNativeParts();
   importToken++;
   worker?.terminate();
   worker = null;
@@ -1106,13 +1103,8 @@ function handle(event: Event) {
         total: event.total,
       });
       break;
-    case "nativeMapPart":
-      if (terrain) terrain.installNativePart(event.scene);
-      else heldNativeParts.push(event.scene);
-      break;
     case "nativeMap":
       loading.clear("native");
-      heldNativeParts = [];
       nativeScene = event.scene;
       street?.refreshImagery();
       if (terrain) {
@@ -1790,8 +1782,6 @@ function syncProjection(force = false) {
         );
         terrain.afterPaint = drawDistricts;
         if (terrainSource) terrain.installHeight(terrainSource);
-        for (const part of heldNativeParts) terrain.installNativePart(part);
-        heldNativeParts = [];
         const roads = board.rasters.get("roads");
         if (roads) terrain.installRoads(roads.image, roads.rect);
       } catch (error) {
@@ -1827,7 +1817,7 @@ function syncProjection(force = false) {
       }
     }
     terrain.showNative = native && nativeReady;
-    terrain.previewNative = native;
+    terrain.expectNative = native;
     terrain.roadOpacity = board.opacity.roads;
   } else if (board.projected && terrain) {
     board.scale = terrain.scale;
@@ -1857,7 +1847,6 @@ function syncProjection(force = false) {
 
 function nativeFailed(message: string) {
   stopNativeMapWorker();
-  terrain?.clearNativeParts();
   nativeScene = null;
   nativeReady = false;
   if (board?.opacity.native) {

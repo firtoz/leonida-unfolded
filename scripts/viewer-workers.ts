@@ -2,7 +2,7 @@
 export const viewerWorkers = {
   worker: "viewer/viewer.disk.worker",
   "street-render-worker": "explore/webgpu/street-render.hot.worker",
-  "pause-map-decode-worker": "map/pause-map-decode.disk.worker",
+  "pause-map-search-worker": "map/pause-map-search.disk.worker",
   "street-scan-worker": "explore/index/street-scan.disk.worker",
   "street-cloud-worker": "explore/environment/street-cloud.disk.worker",
   "street-ocean-worker": "explore/water/street-ocean.disk.worker",

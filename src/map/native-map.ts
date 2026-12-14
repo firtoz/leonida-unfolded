@@ -172,9 +172,10 @@ function mesh(g: DataView, v: number, i: number, bounds: number[], name: string)
   };
 }
 
-// The name determines the layer. Placement and geometry come from its drawable.
-function drawables(metadata: Uint8Array) {
-  const m = view(metadata);
+export function resourceParts(metadata: Uint8Array, graphicsBytes: Uint8Array) {
+  const bytes = text.decode(metadata),
+    m = view(metadata),
+    g = view(graphicsBytes);
   const refs = new Map<number, number>();
   for (let at = 0; at + 8 <= m.byteLength; at += 8) {
     const target = m.getUint32(at, true);
@@ -186,40 +187,19 @@ function drawables(metadata: Uint8Array) {
     )
       refs.set(target - system, at);
   }
-  const found: { name: string; model: number; bounds: number[] }[] = [];
-  for (const match of text.decode(metadata).matchAll(/maptile_3d01_([a-z_]+)\.#dr\0/g)) {
+  const parts: NativePart[] = [];
+  for (const match of bytes.matchAll(/maptile_3d01_([a-z_]+)\.#dr\0/g)) {
     const name = match[1];
     if (name.startsWith("reflections")) continue;
+    // The name determines the layer. Placement and geometry come from its drawable.
     const ref = refs.get(match.index);
     if (ref === undefined || ref < 0xa8)
       throw new Error("Missing pause-map drawable name reference.");
     const model = pointer(m, ref - 0x58, system, 16);
-    const bounds = Array.from({ length: 8 }, (_, i) => m.getFloat32(ref - 0x78 + i * 4, true));
-    found.push({ name, model, bounds });
-  }
-  return found;
-}
-
-// The north-west corner of a resource in map cells, and whether it is only open
-// ocean. Both come from the metadata, without reading any geometry.
-export function resourceArea(metadata: Uint8Array) {
-  const found = drawables(metadata);
-  if (!found.length) return;
-  return {
-    x: Math.min(...found.map(({ bounds }) => bounds[0])) / CELL,
-    y: -Math.max(...found.map(({ bounds }) => bounds[5])) / CELL,
-    ocean: found.every(({ name }) => name === "water_std"),
-  };
-}
-
-export function resourceParts(metadata: Uint8Array, graphicsBytes: Uint8Array) {
-  const m = view(metadata),
-    g = view(graphicsBytes);
-  const parts: NativePart[] = [];
-  for (const { name, model, bounds } of drawables(metadata)) {
     const count = m.getUint16(model + 8, true);
     if (count < 1 || count > 32) throw new Error("Invalid pause-map drawable part count.");
     const list = pointer(m, model, system, count * 8);
+    const bounds = Array.from({ length: 8 }, (_, i) => m.getFloat32(ref - 0x78 + i * 4, true));
     for (let j = 0; j < count; j++) {
       const entry = list + j * 8;
       if (!m.getUint32(entry, true)) continue;

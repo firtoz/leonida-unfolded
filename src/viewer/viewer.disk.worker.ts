@@ -29,7 +29,7 @@ import {
 import { overviewLayers } from "../map/layers";
 import { loadDistricts, loadEnglish } from "../map/districts";
 import { loadPlaces } from "../map/places";
-import { loadNativeMap, decodeInWorkers } from "../map/native-map.disk";
+import { loadNativeMap, searchInWorkers } from "../map/native-map.disk";
 import type { NativePart } from "../map/native-spatial";
 import { bc1, bitmap, sample, type Image } from "../textures/texture";
 import { readMip } from "../textures/texture-pack.disk";
@@ -706,11 +706,7 @@ worker.onmessage = (event: MessageEvent<Request>) => {
         if (active()) send({ kind: "nativeProgress", done, total });
       },
       entries ? (part, first) => buildingParts.set(part, first) : undefined,
-      (scene) => {
-        if (active())
-          send({ kind: "nativeMapPart", scene }, [scene.vertices, scene.indices.buffer]);
-      },
-      decodeInWorkers,
+      searchInWorkers(),
     )
       .then(async (scene) => {
         if (!active()) return;
