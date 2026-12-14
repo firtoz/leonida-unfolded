@@ -44,6 +44,8 @@ import { streetDecalDepthBias } from "../materials/street-material-constants";
 import {
   streetWebgpuBindless,
   streetWebgpuDecalVertexLayout,
+  streetWebgpuDepthBiasUnits,
+  streetWebgpuDepthCompare,
   streetWebgpuDepthFormat,
   streetWebgpuResidency,
   type StreetWebgpuResidency,
@@ -135,7 +137,7 @@ export async function prepareStreetWebgpu(
         streetWebgpuLocalShadowMapTextureCount;
   const bindlessFeature = streetWebgpuBindless.feature as GPUFeatureName;
   const useBindless = enableBindless && adapter.features.has(bindlessFeature);
-  const requiredFeatures: GPUFeatureName[] = ["texture-compression-bc"];
+  const requiredFeatures: GPUFeatureName[] = ["texture-compression-bc", "depth32float-stencil8"];
   if (useBindless) requiredFeatures.push(bindlessFeature);
   if (adapter.features.has("timestamp-query")) requiredFeatures.push("timestamp-query");
   const otherTerrainTextures =
@@ -711,17 +713,20 @@ export async function prepareStreetWebgpu(
         depthStencil: {
           format: streetWebgpuDepthFormat,
           depthWriteEnabled: !state.blend,
-          depthCompare: "less",
-          depthBias: state.blend
-            ? streetDecalDepthBias.constant
-            : offsetSkyline
-              ? streetSkylineDepthBias.constant
-              : 0,
-          depthBiasSlopeScale: state.blend
+          depthCompare: streetWebgpuDepthCompare,
+          // Negated: with reversed depth a positive bias moves toward the eye.
+          depthBias:
+            -streetWebgpuDepthBiasUnits *
+            (state.blend
+              ? streetDecalDepthBias.constant
+              : offsetSkyline
+                ? streetSkylineDepthBias.constant
+                : 0),
+          depthBiasSlopeScale: -(state.blend
             ? streetDecalDepthBias.slope
             : offsetSkyline
               ? streetSkylineDepthBias.slope
-              : 0,
+              : 0),
           stencilFront: stencilFace,
           stencilBack: stencilFace,
           stencilReadMask: state.readMask ?? 0,
@@ -1406,7 +1411,7 @@ ${bindings
       primitive: { topology: "triangle-list" },
       depthStencil: {
         format: streetWebgpuDepthFormat,
-        depthCompare: "less",
+        depthCompare: streetWebgpuDepthCompare,
         depthWriteEnabled: true,
         stencilWriteMask: 0,
       },

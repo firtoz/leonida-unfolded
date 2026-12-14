@@ -27,12 +27,14 @@ import {
 } from "./street-webgpu-shadows";
 import {
   streetCameraClipDepths,
+  streetReversedDepthProjection,
   streetWebgpuProjection,
 } from "../view/street-camera-projection.hot";
 import type { StreetLighting } from "../lighting/street-lighting";
 import type { StreetChunk } from "../assets/street-mesh";
 import {
   streetWebgpuFoliageEdgePass,
+  streetWebgpuDepthClear,
   streetWebgpuDepthFormat,
   streetWebgpuMaxFramesInFlight,
   streetWebgpuFrameQuality,
@@ -228,7 +230,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
       this.depthView = this.depth.createView();
     }
     const uniform = this.frameUniform;
-    uniform.set(streetWebgpuProjection(camera));
+    uniform.set(streetReversedDepthProjection(camera));
     uniform.set(camera.eye, 16);
     uniform[19] = Number(Boolean(lighting));
     uniform[23] = lighting?.plantWind?.[0] ?? 0;
@@ -400,7 +402,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
       ],
       depthStencilAttachment: {
         view: this.depthView!,
-        depthClearValue: 1,
+        depthClearValue: streetWebgpuDepthClear,
         depthLoadOp: "clear",
         depthStoreOp: "store",
         stencilClearValue: 0,

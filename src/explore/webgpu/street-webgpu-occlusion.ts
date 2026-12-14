@@ -9,6 +9,8 @@ import type { StreetChunk } from "../assets/street-mesh";
 import { streetScreenProjector, type StreetStreamView } from "../streaming/street-priority";
 import { sameStreetShadowContributionVolumes } from "../lighting/street-shadows";
 import {
+  streetWebgpuDepthClear,
+  streetWebgpuDepthCompare,
   streetWebgpuOcclusion as settings,
   streetWebgpuVertexLayout,
 } from "./street-webgpu-constants";
@@ -23,7 +25,7 @@ fn focusDepth(index: u32, dimensions: vec2u) -> f32 {
     ${surfaceSamples.map(([x, y]) => `vec2f(${x},${y})`).join(", ")}
   );
   let pixel = vec2i(vec2f(dimensions) * (vec2f(0.5) + offsets[index] * vec2f(0.5, -0.5)));
-  return textureLoad(depth, pixel, 0);
+  return 1.0 - textureLoad(depth, pixel, 0);
 }
 
 @compute @workgroup_size(${surfaceSamples.length})
@@ -44,7 +46,7 @@ fn main(
     for (var x = lane.x; x < ${settings.tilePixels}u; x += ${settings.lanesPerGroup}u) {
       let at = start + vec2u(x, y);
       if (all(at < dimensions)) {
-        value = max(value, textureLoad(depth, vec2i(at), 0));
+        value = max(value, 1.0 - textureLoad(depth, vec2i(at), 0));
       }
     }
   }
@@ -470,7 +472,11 @@ export class StreetWebgpuSolidDepth {
           ],
         },
         primitive: { cullMode },
-        depthStencil: { format: "depth32float", depthWriteEnabled: true, depthCompare: "less" },
+        depthStencil: {
+          format: "depth32float",
+          depthWriteEnabled: true,
+          depthCompare: streetWebgpuDepthCompare,
+        },
       }),
     );
   }
@@ -494,7 +500,7 @@ export class StreetWebgpuSolidDepth {
       colorAttachments: [],
       depthStencilAttachment: {
         view: this.depth.createView(),
-        depthClearValue: 1,
+        depthClearValue: streetWebgpuDepthClear,
         depthLoadOp: "clear",
         depthStoreOp: "store",
       },

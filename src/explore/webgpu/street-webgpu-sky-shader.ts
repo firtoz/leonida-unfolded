@@ -327,7 +327,7 @@ struct SkyView { orientation: vec4<f32>, scale: vec4<f32>, sun: vec4<f32>, sunli
 @group(0) @binding(1) var environment: texture_2d<f32>;
 @group(0) @binding(2) var previous: texture_2d<f32>;
 @group(0) @binding(3) var linearSky: sampler;
-@vertex fn vertexMain(@builtin(vertex_index) i: u32) -> Screen { return fullscreenVertex(i,1.0); }
+@vertex fn vertexMain(@builtin(vertex_index) i: u32) -> Screen { return fullscreenVertex(i,0.0); }
 @fragment fn fragmentMain(v: Screen) -> @location(0) vec4<f32> {
   let screenPoint=v.point*view.scale.xy;
   let heading=view.orientation.xy;

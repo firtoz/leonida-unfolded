@@ -13,7 +13,11 @@ import {
   streetSkyEnvironment,
 } from "../environment/street-sky-constants";
 import { streetSkyScatteringAltitudes } from "../environment/street-sky-scattering";
-import { streetWebgpuDepthFormat, streetWebgpuFrameFloats } from "./street-webgpu-constants";
+import {
+  streetWebgpuDepthCompare,
+  streetWebgpuDepthFormat,
+  streetWebgpuFrameFloats,
+} from "./street-webgpu-constants";
 import {
   streetWebgpuSkyIrradianceBytes,
   streetWebgpuSkyIrradianceProjection,
@@ -155,7 +159,7 @@ export class StreetWebgpuSky {
             ? {
                 format: streetWebgpuDepthFormat,
                 depthWriteEnabled: false,
-                depthCompare: "less-equal",
+                depthCompare: `${streetWebgpuDepthCompare}-equal`,
               }
             : undefined,
       });

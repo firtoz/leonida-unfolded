@@ -202,7 +202,7 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
   var depth=select(select(${streetWaterOpticalDepth.inlandFallbackMeters},max(v.uv.x,0.0),previewBed),max(0.0,v.uv.x),ocean);
   let hasBackdrop=water.viewport.z>0.0;
   var waterHasBottom=water.viewport.w==0.0;
-  let plane=waterDistance(v.position.z);
+  let plane=waterDistance(1.0-v.position.z);
   if(hasBackdrop&&ocean&&depth<26.0){
     let sampled=textureLoad(opaqueDepth,vec2<i32>(v.position.xy),0).r;
     let actual=(waterDistance(sampled)-plane)*(frame.eye.z-v.world.z)/max(plane,.01);
