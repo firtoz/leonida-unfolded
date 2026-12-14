@@ -5,11 +5,20 @@ import {
   terrainWeightPrefix,
   type TerrainLayers,
 } from "../src/explore/terrain/street-terrain-material";
+import { streetTexturePlanning } from "../src/explore/streaming/street-streaming-constants";
 import { StreetTerrainTextures } from "../src/explore/world/street-world-terrain-layers.hot";
 import type { StreetDrawSpan, Chunk } from "../src/explore/world/street-world-types";
 
 const handle = (): StreetTextureHandle => ({ webgl: null });
-const mesh = { terrainTangents: new Float32Array(4) } as Chunk["mesh"];
+const mesh: Chunk["mesh"] = {
+  id: "tile",
+  kind: "terrain",
+  origin: [0, 0, 0],
+  bounds: [0, 0, 0, 1, 1, 1],
+  vertices: new Float32Array(4),
+  indices: new Uint16Array([0, 0, 0]),
+  terrainTangents: new Int16Array(4),
+};
 const colors = ["a", "b", "c", "d"];
 const mask = terrainWeightPrefix + "test";
 const heights = ["h1", "h2", "h3", "h4"];
@@ -101,4 +110,58 @@ test("static terrain waits for every required normal", () => {
   assert.equal(resolve()?.readySpxNormals, false);
   textures.set("left", handle());
   assert.equal(resolve()?.readySpxNormals, true);
+});
+
+test("unrelated arrivals keep layer selections across the change history boundary", () => {
+  const textures = loaded();
+  const material = { textures: [mask, ...colors] } as TerrainLayers;
+  const late = { ...span };
+  const resolve = (key = span) =>
+    textures.resolve(mesh, key, material, true, true, undefined, undefined);
+  const first = resolve()!;
+  const earlier = resolve(late)!;
+  for (let i = 0; i < streetTexturePlanning.terrainLayerHistoryEntries; i++)
+    textures.set("unrelated", handle());
+  assert.equal(resolve(), first);
+  textures.delete("unrelated");
+  assert.equal(resolve(), first);
+  assert.notEqual(resolve(late), earlier);
+  const color = handle();
+  textures.set("b", color);
+  for (let i = 1; i < streetTexturePlanning.terrainLayerHistoryEntries; i++)
+    textures.set("unrelated", handle());
+  assert.equal(resolve()!.inputs.colors[1], color);
+  textures.delete(mask);
+  for (let i = 0; i < streetTexturePlanning.terrainLayerHistoryEntries; i++)
+    textures.set("unrelated", handle());
+  assert.equal(resolve(), undefined);
+});
+
+test("terrain changes replace only selections using those inputs", () => {
+  const textures = loaded();
+  const material = {
+    textures: [mask, ...colors],
+    parallax: { control: "control" },
+    tint: { texture: "tint" },
+    normals: { textures: ["normal"], strength: [1, 0, 0, 0] },
+    surfaceNormal: { texture: "rough" },
+    detail: { textures: ["x", "y", "x", "y"] },
+  } as TerrainLayers;
+  const resolve = () => textures.resolve(mesh, span, material, true, true, undefined, undefined);
+  textures.set("tint", handle());
+  assert.equal(resolve(), undefined);
+  textures.set("control", handle());
+  textures.set("x", handle());
+  textures.set("normal", handle());
+  assert.equal(resolve()!.inputs.details, undefined);
+  textures.set("y", handle());
+  assert.equal(resolve()!.inputs.details?.[1], textures.get("y"));
+  textures.set("rough", handle());
+  assert.equal(resolve()!.inputs.surfaceNormal, textures.get("rough"));
+  textures.delete("normal");
+  assert.equal(resolve()!.inputs.surfaceNormal, undefined);
+  textures.set("control", handle());
+  assert.equal(resolve()!.inputs.parallaxControl, textures.get("control"));
+  textures.delete("tint");
+  assert.equal(resolve(), undefined);
 });

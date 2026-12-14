@@ -1,10 +1,14 @@
 import type { StreetChunk } from "../assets/street-mesh";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
+import { streetTexturePlanning } from "../streaming/street-streaming-constants";
 import { terrainWeightPrefix, type TerrainLayers } from "../terrain/street-terrain-material";
 import type { StreetWebgpuTerrainInputs } from "../webgpu/street-webgpu-terrain";
 import type { StreetDrawSpan } from "./street-world-types";
 
+const historySize = streetTexturePlanning.terrainLayerHistoryEntries;
+
 type TerrainLayerSelection = {
+  revision: number;
   mesh: StreetChunk;
   detail: boolean;
   layers: StreetTextureHandle[];
@@ -17,21 +21,46 @@ type TerrainLayerSelection = {
 // its first draw. Invalidate on arrivals as well as replacements and eviction.
 export class StreetTerrainTextures extends Map<string, StreetTextureHandle> {
   private selections?: WeakMap<StreetDrawSpan, TerrainLayerSelection>;
+  private revision = 0;
+  private readonly changes: string[] = [];
 
   override set(key: string, handle: StreetTextureHandle) {
-    if (this.selections && this.get(key) !== handle) this.selections = undefined;
+    if (this.selections && this.get(key) !== handle)
+      this.changes[this.revision++ % historySize] = key;
     return super.set(key, handle);
   }
 
   override delete(key: string) {
     const removed = super.delete(key);
-    if (removed) this.selections = undefined;
+    if (removed && this.selections) this.changes[this.revision++ % historySize] = key;
     return removed;
   }
 
   override clear() {
     this.selections = undefined;
+    this.revision = 0;
+    this.changes.length = 0;
     super.clear();
+  }
+
+  // A few changed handles should not evict every visible layer. Recheck
+  // only the changed keys, falling back to fresh inputs after long absences.
+  private current(selection: TerrainLayerSelection, material: TerrainLayers) {
+    if (this.revision - selection.revision > historySize) return false;
+    for (let i = selection.revision; i < this.revision; i++) {
+      const id = this.changes[i % historySize];
+      if (
+        id === material.tint?.texture ||
+        id === material.parallax?.control ||
+        id === material.surfaceNormal?.texture ||
+        material.textures.includes(id) ||
+        material.normals?.textures.includes(id) ||
+        (selection.detail && material.detail?.textures.includes(id))
+      )
+        return false;
+    }
+    selection.revision = this.revision;
+    return true;
   }
 
   resolve(
@@ -51,9 +80,11 @@ export class StreetTerrainTextures extends Map<string, StreetTextureHandle> {
       prior.detail === detail &&
       prior.inputs.material === material &&
       prior.inputs.atlas === atlas &&
-      prior.inputs.sectorBlend?.texture === blendPage
+      prior.inputs.sectorBlend?.texture === blendPage &&
+      (prior.revision === this.revision || this.current(prior, material))
     )
       return prior;
+    if (prior) this.selections!.delete(span);
 
     const sectorBlend =
       native && blendPage && span.textureBounds
@@ -87,6 +118,7 @@ export class StreetTerrainTextures extends Map<string, StreetTextureHandle> {
         : undefined;
     const hasNormals = normals?.some(Boolean);
     const selection: TerrainLayerSelection = {
+      revision: this.revision,
       mesh,
       detail,
       layers,

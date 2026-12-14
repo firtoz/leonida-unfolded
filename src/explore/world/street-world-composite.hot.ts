@@ -118,7 +118,7 @@ type FinishStreetWorldFrameInputs = {
   inView: ((bounds: Bounds, horizon?: number) => boolean) & { contains(bounds: Bounds): boolean };
   visibleCount: number;
   visibleBytes: number;
-  planInterval: 100 | 200;
+  planInterval: number;
   draws: number;
   textured: number;
   detailDraws: number;

@@ -193,7 +193,8 @@ export class StreetWorld {
     readyParents: Set<Chunk>;
     cameraOcclusion?: Set<Chunk>;
   };
-  textureSelectionDirty = false;
+  // True requests a full priority update, including any outstanding movement.
+  textureSelectionDirty: boolean | "camera" = false;
   readonly anisotropy: EXT_texture_filter_anisotropic | null;
   readonly groundAnisotropy: number;
   wrappingTerrainMask?: WebGLSampler;

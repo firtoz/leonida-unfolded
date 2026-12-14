@@ -37,7 +37,7 @@ import { flightTerrainRadius } from "./street-grid";
 import { preferAuthoredWater } from "../water/street-pause-map-water.hot";
 import { roadSurfacePrefix } from "../materials/street-road-material";
 import { uncoveredVegetationRanges } from "../foliage/street-vegetation";
-import { streetTexturePlanning } from "../streaming/street-streaming-constants";
+import { streetTexturePlanTiming } from "./street-texture-plan-timing.hot";
 import {
   streetDistance,
   streetScreenProjector,
@@ -750,43 +750,17 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       previous = this.textureView;
     const cameraOcclusion = occluded?.size ? occluded : undefined;
     // A solid proof validated later in the frame cannot trim this texture plan.
-    if (previous && previous.cameraOcclusion !== cameraOcclusion) this.textureSelectionDirty = true;
     const centerCutout = this.focusCutoutProof?.hits[0]?.span;
-    const planInterval =
-      nativeRenderer && !this.loading
-        ? streetTexturePlanning.warmWebgpuMilliseconds
-        : streetTexturePlanning.regularMilliseconds;
-    const changed =
-      previous &&
-      (x !== previous.x ||
-        y !== previous.y ||
-        z !== previous.z ||
-        yaw !== previous.yaw ||
-        pitch !== previous.pitch);
-    // Retain small camera changes until the throttled replan can run, even if
-    // nothing else will redraw the settled view.
-    if (changed || (previous && fov !== previous.fov)) this.textureSelectionDirty = true;
-    if (
-      previous &&
-      (readyParents.size !== previous.readyParents.size ||
-        [...readyParents].some((parent) => !previous.readyParents.has(parent)))
-    )
-      this.textureSelectionDirty = true;
-    // Keep refilling the existing queues during small movements. The first view,
-    // larger camera changes and viewport resizes still need current priorities.
-    if (
-      !previous ||
-      (centerCutout && centerCutout !== previous.centerCutout) ||
-      (!moving && previous.deferredEdgeSamples) ||
-      aspect !== previous.aspect ||
-      camera.pixelHeight !== previous.pixelHeight ||
-      Math.abs(fov - previous.fov) > streetTexturePlanning.immediateZoomDegrees ||
-      (previous.x - x) ** 2 + (previous.y - y) ** 2 + (previous.z - z) ** 2 >
-        streetTexturePlanning.immediateMoveMeters ** 2 ||
-      Math.abs(previous.yaw - yaw) + Math.abs(previous.pitch - pitch) >
-        streetTexturePlanning.immediateTurnRadians ||
-      (time - previous.time >= planInterval && this.textureSelectionDirty)
-    ) {
+    const { interval: planInterval, due } = streetTexturePlanTiming(
+      this,
+      camera,
+      moving,
+      time,
+      readyParents,
+      cameraOcclusion,
+      centerCutout,
+    );
+    if (due) {
       const preload = streetFrustum(camera, 1.18);
       const approaching = this.usesNativeRenderer
         ? []
