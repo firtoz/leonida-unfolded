@@ -19,6 +19,15 @@ export type StreetWebgpuCanopyEnvironment = Pick<
   StreetEnvironment,
   "octaDiffuseTint" | "octaViewWeights"
 >;
+// Word offsets of the six vec4 fields preceding the canopy extent table.
+export const streetCanopyParameterLayout = {
+  center: 0,
+  fade: 4,
+  cropRange: 8,
+  viewWeights: 12,
+  diffuseTint: 16,
+  tintRampAndCoverage: 20,
+} as const;
 export const streetCanopyParameterFloats = 24;
 export const streetCanopyParameterBytes =
   streetCanopyParameterFloats * Float32Array.BYTES_PER_ELEMENT;

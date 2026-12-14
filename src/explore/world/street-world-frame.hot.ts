@@ -49,6 +49,7 @@ import {
 import { closeMaterialPrefix, streetBudgets } from "../streaming/street-capacity";
 import { clonedPrefabName, singleStreetLodReplacement } from "./street-lod";
 import { plantProjectionScale } from "./street-plant-levels.hot";
+import { hasStreetCanopyDetail } from "./street-canopy-detail.hot";
 import { defaultStreetFov } from "../view/street-destination";
 import {
   streetWaterReflectionCandidate,
@@ -199,12 +200,8 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       ? [legacyGl.drawingBufferWidth, legacyGl.drawingBufferHeight]
       : viewport;
     const projectCanopyBounds = nativeRenderer ? streetScreenProjector(camera) : undefined;
-    const needsCanopyDetail = (bounds: Bounds) => {
-      if (
-        streetDistance(bounds, eye) >= streetWebgpuCanopyResidency.detailRangeMeters ** 2 ||
-        !inView(bounds)
-      )
-        return false;
+    const projectedCanopyDetail = (bounds: Bounds) => {
+      if (!inView(bounds)) return false;
       const screen = projectCanopyBounds?.(bounds);
       // A close visible tile can straddle the near plane even if much of
       // its canopy is on screen. Do not reject it as unprojectable.
@@ -215,16 +212,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       );
     };
     const hasVisibleCanopyDetail = (chunk: Chunk, ranges: InstanceRange[] | undefined) =>
-      chunk.tiles?.length
-        ? chunk.tiles.some(
-            ({ first, count, bounds }) =>
-              (!ranges ||
-                ranges.some(
-                  (range) => first < range.first + range.count && range.first < first + count,
-                )) &&
-              needsCanopyDetail(bounds),
-          )
-        : needsCanopyDetail(chunk.bounds);
+      hasStreetCanopyDetail(chunk, ranges, eye, projectedCanopyDetail);
     legacyGl?.activeTexture(legacyGl.TEXTURE1);
     const canopySampleCoverage = legacyGl
       ? (this.canopySampleCoverage ??= legacyGl.getParameter(legacyGl.SAMPLES) > 1)

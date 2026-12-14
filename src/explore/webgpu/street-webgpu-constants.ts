@@ -407,6 +407,14 @@ export const streetWebgpuOrderedMeshBatch = {
   idleFrames: 180,
 } as const;
 export const streetWebgpuSurfaceMaterialBytes = 64;
+export const streetWebgpuPropMaterial = {
+  texturedWord: 0,
+  fullPaletteWord: 2,
+  normalModeWord: 3,
+  strengthWord: 8,
+  fadeWord: 12,
+  foliageLightingWord: 15,
+} as const;
 export const streetWebgpuSurfaceCutout = {
   parametersWord: 4,
   modeWord: 10,

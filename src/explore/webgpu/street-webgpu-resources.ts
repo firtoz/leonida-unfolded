@@ -156,6 +156,10 @@ export type GpuGeometry = {
 type GpuInstancePalette = { table: GPUBuffer; mask: GPUTextureView; group: GPUBindGroup };
 export type AlternateTint = readonly [number, number, number, number];
 export const untintedWear = [0, 0, 0, 0] as const satisfies AlternateTint;
+export type GpuPropGroups = WeakMap<
+  GPUTextureView,
+  { filterVegetation: boolean; words: Uint32Array; group: GPUBindGroup }[]
+>;
 export type GpuDiffuse = {
   texture: GPUTexture;
   view: GPUTextureView;
@@ -169,8 +173,8 @@ export type GpuDiffuse = {
   ordinaryDirect?: true;
   alternateGroups?: WeakMap<AlternateTint, GPUBindGroup>;
   subtleWearGroups?: WeakMap<AlternateTint, GPUBindGroup>;
-  propGroups?: WeakMap<GPUTextureView, Map<string, GPUBindGroup>>;
-  plantGroups?: WeakMap<GPUTextureView, WeakMap<GPUTextureView, Map<string, GPUBindGroup>>>;
+  propGroups?: GpuPropGroups;
+  plantGroups?: WeakMap<GPUTextureView, GpuPropGroups>;
 };
 export type ResolvedOpaqueDraw = {
   mesh: StreetChunk;

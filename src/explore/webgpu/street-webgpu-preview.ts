@@ -236,7 +236,7 @@ export class StreetWebgpuPreview {
     {
       buffer: GPUBuffer;
       group: GPUBindGroup;
-      signature: string;
+      values?: Float32Array;
       hasExtents: boolean;
     }
   >();
