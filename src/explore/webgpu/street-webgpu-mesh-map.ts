@@ -74,7 +74,8 @@ fn project(point: vec3f, uv: vec2f) -> Vertex {
   let visibleDepth = 1.0 - textureLoad(eyeDepth, pixel, 0);
   let bias = ${streetMeshMapDepthBias} +
     ${streetNearPlane * streetMeshMapDepthToleranceMeters} / (projected.w * projected.w);
-  if (clip.z > visibleDepth + bias) { discard; }
+  // The eye pass stores reversed depth, so put both sides in the standard range.
+  if (1.0 - clip.z > visibleDepth + bias) { discard; }
   return vec4f(color, 1);
 }
 `;

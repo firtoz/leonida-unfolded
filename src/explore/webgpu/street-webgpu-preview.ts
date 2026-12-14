@@ -512,6 +512,8 @@ export class StreetWebgpuPreview {
       throw Error("A hardware WebGPU adapter is unavailable.");
     if (!adapter.features.has("texture-compression-bc"))
       throw Error("The WebGPU adapter lacks BC texture compression.");
+    if (!adapter.features.has("depth32float-stencil8"))
+      throw Error("The WebGPU adapter lacks a float depth buffer with stencil.");
     return adapter;
   }
 

@@ -60,8 +60,16 @@ fn luma(rgb: vec3f) -> f32 {
   // everything diagonal to them. The edge blend finds no direction there, so
   // soften those specks with a 3x3 tent. Pixels on an ordinary edge stay as is.
   let outlier = max(min(min(nw, ne), min(sw, se)) - mid, mid - max(max(nw, ne), max(sw, se)));
-  let speck = clamp(outlier / (high - low), 0.0, 1.0) * ${fastFilter.speckStrength};
+  var speck = clamp(outlier / (high - low), 0.0, 1.0) * ${fastFilter.speckStrength};
   if (speck == 0.0) { return vec4f(edge, 1.0); }
+  // A solid horizontal or vertical line also differs from all four diagonals,
+  // but it matches its neighbors along the line. Leave those sharp.
+  let n = luma(color(uv - vec2f(0.0, texel.y)));
+  let s = luma(color(uv + vec2f(0.0, texel.y)));
+  let w = luma(color(uv - vec2f(texel.x, 0.0)));
+  let e = luma(color(uv + vec2f(texel.x, 0.0)));
+  let gap = min(max(abs(w - mid), abs(e - mid)), max(abs(n - mid), abs(s - mid)));
+  speck *= clamp(2.0 * gap / (high - low), 0.0, 1.0);
   let half = texel * .5;
   let tent = (color(uv - half) + color(uv + half) + color(uv + vec2f(half.x, -half.y)) +
     color(uv + vec2f(-half.x, half.y))) * .25;
