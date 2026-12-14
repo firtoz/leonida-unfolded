@@ -23,3 +23,7 @@ export const nativeWoodyInstanceLayout = {
   regionTintRgbOffsetBytes: 0x34,
   basisRowOffsetsBytes: [0, 16, 32, 4, 20, 36, 8, 24, 40],
 } as const;
+
+// CPU visibility tests read each tile's exact six bounds followed by
+// its instance span. Keep the source precision for frustum boundaries.
+export const streetTileVisibilityLayout = { stride: 8, first: 6, count: 7 } as const;

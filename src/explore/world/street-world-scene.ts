@@ -1,5 +1,9 @@
 import { prepareStreetTextureDemand } from "../streaming/street-texture-demand";
-import { streetAffineInstanceLayout, streetRigidInstanceLayout } from "./street-instance-layout";
+import {
+  streetAffineInstanceLayout,
+  streetRigidInstanceLayout,
+  streetTileVisibilityLayout,
+} from "./street-instance-layout";
 import { streetDrawColorRoute } from "../materials/street-material-constants";
 import type { StreetChunk } from "../assets/street-mesh";
 import { emptyBounds, extendBounds, type Bounds } from "../../map/native-spatial";
@@ -119,6 +123,19 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       }
     }
     const tiles = instances?.tiles?.map((tile) => ({ ...tile, bounds: local(tile.bounds) }));
+    // Walk a contiguous list during culling. Keep the original tile objects
+    // for the independent texture, shadow, and placement queries.
+    const { stride: tileStride, first: tileFirst, count: tileCount } = streetTileVisibilityLayout;
+    const visibilityTiles = tiles && new Float64Array(tiles.length * tileStride);
+    if (tiles && visibilityTiles) {
+      for (let i = 0; i < tiles.length; i++) {
+        const { first, count, bounds } = tiles[i];
+        const offset = i * tileStride;
+        visibilityTiles.set(bounds, offset);
+        visibilityTiles[offset + tileFirst] = first;
+        visibilityTiles[offset + tileCount] = count;
+      }
+    }
     let fullTileRange: Chunk["fullTileRange"];
     if (tiles && tiles.length > 1 && (mesh.kind !== "prop" || instances?.affine)) {
       const bounds = emptyBounds();
@@ -164,6 +181,7 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       horizon: meshHorizon(mesh),
       visibilityPlacement: visibilityPlacement(mesh),
       tiles,
+      visibilityTiles,
       fullTileRange,
       textureBounds,
       sectorPageBounds,

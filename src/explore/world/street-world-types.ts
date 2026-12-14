@@ -15,6 +15,7 @@ export type PackedTileCell = {
   bounds: Bounds;
   count: number;
   visible: boolean;
+  coveredRadius: number;
   priorityDistance: number;
 };
 
@@ -57,6 +58,7 @@ export type Chunk = {
   mesh: StreetChunk;
   bounds: Bounds;
   tiles?: InstanceTile[];
+  visibilityTiles?: Float64Array;
   packedTileCells?: PackedTileCell[];
   sectorPageBounds?: [string, Bounds][];
   fullTileRange?: { bounds: Bounds; ranges: InstanceRange[] };

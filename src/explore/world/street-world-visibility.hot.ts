@@ -1,5 +1,5 @@
 import { streetPipelineClock, streetRendererTrace } from "../inspection/street-pipeline-trace";
-import { streetRigidInstanceLayout } from "./street-instance-layout";
+import { streetRigidInstanceLayout, streetTileVisibilityLayout } from "./street-instance-layout";
 import { skylineCoverageBits } from "./street-stencil-constants";
 import type { StreetWebgpuPreview } from "../webgpu/street-webgpu-preview";
 import type { StreetChunk } from "../assets/street-mesh";
@@ -126,21 +126,33 @@ function selectTileRanges(
   }
   const ranges: InstanceRange[] = [];
   let prior: InstanceRange | undefined;
+  const cutoff = Math.min(horizon, radius ?? Infinity);
   const tileCells = chunk.packedTileCells;
-  const tiles = chunk.tiles!;
-  for (let i = 0; i < tiles.length; i++) {
-    if (tileCells && !tileCells[i].visible) continue;
-    const tile = tiles[i];
-    const bounds = tile.bounds;
-    if (
-      !view(bounds, horizon) ||
-      (radius !== undefined &&
-        vegetationDistance(x, y, bounds[0], bounds[1], bounds[3], bounds[4]) > radius)
-    )
-      continue;
-    if (prior && prior.first + prior.count === tile.first) prior.count += tile.count;
+  const data = chunk.visibilityTiles!;
+  const { stride, first: tileFirst, count: tileCount } = streetTileVisibilityLayout;
+  for (let i = 0, offset = 0; offset < data.length; i++, offset += stride) {
+    const cell = tileCells?.[i];
+    if (cell && !cell.visible) continue;
+    if (!cell || cell.coveredRadius >= cutoff) {
+      if (
+        !view.visibleTile(data, horizon, offset) ||
+        (radius !== undefined &&
+          vegetationDistance(
+            x,
+            y,
+            data[offset],
+            data[offset + 1],
+            data[offset + 3],
+            data[offset + 4],
+          ) > radius)
+      )
+        continue;
+    }
+    const first = data[offset + tileFirst],
+      count = data[offset + tileCount];
+    if (prior && prior.first + prior.count === first) prior.count += count;
     else {
-      prior = { first: tile.first, count: tile.count };
+      prior = { first, count };
       ranges.push(prior);
     }
   }
@@ -193,6 +205,16 @@ export function selectStreetVisibility(
   const packedInView = streetFrustum(camera, 1, camera.farPlane);
   for (const cell of packedTileCells.values()) {
     cell.visible = packedInView(cell.bounds, Infinity);
+    if (!cell.visible) continue;
+    const b = cell.bounds;
+    // A completely enclosed cell can bypass per-tile frustum tests
+    // when the batch also reaches its farthest corner in the XY plane.
+    cell.coveredRadius = packedInView.contains(b)
+      ? Math.hypot(
+          Math.max(Math.abs(b[0] - x), Math.abs(b[3] - x)),
+          Math.max(Math.abs(b[1] - y), Math.abs(b[4] - y)),
+        )
+      : Infinity;
   }
   const interiorRooms = new Map<string, ReturnType<typeof visibleInteriorRooms>>();
   const interiorCamera = new Map<string, InteriorCamera>();

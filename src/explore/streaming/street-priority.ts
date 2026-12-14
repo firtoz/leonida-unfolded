@@ -78,21 +78,27 @@ export function streetFrustum(
         -farDepth,
       ),
     );
-  const visible = (bounds: Bounds, horizon = streetHorizon) => {
+  const visibleTile = (bounds: Bounds | Float64Array, horizon = streetHorizon, offset = 0) => {
     if (
-      x + horizon < bounds[0] ||
-      x - horizon > bounds[3] ||
-      y + horizon < bounds[1] ||
-      y - horizon > bounds[4]
+      x + horizon < bounds[offset] ||
+      x - horizon > bounds[offset + 3] ||
+      y + horizon < bounds[offset + 1] ||
+      y - horizon > bounds[offset + 4]
     )
       return false;
     for (let i = 0; i < planes.length; i++) {
       const p = planes[i];
-      if (p[0] * bounds[p[4]] + p[1] * bounds[p[5]] + p[2] * bounds[p[6]] < p[3]) return false;
+      if (
+        p[0] * bounds[offset + p[4]] + p[1] * bounds[offset + p[5]] + p[2] * bounds[offset + p[6]] <
+        p[3]
+      )
+        return false;
     }
     return true;
   };
+  const visible = (bounds: Bounds, horizon = streetHorizon) => visibleTile(bounds, horizon, 0);
   return Object.assign(visible, {
+    visibleTile,
     contains(bounds: Bounds) {
       for (let i = 0; i < planes.length; i++) {
         const p = planes[i];

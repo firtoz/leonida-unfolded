@@ -85,3 +85,70 @@ test("packed foliage cells preserve exact draw ranges and independent texture pr
   world.install([], [], undefined, "vegetation");
   expect(world.packedTileCells.size).toBe(0);
 });
+
+test("packed tiles preserve gaps, depth boundaries and fallback child order", () => {
+  const world = new StreetWorld(
+    null,
+    [0, 0, 0],
+    () => {},
+    () => {},
+  );
+  const tile = (first: number, x: number) => {
+    const bounds: Bounds = [x, 0, 0, x + 4, 1, 10];
+    return { first, count: 1, bounds };
+  };
+  const parent = packed("fallback", 0);
+  parent.bounds = [128, 0, 0, 517, 1, 10];
+  parent.vegetation = 512;
+  parent.vegetationLod = {
+    key: parent.id,
+    count: 9,
+    level: 1,
+    fallback: true,
+    instanceSlots: true,
+  };
+  parent.instances!.poses = new Float32Array(streetAffineInstanceLayout.strideFloats * 9);
+  parent.instances!.tiles = [
+    tile(0, 128),
+    tile(1, 140),
+    tile(4, 170),
+    tile(5, 256),
+    tile(6, 256.0000001),
+    tile(7, 512),
+    tile(8, 512.0000001),
+  ];
+  function child(id: string, parentInstance: number, x: number) {
+    const mesh = packed(id, 0);
+    const placed = tile(0, x);
+    mesh.bounds = placed.bounds;
+    mesh.instances!.poses = new Float32Array(streetAffineInstanceLayout.strideFloats);
+    mesh.instances!.tiles = [placed];
+    mesh.vegetationLod = { key: id, parent: parent.id, parentInstance, level: 0, count: 1 };
+    return mesh;
+  }
+  world.install(null, [parent, child("b", 6, 256.0000001), child("a", 5, 256)]);
+  const batch = world.chunks.get(parent.id)!;
+  function inspect(farPlane: number) {
+    const camera = { eye: [0, 0, 5] as const, yaw: 0, pitch: 0, aspect: 1, farPlane };
+    const plan = world.visibleChunks(camera, streetFrustum(camera), true);
+    return [
+      plan.instanceRanges.get(batch),
+      plan.replacements.get(batch)?.map(({ mesh }) => mesh.id),
+    ];
+  }
+  expect(inspect(256)).toEqual([
+    [
+      { first: 0, count: 2 },
+      { first: 4, count: 2 },
+    ],
+    ["a"],
+  ]);
+  expect(inspect(600)).toEqual([
+    [
+      { first: 0, count: 2 },
+      { first: 4, count: 4 },
+    ],
+    ["b", "a"],
+  ]);
+  expect(inspect(128)).toEqual([[{ first: 0, count: 1 }], undefined]);
+});

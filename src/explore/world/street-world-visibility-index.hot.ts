@@ -81,7 +81,14 @@ export const streetWorldVisibilityIndexHot: StreetWorldVisibilityIndexHotMethods
         const key = `${Math.floor(x / packedVisibilityCellMeters)},${Math.floor(y / packedVisibilityCellMeters)}`;
         let cell = this.packedTileCells.get(key);
         if (!cell) {
-          cell = { key, bounds: [...bounds], count: 0, visible: false, priorityDistance: 0 };
+          cell = {
+            key,
+            bounds: [...bounds],
+            count: 0,
+            visible: false,
+            coveredRadius: Infinity,
+            priorityDistance: 0,
+          };
           this.packedTileCells.set(key, cell);
         } else extendBounds(cell.bounds, bounds);
         cell.count++;
