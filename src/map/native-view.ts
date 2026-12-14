@@ -16,12 +16,13 @@ precision highp float;
 layout(location=0) in vec3 world;
 layout(location=1) in vec4 tint;
 uniform float relief;
+uniform float risen;
 ${projection}
 out vec3 location;
 out vec3 rgb;
 flat out int surface;
 void main(){
-  location=vec3(world.xy,world.z*relief);
+  location=vec3(world.xy,world.z*relief*risen);
   rgb=tint.rgb;
   surface=int(round(tint.a*255.0));
   gl_Position=projectMap(location);
@@ -111,6 +112,20 @@ function classify(bounds: Bounds, planes: Plane[]) {
   return fullyVisible ? 1 : 0;
 }
 
+// Every piece of a loading map shares one program.
+const programs = new WeakMap<
+  WebGL2RenderingContext,
+  { program: WebGLProgram; uniform: ReturnType<typeof uniforms> }
+>();
+function nativeProgram(gl: WebGL2RenderingContext) {
+  let shared = programs.get(gl);
+  if (!shared) {
+    const program = makeProgram(gl, vertex, fragment);
+    programs.set(gl, (shared = { program, uniform: uniforms(gl, program) }));
+  }
+  return shared;
+}
+
 export class NativeView {
   private readonly program: WebGLProgram;
   private readonly vao: WebGLVertexArrayObject;
@@ -123,8 +138,9 @@ export class NativeView {
     private readonly gl: WebGL2RenderingContext,
     scene: NativeScene,
   ) {
-    this.program = makeProgram(gl, vertex, fragment);
-    this.uniform = uniforms(gl, this.program);
+    const shared = nativeProgram(gl);
+    this.program = shared.program;
+    this.uniform = shared.uniform;
     this.tiles = scene.tiles;
     this.vao = gl.createVertexArray();
     this.vertices = gl.createBuffer();
@@ -153,12 +169,13 @@ export class NativeView {
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, vertices);
   }
 
-  paint(camera: Camera, bounds: Rect, roadRect: Rect, roadOpacity: number) {
+  paint(camera: Camera, bounds: Rect, roadRect: Rect, roadOpacity: number, risen = 1) {
     const { gl } = this;
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
     setCamera(gl, this.uniform, camera);
     gl.uniform1f(this.uniform("relief"), camera.relief);
+    gl.uniform1f(this.uniform("risen"), risen);
     gl.uniform1i(this.uniform("mapColor"), 1);
     gl.uniform1i(this.uniform("roadMask"), 2);
     gl.uniform4f(this.uniform("roadRect"), ...roadRect);
@@ -195,6 +212,5 @@ export class NativeView {
     gl.deleteBuffer(this.vertices);
     gl.deleteBuffer(this.indices);
     gl.deleteVertexArray(this.vao);
-    gl.deleteProgram(this.program);
   }
 }

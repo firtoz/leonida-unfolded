@@ -40,7 +40,7 @@ export type SendStreetTextureRequest = (
 
 export type Request =
   | { kind: "import"; files: Record<string, File> }
-  | { kind: "pauseMapImport"; files: Record<string, File>; world: Rect }
+  | { kind: "pauseMapImport"; files: Record<string, File>; world?: Rect }
   | {
       kind: "streetImport";
       files: Record<string, File>;
@@ -70,7 +70,7 @@ export type Request =
   | { kind: "sector"; key: string; id: string; side: number }
   | { kind: "rank"; serial: number; neighbors: MatchSide[]; points: SketchPoint[] }
   | { kind: "cancelRank" }
-  | { kind: "nativeMap"; entriesOnly?: true }
+  | { kind: "nativeMap" }
   | { kind: "streetPrepareWorld"; collision?: true }
   | { kind: "streetSpawnProbe"; serial: number; point: readonly [number, number]; hint?: number }
   | { kind: "streetPrepareEntry"; point: readonly [number, number] | null }
@@ -159,6 +159,7 @@ export type Event =
   | { kind: "places"; places: Place[] }
   | { kind: "roadNames"; roads: NamedRoad[] }
   | { kind: "nativeProgress"; done: number; total: number }
+  | { kind: "nativeMapPart"; scene: NativeScene }
   | { kind: "nativeMap"; scene: NativeScene }
   | { kind: "nativeMapEntries"; buildings: number; vertices: Uint32Array<ArrayBuffer> }
   | { kind: "nativeMapDone" }
