@@ -497,6 +497,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       this.opaqueOcclusion = undefined;
     }
     let preview: StreetWebgpuPreview | undefined;
+    const interiorClips = visibility.interiorClips.size ? visibility.interiorClips : undefined;
     let portalClip: Float32Array | undefined,
       clipScaleSet = false;
     const useInteriorClip = (edges?: Float32Array) => {
@@ -642,7 +643,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         ocean: chunk.mesh.id.startsWith("ocean:"),
         directWaterPreview,
         bounds: chunk.bounds,
-        clip: visibility.interiorClips.get(chunk),
+        clip: interiorClips?.get(chunk),
         coveredByOpaqueDepth:
           (waterDepthProof &&
             waterOccludes?.(
@@ -1045,7 +1046,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       lighting,
       this.origin,
       visible.length,
-      visibility.interiorClipEdges ?? visibility.interiorClips.values(),
+      visibility.interiorClipEdges,
       !this.loading,
       !moving,
       garageShell ?? collectSolidOcclusion,
@@ -1337,7 +1338,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         (chunk.mesh.kind !== "terrain" ||
           fallbackTerrain.has(chunk) ||
           chunk.mesh.overview ||
-          visibility.interiorClips.has(chunk))
+          interiorClips?.has(chunk))
       ) {
         finishTerrainCellBatch();
         collectingTerrain = false;
@@ -1586,7 +1587,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         !chunk.mesh.replaces &&
         !fallbackBridge &&
         !interiorLodClip &&
-        !visibility.interiorClips.has(chunk);
+        !interiorClips?.has(chunk);
       const reflectionWholeHidden =
         reflectionOnlyColor &&
         ((garageHidden?.has(chunk) && garageDepthReady()) ||
@@ -1611,7 +1612,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         continue;
       }
       // Foliage occludes by depth. Building receivers keep priority over district proxies.
-      const interiorClip = interiorLodClip ?? visibility.interiorClips.get(chunk);
+      const interiorClip = interiorLodClip ?? interiorClips?.get(chunk);
       useInteriorClip(interiorClip);
       const card = chunk.packedCanopy;
       const tiles = card && visibility.canopyTiles?.get(chunk);

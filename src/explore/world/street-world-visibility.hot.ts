@@ -338,8 +338,11 @@ export function selectStreetVisibility(
     | Map<string, { room: number; key: string; exteriorClip?: Float32Array; children: Chunk[] }>
     | undefined;
   const indoorRooms: (IndoorFoliageRoom | undefined)[] = [];
-  const clipsByMembership = new Map<string, Float32Array | undefined>(),
-    interiorClips = new Map<Chunk, Float32Array>();
+  let clipsByMembership:
+    | Map<string, { openings: Parameters<typeof packInteriorClip>[0]; clip?: Float32Array | null }>
+    | undefined;
+  const interiorClips = new Map<Chunk, Float32Array>();
+  let interiorClipEdges: Float32Array[] | undefined;
   const worldCamera = {
     ...camera,
     eye: [x + origin[0], y + origin[1], z + origin[2]] as const,
@@ -453,15 +456,26 @@ export function selectStreetVisibility(
             }
           }
         }
-        const screen = streetScreenBounds(chunk.bounds, camera);
-        const openings = (
-          rooms.length ? rooms : [...selected.keys()].filter((room) => room !== 0)
-        ).flatMap((room) => selected.get(room) ?? []);
-        if (!openings.some((opening) => !screen || interiorApertureIntersects(opening, screen)))
-          continue;
         const key = `${scene.id}:${rooms.join(",")}`;
-        if (!clipsByMembership.has(key)) clipsByMembership.set(key, packInteriorClip(openings));
-        const clip = clipsByMembership.get(key);
+        let membership = clipsByMembership?.get(key);
+        if (!membership) {
+          const openings = (
+            rooms.length ? rooms : [...selected.keys()].filter((room) => room !== 0)
+          ).flatMap((room) => selected.get(room) ?? []);
+          (clipsByMembership ??= new Map()).set(key, (membership = { openings }));
+        }
+        const { openings } = membership;
+        if (!openings.length) continue;
+        const screen = streetScreenBounds(chunk.bounds, camera);
+        if (screen && !openings.some((opening) => interiorApertureIntersects(opening, screen)))
+          continue;
+        // Meshes sharing rooms also share one packed clip. Preserve the order
+        // of first visible use for the camera's dynamic uniform offsets.
+        if (membership.clip === undefined) {
+          membership.clip = packInteriorClip(openings) ?? null;
+          if (membership.clip) (interiorClipEdges ??= []).push(membership.clip);
+        }
+        const clip = membership.clip;
         if (clip) interiorClips.set(chunk, clip);
       }
       const { rigidProp } = chunk;
@@ -882,8 +896,8 @@ export function selectStreetVisibility(
     interiorClips,
     interiorLodExteriorClips,
     interiorClipEdges: interiorLodExteriorClips
-      ? [...interiorClips.values(), ...interiorLodExteriorClips.values()]
-      : undefined,
+      ? [...(interiorClipEdges ?? []), ...interiorLodExteriorClips.values()]
+      : interiorClipEdges,
   };
   return { plan, interiorCamera };
 }

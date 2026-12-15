@@ -118,13 +118,13 @@ export function visibleIndoorFoliage(
   hidden: (bounds: Bounds) => boolean,
 ) {
   if (!tiles) return hidden(bounds) ? [] : ranges;
-  const source = ranges ?? [{ first: 0, count: instances }];
-  const retained: Range[] = [];
-  let removed = false;
+  const rangeCount = ranges?.length ?? 1;
+  let retained: Range[] | undefined;
   let tileIndex = 0;
-  for (const range of source) {
-    const end = range.first + range.count;
-    let first = range.first;
+  for (let index = 0; index < rangeCount; index++) {
+    const range = ranges?.[index];
+    let first = range?.first ?? 0;
+    const end = first + (range?.count ?? instances);
     while (tileIndex < tiles.length) {
       const tile = tiles[tileIndex],
         tileEnd = tile.first + tile.count;
@@ -134,14 +134,15 @@ export function visibleIndoorFoliage(
         continue;
       }
       if (hidden(tile.bounds)) {
+        // Allocate an output list only when a tile cuts an admitted range.
+        retained ??= ranges?.slice(0, index) ?? [];
         if (tile.first > first) retained.push({ first, count: tile.first - first });
         first = Math.min(end, tileEnd);
-        removed = true;
       }
       if (tileEnd > end) break;
       tileIndex++;
     }
-    if (first < end) retained.push({ first, count: end - first });
+    if (retained && first < end) retained.push({ first, count: end - first });
   }
-  return removed ? retained : ranges;
+  return retained ?? ranges;
 }

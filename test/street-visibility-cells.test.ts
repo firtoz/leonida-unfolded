@@ -147,6 +147,56 @@ test("inside a room, only the authored coarse parent is paired with its visible 
   expect(portalPlan.interiorClipEdges).toContain(clip!);
 });
 
+test("room members share a clip only after their own aperture test passes", () => {
+  const scene = world();
+  const bounds: Bounds = [3, -8, 5, 16, 8, 16];
+  const interior: InteriorScene = {
+    id: "entrance",
+    placement: { position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1] },
+    bounds,
+    rooms: [bounds, bounds, bounds],
+    portals: [
+      {
+        from: 0,
+        to: 1,
+        plane: [1, 0, 0, 4],
+        corners: [
+          [4, -1, 9],
+          [4, 1, 9],
+          [4, 1, 11],
+          [4, -1, 11],
+        ],
+      },
+    ],
+  };
+  const member = (id: string, y: number, rooms = [1]) => {
+    const chunk = mesh(id, [9, y, 9, 10, y + 0.5, 11]);
+    chunk.interior = { scene: interior, rooms };
+    return chunk;
+  };
+  scene.install(null, [
+    member("outside", 5),
+    member("one", 0),
+    member("two", 1),
+    member("other", 0, [2]),
+    member("any", 0, []),
+  ]);
+  const plan = scene["visibleChunks"](camera, streetFrustum(camera), true);
+  const [one, two, any] = plan.visible;
+  expect(plan.visible.map(({ mesh }) => mesh.id)).toEqual(["one", "two", "any"]);
+  const clip = plan.interiorClips.get(one);
+  expect(clip?.length).toBe(16);
+  expect(plan.interiorClips.get(two)).toBe(clip);
+  expect(plan.interiorClipEdges).toHaveLength(2);
+  expect(plan.interiorClipEdges?.[0]).toBe(clip!);
+  expect(plan.interiorClipEdges?.[1]).toBe(plan.interiorClips.get(any)!);
+  interior.portals.length = 0;
+  scene.resetInteriorCamera();
+  const closed = scene["visibleChunks"](camera, streetFrustum(camera), true);
+  expect(closed.visible).toHaveLength(0);
+  expect(closed.interiorClipEdges).toBeUndefined();
+});
+
 test("distance bands retain separate mesh, vegetation and fallback horizons", () => {
   const scene = world();
   const bounds: Bounds = [41, -2, 8, 43, 2, 12];

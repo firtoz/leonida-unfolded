@@ -39,7 +39,7 @@ export class StreetWebgpuInteriorClips {
   }
 
   prepare(clips: Iterable<Float32Array> | undefined) {
-    this.indices.clear();
+    if (this.indices.size) this.indices.clear();
     if (clips)
       for (const edges of clips)
         if (!this.indices.has(edges)) this.indices.set(edges, this.indices.size + 1);
@@ -57,18 +57,33 @@ export class StreetWebgpuInteriorClips {
     }
     if (this.indices.size) {
       const stride = this.strideBytes / Float32Array.BYTES_PER_ELEMENT;
+      let first = this.data.length,
+        end = 0;
       for (const [edges, index] of this.indices) {
         const offset = index * stride;
-        this.data[offset] = edges.length / vectorFloats;
-        this.data.set(edges, offset + vectorFloats);
+        const count = edges.length / vectorFloats;
+        const start = offset + vectorFloats;
+        // A new visibility plan can assign the same planes to an existing slot.
+        // Compare the active prefix even when the caller reuses a typed array.
+        let unchanged = this.data[offset] === count;
+        for (let i = 0; unchanged && i < edges.length; i++)
+          unchanged = Object.is(this.data[start + i], edges[i]);
+        if (unchanged) continue;
+        this.data[offset] = count;
+        this.data.set(edges, start);
+        first = Math.min(first, offset);
+        end = start + edges.length;
       }
-      this.device.queue.writeBuffer(
-        this.uniform!,
-        this.strideBytes,
-        this.data,
-        stride,
-        this.indices.size * stride,
-      );
+      // Slots follow insertion order. The shader reads only header.x edges so
+      // the final slot's alignment padding and inactive tail can stay resident.
+      if (end > first)
+        this.device.queue.writeBuffer(
+          this.uniform!,
+          first * Float32Array.BYTES_PER_ELEMENT,
+          this.data,
+          first,
+          end - first,
+        );
     }
     return resized;
   }

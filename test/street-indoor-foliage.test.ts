@@ -66,3 +66,23 @@ test("indoor foliage preserves gaps and the retained pieces of a partially selec
   ]);
   expect(visibleIndoorFoliage(ranges, tiles, visibleBox, 10, () => false)).toBe(ranges);
 });
+
+test("indoor foliage keeps earlier ranges and an implicit full range until a tile is hidden", () => {
+  const box: Bounds = [1, 0, 0, 2, 1, 1];
+  const tiles = [{ first: 6, count: 2, bounds: box }];
+  const ranges = [
+    { first: 0, count: 2 },
+    { first: 4, count: 6 },
+  ];
+  expect(visibleIndoorFoliage(undefined, tiles, box, 10, () => false)).toBeUndefined();
+  expect(visibleIndoorFoliage(undefined, tiles, box, 10, () => true)).toEqual([
+    { first: 0, count: 6 },
+    { first: 8, count: 2 },
+  ]);
+  expect(visibleIndoorFoliage(ranges, tiles, box, 10, () => true)).toEqual([
+    ranges[0],
+    { first: 4, count: 2 },
+    { first: 8, count: 2 },
+  ]);
+  expect(ranges[1]).toEqual({ first: 4, count: 6 });
+});
