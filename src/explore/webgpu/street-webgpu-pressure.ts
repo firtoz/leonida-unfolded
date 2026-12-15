@@ -1,6 +1,20 @@
 import { streetDistance } from "../streaming/street-priority";
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
 
+// Until the first eviction, an uncapped cache only needs a stamp on each
+// frame's first use. Restore the exact order once, including distance ties.
+// Subsequent frames maintain it incrementally, just like a capped cache.
+export function geometryForReclaim(view: StreetWebgpuPreview) {
+  const { geometry } = view;
+  if (view.geometrySequence !== undefined) {
+    const ordered = [...geometry].sort((a, b) => a[1].useOrder! - b[1].useOrder!);
+    geometry.clear();
+    for (const [mesh, entry] of ordered) geometry.set(mesh, entry);
+    view.geometrySequence = undefined;
+  }
+  return geometry;
+}
+
 // Learn a combined cache target only after an actual allocation failure.
 // Geometry and textures can trade space as the working set changes.
 export class ResidencyPressure {
@@ -44,7 +58,7 @@ export class ResidencyPressure {
     // Sort only on pressure, using the camera in each chunk's local space.
     const candidates = [];
     const { frameUniform: eye, worldOrigin: origin } = view;
-    for (const [mesh, geometry] of view.geometry) {
+    for (const [mesh, geometry] of geometryForReclaim(view)) {
       if (geometry.frame === view.frame) continue;
       const distance = streetDistance(mesh.bounds, [
         eye[16] + origin[0] - mesh.origin[0],

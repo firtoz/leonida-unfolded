@@ -5,6 +5,7 @@ import {
   texturePayloadBytes,
 } from "../src/explore/webgpu/street-webgpu-memory";
 import { GeometryAdmission } from "../src/explore/webgpu/street-webgpu-geometry-admission.hot";
+import { streetWebgpuGeometryHot } from "../src/explore/webgpu/street-webgpu-geometry.hot";
 import { ResidencyPressure } from "../src/explore/webgpu/street-webgpu-pressure";
 import type { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
 import type { StreetChunk } from "../src/explore/assets/street-mesh";
@@ -140,6 +141,49 @@ test("pressure protects this frame and frees the farthest inactive mesh before t
     35, 1, 35, 100,
   ]);
 });
+
+test("uncapped geometry preserves first-use order when pressure first breaks a distance tie", async () => {
+  const meshes = Array.from(
+    { length: 4 },
+    (_, id) => ({ id, origin: [0, 0, 0], bounds: [0, 0, 0, 1, 1, 1] }) as unknown as StreetChunk,
+  );
+  const [a, b, c, d] = meshes;
+  const geometry = new Map(
+    meshes.map((mesh, i) => [mesh, { frame: 1, bytes: 1, useOrder: i + 1 }]),
+  );
+  const released: StreetChunk[] = [];
+  const view = {
+    geometry,
+    geometrySequence: meshes.length,
+    frame: 2,
+    geometryBytes: meshes.length,
+    textureBytes: 0,
+    worldOrigin: [0, 0, 0],
+    frameUniform: new Float32Array(20),
+    deleteGeometry(mesh: StreetChunk) {
+      released.push(mesh);
+      geometry.delete(mesh);
+    },
+    device: { queue: { onSubmittedWorkDone: async () => {} } },
+  } as unknown as StreetWebgpuPreview;
+  const touch = (mesh: StreetChunk) => streetWebgpuGeometryHot.mesh.call(view, mesh, false);
+  touch(c);
+  touch(a);
+  touch(c);
+  touch(b);
+  // Ordinary draws leave the uncapped map in insertion order.
+  expect([...geometry.keys()]).toEqual(meshes);
+  view.frame++;
+  touch(d);
+  const pressure = new ResidencyPressure();
+  expect(await pressure.recover(view, 1)).toBeTrue();
+  expect(released).toEqual([c]);
+  expect([...geometry.keys()]).toEqual([a, b, d]);
+  expect(view.geometrySequence).toBeUndefined();
+  touch(a);
+  expect([...geometry.keys()]).toEqual([b, d, a]);
+});
+
 test("no safe texture victims defers the batch without publishing invalid resources", async () => {
   const device = { pushErrorScope() {}, popErrorScope: async () => oom() } as unknown as GPUDevice;
   const key = {},

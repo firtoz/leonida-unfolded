@@ -159,6 +159,7 @@ export type GpuGeometry = {
   indexFormat: GPUIndexFormat;
   bytes: number;
   frame: number;
+  useOrder?: number;
   placedDecalBytes?: number;
 };
 type GpuInstancePalette = { table: GPUBuffer; mask: GPUTextureView; group: GPUBindGroup };

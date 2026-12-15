@@ -272,6 +272,7 @@ export class StreetWebgpuPreview {
   overheadOcclusion?: StreetShadowSample;
   distantShadow?: StreetShadowSample;
   readonly geometry = new Map<StreetChunk, GpuGeometry>();
+  geometrySequence?: number;
   staticSpanQualityRevision = 0;
   staticSpanCapture?: {
     mesh: StreetChunk;
@@ -530,6 +531,7 @@ export class StreetWebgpuPreview {
     readonly onError: (message: string) => void,
     readonly plantLevelPipeline?: GPUComputePipeline,
   ) {
+    if (!Number.isFinite(residency.geometryBytes)) this.geometrySequence = 0;
     this.geometryAdmission = new GeometryAdmission(
       device,
       (bytes) => this.pressure.recover(this, bytes),

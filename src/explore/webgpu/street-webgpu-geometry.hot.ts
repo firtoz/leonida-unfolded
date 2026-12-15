@@ -1,4 +1,5 @@
 import type { StreetScenePass } from "./street-webgpu-scene-bundles.hot";
+import { geometryForReclaim } from "./street-webgpu-pressure";
 import type { MeshRequest } from "./street-webgpu-geometry-admission.hot";
 import { streetRendererTrace } from "../inspection/street-pipeline-trace";
 import { rendererReview } from "../inspection/street-renderer-review";
@@ -279,8 +280,11 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     if (resident) {
       if (resident.frame !== this.frame) {
         resident.frame = this.frame;
-        this.geometry.delete(mesh);
-        this.geometry.set(mesh, resident);
+        if (this.geometrySequence !== undefined) resident.useOrder = ++this.geometrySequence;
+        else {
+          this.geometry.delete(mesh);
+          this.geometry.set(mesh, resident);
+        }
       }
       return resident;
     }
@@ -355,6 +359,7 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
       ),
       bytes: 0,
       frame: this.frame,
+      useOrder: this.geometrySequence === undefined ? undefined : ++this.geometrySequence,
       mutableVertices,
     };
     this.geometry.set(mesh, geometry);
@@ -997,7 +1002,7 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     for (const batch of this.terrainTableBatches) this.releaseTerrainTable(batch);
     reclaimed += before - this.geometryBytes;
     this.releaseTerrainCellBatch();
-    for (const [mesh, geometry] of this.geometry) {
+    for (const [mesh, geometry] of geometryForReclaim(this)) {
       if (geometry.frame === this.frame || reclaimed >= this.reclaimGeometryBytes) break;
       reclaimed += geometry.bytes;
       this.deleteGeometry(mesh);
