@@ -155,6 +155,30 @@ export const streetWebgpuAmbientQuality = {
   lowOcclusionGain: 1.6,
 } as const;
 
+// One row per shadow draw and one bounds record per mesh or tile. The
+// compact pose buffer is shared by consecutive cascades in command order.
+export const streetShadowSelection = {
+  lanes: 64,
+  maxDraws: 8192,
+  maxBounds: 65536,
+  maxPoseWords: 2 * 1024 * 1024,
+  projectionEpsilon: 16 * 2 ** -23,
+  view: { words: 16, draws: 12 },
+  tile: { words: 8, first: 3, high: 4, count: 7 },
+  draw: {
+    words: 8,
+    first: 0,
+    count: 1,
+    bounds: 2,
+    instances: 3,
+    tiles: 4,
+    stride: 5,
+    output: 6,
+    spans: 7,
+  },
+  commandBytes: 5 * Uint32Array.BYTES_PER_ELEMENT,
+} as const;
+
 export const streetDirectionalAmbient = {
   fieldBinding: 5,
   controlBinding: 6,

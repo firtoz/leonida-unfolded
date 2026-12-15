@@ -823,6 +823,7 @@ export class StreetWebgpuPreview {
     this.compactMip.releaseSubmitted();
     this.geometryAdmission.dispose();
     this.canopyCulling?.dispose();
+    this.shadows?.selection?.dispose();
     this.vertexPacker.dispose();
     this.solidOcclusion?.target.dispose();
     this.blockUntile.releaseSubmitted();

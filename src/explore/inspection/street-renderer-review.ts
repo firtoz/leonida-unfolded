@@ -16,6 +16,7 @@ export const rendererReview = {
   active: options.some(Boolean),
   opaque: options.includes("opaque"),
   shadows: options.includes("shadows"),
+  shadowSelection: !options.includes("noShadowSelection"),
   lod: options.includes("lod"),
   occlusion: options.includes("occlusion"),
   foliageOcclusion: options.includes("foliageOcclusion"),

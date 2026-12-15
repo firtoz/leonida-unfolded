@@ -2,6 +2,14 @@ import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import { trimStreetShadowInstanceRanges } from "../lighting/street-shadow-receivers";
 import type { StreetInstanceRange } from "../world/street-visible-instances";
 import { coverPlantShadowInstances } from "./street-webgpu-shadow-coverage.hot";
+import { rendererReview } from "../inspection/street-renderer-review";
+import { shadowSelectionPipelines } from "./street-webgpu-shadow-selection";
+import {
+  StreetShadowSelection,
+  shadowSelectionCoverage,
+  type ShadowSelectionSource,
+} from "./street-webgpu-shadow-selection.hot";
+import type { GpuGeometry } from "./street-webgpu-resources";
 import { streetWebgpuCanopyShadowShader } from "./street-webgpu-canopy-shadow";
 import { streetWebgpuStartupBatch, type StreetWebgpuStartup } from "./street-webgpu-startup";
 import { motionFieldLayout, type StreetWebgpuMotionField } from "./street-webgpu-motion-field";
@@ -20,6 +28,7 @@ import {
   streetNearShadowRestorationSpanLimit,
   streetOverheadOcclusion as overhead,
   streetShadowMap,
+  streetShadowSelection,
   streetTerrainLipShadow,
   streetShadowReceiver as receiver,
   streetSoftContactShadow as softContact,
@@ -419,6 +428,7 @@ export type StreetWebgpuShadowCaster = {
   maskDistance?: number;
   canopy?: true;
   shadowFootprint?: number;
+  selection?: ShadowSelectionSource;
 };
 type ResolvedShadowCaster = { geometry: ShadowGeometry; mask?: GPUBindGroup };
 type ResolveShadowCaster = (caster: StreetWebgpuShadowCaster) => ResolvedShadowCaster | undefined;
@@ -449,6 +459,7 @@ type ShadowCast = {
   axes: number[][];
   eye: StreetStreamView["eye"];
   casters: StreetWebgpuShadowCaster[];
+  residents?: ReadonlyMap<StreetChunk, GpuGeometry>;
 };
 type ProjectionStorage = {
   projection?: { buffer: GPUBuffer; group: GPUBindGroup; capacity: number };
@@ -495,6 +506,7 @@ export class StreetWebgpuShadows {
     readonly usesLocalDetail: boolean,
     readonly usesOverheadOcclusion: boolean,
     readonly supportsTerrainLipShadows: boolean,
+    readonly selection?: StreetShadowSelection,
   ) {
     const alignment = device.limits.minUniformBufferOffsetAlignment;
     this.projectionStride =
@@ -665,9 +677,15 @@ export class StreetWebgpuShadows {
         return [mode, { depth, cutout, treeCutout: tree ?? cutout }] as const;
       }),
     );
-    const [resolved, canopyPipeline] = await shadows.all([
+    const [resolved, canopyPipeline, selection] = await shadows.all([
       variants,
       shadows.track("tree canopies", canopy),
+      rendererReview.shadowSelection
+        ? shadows.track(
+            "caster selection",
+            shadowSelectionPipelines(device).catch(() => undefined),
+          )
+        : undefined,
     ]);
     return new StreetWebgpuShadows(
       device,
@@ -679,6 +697,7 @@ export class StreetWebgpuShadows {
       localDetail,
       overheadOcclusion,
       terrainLipShadows,
+      selection && new StreetShadowSelection(device, selection),
     );
   }
 
@@ -813,11 +832,22 @@ export class StreetWebgpuShadows {
       }
       unavailable();
     };
-    for (const { target, axes, casters, eye } of this.pending.values()) {
+    this.selection?.beginFrame();
+    for (const { target, axes, casters, eye, residents } of this.pending.values()) {
       const near = !target.distant && !target.detail && !target.overhead && !target.terrainLips;
       if (near) this.scopedNearOmissions.delete(target.layer);
       if (!near || !proof) {
-        this.paintCascade(encoder, target, axes, casters, eye, resolve, foliageShadowHandoff);
+        this.paintCascade(
+          encoder,
+          target,
+          axes,
+          casters,
+          eye,
+          resolve,
+          foliageShadowHandoff,
+          undefined,
+          residents,
+        );
         continue;
       }
       const packets: NearShadowRestoration["packets"] = [];
@@ -970,6 +1000,7 @@ export class StreetWebgpuShadows {
     resolve: ResolveShadowCaster,
     foliageShadowHandoff: boolean,
     recovery?: { load: boolean; uniforms: ProjectionStorage },
+    residents?: ReadonlyMap<StreetChunk, GpuGeometry>,
   ) {
     let depth = target.terrainLips
       ? this.terrainLips
@@ -1016,6 +1047,12 @@ export class StreetWebgpuShadows {
       if (this.plantWind) data.set(this.plantWind, index + 18);
     }
     this.device.queue.writeBuffer(uniforms.buffer, 0, data);
+    const selection =
+      residents &&
+      !target.terrainLips &&
+      this.selection?.encode(encoder, target, axes, casters, residents)
+        ? this.selection
+        : undefined;
     const pass = encoder.beginRenderPass({
       label: target.terrainLips
         ? "Explore terrain edge shadows"
@@ -1036,6 +1073,8 @@ export class StreetWebgpuShadows {
     });
     let pipeline: GPURenderPipeline | undefined,
       geometry: ShadowGeometry | undefined,
+      boundPoses: GPUBuffer | undefined,
+      boundPoseOffset = 0,
       mask: GPUBindGroup | undefined,
       offset = -1,
       draws = 0;
@@ -1062,10 +1101,17 @@ export class StreetWebgpuShadows {
             },
           )
         : undefined;
-    for (const caster of casters) {
+    for (let index = 0; index < casters.length; index++) {
+      const caster = casters[index];
       const { first, count, mesh } = caster,
         instances = mesh.instances;
       let instanceRanges = caster.ranges;
+      const row = caster.selection ? (selection?.row(index) ?? -1) : -1;
+      if (caster.selection && (row < 0 || !draws)) {
+        const coverage = shadowSelectionCoverage(caster.selection, axes, row >= 0);
+        if (!coverage) continue;
+        if (coverage !== true) instanceRanges = coverage;
+      }
       const covered = caster.canopy ? coverage?.get(mesh) : undefined;
       if (covered?.size && instances?.ordinals) {
         instanceRanges = uncoveredVegetationRanges(
@@ -1100,8 +1146,17 @@ export class StreetWebgpuShadows {
       if (resolved.geometry !== geometry) {
         geometry = resolved.geometry;
         pass.setVertexBuffer(0, geometry.vertices);
-        if (geometry.poses) pass.setVertexBuffer(1, geometry.poses);
         pass.setIndexBuffer(geometry.indices, geometry.indexFormat);
+      }
+      if (geometry.poses) {
+        const compacted = row >= 0 && caster.selection?.tiles;
+        const poses = compacted ? selection!.poses : geometry.poses;
+        const poseOffset = compacted ? selection!.poseOffset(row) : 0;
+        if (poses !== boundPoses || poseOffset !== boundPoseOffset) {
+          pass.setVertexBuffer(1, poses, poseOffset);
+          boundPoses = poses;
+          boundPoseOffset = poseOffset;
+        }
       }
       const nextOffset = ranges.get(caster.range)!;
       if (nextOffset !== offset) {
@@ -1111,6 +1166,11 @@ export class StreetWebgpuShadows {
       if (resolved.mask && resolved.mask !== mask) {
         mask = resolved.mask;
         pass.setBindGroup(1, mask);
+      }
+      if (row >= 0) {
+        pass.drawIndexedIndirect(selection!.commands, row * streetShadowSelection.commandBytes);
+        draws++;
+        continue;
       }
       const stride = instances?.affine
         ? streetAffineInstanceLayout.strideFloats

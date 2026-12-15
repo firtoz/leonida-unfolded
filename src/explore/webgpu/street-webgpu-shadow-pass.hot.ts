@@ -117,7 +117,7 @@ export const streetWebgpuShadowPassHot: StreetWebgpuShadowPassHotMethods &
     if (!this.acceptsShadows) return;
     if (target.detail) {
       if (target.terrainLips ? this.usesTerrainLipShadows : this.usesLocalShadowDetail)
-        this.shadows?.queue({ target, axes, eye, casters });
+        this.shadows?.queue({ target, axes, eye, casters, residents: this.geometry });
       return;
     }
     const distances = new Map<StreetTextureHandle, number>(),
@@ -152,7 +152,7 @@ export const streetWebgpuShadowPassHot: StreetWebgpuShadowPassHotMethods &
     );
     if (target.distant) this.distantShadowMasks = requested;
     else this.nearShadowMasks = requested;
-    this.shadows?.queue({ target, axes, eye, casters });
+    this.shadows?.queue({ target, axes, eye, casters, residents: this.geometry });
   },
 
   *requestedShadowMaskInputs() {

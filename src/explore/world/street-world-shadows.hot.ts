@@ -23,6 +23,7 @@ import { canopyAtlasPrefix, nativeCanopyMaterial } from "../foliage/street-canop
 import { streetCanopyShadowPriority } from "../foliage/street-canopy-shadow-priority";
 import type { Chunk, Resident, InstanceRange } from "./street-world-types";
 import { type StreetWorld } from "./street-world";
+import { StreetShadowCasters } from "./street-world-shadow-casters.hot";
 import {
   shadowCaster,
   distantShadowCaster,
@@ -217,6 +218,16 @@ export const streetWorldShadowsHot: StreetWorldShadowsHotMethods & ThisType<Stre
     const nativeCasters: StreetWebgpuShadowCaster[] | undefined =
       native && this.webgpuPreview?.acceptsShadows ? [] : undefined;
     const drawLegacyShadow = gl && !this.usesNativeRenderer;
+    const retained =
+      native &&
+      nativeCasters &&
+      preview?.shadows?.selection &&
+      !drawLegacyShadow &&
+      !bindFixed &&
+      !preview.inspection?.active &&
+      !rendererReview.garageShadowReceivers
+        ? new StreetShadowCasters(this, preview, native.eye, inside, nativeCasters)
+        : undefined;
     const vegetationRange = uniform("vegetationRange");
     let canopyRange = 0;
     if (drawLegacyShadow) {
@@ -323,12 +334,13 @@ export const streetWorldShadowsHot: StreetWorldShadowsHotMethods & ThisType<Stre
         (native?.target.detail && mesh.kind === "road")
       )
         continue;
-      if (!(distant ? distantShadowCaster(mesh) : shadowCaster(mesh)) || !inside(bounds)) continue;
+      if (!(distant ? distantShadowCaster(mesh) : shadowCaster(mesh))) continue;
       if (
         mesh.kind === "prop" &&
         this.visibilityPlan?.replacements.get(chunk)?.some((candidate) => this.cache.has(candidate))
       )
         continue;
+      if (retained?.append(chunk) || !inside(bounds)) continue;
       let ranges: InstanceRange[] | undefined;
       if (chunk.tiles) {
         ranges = [];
