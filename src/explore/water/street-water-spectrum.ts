@@ -15,6 +15,8 @@ export function waveSlopes() {
     return (seed >>> 0) / 4294967296;
   };
   const used = new Set<string>();
+  const slopeX = new Float64Array(size),
+    slopeY = new Float64Array(size);
   for (let i = 0; i < 36; i++) {
     const short = i >= 12;
     const angle = 0.34 + (random() - 0.5) * (short ? 2.9 : 1.2);
@@ -29,24 +31,14 @@ export function waveSlopes() {
     const noise = (0.5 + 0.5 * random()) / Math.sqrt(length);
     const dx = (x / length) * noise,
       dy = (y / length) * noise;
-    const cos = new Float32Array(size),
-      sin = new Float32Array(size);
-    for (let col = 0; col < size; col++) {
-      const turn = phase + (tau * col * x) / size;
-      cos[col] = Math.cos(turn);
-      sin[col] = Math.sin(turn);
+    // Integer frequencies only sample phases on the grid of a single period.
+    // A power-of-two mask wraps negative frequencies as well as positive ones.
+    for (let step = 0; step < size; step++) {
+      const gradient = Math.cos(phase + (tau * step) / size);
+      slopeX[step] = gradient * dx;
+      slopeY[step] = gradient * dy;
     }
-    for (let row = 0; row < size; row++) {
-      const turn = (tau * row * y) / size,
-        c = Math.cos(turn),
-        s = Math.sin(turn),
-        base = row * size;
-      for (let col = 0; col < size; col++) {
-        const gradient = c * cos[col] - s * sin[col];
-        east[base + col] += gradient * dx;
-        north[base + col] += gradient * dy;
-      }
-    }
+    accumulateWaveSlopes(east, north, slopeX, slopeY, x, y);
   }
   let energy = 0;
   for (let at = 0; at < east.length; at++) energy += east[at] ** 2 + north[at] ** 2;
@@ -57,6 +49,25 @@ export function waveSlopes() {
     output[at * 2 + 1] = Math.max(0, Math.min(255, Math.round(128 + north[at] * gain)));
   }
   return output;
+}
+
+function accumulateWaveSlopes(
+  east: Float32Array,
+  north: Float32Array,
+  slopeX: Float64Array,
+  slopeY: Float64Array,
+  x: number,
+  y: number,
+) {
+  for (let row = 0; row < size; row++) {
+    let phase = (row * y) & (size - 1);
+    const end = (row + 1) * size;
+    for (let at = row * size; at < end; at++) {
+      east[at] += slopeX[phase];
+      north[at] += slopeY[phase];
+      phase = (phase + x) & (size - 1);
+    }
+  }
 }
 
 export function createStreetWaveTexture(gl: WebGL2RenderingContext) {
