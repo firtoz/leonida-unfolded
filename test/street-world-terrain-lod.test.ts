@@ -147,6 +147,48 @@ test("the overlap cannot mask a lost layer or an interrupted base draw", () => {
   expect(calls).toHaveLength(2);
 });
 
+test("only immutable footprint and mixed span checks survive across terrain draws", () => {
+  const { base, detail, world, resident, gpu, draw, fallback, calls } = scene();
+  let checks = 0;
+  detail.mesh.appearance!.spans.push({
+    first: 3,
+    count: 3,
+    texture: "extra",
+    get water() {
+      checks++;
+      return false;
+    },
+  });
+  expect(draw()).toBeTrue();
+  world.frame++;
+  expect(draw()).toBeTrue();
+  expect(checks).toBe(1);
+  world.frame++;
+  gpu.hasResidentModel = () => false;
+  expect(draw()).toBeFalse();
+  expect(resident.opaqueCoverageFrame).toBe(world.frame - 1);
+  gpu.hasResidentModel = () => true;
+  // A streamed replacement can have the same ID but an incomplete footprint.
+  const partial = scene().base;
+  partial.bounds[3] -= 1;
+  fallback.add(partial);
+  world.chunks.set(base.mesh.id, partial);
+  const record = world.upload(partial);
+  record.opaqueCoverageFrame = world.frame - 1;
+  world.cache.set(partial, record);
+  expect(draw()).toBeFalse();
+  expect(record.distantTerrainFrame).toBeUndefined();
+  world.chunks.set(base.mesh.id, base);
+  const mixed = scene().detail;
+  mixed.mesh.appearance!.spans[0].water = true;
+  expect(
+    drawDistantTerrainCell(world, gpu, mixed, fallback, streetTerrainLodEconomy.minimumMeters),
+  ).toBeFalse();
+  expect(draw()).toBeTrue();
+  expect(calls).toHaveLength(3);
+  expect(checks).toBe(1);
+});
+
 test("unavailable, partial or mixed terrain leaves the detail pass intact", () => {
   for (const change of [
     ({ world }) => {

@@ -27,46 +27,27 @@ export function distantTerrainMeters(
   );
 }
 
-export function drawDistantTerrainCell(
-  world: Pick<StreetWorld, "cache" | "chunks" | "frame" | "groundTextures" | "loading">,
-  preview: Pick<StreetWebgpuPreview, "hasResidentModel" | "drawTerrainLodDiffuse">,
-  detail: Chunk,
-  fallbackTerrain: ReadonlySet<Chunk>,
-  minimumMeters: number,
-) {
+// Installed chunks own immutable bounds, indices and material spans. A replacement
+// on either side gets a new identity, even if the streaming ID is unchanged.
+function terrainBaseSpan(detail: Chunk, base: Chunk) {
   const { mesh } = detail;
-  if (!mesh.replaces || mesh.indexedTerrain || mesh.id !== mesh.replaces + ":detail") return false;
-  const base = world.chunks.get(mesh.replaces);
   if (
-    !base ||
-    !fallbackTerrain.has(base) ||
+    mesh.indexedTerrain ||
+    mesh.id !== mesh.replaces + ":detail" ||
     base.mesh.indexedTerrain ||
     base.mesh.kind !== "terrain"
   )
-    return false;
-  const resident = world.cache.get(base);
-  const previous = world.frame - 1;
-  if (!resident || resident.opaqueCoverageFrame !== previous) return false;
-  // Keep a small overlap between the outward and inward switches.
-  const staying = resident.distantTerrainFrame === previous;
-  const limit = minimumMeters + (staying ? 0 : streetTerrainLodEconomy.entryMarginMeters);
-  if (
-    (!staying && world.loading) ||
-    detail.drawDistance < limit * limit ||
-    base.drawDistance < limit * limit
-  )
-    return false;
-  // Both meshes must cover the same cell footprint at vertex-buffer precision.
+    return null;
+  // Compare both cell footprints at vertex-buffer precision.
   for (let i = 0; i < 2; i++) {
     if (
       Math.fround(base.bounds[i]) > Math.fround(detail.bounds[i]) ||
       Math.fround(base.bounds[i + 3]) < Math.fround(detail.bounds[i + 3])
     )
-      return false;
+      return null;
   }
   const spans = base.mesh.appearance?.spans;
-  if (spans?.length !== 1 || base.drawColorRoutes?.[0] !== streetDrawColorRoute.ground)
-    return false;
+  if (spans?.length !== 1 || base.drawColorRoutes?.[0] !== streetDrawColorRoute.ground) return null;
   const [span] = spans;
   if (
     !span.terrainLodDiffuse ||
@@ -79,7 +60,39 @@ export function drawDistantTerrainCell(
     span.cutout ||
     mesh.appearance?.spans.some((part) => part.water)
   )
+    return null;
+  return span;
+}
+
+export function drawDistantTerrainCell(
+  world: Pick<StreetWorld, "cache" | "chunks" | "frame" | "groundTextures" | "loading">,
+  preview: Pick<StreetWebgpuPreview, "hasResidentModel" | "drawTerrainLodDiffuse">,
+  detail: Chunk,
+  fallbackTerrain: ReadonlySet<Chunk>,
+  minimumMeters: number,
+) {
+  const { mesh } = detail;
+  if (!mesh.replaces) return false;
+  const base = world.chunks.get(mesh.replaces);
+  if (!base || !fallbackTerrain.has(base)) return false;
+  const resident = world.cache.get(base);
+  const previous = world.frame - 1;
+  if (!resident || resident.opaqueCoverageFrame !== previous) return false;
+  // Keep a small overlap between the outward and inward switches.
+  const staying = resident.distantTerrainFrame === previous;
+  const limit = minimumMeters + (staying ? 0 : streetTerrainLodEconomy.entryMarginMeters);
+  if (
+    (!staying && world.loading) ||
+    detail.drawDistance < limit * limit ||
+    base.drawDistance < limit * limit
+  )
     return false;
+  let span = detail.distantTerrainBases?.get(base);
+  if (span === undefined) {
+    span = terrainBaseSpan(detail, base);
+    (detail.distantTerrainBases ??= new WeakMap()).set(base, span);
+  }
+  if (!span?.texture || !span.terrainLodDiffuse) return false;
   const primary = world.groundTextures.get(span.texture);
   const secondary = world.groundTextures.get(span.terrainLodDiffuse.secondary);
   if (!primary || !secondary || !preview.hasResidentModel(base.mesh, [primary, secondary]))

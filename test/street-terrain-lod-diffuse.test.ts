@@ -77,6 +77,8 @@ test("coarse terrain draws only once both textures are ready for the paired bind
   const preview = {
     pass: {},
     staticPipelines: new Map([["terrainFallback", {}]]),
+    layeredMaterials: new WeakMap(),
+    textures: new Map(),
     textureFirstMip: () => 2,
     sampler,
     layeredViews: (
@@ -140,4 +142,90 @@ test("coarse terrain draws only once both textures are ready for the paired bind
   resident = true;
   expect(run()).toBe(true);
   expect(draws).toBe(1);
+});
+
+test("coarse terrain bindings follow layer residency, inspection and mip promotions", () => {
+  const material = { secondary: secondaryId };
+  const primary = { webgl: null },
+    secondary = { webgl: null };
+  const textures = new Map<StreetTextureHandle, { surfaceFrame: number }>([
+    [primary, { surfaceFrame: 0 }],
+    [secondary, { surfaceFrame: 0 }],
+  ]);
+  const textureSources = new Map([primary, secondary].map((key) => [key, { frame: 0 }]));
+  const layeredMaterials = new WeakMap<object, { group: object }[]>();
+  let mip = 0;
+  let preparations = 0;
+  let promote: StreetTextureHandle | undefined;
+  const groups: unknown[] = [];
+  const preview = {
+    ...streetWebgpuLayeredPassHot,
+    pass: {},
+    frame: 1,
+    inspection: { active: false },
+    staticPipelines: new Set(["terrain"]),
+    textureFirstMip: () => mip,
+    textures,
+    textureSources,
+    layeredMaterials,
+    textureForDraw(handle: StreetTextureHandle) {
+      if (handle === promote) {
+        textures.set(handle, { surfaceFrame: 0 });
+        promote = undefined;
+      }
+      return textures.get(handle);
+    },
+    layeredViews(handles: (StreetTextureHandle | undefined)[]) {
+      preparations++;
+      if (handles.some((key) => key && !textures.has(key))) return;
+      return { firstMip: mip };
+    },
+    layeredGroup(material: object) {
+      const variants = layeredMaterials.get(material) ?? [];
+      const group = {};
+      variants[mip] = { group };
+      layeredMaterials.set(material, variants);
+      return group;
+    },
+    draw(...args: unknown[]) {
+      groups.push(args[8]);
+      return true;
+    },
+  };
+  const draw = () =>
+    preview.drawTerrainLodDiffuse(
+      {} as StreetChunk,
+      0,
+      3,
+      false,
+      "terrain",
+      material,
+      primary,
+      secondary,
+    );
+  expect(draw()).toBeTrue();
+  preview.frame++;
+  expect(draw()).toBeTrue();
+  expect(groups[1]).toBe(groups[0]);
+  expect(preparations).toBe(1);
+  for (const handle of [primary, secondary]) {
+    expect(textures.get(handle)!.surfaceFrame).toBe(preview.frame);
+    expect(textureSources.get(handle)!.frame).toBe(preview.frame);
+    promote = handle;
+    expect(draw()).toBeTrue();
+    expect(groups.at(-1)).not.toBe(groups.at(-2));
+  }
+  textures.delete(secondary);
+  expect(draw()).toBeFalse();
+  expect(groups).toHaveLength(4);
+  textures.set(secondary, { surfaceFrame: 0 });
+  expect(draw()).toBeTrue();
+  mip++;
+  expect(draw()).toBeTrue();
+  expect(draw()).toBeTrue();
+  expect(groups.at(-1)).toBe(groups.at(-2));
+  expect(preparations).toBe(6);
+  preview.inspection.active = true;
+  expect(draw()).toBeTrue();
+  expect(preparations).toBe(7);
 });

@@ -89,6 +89,7 @@ export type Chunk = {
   textureDemand?: StreetTextureDemand;
   spanBounds?: (Bounds | undefined)[];
   drawColorRoutes?: Uint8Array;
+  distantTerrainBases?: WeakMap<Chunk, StreetDrawSpan | null>;
   fallbackAtlasKeys?: string[];
   lodClone?: true;
   lod?: ReturnType<typeof streetLodVariant>;

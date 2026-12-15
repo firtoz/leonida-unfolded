@@ -416,6 +416,7 @@ export class StreetWebgpuPreview {
       maskSampler: GPUSampler;
       surfaceSampler: GPUSampler;
       terrainNormal?: GPUTextureView;
+      terrainLodDiffuse?: { primary: GpuDiffuse; secondary: GpuDiffuse };
       terrain?: {
         inputs: StreetWebgpuTerrainInputs;
         sources: { handle: StreetTextureHandle; diffuse: GpuDiffuse }[];

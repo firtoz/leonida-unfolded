@@ -714,29 +714,62 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
 
   drawTerrainLodDiffuse(mesh, first, count, singleSided, surface, material, primary, secondary) {
     if (!this.pass || !this.staticPipelines.has(surface)) return false;
-    const handles = new Array<StreetTextureHandle | undefined>(
-      streetWebgpuRoadTextureBindings - 1,
-    ).fill(undefined);
-    handles[0] = primary;
-    handles[1] = secondary;
-    const bound = this.layeredViews(handles, undefined, true, false, {
-      firstMip: this.textureFirstMip(mesh),
-      slots: pairedColorSlots,
-    });
-    if (!bound) return false;
-    const group = this.layeredGroup(
-      material,
-      "terrainLodDiffuse",
-      bound,
-      false,
-      false,
-      () => {
-        const values = new Array<number>(streetWebgpuStaticMaterialFloats).fill(0);
-        values[streetWebgpuStaticLayerModeWord] = streetStaticLayerMode.terrainLodDiffuse;
-        return values;
-      },
-      this.sampler,
-    );
+    const firstMip = this.textureFirstMip(mesh);
+    const previous = this.layeredMaterials.get(material)?.[firstMip];
+    const pair = previous?.terrainLodDiffuse;
+    let group: GPUBindGroup | undefined;
+    if (
+      pair &&
+      !this.inspection?.active &&
+      this.textures.get(primary) === pair.primary &&
+      this.textures.get(secondary) === pair.secondary
+    ) {
+      // Match visible-layer recovery and texture lifetimes without rebuilding
+      // the complete static layout. Either draw lookup can promote a mip.
+      const primarySource = this.textureSources.get(primary);
+      const secondarySource = this.textureSources.get(secondary);
+      if (primarySource) primarySource.frame = this.frame;
+      if (secondarySource) secondarySource.frame = this.frame;
+      if (
+        this.textureForDraw(primary) === pair.primary &&
+        this.textureForDraw(secondary) === pair.secondary
+      ) {
+        pair.primary.surfaceFrame = pair.secondary.surfaceFrame = this.frame;
+        group = previous.group;
+      }
+    }
+    if (!group) {
+      const handles = new Array<StreetTextureHandle | undefined>(
+        streetWebgpuRoadTextureBindings - 1,
+      ).fill(undefined);
+      handles[0] = primary;
+      handles[1] = secondary;
+      const bound = this.layeredViews(handles, undefined, true, false, {
+        firstMip,
+        slots: pairedColorSlots,
+      });
+      if (!bound) return false;
+      group = this.layeredGroup(
+        material,
+        "terrainLodDiffuse",
+        bound,
+        false,
+        false,
+        () => {
+          const values = new Array<number>(streetWebgpuStaticMaterialFloats).fill(0);
+          values[streetWebgpuStaticLayerModeWord] = streetStaticLayerMode.terrainLodDiffuse;
+          return values;
+        },
+        this.sampler,
+      );
+      const primaryDiffuse = this.textures.get(primary);
+      const secondaryDiffuse = this.textures.get(secondary);
+      if (primaryDiffuse && secondaryDiffuse)
+        this.layeredMaterials.get(material)![firstMip].terrainLodDiffuse = {
+          primary: primaryDiffuse,
+          secondary: secondaryDiffuse,
+        };
+    }
     return this.draw(
       mesh,
       first,
