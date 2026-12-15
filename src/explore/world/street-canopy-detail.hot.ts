@@ -5,6 +5,10 @@ import { streetWebgpuCanopyResidency } from "../webgpu/street-webgpu-constants";
 import type { Chunk, InstanceRange } from "./street-world-types";
 
 type Eye = StreetStreamView["eye"];
+export type CanopyDetailSelection =
+  | readonly InstanceRange[]
+  | { includesTile(tile: InstanceTile): boolean }
+  | undefined;
 const radius = streetWebgpuCanopyResidency.detailRangeMeters;
 const neighborhoods = new WeakMap<
   InstanceTile[],
@@ -45,7 +49,7 @@ function nearbyTiles(tiles: InstanceTile[], [x, y, z]: Eye) {
 
 export function hasStreetCanopyDetail(
   chunk: Pick<Chunk, "bounds" | "tiles" | "fullTileRange">,
-  ranges: readonly InstanceRange[] | undefined,
+  selection: CanopyDetailSelection,
   eye: Eye,
   projected: (bounds: Bounds) => boolean,
 ) {
@@ -53,17 +57,22 @@ export function hasStreetCanopyDetail(
   if (!tiles?.length)
     return streetDistance(chunk.bounds, eye) < radius ** 2 && projected(chunk.bounds);
   if (
-    ranges?.length === 0 ||
+    (selection && "length" in selection && selection.length === 0) ||
     (fullTileRange && streetDistance(fullTileRange.bounds, eye) >= radius ** 2)
   )
     return false;
 
   // Distance, projection and replacement ranges all follow the current
   // frame. Test range overlap only for the few tiles near the camera.
-  for (const { first, count, bounds } of nearbyTiles(tiles, eye)) {
+  for (const tile of nearbyTiles(tiles, eye)) {
+    const { first, count, bounds } = tile;
     if (streetDistance(bounds, eye) >= radius ** 2 || !projected(bounds)) continue;
-    if (!ranges) return true;
-    for (const range of ranges) {
+    if (!selection) return true;
+    if ("includesTile" in selection) {
+      if (selection.includesTile(tile)) return true;
+      continue;
+    }
+    for (const range of selection) {
       if (first < range.first + range.count && range.first < first + count) return true;
     }
   }

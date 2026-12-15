@@ -49,7 +49,7 @@ import {
 import { closeMaterialPrefix, streetBudgets } from "../streaming/street-capacity";
 import { clonedPrefabName, singleStreetLodReplacement } from "./street-lod";
 import { plantProjectionScale } from "./street-plant-levels.hot";
-import { hasStreetCanopyDetail } from "./street-canopy-detail.hot";
+import { hasStreetCanopyDetail, type CanopyDetailSelection } from "./street-canopy-detail.hot";
 import { defaultStreetFov } from "../view/street-destination";
 import {
   streetWaterReflectionCandidate,
@@ -225,8 +225,8 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
           streetWebgpuCanopyResidency.detailMinimumProjectedPixels
       );
     };
-    const hasVisibleCanopyDetail = (chunk: Chunk, ranges: InstanceRange[] | undefined) =>
-      hasStreetCanopyDetail(chunk, ranges, eye, projectedCanopyDetail);
+    const hasVisibleCanopyDetail = (chunk: Chunk, selection: CanopyDetailSelection) =>
+      hasStreetCanopyDetail(chunk, selection, eye, projectedCanopyDetail);
     legacyGl?.activeTexture(legacyGl.TEXTURE1);
     const canopySampleCoverage = legacyGl
       ? (this.canopySampleCoverage ??= legacyGl.getParameter(legacyGl.SAMPLES) > 1)
@@ -1630,9 +1630,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
           !occludedSpans?.has(chunk)
         ) {
           const detailed =
-            preview.hasDetailedCanopyInput(atlas) &&
-            hasVisibleCanopyDetail(chunk, undefined) &&
-            hasVisibleCanopyDetail(chunk, tiles.ranges());
+            preview.hasDetailedCanopyInput(atlas) && hasVisibleCanopyDetail(chunk, tiles);
           if (
             preview.drawCanopy(
               chunk.mesh,

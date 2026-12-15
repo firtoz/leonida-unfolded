@@ -58,6 +58,7 @@ import {
 } from "./street-world-material-inputs";
 import { type StreetWorld } from "./street-world";
 import type { StreetCanopyTiles } from "./street-world-visibility.hot";
+import type { CanopyDetailSelection } from "./street-canopy-detail.hot";
 import {
   chunkSize,
   nativeMeshFoliage,
@@ -73,7 +74,7 @@ type PrepareStreetChunkPainterInputs = {
   plantProjection: number;
   preview: StreetWebgpuPreview | undefined;
   nativeSkyline: StreetWebgpuPreview | undefined;
-  hasVisibleCanopyDetail: (chunk: Chunk, ranges: InstanceRange[] | undefined) => boolean;
+  hasVisibleCanopyDetail: (chunk: Chunk, selection: CanopyDetailSelection) => boolean;
   foliageLighting: boolean;
   drawLegacyOpaque: boolean;
   cutout: boolean;
@@ -386,10 +387,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
                       2,
                 ),
                 nativeCanopy.hasDetailedCanopyInput(texture) &&
-                  (detailedCanopy ??= parentTiles
-                    ? hasVisibleCanopyDetail(chunk, undefined) &&
-                      hasVisibleCanopyDetail(chunk, parentTiles.ranges())
-                    : hasVisibleCanopyDetail(chunk, colorRanges)),
+                  (detailedCanopy ??= hasVisibleCanopyDetail(chunk, parentTiles ?? colorRanges)),
                 parentTiles,
               )
             : propDraw

@@ -2,7 +2,7 @@ import { streetPipelineClock, streetRendererTrace } from "../inspection/street-p
 import { streetRigidInstanceLayout, streetTileVisibilityLayout } from "./street-instance-layout";
 import { skylineCoverageBits } from "./street-stencil-constants";
 import type { StreetWebgpuPreview } from "../webgpu/street-webgpu-preview";
-import type { StreetChunk } from "../assets/street-mesh";
+import type { InstanceTile, StreetChunk } from "../assets/street-mesh";
 import { aerialSkylineRadius } from "./street-grid";
 import type { Bounds } from "../../map/native-spatial";
 import {
@@ -115,6 +115,17 @@ type CanopyView = {
   y: number;
 };
 
+function hasUncoveredPose(
+  chunk: Chunk,
+  first: number,
+  count: number,
+  covered: ReadonlySet<number>,
+) {
+  const ordinals = chunk.mesh.instances!.ordinals!;
+  for (let i = first; i < first + count; i++) if (!covered.has(ordinals[i])) return true;
+  return false;
+}
+
 // Texture planning and streaming only need to know whether a batch contributes.
 // Try the previous visible tile first. Its visibility is always tested anew.
 function hasVisibleTile(
@@ -135,16 +146,8 @@ function hasVisibleTile(
       frustum.visibleTile(data, horizon, at) &&
       vegetationDistance(x, y, data[at], data[at + 1], data[at + 3], data[at + 4]) <= radius
     ) {
-      if (covered) {
-        const { first, count } = streetTileVisibilityLayout;
-        const end = data[at + first] + data[at + count];
-        const ordinals = chunk.mesh.instances!.ordinals!;
-        for (let index = data[at + first]; index < end; index++) {
-          if (covered.has(ordinals[index])) continue;
-          card.witness = at;
-          return true;
-        }
-      } else {
+      const { first, count } = streetTileVisibilityLayout;
+      if (!covered || hasUncoveredPose(chunk, data[at + first], data[at + count], covered)) {
         card.witness = at;
         return true;
       }
@@ -182,8 +185,19 @@ export class StreetCanopyTiles {
       return new StreetCanopyTiles(this.chunk, this.view, this.horizon, this.radius, covered);
   }
 
-  // A close detail query, focus sample or exhausted pool may still need
-  // the CPU ranges for this exact camera. No GPU readback is necessary.
+  // Only nearby tiles can request a detailed atlas. Apply the same view
+  // and child exclusions as ranges() without scanning the rest of the map.
+  includesTile({ bounds, first, count }: InstanceTile) {
+    const { frustum, regular, x, y } = this.view;
+    return (
+      (this.parent ? regular! : frustum)(bounds, this.horizon) &&
+      vegetationDistance(x, y, bounds[0], bounds[1], bounds[3], bounds[4]) <= this.radius &&
+      (!this.covered || hasUncoveredPose(this.chunk, first, count, this.covered))
+    );
+  }
+
+  // A focus sample or exhausted pool may still need the CPU ranges for
+  // this exact camera. No GPU readback is necessary.
   ranges() {
     if (this.selected) return this.selected;
     const { x, y } = this.view;
