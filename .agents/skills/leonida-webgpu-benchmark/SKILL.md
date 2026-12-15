@@ -1,0 +1,48 @@
+---
+name: leonida-webgpu-benchmark
+description: Use for visible Leonida Unfolded Explore checks, captures, and FPS comparisons on hardware WebGPU. Verify the render worker in one browser tab and compare matched frame submissions.
+---
+
+# Check Explore on WebGPU
+
+For a smoke test, confirm that a visible scene renders, moves and stops. For a performance claim, also run the matched comparison below. Keep game inputs read-only and profiles, logs, instrumented builds and captures outside the checkout.
+
+## Open one visible tab
+
+Use the [development skill](../leonida-development/SKILL.md) for viewer setup. Serve the viewer on loopback with `bun run dev` for interactive checks or `bun run build` followed by `bun run preview` for measurements. Use the same build mode on both sides. Coordinate access to shared hardware.
+
+The [TypeScript helpers](scripts/webgpu.ts) work with a Bun harness using the Chrome DevTools Protocol (CDP). The harness owns the processes. Use the requested browser and the current desktop display. For Brave, choose the browser executable directly so that a launcher cannot append conflicting flags.
+
+1. Create a fresh profile with `await mkdtemp(join(tmpdir(), "leonida-"))` from Node's filesystem, path and OS modules. Launch the executable with `browserArgs(profile)`. Add only the graphics options needed for the host. Keep the browser visible and software rasterization disabled.
+2. Read the fresh profile's `DevToolsActivePort` and connect on loopback. Wait for the initial blank page. Pass the browser's `Target.getTargets` result to `singlePage(targetInfos)`. Attach to that ID. Navigate this same page for each build and call `Page.bringToFront`. Verify the window is on the active display. Recheck `singlePage(targetInfos, id)` before and after each pass. If pages are restored or duplicated, close the owned instance and start fresh.
+3. Install `workerProbe` with `Page.addScriptToEvaluateOnNewDocument` before navigation. Use `workerUrl(localBookmark)` for automated worker checks. Preserve the original URL when testing onboarding or renderer selection.
+4. Before choosing any files, request the high-performance WebGPU adapter. Pass explicit `adapter.info` fields for `vendor`, `description` and `isFallbackAdapter` to `checkHardware(observed, expected)`. Set the expected vendor independently from the intended device. When checking a particular model, include the unmasked renderer from the development skill in both arguments. Reject missing, software or unintended adapters. Check the worker's own adapter too when instrumenting it.
+5. In cleanup, use `Browser.close` on the dedicated instance, including on failure and cancellation. Verify that no process still uses the exact test profile before removing it. Stop owned servers and monitors. Leave personal windows and other agents' sessions alone.
+
+On hybrid Linux with NVIDIA PRIME, the launch prefix can be `prime-run`. For native Wayland with ANGLE GL interop, a working combination is `--ozone-platform=wayland --use-gl=angle --use-angle=gl --enable-features=ForceEnableWebGpuInterop`. Resolve the intended GPU's render node locally if `--render-node-override` is needed. On other systems use the platform's hardware selection. Record the actual adapter and effective options.
+
+## Verify the worker and dimensions
+
+**Auto** normally tries the render worker first. **`exploreRenderer=webgpu` explicitly selects the main thread.** Use `exploreRenderer=webgpu-worker` for worker measurements. [Worker startup](../../../src/app.ts) can retry on the main thread. The requested URL and the presence of loading workers cannot confirm the renderer.
+
+- Read `document.querySelector("#street-source").textContent` and `window.__exploreProbe` in the page. Call `checkWorker(label, state, expectedBindless)` before and after each pass. Expect **WebGPU · Render worker**, with the Bindless suffix only when active. Confirm that `state.last` advances during movement. Stop on fallback, a worker restart, device loss or validation errors.
+- For the reference workload, pass `viewport` to `Emulation.setDeviceMetricsOverride` and check `{ width: innerWidth, height: innerHeight, dpr: devicePixelRatio, visible: !document.hidden }` with `checkViewport`. Fractional desktop scaling can produce small DPR rounding differences.
+- Check the backing dimensions of the visible `.street-webgpu-preview` canvas separately. The controls can reduce its height. Record the observed dimensions for a smoke test. For reference timing require a **1920 × 1080 render target** on every sample. Use identical private instrumentation for both builds if needed.
+- `window.__exploreProbe.times` records [worker submission timestamps](../../../src/explore/webgpu/street-render.hot.worker.ts). A quick movement check may include streaming. Label it separately from settled measurements. The WebGL-oriented `bun run bench:fps` cannot validate worker FPS.
+
+## Compare matched movement
+
+1. Hold the bookmark, flight mode, lighting, quality, residency and bindless setting constant. The reference uses 16:00, 25% clouds, standard mesh and foliage detail, high textures and anti-aliasing, and uncapped residency. Record effective settings, including shadow resolution. Turn off profiling, tracing and captures during timing.
+2. Wait for the requested pose, no streaming or uploads and stable geometry, textures, chunks and draw counts for 4.3 seconds. Warm the route and settle again. Check readiness at the start of every pass. Reject a timed start if loading resumes.
+3. Drive motion per worker submission in a private instrumented build. From the initial pose, use `t = 2π × (i mod 144) / 144`. Strafe `1.5 sin(t)` metres, offset yaw by `6 sin(t)` degrees and pitch by `sin(2t)` degrees. Verify the poses match between builds.
+4. Run both build orders, with two measured passes per build in each order. Return the single page to blank between builds and allow GPU allocations to settle. Discard the first 12 steps. Pass indices 12 through 156 inclusive to `motionStats(frames)`. Each sample needs a pass `tag`, index `i`, `frameId`, render `viewport` as a width and height pair, `queuedBeforeSubmit` and `submittedAt` in milliseconds. The basic probe alone cannot provide those instrumented fields.
+5. Pool FPS as `1000 × total intervals / total elapsed milliseconds`. Include stalls. Report p95 and p99 submission gaps, counts over 100 ms, power, clocks and temperature when available. Distinguish submissions from display presentation. Check moving and stopped images separately, including nearby foliage and road details.
+
+| Scene       | Bookmark values for x, y, z, heading, pitch, FOV   |
+| ----------- | -------------------------------------------------- |
+| Ocean Drive | `1910,267,4.8,46,-29,65`                           |
+| Cliff       | `-3059.092,7145.497,160.15,202.932,-29.794,71.857` |
+| Farmyard    | `-3773.5,2932.3,30.1,217,-9,53`                    |
+| City        | `-762.298,-1589.716,26.247,289.459,-13.465,60`     |
+
+Run `bun test ./.agents/skills/leonida-webgpu-benchmark/scripts/webgpu.test.ts` from the repository root to check the helpers offline. A hardware run is still needed to validate the renderer.

@@ -22,17 +22,17 @@ Give each agent its own local branch and worktree based on current `main`, its o
 
 ## Share the test browser and hardware
 
-Follow [leonida-development](../leonida-development/SKILL.md). Verify the expected hardware adapter before opening the scene. On a shared workstation, agree on one dedicated browser profile. Keep its blank tab open and use a separate tab for each test server. Each agent closes its test tab and server after the run. Coordinate profile restarts through the queue and preserve other agents’ tabs, origins, and caches.
+Follow [leonida-development](../leonida-development/SKILL.md) and the [WebGPU benchmark skill](../leonida-webgpu-benchmark/SKILL.md). Each hardware reservation owns one visible browser with a fresh test profile. Reuse its single tab for each test server. Check the adapter and render worker, then close the test browser and owned servers before releasing the reservation. Leave other agents’ tabs, profiles and caches alone.
 
-Use the workstation’s shared queue for browser captures, GPU tests, and workloads that could interfere with measurements. Agree on the queue path and pool with other agents. For a Resource Queue installation, set `LEONIDA_QUEUE_CLI` to its CLI entry point, `LEONIDA_QUEUE_DIR` to the shared queue directory, and `LEONIDA_QUEUE_POOL` to the configured pool. Run the submission from the agent’s worktree.
+Use the workstation’s shared queue for browser captures, GPU tests, and workloads that could interfere with measurements. Agree on the queue path and pool with other agents. For a Resource Queue installation, set `LEONIDA_QUEUE_CLI` to its CLI entry point, `LEONIDA_QUEUE_DIR` to the shared queue directory, and `LEONIDA_QUEUE_POOL` to the configured pool. Run the submission from the agent’s worktree with `WEBGPU_HARNESS` pointing to the private Bun script for the selected workload.
 
 ```sh
 bun "$LEONIDA_QUEUE_CLI" --queue "$LEONIDA_QUEUE_DIR" submit \
   --require "${LEONIDA_QUEUE_POOL}=1" --cwd "$PWD" \
-  --label "Explore browser check" -- bun run bench:fps
+  --label "Explore WebGPU check" -- bun "$WEBGPU_HARNESS"
 ```
 
-Use the benchmark inputs described in the development skill. Reuse the active dispatcher and track the returned job ID. On a machine without a queue, coordinate one hardware run at a time. Keep game files read-only and store captures and raw diagnostics outside the checkout.
+Reuse the active dispatcher and track the returned job ID. On a machine without a queue, coordinate one hardware run at a time. Keep game files read-only and store captures and raw diagnostics outside the checkout.
 
 ## Integrate locally
 

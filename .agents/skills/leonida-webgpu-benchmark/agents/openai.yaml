@@ -1,0 +1,4 @@
+interface:
+  display_name: "Explore WebGPU benchmarks"
+  short_description: "Verify the Explore render worker and measure frame times"
+  default_prompt: "Use $leonida-webgpu-benchmark to check a visible Explore session on hardware WebGPU and compare matched worker submissions."

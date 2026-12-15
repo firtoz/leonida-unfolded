@@ -8,4 +8,6 @@ Use the [leonida-renderer-structure skill](.agents/skills/leonida-renderer-struc
 
 Develop and validate renderer improvements on WebGPU. Keep the existing WebGL renderer available. Only pursue WebGL changes or browser comparisons when explicitly requested. Keep shared code compatible with both backends.
 
+Use the [WebGPU benchmark skill](.agents/skills/leonida-webgpu-benchmark/SKILL.md) for Explore browser checks, captures, and frame-time comparisons.
+
 Follow the [contribution guidelines](CONTRIBUTING.md). Keep game files and private evidence local. Use TypeScript for viewer changes and keep game inputs read-only.

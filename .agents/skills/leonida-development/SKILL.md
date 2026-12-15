@@ -29,7 +29,9 @@ Use a hardware GPU for Explore tests, captures, and benchmarks. On a hybrid Linu
 
 Before opening game files, check the selected adapter. A tiny WebGL 2 context can report `WEBGL_debug_renderer_info.UNMASKED_RENDERER_WEBGL`. For a WebGPU run, verify the WebGPU adapter as well. Fix GPU selection if either check selects software or the wrong hardware. Type checks and decoding tests can run without a browser.
 
-Run the FPS benchmark with your local game folder and a private output directory. Set `FPS_EXPECT_GPU` to a substring of the intended adapter’s renderer name. The benchmark rejects software WebGL, including SwiftShader and llvmpipe. Set `FPS_PROFILE_ROOT` when you need to put its temporary browser profiles on a different disk.
+For Explore WebGPU runs, follow the [WebGPU benchmark skill](../leonida-webgpu-benchmark/SKILL.md). Use one visible tab and verify the active render worker. The query `exploreRenderer=webgpu` selects the main thread.
+
+For an explicitly requested WebGL benchmark, use your local game folder and a private output directory. Set `FPS_EXPECT_GPU` to a substring of the intended adapter’s renderer name. The benchmark rejects software WebGL, including SwiftShader and llvmpipe. Set `FPS_PROFILE_ROOT` when you need to put its temporary browser profiles on a different disk.
 
 ```sh
 TERRAIN_TEST_GAME_FOLDER="$GAME_FOLDER" FPS_RESULTS="$RESULTS_DIR" \
