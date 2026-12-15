@@ -1,3 +1,4 @@
+import { placedNormalShader } from "./street-webgpu-packed-normal";
 import type { MeshRequest } from "./street-webgpu-geometry-admission.hot";
 import type { StreetChunk } from "../assets/street-mesh";
 import {
@@ -63,10 +64,11 @@ fn packRoad(@builtin(global_invocation_id) invocation:vec3<u32>){
 
 const baseParameters = `
 struct Params {
-  count:u32, position:u32, uv:u32, normal:u32, tint:u32, opacity:u32,
+  count:u32, position:u32, uv:u32, normal:u32, tint:u32, opacity:u32, packed:u32,
 }
 `;
 const baseOutputs = `${packingBuffers}
+${placedNormalShader}
 fn normalHalf(offset:u32,index:u32)->u32{
   return (lane(offset,index/2u,0u)>>((index%2u)*16u))&65535u;
 }
@@ -78,8 +80,14 @@ fn packBaseVertex(params:Params,i:u32,destination:u32){
   for(var k=0u;k<4u;k++){output[destination+k]=source[point+k];}
   output[destination+${baseLayout.uvOffsetBytes / wordBytes}u]=lane(params.uv,i*2u,0u);
   output[destination+${baseLayout.uvOffsetBytes / wordBytes + 1}u]=lane(params.uv,i*2u+1u,0u);
-  output[destination+${baseLayout.normalOffsetBytes / wordBytes}u]=normalHalf(params.normal,normal)|(normalHalf(params.normal,normal+1u)<<16u);
-  output[destination+${baseLayout.normalOffsetBytes / wordBytes + 1}u]=normalHalf(params.normal,normal+2u)|((opacity*${streetWebgpuOpacityByteScale}u)<<16u);
+  var n:vec3u;
+  if(params.packed!=${config.missingLane}u){
+    n=placedNormal(source[params.packed+i]);
+  }else{
+    n=vec3u(normalHalf(params.normal,normal),normalHalf(params.normal,normal+1u),normalHalf(params.normal,normal+2u));
+  }
+  output[destination+${baseLayout.normalOffsetBytes / wordBytes}u]=n.x|(n.y<<16u);
+  output[destination+${baseLayout.normalOffsetBytes / wordBytes + 1}u]=n.z|((opacity*${streetWebgpuOpacityByteScale}u)<<16u);
   output[destination+${baseLayout.tintOffsetBytes / wordBytes}u]=lane(params.tint,i,${config.defaultTint}u);
 }
 `;
@@ -123,7 +131,7 @@ fn packBatch(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocation_in
     output[destination+${decalLayout.uvOffsetBytes / wordBytes + 1}u]=lane(uv,i*2u+1u,0u);
     output[destination+${decalLayout.blendOffsetBytes / wordBytes}u]=blendByte(jobs[job+2u],i);
   }else{
-    let params=Params(count,jobs[job+1u],jobs[job+2u],jobs[job+3u],jobs[job+4u],jobs[job+5u]);
+    let params=Params(count,jobs[job+1u],jobs[job+2u],jobs[job+3u],jobs[job+4u],jobs[job+5u],jobs[job+6u]);
     packBaseVertex(params,i,start+i*${baseLayout.strideBytes / wordBytes}u);
   }
 }
@@ -235,7 +243,14 @@ export class StreetWebgpuVertexPacker {
     request?: MeshRequest,
   ) {
     if (mesh.roller || count < config.minimumBatchedBaseVertices) return;
-    const sources = [mesh.vertices, uv, mesh.normals, mesh.terrainColors, mesh.decalOpacity];
+    const sources = [
+      mesh.vertices,
+      uv,
+      mesh.normals,
+      mesh.terrainColors,
+      mesh.decalOpacity,
+      mesh.packedNormals,
+    ];
     return count < config.minimumBaseVertices
       ? this.queueBatch(
           config.batchKind.base,

@@ -32,6 +32,7 @@ import { appendDrawable } from "./street-drawable-mesh";
 import { colorBinding, authoredCollision } from "./street-mesh-layer-materials";
 import { pointer, system, graphics } from "./street-drawable-pointers";
 import { placedVertex } from "./street-drawable-vertices";
+import { collectPlacedNormals } from "./street-packed-normal";
 
 export async function loadPropAsset(archive: Archive, asset: StreetAsset) {
   if (!asset.batchStreams) throw new Error("Missing prop placement streams.");
@@ -245,6 +246,7 @@ export function loadPlacedShape(
       normals: [],
       foliage: asset.kind === "foliage",
       ordinaryPropLayers: asset.kind === "prop" ? true : undefined,
+      placedNormals: asset.kind === "prop" ? [] : undefined,
       mixedTintSelectors: selector === null ? true : undefined,
       signFont,
       placementLayer,
@@ -588,6 +590,7 @@ export function chunk(
     high = Math.max(high, z);
   }
   const bounds: Bounds = [left, bottom, low, right, top, high];
+  const packedNormals = appearance && collectPlacedNormals(appearance, vertices.length / 4);
   let normals: Int16Array<ArrayBuffer> | undefined;
   if (appearance?.normals?.length) {
     normals = new Int16Array((vertices.length / 4) * 3);
@@ -653,6 +656,7 @@ export function chunk(
     vertices: Float32Array.from(vertices),
     indices: indexFormat.from(indices),
     normals,
+    packedNormals,
     terrainColors,
     terrainTintUV,
     terrainTangents,

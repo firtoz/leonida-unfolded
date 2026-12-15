@@ -13,6 +13,7 @@ import {
 import { streetInlandWater } from "../water/street-water-constants";
 import {
   projectedRoadEffect,
+  roomMaterialEffect,
   standardDecalEffect,
   layeredGroundEffect,
   staticTwoLayerEffect,
@@ -149,6 +150,7 @@ import {
   appendGeometry,
   materialUVCoordinates,
   normalStream,
+  placedNormalWords,
   terrainTangentStream,
   materialVertexChannels,
   hasTerrainSectorWeight,
@@ -339,8 +341,27 @@ export function appendDrawable(
         });
         continue;
       }
-      const normals = appearance.normals && normalStream(gpu, v, vertexCount, placement);
+      // Room projection, grass and terrain need signed normals while resolving
+      // materials. Ordinary prop frames only need their presence here.
+      const words =
+        appearance.placedNormals &&
+        !appearance.authoredTreeNormals &&
+        !appearance.foliage &&
+        ground === undefined &&
+        !hasRoadMaterials &&
+        effect !== projectedRoadEffect &&
+        effect !== roomMaterialEffect &&
+        effect !== uv3LandscapeEffect &&
+        !standaloneDpmGroundEffects.has(effect) &&
+        !layeredGroundEffects.has(effect)
+          ? placedNormalWords(gpu, v, vertexCount, placement)
+          : undefined;
+      const normals = words
+        ? undefined
+        : appearance.normals && normalStream(gpu, v, vertexCount, placement);
+      if (words) appearance.placedNormals!.push({ first: base, words });
       if (normals) appearance.normals?.push({ first: base, values: normals });
+      const hasNormals = Boolean(words || normals);
       if (
         withColors &&
         ground === false &&
@@ -552,7 +573,7 @@ export function appendDrawable(
       const staticLayers = staticMaterial?.layers;
       if (staticLayers && bridgePalette) staticLayers.bridgePalette = true;
       if (staticMaterial) uv = staticMaterial.uv;
-      if (staticLayers?.normals && normals) {
+      if (staticLayers?.normals && hasNormals) {
         const tangent = terrainTangentStream(gpu, v, vertexCount, placement);
         if (tangent) (appearance.terrainTangents ??= []).push({ first: base, values: tangent });
         else if (staticLayers.groundedNormalFrame) {
@@ -826,7 +847,7 @@ export function appendDrawable(
           ground === undefined &&
           texture &&
           normals &&
-          effect === 0x281e9287 &&
+          effect === roomMaterialEffect &&
           bucket === 0 &&
           readRoomMaterial(
             data,
@@ -844,7 +865,7 @@ export function appendDrawable(
       const layeredPropDecal = effect === layeredPropDecalEffect && bucket === 130;
       const parallax = effect === 0xf4e49239 && bucket === 128;
       const parallaxTangent =
-        parallax && normals ? terrainTangentStream(gpu, v, vertexCount, placement) : undefined;
+        parallax && hasNormals ? terrainTangentStream(gpu, v, vertexCount, placement) : undefined;
       const propLayers =
         (appearance.ordinaryPropLayers &&
           primaryUV &&
@@ -1650,7 +1671,7 @@ export function appendDrawable(
         material === 66 &&
         ground === undefined &&
         (!appearance.foliage || foliageBump) &&
-        normals &&
+        hasNormals &&
         (texture || unresolvedVehiclePaint) &&
         !overlay &&
         !terrain &&
@@ -1676,7 +1697,7 @@ export function appendDrawable(
           const tangent = terrainTangentStream(gpu, v, vertexCount, placement);
           if (tangent) {
             (appearance.terrainTangents ??= []).push({ first: base, values: tangent });
-            if (grassBump && effect === grassBatchFacingWindEffect)
+            if (grassBump && normals && effect === grassBatchFacingWindEffect)
               encodeFacingGrass(gpu, v, base, vertexCount, vertices, normals, tangent);
             bump = terrainTexturePrefix + "normal:" + normal;
             if (unresolvedVehiclePaint) bumpStrength = vehicleNormalStrength;

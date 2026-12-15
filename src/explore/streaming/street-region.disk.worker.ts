@@ -1351,6 +1351,10 @@ export async function loadStreetRegion(
         asset.kind === "prop" && !asset.batchStreams
           ? `:instance-bounds-v${streetMeshCacheVersions.instanceBounds}`
           : "";
+      const normalSchema =
+        withMaterials && asset.kind === "prop" && batchShapes.has(id)
+          ? `:placed-normals-v${streetMeshCacheVersions.placedNormals}`
+          : "";
       const kind = asset.kind ?? "structure";
       const version =
         withMaterials && (kind === "structure" || kind === "prop")
@@ -1371,7 +1375,7 @@ export async function loadStreetRegion(
         kind === "road" && withMaterials
           ? `:road-material-v${streetMeshCacheVersions.roadMaterial}`
           : "";
-      const key = `object-v${version}:${Number(withMaterials)}:${id}:${resource}:${asset.geometryDescriptor ?? ""}:${kind}:${members}${asset.drawable === undefined ? "" : `:${asset.drawable}`}${aggregate ? ":aggregate" : ""}${deckSchema}${groupSchema}${tintSchema}${boundsSchema}${rollerSchema}${fontSchema}${affineSchema}${waterSchema}${roadSchema}`;
+      const key = `object-v${version}:${Number(withMaterials)}:${id}:${resource}:${asset.geometryDescriptor ?? ""}:${kind}:${members}${asset.drawable === undefined ? "" : `:${asset.drawable}`}${aggregate ? ":aggregate" : ""}${deckSchema}${groupSchema}${tintSchema}${boundsSchema}${rollerSchema}${fontSchema}${affineSchema}${waterSchema}${roadSchema}${normalSchema}`;
       const pending: MeshLookup = { key, result: assetCache.get("mesh", key), input: "cache" };
       lookup = pending;
       meshLookups.set(id, pending);

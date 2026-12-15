@@ -965,6 +965,7 @@ export function createStreetWorker(
       }
       if (mesh.inlandWater?.uv) buffers.push(mesh.inlandWater.uv.buffer);
       if (mesh.normals) buffers.push(mesh.normals.buffer);
+      if (mesh.packedNormals) buffers.push(mesh.packedNormals.buffer);
       if (mesh.road) buffers.push(mesh.road.uv.buffer, mesh.road.weights.buffer);
       if (mesh.terrainColors) buffers.push(mesh.terrainColors.buffer);
       if (mesh.terrainTintUV) buffers.push(mesh.terrainTintUV.buffer);

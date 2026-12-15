@@ -2,6 +2,7 @@ import { streetAffineInstanceLayout, streetRigidInstanceLayout } from "./street-
 import { chooseOpaque, registerOpaqueMesh } from "../webgl/street-opaque-program";
 import { rendererReview } from "../inspection/street-renderer-review";
 import type { StreetChunk } from "../assets/street-mesh";
+import { expandPlacedNormals } from "../assets/street-packed-normal";
 import { streetDistance, streetFrustum, type StreetStreamView } from "../streaming/street-priority";
 import { streetBudgets } from "../streaming/street-capacity";
 import type { Chunk, Resident, InstanceRange } from "./street-world-types";
@@ -73,6 +74,10 @@ export const streetWorldGeometryHot: StreetWorldGeometryHotMethods & ThisType<St
         indexBytes: 4,
         shadowMaterials,
       };
+    if (mesh.packedNormals) {
+      mesh.normals = expandPlacedNormals(mesh.packedNormals);
+      mesh.packedNormals = undefined;
+    }
     // 0xffff is reserved for fixed primitive restart in WebGL2.
     const compact = mesh.indices.BYTES_PER_ELEMENT === 2 || vertices.length <= 0xffff * 4;
     const geometryKey =

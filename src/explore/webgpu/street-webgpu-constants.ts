@@ -1,3 +1,4 @@
+import { streetPlacedNormals } from "../assets/street-drawable-constants";
 import { streetSkylineDepthBias } from "../world/street-stencil-constants";
 import { terrainVegetationNoise } from "../materials/street-material-constants";
 import { streetSkyIrradiance, streetSolarTransmittance } from "../environment/street-sky-constants";
@@ -334,7 +335,7 @@ export const streetWebgpuRoadVertexLayout = {
 export const streetWebgpuVertexPacking = {
   minimumBaseVertices: 16384,
   minimumRoadVertices: 16384,
-  minimumBatchedBaseVertices: 512,
+  minimumBatchedBaseVertices: streetPlacedNormals.minimumVertices,
   minimumBatchedRoadVertices: 512,
   minimumBatchedDecalVertices: 1024,
   batchLimitBytes: 8 * 1024 * 1024,
@@ -347,7 +348,7 @@ export const streetWebgpuVertexPacking = {
   batchKindWord: 10,
   batchKind: { base: 0, road: 1, decal: 2 },
   decalLaneBytes: [8, 1],
-  baseLaneBytes: [16, 8, 6, 4, 1],
+  baseLaneBytes: [16, 8, 6, 4, 1, 4],
   roadLaneBytes: [8, 8, 4, 8, 8, 1, 2],
   workgroupSize: 64,
   parameterWords: 8,

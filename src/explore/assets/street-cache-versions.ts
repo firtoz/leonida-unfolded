@@ -9,6 +9,7 @@ export const streetMeshCacheVersions = {
   inlandWater: 2,
   instanceTint: 5,
   instanceBounds: 1,
+  placedNormals: 1,
   roller: 1,
   signFont: 2,
   affineCanopy: 2,

@@ -4,6 +4,7 @@ import {
 } from "../materials/street-material-constants";
 import { placementMatrix, placementNormalMatrix, type Placement } from "./street-placement";
 import { systemReference } from "./street-drawable-pointers";
+import { octahedralDirection, packedNormal } from "./street-packed-normal";
 import type { Vec3 } from "./street-mesh-types";
 
 export function materialUVCoordinates(
@@ -65,24 +66,26 @@ function packedNormalOffset(gpu: DataView, vertex: number, count: number) {
   return offset;
 }
 
-function octahedralDirection(x: number, y: number, out: Float64Array) {
-  const z = 1 - Math.abs(x) - Math.abs(y);
-  if (z < 0) {
-    const folded = (1 - Math.abs(y)) * Math.sign(x);
-    y = (1 - Math.abs(x)) * Math.sign(y);
-    x = folded;
-  }
-  out[0] = x;
-  out[1] = y;
-  out[2] = z;
-}
-
-function packedNormal(packed: number, out: Float64Array) {
-  // The high bit selects 10:10 normal plus tangent angle, or an 8:8
-  // normal followed by a separate 7:7 octahedral tangent.
-  if (packed >>> 31)
-    octahedralDirection((packed & 1023) / 511.5 - 1, ((packed >>> 10) & 1023) / 511.5 - 1, out);
-  else octahedralDirection((packed & 255) / 127.5 - 1, ((packed >>> 8) & 255) / 127.5 - 1, out);
+export function placedNormalWords(
+  gpu: DataView,
+  vertex: number,
+  count: number,
+  placement: Placement,
+) {
+  // Only identity shapes are later transformed by the instance shader.
+  if (
+    placement.linear ||
+    placement.scale[0] !== 1 ||
+    placement.scale[1] !== 1 ||
+    placement.rotation[0] !== 0 ||
+    placement.rotation[1] !== 0 ||
+    placement.rotation[2] !== 0 ||
+    placement.rotation[3] !== 1
+  )
+    return;
+  const offset = packedNormalOffset(gpu, vertex, count);
+  if (offset === undefined || (gpu.byteOffset + offset) % Uint32Array.BYTES_PER_ELEMENT) return;
+  return new Uint32Array(gpu.buffer, gpu.byteOffset + offset, count);
 }
 
 export function normalStream(gpu: DataView, vertex: number, count: number, placement: Placement) {

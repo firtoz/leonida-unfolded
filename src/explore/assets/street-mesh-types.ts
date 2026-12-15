@@ -147,6 +147,7 @@ export type AppearanceBuilder = {
   uv: number[];
   spans: MaterialSpan[];
   normals?: { first: number; values: Int16Array }[];
+  placedNormals?: { first: number; words: Uint32Array }[];
   foliage?: boolean;
   authoredTreeNormals?: boolean;
   windLinks?: { first: number; indices: Uint8Array; phase?: Uint8Array }[];
@@ -225,6 +226,7 @@ export type StreetChunk = StreetMesh & {
   textureDemand?: import("../streaming/street-texture-demand").StreetTextureDemand;
   appearance?: Appearance;
   normals?: Int16Array<ArrayBuffer>;
+  packedNormals?: Uint32Array<ArrayBuffer>;
   terrainColors?: Uint8Array<ArrayBuffer>;
   terrainTintUV?: Float32Array<ArrayBuffer>;
   terrainTangents?: Int16Array<ArrayBuffer>;

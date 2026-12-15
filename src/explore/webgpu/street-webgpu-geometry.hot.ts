@@ -14,6 +14,7 @@ import {
   treeWindCoverageViewGain,
 } from "../materials/street-material-constants";
 import type { StreetChunk } from "../assets/street-mesh";
+import { expandPlacedNormals } from "../assets/street-packed-normal";
 import {
   streetWebgpuDecalVertexLayout,
   streetWebgpuGeometryUploadBytesPerFrame,
@@ -370,6 +371,7 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
   ) {
     const { strideBytes, uvOffsetBytes, normalOffsetBytes, tintOffsetBytes } =
       streetWebgpuVertexLayout;
+    const values = mesh.normals ?? (mesh.packedNormals && expandPlacedNormals(mesh.packedNormals));
     const packed = new ArrayBuffer(vertexBytes);
     const floats = new Float32Array(packed),
       normals = new Int16Array(packed),
@@ -388,10 +390,10 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
         floats[floatOffset + uvOffsetBytes / 4 + 1] = uv[tex + 1];
       }
       const normal = (offset + normalOffsetBytes) / 2;
-      if (mesh.normals) {
-        normals[normal] = mesh.normals[i * 3];
-        normals[normal + 1] = mesh.normals[i * 3 + 1];
-        normals[normal + 2] = mesh.normals[i * 3 + 2];
+      if (values) {
+        normals[normal] = values[i * 3];
+        normals[normal + 1] = values[i * 3 + 1];
+        normals[normal + 2] = values[i * 3 + 2];
       }
       normals[normal + 3] = (mesh.decalOpacity?.[i] ?? 255) * streetWebgpuOpacityByteScale;
       if (mesh.terrainColors) {

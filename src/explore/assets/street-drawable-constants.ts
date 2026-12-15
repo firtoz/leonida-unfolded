@@ -1,3 +1,10 @@
+export const streetPlacedNormals = {
+  minimumVertices: 512,
+  shortBits: 8,
+  longBits: 10,
+  signedScale: 32767,
+} as const;
+
 // Offsets relative to the name reference in a drawable. Each list owns
 // its own set of model descriptors and material slots.
 export const drawableLevels = {
