@@ -1,3 +1,4 @@
+import { streetDrawPass } from "./street-draw-order-constants";
 import { prepareStreetTextureDemand } from "../streaming/street-texture-demand";
 import {
   streetAffineInstanceLayout,
@@ -279,6 +280,16 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       drawColorRoutes,
       fallbackAtlasKeys,
       lodClone: mesh.modelName && /_lod_cln$/i.test(mesh.modelName) ? true : undefined,
+      baseDrawPass: mesh.overview
+        ? streetDrawPass.overview
+        : mesh.kind === "skyline"
+          ? streetDrawPass.skyline
+          : mesh.indexedTerrain
+            ? mesh.replaces
+              ? streetDrawPass.replacementTerrain
+              : streetDrawPass.terrainAndReadyParents
+            : streetDrawPass.ordinary,
+      drawTie: 2 * Number(!mesh.replaces) + Number(mesh.kind !== "terrain"),
       drawOrder: 0,
       textureRank: 0,
       drawRank: 0,

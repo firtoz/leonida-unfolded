@@ -1,6 +1,30 @@
+import { streetDrawPass } from "./street-draw-order-constants";
 import { streetDistance, streetHorizon, type StreetStreamView } from "../streaming/street-priority";
 import type { Chunk, Resident, VisibilityPlan } from "./street-world-types";
 import { compareKeys, comparePriority } from "./street-world-visibility.hot";
+
+// Only coverage, replacement and parent readiness can change the pass
+// of an installed mesh. Leave distance and detail rank to the current view.
+export function streetFrameDrawOrder(
+  chunk: Chunk,
+  lateSkyline: boolean,
+  replaced: boolean,
+  readyParents: ReadonlySet<Chunk>,
+  fallbackTerrain: ReadonlySet<Chunk>,
+) {
+  const base = chunk.baseDrawPass;
+  let pass = base;
+  if (base !== streetDrawPass.overview) {
+    if (lateSkyline) pass = streetDrawPass.lateSkyline;
+    else if (base === streetDrawPass.skyline && readyParents.has(chunk))
+      pass = streetDrawPass.terrainAndReadyParents;
+    else if (base === streetDrawPass.ordinary) {
+      if (replaced) pass = streetDrawPass.replaced;
+      else if (fallbackTerrain.has(chunk)) pass = streetDrawPass.fallbackTerrain;
+    }
+  }
+  return streetDrawPass.tieCount * pass + chunk.drawTie;
+}
 
 // Keep source order for texture priority and matching. Bridge residency can
 // change even when a held view reuses the same geometric visibility plan.

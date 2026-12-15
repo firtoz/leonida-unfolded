@@ -4,6 +4,7 @@ import { canopyAtlasPrefix } from "../src/explore/foliage/street-canopy-atlas";
 import type { Chunk } from "../src/explore/world/street-world-types";
 import {
   streetFrameMeshes,
+  streetFrameDrawOrder,
   streetSkylineCandidates,
 } from "../src/explore/world/street-world-frame-candidates.hot";
 import {
@@ -218,4 +219,51 @@ test("prefab matching considers visible rigid copies in source order", () => {
   );
   expect(streetSkylineCandidates(selected, aggregate, eye).prefabs).toEqual([named]);
   expect(streetSkylineCandidates(source, new Set(), eye).prefabs).toEqual([]);
+});
+
+test("installed draw priorities follow coverage and readiness without changing mesh tie order", () => {
+  const world = new StreetWorld(
+    null,
+    [0, 0, 0],
+    () => {},
+    () => {},
+  );
+  const locate = (kind: StreetChunk["kind"], fields: Partial<StreetChunk> = {}) =>
+    world.locate({
+      id: kind,
+      kind,
+      origin: [0, 0, 0],
+      bounds: [0, 0, 0, 1, 1, 1],
+      vertices: new Float32Array(),
+      indices: new Uint16Array(3),
+      ...fields,
+    });
+  const detail = locate("terrain", { indexedTerrain: "replacement", replaces: "base" });
+  const base = locate("terrain");
+  const supplement = locate("terrain", { indexedTerrain: "supplement" });
+  const skyline = locate("skyline");
+  const overview = locate("terrain", { overview: true });
+  const facade = locate("structure");
+  const replacement = locate("prop", { replaces: "lod" });
+  const ready = new Set<Chunk>(),
+    fallback = new Set<Chunk>();
+  const order = (chunk: Chunk, late = false, replaced = false) =>
+    streetFrameDrawOrder(chunk, late, replaced, ready, fallback);
+  // Golden keys from the draw order before installation-time classification.
+  expect(
+    [detail, replacement, base, facade, supplement, skyline, overview].map((c) => order(c)),
+  ).toEqual([-4, 1, 2, 3, 14, 19, 26]);
+  ready.add(skyline);
+  fallback.add(base);
+  expect(order(skyline)).toBe(15);
+  expect(order(base)).toBe(6);
+  expect(order(base, false, true)).toBe(10);
+  expect(order(supplement, false, true)).toBe(14);
+  expect(order(skyline, true)).toBe(23);
+  expect(order(detail, true, true)).toBe(20);
+  expect(order(overview, true)).toBe(26);
+  ready.clear();
+  fallback.clear();
+  expect(order(skyline)).toBe(19);
+  expect(order(base)).toBe(2);
 });

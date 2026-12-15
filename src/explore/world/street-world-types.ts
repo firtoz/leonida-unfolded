@@ -99,6 +99,8 @@ export type Chunk = {
   lodClone?: true;
   lod?: ReturnType<typeof streetLodVariant>;
   lodParent?: string;
+  baseDrawPass: number;
+  drawTie: number;
   drawOrder: number;
   textureRank: number;
   drawRank: number;

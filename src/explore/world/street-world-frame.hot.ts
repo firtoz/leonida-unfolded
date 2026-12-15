@@ -63,7 +63,11 @@ import { canopyAtlasPrefix, nativeCanopyAtlasPrefix } from "../foliage/street-ca
 import type { StreetLighting } from "../lighting/street-lighting";
 import { hiddenExteriorFoliage, visibleIndoorFoliage } from "../foliage/street-indoor-foliage";
 import type { Chunk, VisibilityPlan, Resident, InstanceRange } from "./street-world-types";
-import { streetFrameMeshes, streetSkylineCandidates } from "./street-world-frame-candidates.hot";
+import {
+  streetFrameDrawOrder,
+  streetFrameMeshes,
+  streetSkylineCandidates,
+} from "./street-world-frame-candidates.hot";
 import { buildAttachedLodFamilies, selectStreetVisibility } from "./street-world-visibility.hot";
 import { type StreetWorld } from "./street-world";
 import {
@@ -1062,23 +1066,13 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
           skylineChildren.has(chunk) ||
           terrainFillParents?.has(chunk) ||
           Boolean(skylineCoverage.get(chunk)?.read);
-        const pass = mesh.overview
-          ? 6
-          : lateSkyline
-            ? 5
-            : mesh.kind === "skyline"
-              ? readyParents.has(chunk)
-                ? 3
-                : 4
-              : mesh.indexedTerrain
-                ? mesh.replaces
-                  ? -1
-                  : 3
-                : replaced
-                  ? 2
-                  : Number(fallbackTerrain.has(chunk));
-        // Fold the terrain tie-break into the stable order key before sorting.
-        chunk.drawOrder = 4 * pass + 2 * Number(!mesh.replaces) + Number(mesh.kind !== "terrain");
+        chunk.drawOrder = streetFrameDrawOrder(
+          chunk,
+          lateSkyline,
+          replaced,
+          readyParents,
+          fallbackTerrain,
+        );
         chunk.drawRank =
           replaced || lateSkyline
             ? (mesh.vegetationLod?.level ?? mesh.placementLod?.level ?? chunk.lod?.rank ?? 0)
