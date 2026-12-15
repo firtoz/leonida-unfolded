@@ -702,15 +702,24 @@ function sectorFootprintWeightUV(
   return Math.min((cell + 1) / indexSize - inset, Math.max(cell / indexSize + inset, coordinate));
 }
 
+// Input is the floored texel coordinate. For power-of-two sizes the
+// low bits already describe the wrapped index, including negative UVs.
+function terrainRepeatIndex(coordinate: number, size: number) {
+  const last = size - 1;
+  if (!(size & last)) return coordinate & last;
+  const remainder = coordinate % size;
+  return remainder < 0 ? remainder + size : remainder;
+}
+
 function samplePacked({ width, height, rgba }: Image, u: number, v: number, channel = 2) {
   const x = u * width - 0.5,
     y = v * height - 0.5,
     ix = Math.floor(x),
     iy = Math.floor(y);
-  const x0 = ((ix % width) + width) % width,
-    y0 = ((iy % height) + height) % height;
-  const x1 = (x0 + 1) % width,
-    y1 = (y0 + 1) % height;
+  const x0 = terrainRepeatIndex(ix, width),
+    y0 = terrainRepeatIndex(iy, height);
+  const x1 = x0 + 1 === width ? 0 : x0 + 1,
+    y1 = y0 + 1 === height ? 0 : y0 + 1;
   const a = rgba[(y0 * width + x0) * 4 + channel] / 255,
     b = rgba[(y1 * width + x0) * 4 + channel] / 255;
   const top = a + (rgba[(y0 * width + x1) * 4 + channel] / 255 - a) * (x - ix);
@@ -730,10 +739,10 @@ function addColor(
     y = v * height - 0.5,
     ix = Math.floor(x),
     iy = Math.floor(y);
-  const x0 = ((ix % width) + width) % width,
-    y0 = ((iy % height) + height) % height;
-  const x1 = (x0 + 1) % width,
-    y1 = (y0 + 1) % height;
+  const x0 = terrainRepeatIndex(ix, width),
+    y0 = terrainRepeatIndex(iy, height);
+  const x1 = x0 + 1 === width ? 0 : x0 + 1,
+    y1 = y0 + 1 === height ? 0 : y0 + 1;
   const ax = (y0 * width + x0) * 4,
     bx = (y0 * width + x1) * 4,
     cx = (y1 * width + x0) * 4,
