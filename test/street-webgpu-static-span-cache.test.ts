@@ -544,3 +544,37 @@ test("replay resumes at an unresolved middle span without losing or repeating it
     rendererReview.staticSpanCache = enabled;
   }
 });
+
+test("a missing GPU material cannot discard ready blocks elsewhere in the mesh", () => {
+  const { world, mesh, paint, install, blocks, preview, upload } = scene([
+    { texture: "ground" },
+    { texture: "wall" },
+    { texture: "grid", cutout: true },
+    { texture: "glass" },
+    { texture: "frame" },
+    { texture: "waiting", cutout: true },
+  ]);
+  delete mesh.replaces;
+  for (const id of ["ground", "wall", "grid", "glass", "frame"]) install(id);
+  const waiting = handle();
+  world.textures.set("waiting", waiting);
+  const first = paint();
+  expect(first.draws.map(([at]) => at)).toEqual([0, 3, 6, 9, 12]);
+  expect(first.ready).toBeFalse();
+  paint();
+  const before = [...blocks];
+  expect(before).toHaveLength(2);
+  for (let i = 0; i < 3; i++) {
+    expect(paint().draws).toEqual(first.draws);
+    expect(blocks[0]).toBe(before[0]);
+    expect(blocks[1]).toBe(before[1]);
+  }
+  upload(waiting, "visible");
+  const resident = paint();
+  expect(resident.ready).toBeTrue();
+  expect(resident.draws[5]).toEqual([15, 3, "visible"]);
+  expect(paint().draws).toEqual(resident.draws);
+  preview.evictTexture(waiting, preview.textures.get(waiting));
+  expect(paint().draws).toEqual(first.draws);
+  expect(paint().ready).toBeFalse();
+});

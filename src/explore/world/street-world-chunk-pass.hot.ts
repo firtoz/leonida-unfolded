@@ -594,7 +594,9 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
                 authoredBump: currentBump,
                 normalRevision,
               };
-            } else if (spanPlan) {
+            } else if (spanPlan?.runs[firstCachedSpan]) {
+              // A missing upload may remain pending across many frames.
+              // Only drop shared blocks if this span had a draw to remove.
               spanPlan.blocks = spanPlan.cutouts = undefined;
               spanPlan.runs[firstCachedSpan] = undefined;
             }
