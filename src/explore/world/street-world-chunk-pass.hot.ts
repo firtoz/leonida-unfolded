@@ -45,6 +45,7 @@ import {
   supportsNativeSimpleDecal,
   supportsNativeLayeredExteriorDecal,
   currentSpanNormals,
+  currentOpaqueBlock,
   visibleSpanTail,
   hiddenOpaqueSpans,
   ordinaryObjectSpan,
@@ -549,7 +550,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
         previewChunk.staticSpanPass()
           ? previewChunk
           : undefined;
-      let spanRuns =
+      let spanPlan =
         spanPreview && this.staticSpans.lookup(spanPreview, chunk.mesh, this.lightingMaterials);
       const normalRevision =
         spanPreview && chunk.mesh.terrainTangents
@@ -597,16 +598,20 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
               draw.count === count &&
               draw.normalHandle === expectedNormal
             ) {
-              spanRuns ??= this.staticSpans.create(draw, this.lightingMaterials);
+              spanPlan ??= this.staticSpans.create(draw, this.lightingMaterials);
+              spanPlan.blocks = undefined;
               const key = spans[firstCachedSpan].texture;
-              spanRuns[firstCachedSpan] = {
+              spanPlan.runs[firstCachedSpan] = {
                 draw,
                 lastSpan: lastCachedSpan,
                 color: key ? this.staticSpans.color(key) : undefined,
                 authoredBump: currentBump,
                 normalRevision,
               };
-            } else if (spanRuns) spanRuns[firstCachedSpan] = undefined;
+            } else if (spanPlan) {
+              spanPlan.blocks = undefined;
+              spanPlan.runs[firstCachedSpan] = undefined;
+            }
           }
         } else if (
           current &&
@@ -679,7 +684,28 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
           flush();
           continue;
         }
-        const cached = spanRuns?.[spanIndex];
+        const cached = spanPlan?.runs[spanIndex];
+        if (
+          cached &&
+          !count &&
+          !hiddenSpans &&
+          !hiddenReflectionSpans &&
+          !reflectionWholeHidden &&
+          spanPreview?.pass?.drawOpaqueBlock
+        ) {
+          const block = currentOpaqueBlock(spanPlan!, spanIndex, normalRevision);
+          if (
+            block &&
+            (!cullSpans || visibleSpanTail(chunk.spanBounds!, spanIndex, block.lastSpan, inView)) &&
+            spanPreview.submitOpaqueBlock(block)
+          ) {
+            spanIndex = block.lastSpan;
+            if (trackNativeDetail) nativeDetailIndices += block.indexCount;
+            drawnOpaque = true;
+            frameVariables.textured += block.textured;
+            continue;
+          }
+        }
         if (
           cached &&
           cached.color?.current !== false &&

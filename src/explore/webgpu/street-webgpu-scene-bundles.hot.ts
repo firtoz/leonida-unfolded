@@ -1,5 +1,7 @@
 import { streetWebgpuDepthFormat, streetWebgpuSceneBundle } from "./street-webgpu-constants";
 
+import type { StreetOpaqueBlock } from "./street-webgpu-resources";
+
 type SceneSlot = 0 | 1 | 2 | 3;
 
 // Only expose operations the opaque pass can record and compare. New slots,
@@ -18,6 +20,7 @@ export interface StreetScenePass {
     firstInstance?: number,
   ): void;
   drawIndexedIndirect?(buffer: GPUBuffer, offset: number): void;
+  drawOpaqueBlock?(block: StreetOpaqueBlock): void;
   draw(count: number): void;
   end(): void;
 }
@@ -36,6 +39,7 @@ class SceneDraw {
   vertex3?: GPUBuffer;
   indices?: GPUBuffer;
   format?: GPUIndexFormat;
+  block?: StreetOpaqueBlock;
   indirect?: GPUBuffer;
   offset = 0;
   count = 0;
@@ -49,14 +53,16 @@ class SceneDraw {
       this.pipeline === draw.pipeline &&
       this.indices === draw.indices &&
       this.format === draw.format &&
+      this.block === draw.block &&
       this.indirect === draw.indirect &&
-      (this.indirect
-        ? this.offset === draw.offset
-        : this.count === draw.count &&
-          this.instanceCount === draw.instanceCount &&
-          this.firstIndex === draw.firstIndex &&
-          this.baseVertex === draw.baseVertex &&
-          this.firstInstance === draw.firstInstance) &&
+      (this.block ||
+        (this.indirect
+          ? this.offset === draw.offset
+          : this.count === draw.count &&
+            this.instanceCount === draw.instanceCount &&
+            this.firstIndex === draw.firstIndex &&
+            this.baseVertex === draw.baseVertex &&
+            this.firstInstance === draw.firstInstance)) &&
       this.camera === draw.camera &&
       this.material === draw.material &&
       this.layers === draw.layers &&
@@ -72,6 +78,7 @@ class SceneDraw {
     this.pipeline = draw.pipeline;
     this.indices = draw.indices;
     this.format = draw.format;
+    this.block = draw.block;
     this.indirect = draw.indirect;
     this.offset = draw.offset;
     this.count = draw.count;
@@ -90,9 +97,12 @@ class SceneDraw {
   }
 
   bind(pass: GPURenderBundleEncoder | GPURenderPassEncoder, previous?: SceneDraw) {
-    if (this.pipeline !== previous?.pipeline) pass.setPipeline(this.pipeline!);
+    const head = this.block?.draws[0];
+    const pipeline = head?.pipeline ?? this.pipeline;
+    const material = head?.group ?? this.material;
+    if (pipeline !== previous?.pipeline) pass.setPipeline(pipeline!);
     if (this.camera && this.camera !== previous?.camera) pass.setBindGroup(0, this.camera);
-    if (this.material && this.material !== previous?.material) pass.setBindGroup(1, this.material);
+    if (material && material !== previous?.material) pass.setBindGroup(1, material);
     if (this.layers && this.layers !== previous?.layers) pass.setBindGroup(2, this.layers);
     if (this.shadows && this.shadows !== previous?.shadows) pass.setBindGroup(3, this.shadows);
     if (this.vertex0 && this.vertex0 !== previous?.vertex0) pass.setVertexBuffer(0, this.vertex0);
@@ -105,6 +115,19 @@ class SceneDraw {
 
   encode(pass: GPURenderBundleEncoder | GPURenderPassEncoder, previous?: SceneDraw) {
     this.bind(pass, previous);
+    if (this.block) {
+      const draws = this.block.draws;
+      for (let i = 0; i < draws.length; i++) {
+        const draw = draws[i];
+        if (i) {
+          const prior = draws[i - 1];
+          if (prior.pipeline !== draw.pipeline) pass.setPipeline(draw.pipeline);
+          if (prior.group !== draw.group) pass.setBindGroup(1, draw.group);
+        }
+        pass.drawIndexed(draw.count, 1, draw.first);
+      }
+      return;
+    }
     if (this.indirect) return pass.drawIndexedIndirect(this.indirect, this.offset);
     pass.drawIndexed(
       this.count,
@@ -211,6 +234,7 @@ export class StreetSceneBundles implements StreetScenePass {
 
   drawIndexed(count: number, instanceCount = 1, firstIndex = 0, baseVertex = 0, firstInstance = 0) {
     const state = this.state;
+    state.block = undefined;
     state.indirect = undefined;
     state.count = count;
     state.instanceCount = instanceCount;
@@ -224,8 +248,18 @@ export class StreetSceneBundles implements StreetScenePass {
     // A bundle retains the address. Compute updates its arguments before
     // every execution, including frames in which visibility falls to zero.
     const state = this.state;
+    state.block = undefined;
     state.indirect = buffer;
     state.offset = offset;
+    this.record(state);
+  }
+
+  drawOpaqueBlock(block: StreetOpaqueBlock) {
+    // The caller establishes the bindings left by the final draw. Collapse
+    // the comparison and cache lookup to one operation for this immutable run.
+    const state = this.state;
+    state.indirect = undefined;
+    state.block = block;
     this.record(state);
   }
 

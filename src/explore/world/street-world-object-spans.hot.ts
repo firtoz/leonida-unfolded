@@ -1,5 +1,9 @@
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
-import type { GpuGeometry, ResolvedOpaqueDraw } from "../webgpu/street-webgpu-resources";
+import type {
+  GpuGeometry,
+  ResolvedOpaqueDraw,
+  StreetOpaqueBlock,
+} from "../webgpu/street-webgpu-resources";
 import type { StreetWebgpuPreview } from "../webgpu/street-webgpu-preview";
 import type { StreetChunk } from "../assets/street-mesh";
 import type { Bounds } from "../../map/native-spatial";
@@ -18,6 +22,7 @@ type StaticSpanRun = {
 };
 type StaticSpanPlan = {
   runs: (StaticSpanRun | undefined)[];
+  blocks?: (StreetOpaqueBlock | undefined)[];
   qualityRevision: number;
   firstMip: number;
   lightingMaterials: boolean;
@@ -69,19 +74,62 @@ export class StreetObjectSpans {
       plan.lightingMaterials === lightingMaterials &&
       (!preview.distanceQuality || plan.firstMip === preview.textureFirstMip(mesh))
     )
-      return plan.runs;
+      return plan;
   }
 
   create(draw: ResolvedOpaqueDraw, lightingMaterials: boolean) {
-    const runs: StaticSpanPlan["runs"] = [];
-    this.plans.set(draw.geometry, {
-      runs,
+    const plan: StaticSpanPlan = {
+      runs: [],
       qualityRevision: draw.qualityRevision,
       firstMip: draw.firstMip,
       lightingMaterials,
-    });
-    return runs;
+    };
+    this.plans.set(draw.geometry, plan);
+    return plan;
   }
+}
+
+// A material or geometry replacement changes the identity of the block.
+// Gaps, cutouts and independently ordered passes terminate it.
+function groupOpaqueRuns(runs: StaticSpanPlan["runs"]) {
+  const blocks: NonNullable<StaticSpanPlan["blocks"]> = [];
+  for (let i = 0; i < runs.length;) {
+    const head = runs[i];
+    if (!head || head.draw.cutout) {
+      i++;
+      continue;
+    }
+    const first = i;
+    i = head.lastSpan + 1;
+    const next = runs[i];
+    if (!next || next.draw.cutout) continue;
+    const draws = [head.draw];
+    let indexCount = head.draw.count;
+    let textured = Number(Boolean(head.draw.texture));
+    let tangents = head.draw.tangents;
+    while (i < runs.length) {
+      const run = runs[i];
+      if (!run || run.draw.cutout) break;
+      draws.push(run.draw);
+      indexCount += run.draw.count;
+      if (run.draw.texture) textured++;
+      tangents ??= run.draw.tangents;
+      i = run.lastSpan + 1;
+    }
+    blocks[first] = { draws, tangents, indexCount, textured, lastSpan: i - 1 };
+  }
+  return blocks;
+}
+
+export function currentOpaqueBlock(plan: StaticSpanPlan, first: number, normalRevision: number) {
+  const block = (plan.blocks ??= groupOpaqueRuns(plan.runs))[first];
+  if (!block) return;
+  for (let index = first; index <= block.lastSpan;) {
+    const run = plan.runs[index]!;
+    if (run.color?.current === false || run.normalRevision !== normalRevision) return;
+    index = run.lastSpan + 1;
+  }
+  return block;
 }
 
 // An unrelated layer may have changed. Refresh the revision without resolving

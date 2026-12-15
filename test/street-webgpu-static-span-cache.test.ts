@@ -4,7 +4,7 @@ import { rendererReview } from "../src/explore/inspection/street-renderer-review
 import { streetDrawColorRoute } from "../src/explore/materials/street-material-constants";
 import type { StreetTextureHandle } from "../src/explore/materials/street-texture-handle";
 import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
-import type { GpuDiffuse } from "../src/explore/webgpu/street-webgpu-resources";
+import type { GpuDiffuse, StreetOpaqueBlock } from "../src/explore/webgpu/street-webgpu-resources";
 import { StreetWorld } from "../src/explore/world/street-world";
 import { prepareStreetChunkPainter } from "../src/explore/world/street-world-chunk-pass.hot";
 
@@ -45,6 +45,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
   const focus: number[] = [];
   let group = "";
   let selections = 0;
+  const blocks: StreetOpaqueBlock[] = [];
   const preview = Object.assign(Object.create(StreetWebgpuPreview.prototype), {
     staticSpanQualityRevision: 0,
     quality: {},
@@ -82,6 +83,10 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
       group = bound;
     },
     pass: {
+      drawOpaqueBlock(block: StreetOpaqueBlock) {
+        blocks.push(block);
+        for (const draw of block.draws) draws.push([draw.first, draw.count, String(draw.group)]);
+      },
       drawIndexed(count: number, instances: number, first: number) {
         expect(instances).toBe(1);
         draws.push([first, count, group]);
@@ -111,7 +116,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
     preview.frame = ++world.frame;
     preview.sceneDraws = { meshes: 0 };
     preview.ready = false;
-    draws.length = focus.length = selections = 0;
+    blocks.length = draws.length = focus.length = selections = 0;
     const frame = {
       preview,
       placedCanopyChildren: new Set(),
@@ -137,7 +142,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
       ready: gpu.opaqueCoverageFrame === world.frame,
     };
   }
-  return { world, mesh, preview, paint, upload, install, geometry, focus };
+  return { world, mesh, preview, paint, upload, install, geometry, focus, blocks };
 }
 
 test("moving across a merged run keeps draw order, culling, focus and detail coverage", () => {
@@ -335,4 +340,39 @@ test("inspection, special passes and explicit review controls retain their origi
   } finally {
     Object.assign(rendererReview, previous);
   }
+});
+
+test("adjacent opaque runs replay together until a visibility or material boundary", () => {
+  const spans = [
+    { texture: "a" },
+    { texture: "b" },
+    { texture: "b" },
+    { texture: "c" },
+    { texture: "d", cutout: true },
+  ];
+  const { paint, install, blocks, focus, preview } = scene(spans);
+  for (const id of ["a", "b", "c", "d"]) install(id);
+  const reference = paint();
+  expect(blocks).toHaveLength(0);
+  expect(paint()).toEqual({ ...reference, selections: 0 });
+  expect(blocks).toHaveLength(1);
+  const original = blocks[0];
+  expect(original.draws.map((d) => d.first)).toEqual([0, 3, 9]);
+  expect(paint().draws).toEqual(reference.draws);
+  expect(blocks[0]).toBe(original);
+  expect(focus).toEqual([12]);
+  expect(paint(1 << 3).draws).toEqual([
+    [0, 3, "a"],
+    [3, 6, "b"],
+    [12, 3, "d"],
+  ]);
+  expect(blocks).toHaveLength(0);
+  install("b", "changed");
+  const updated = paint();
+  expect(updated.draws[1]).toEqual([3, 6, "changed"]);
+  expect(paint().draws).toEqual(updated.draws);
+  expect(blocks[0]).not.toBe(original);
+  preview.pass.drawOpaqueBlock = undefined;
+  expect(paint().draws).toEqual(updated.draws);
+  expect(blocks).toHaveLength(0);
 });

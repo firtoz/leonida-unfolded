@@ -54,6 +54,7 @@ import type {
   OrderedMeshResident,
   OrderedMeshPage,
   ResolvedOpaqueDraw,
+  StreetOpaqueBlock,
   AlternateTint,
   StreetWebgpuPropInputs,
   OrderedMeshArray,
@@ -145,6 +146,8 @@ export interface StreetWebgpuObjectPassHotMethods {
   staticSpanPass(): false | StreetScenePass | undefined;
   beginResolvedOpaqueDrawCapture(mesh: StreetChunk): boolean;
   finishResolvedOpaqueDrawCapture(): ResolvedOpaqueDraw | undefined;
+  touchResolvedOpaqueDraw(draw: ResolvedOpaqueDraw): boolean;
+  submitOpaqueBlock(block: StreetOpaqueBlock): boolean;
   submitResolvedOpaqueDraw(draw: ResolvedOpaqueDraw): boolean;
   draw(
     mesh: StreetChunk,
@@ -591,7 +594,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     return draw;
   },
 
-  submitResolvedOpaqueDraw(draw: ResolvedOpaqueDraw) {
+  touchResolvedOpaqueDraw(draw: ResolvedOpaqueDraw) {
     // The caller checked pass, geometry and quality once for this mesh. Keep
     // the normal residency path on the first use of each input. It can replace
     // the binding during a mip promotion, in which case resolve the draw anew.
@@ -616,6 +619,29 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     diffuse.objectFrame = this.frame;
     if (normal) normal.objectFrame = this.frame;
     if (texture) this.ordinaryTextureDraws.add(texture);
+    return true;
+  },
+
+  submitOpaqueBlock(block: StreetOpaqueBlock) {
+    const pass = this.pass;
+    if (!pass?.drawOpaqueBlock) return false;
+    const draws = block.draws;
+    for (let i = 0; i < draws.length; i++)
+      if (!this.touchResolvedOpaqueDraw(draws[i])) return false;
+    const last = draws[draws.length - 1];
+    this.bindInteriorClip(pass, 0);
+    this.bindDrawGeometry(pass, last.pipeline, last.geometry);
+    if (block.tangents) this.bindAuxiliaryVertexBuffer(pass, 1, block.tangents);
+    this.bindDrawSurface(pass, last.group, surfacesByKind.object.reference);
+    pass.drawOpaqueBlock(block);
+    if (this.sceneDraws) this.sceneDraws.meshes += draws.length;
+    this.ready = true;
+    return true;
+  },
+
+  submitResolvedOpaqueDraw(draw: ResolvedOpaqueDraw) {
+    if (!this.touchResolvedOpaqueDraw(draw)) return false;
+    const { texture } = draw;
     const pass = this.pass!;
     this.bindInteriorClip(pass, 0);
     this.bindDrawGeometry(pass, draw.pipeline, draw.geometry);

@@ -200,6 +200,14 @@ export type ResolvedOpaqueDraw = {
   cutout: boolean;
   qualityRevision: number;
 };
+// Immutable submission state. Per-frame residency is still checked before replay.
+export type StreetOpaqueBlock = {
+  draws: readonly ResolvedOpaqueDraw[];
+  tangents?: GPUBuffer;
+  indexCount: number;
+  textured: number;
+  lastSpan: number;
+};
 export type ColorMip = { firstMip: number; slots: readonly number[] };
 export const fourLayerColorSlots = [1, 2, 3, 4] as const;
 export const sectorColorSlots = [1] as const;

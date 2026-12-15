@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { StreetOpaqueBlock } from "../src/explore/webgpu/street-webgpu-resources";
 import {
   StreetSceneBundles,
   type StreetScenePass,
@@ -70,6 +71,13 @@ class Trace {
       this.format,
       count,
     ]);
+  }
+  drawOpaqueBlock(block: StreetOpaqueBlock) {
+    for (const d of block.draws) {
+      this.setPipeline(d.pipeline);
+      this.setBindGroup(1, d.group);
+      this.drawIndexed(d.count, 1, d.first);
+    }
   }
   finish() {
     return this.draws;
@@ -264,4 +272,29 @@ test("indirect replay retains the argument address across updates and resets on 
   expect(run(paint(undefined, 0)).executed).toBe(0);
   expect(run(paint(undefined, 0)).executed).toBe(minimumDraws);
   expect(run(paint(commands, 0)).executed).toBe(0);
+});
+
+test("opaque block replay uses the first material and leaves the final bindings for later draws", () => {
+  const run = setup();
+  const block = (first: number) =>
+    ({
+      draws: [
+        { pipeline: alternate.pipeline, group: alternate.group, first, count: 3 },
+        { pipeline: ordinary.pipeline, group: ordinary.group, first: 3, count: 6 },
+      ],
+    }) as StreetOpaqueBlock;
+  const initial = block(0),
+    next = block(9);
+  const paint = (current: StreetOpaqueBlock) => (pass: StreetScenePass) => {
+    bind(pass);
+    pass.setBindGroup(1, ordinary.group);
+    pass.drawIndexed(3);
+    pass.drawOpaqueBlock!(current);
+    pass.drawIndexed(12);
+    pass.end();
+  };
+  expect(run(paint(initial)).executed).toBe(0);
+  expect(run(paint(initial)).executed).toBe(4);
+  expect(run(paint(next)).executed).toBe(0);
+  expect(run(paint(next)).executed).toBe(4);
 });
