@@ -194,6 +194,7 @@ export type ResolvedOpaqueDraw = {
   group: GPUBindGroup;
   texture: StreetTextureHandle | null;
   diffuse: GpuDiffuse;
+  // The requested handle may precede the resident texture on a diffuse fallback.
   normalHandle?: StreetTextureHandle;
   normal?: GpuDiffuse;
   tangents?: GPUBuffer;

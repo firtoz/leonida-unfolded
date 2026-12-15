@@ -617,8 +617,10 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
         (diffuse.objectFrame !== this.frame || inputsChanged) &&
         this.textureForDraw(texture) !== diffuse) ||
       (normalHandle &&
-        (normal?.objectFrame !== this.frame || inputsChanged) &&
-        this.textureForDraw(normalHandle) !== normal)
+        (normal
+          ? (normal.objectFrame !== this.frame || inputsChanged) &&
+            this.textureForDraw(normalHandle) !== normal
+          : this.useTextureInput(normalHandle)))
     )
       return false;
     diffuse.objectFrame = this.frame;
@@ -1311,7 +1313,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
         group,
         texture,
         diffuse: sourceMaterial,
-        normalHandle: prop?.normal,
+        normalHandle: prop?.normal ?? this.staticSpanCapture.missingNormal,
         normal,
         tangents: tangents ? geometry.tangents : undefined,
         firstMip,
@@ -1690,8 +1692,13 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       inputs.normal &&
       (!texture || this.hasTextureInput(texture)) &&
       !this.useTextureInput(inputs.normal)
-    )
+    ) {
+      // Replay the diffuse fallback only while the same requested normal
+      // is absent. Each replay renews demand and checks for arrival.
+      if (this.staticSpanCapture?.mesh === mesh)
+        this.staticSpanCapture.missingNormal = inputs.normal;
       inputs = { ...inputs, normal: undefined };
+    }
     const frame = this.waterFrame;
     const soften =
       this.quality.softFoliageEdges &&

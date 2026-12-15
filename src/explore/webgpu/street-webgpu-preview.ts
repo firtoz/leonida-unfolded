@@ -273,7 +273,11 @@ export class StreetWebgpuPreview {
   distantShadow?: StreetShadowSample;
   readonly geometry = new Map<StreetChunk, GpuGeometry>();
   staticSpanQualityRevision = 0;
-  staticSpanCapture?: { mesh: StreetChunk; draw?: ResolvedOpaqueDraw };
+  staticSpanCapture?: {
+    mesh: StreetChunk;
+    missingNormal?: StreetTextureHandle;
+    draw?: ResolvedOpaqueDraw;
+  };
   readonly oceanDrawBatch = new StreetOceanDrawBatch();
   readonly waterPackets = new StreetWaterPackets();
   readonly textures = new Map<NativeTextureInput, GpuDiffuse>();

@@ -577,7 +577,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
             const expectedNormal =
               currentBump ??
               (current && chunk.mesh.terrainTangents ? this.detailNormals.get(current) : undefined);
-            // drawProp can temporarily drop a requested normal while it loads.
+            // The capture tracks the requested normal even while using a diffuse fallback.
             if (
               draw &&
               draw.first === first &&

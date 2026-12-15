@@ -578,3 +578,49 @@ test("a missing GPU material cannot discard ready blocks elsewhere in the mesh",
   expect(paint().draws).toEqual(first.draws);
   expect(paint().ready).toBeFalse();
 });
+
+test("held diffuse draws keep requesting absent normals until the input changes", () => {
+  for (const authored of [false, true]) {
+    const { world, paint, install, preview, upload, mesh, blocks } = scene(
+      [{ texture: "a" }, { texture: "wall", bump: "rough", bumpStrength: 1 }, { texture: "b" }],
+      "prop",
+    );
+    delete mesh.replaces;
+    world.lightingMaterials = true;
+    mesh.terrainTangents = new Int16Array(4);
+    install("a");
+    install("b");
+    const base = install("wall");
+    let normal = handle();
+    const request = () => {
+      if (authored) world.terrainTextures.set("rough", normal);
+      else world.detailNormals.set(base, normal);
+    };
+    request();
+    const initial = paint();
+    expect(initial.draws[1]).toEqual([3, 3, "wall"]);
+    expect(initial.ready).toBeTrue();
+    for (let frame = 0; frame < 3; frame++) {
+      preview.missingTextureInputs.clear();
+      expect(paint()).toEqual({ ...initial, selections: 0 });
+      expect([...preview.missingTextureInputs]).toEqual([normal]);
+      expect(blocks[0]?.draws.length).toBe(3);
+    }
+    preview.missingTextureInputs.clear();
+    expect(paint(2).draws).toEqual([initial.draws[0], initial.draws[2]]);
+    expect(preview.missingTextureInputs.size).toBe(0);
+    normal = handle();
+    request();
+    expect(paint().draws).toEqual(initial.draws);
+    expect(preview.missingTextureInputs.has(normal)).toBeTrue();
+    const resident = upload(normal, "live");
+    preview.missingTextureInputs.clear();
+    expect(paint().draws[1]).toEqual([3, 3, "wall+live"]);
+    expect(preview.missingTextureInputs.size).toBe(0);
+    expect(paint().selections).toBe(0);
+    preview.evictTexture(normal, resident);
+    expect(paint().draws).toEqual(initial.draws);
+    expect(preview.missingTextureInputs.has(normal)).toBeTrue();
+    expect(paint().selections).toBe(0);
+  }
+});
