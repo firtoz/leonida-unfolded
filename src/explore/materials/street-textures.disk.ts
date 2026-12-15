@@ -31,6 +31,7 @@ import {
   roomGlassTexturePrefix,
   signGlyphPrefix,
   terrainHeightPrefix,
+  isTerrainColorChain,
   terrainNormalPrefix,
   terrainParallaxControlPrefix,
   terrainTexturePrefix,
@@ -349,9 +350,11 @@ export class StreetTextures {
 
   async terrainBlockChain(id: string, supported: number): Promise<StreetBlockTexture | null> {
     const diffuse = id.startsWith(authoredDiffusePrefix);
+    const authoredColor = isTerrainColorChain(id);
     const normal = id.startsWith(terrainNormalPrefix);
     const height = id.startsWith(terrainHeightPrefix);
     const weights = id.startsWith(terrainWeightPrefix);
+    const surfaceChain = height || normal || diffuse || authoredColor;
     const prefix = diffuse
       ? authoredDiffusePrefix
       : normal
@@ -363,7 +366,9 @@ export class StreetTextures {
           : height
             ? terrainHeightPrefix
             : materialMaskChainPrefix;
-    const key = id.slice(prefix.length);
+    const key = authoredColor
+      ? id.slice(terrainTexturePrefix.length).split(":")[1]
+      : id.slice(prefix.length);
     const source =
       !height && compactMaskKeys.has(key)
         ? await this.findSource(key)
@@ -375,7 +380,7 @@ export class StreetTextures {
     // GPU block textures require aligned base dimensions. Single diffuse
     // levels rely on generated mips and still need a decoded image.
     if (
-      (height || normal || diffuse) &&
+      surfaceChain &&
       (texture.width % streetTerrainBlocks.side || texture.height % streetTerrainBlocks.side)
     )
       return null;
@@ -386,17 +391,25 @@ export class StreetTextures {
         : null;
     const color = surface.format;
     const bc7 = diffuse ? 99 : 98;
+    // Only the full BC1 chain shares the authoredTerrainMips decode and mip policy.
+    if (
+      authoredColor &&
+      (surface.mipLevels <= 1 ||
+        texture.width * texture.height < streetTerrainBlocks.minimumColorUploadTexels)
+    )
+      return null;
     const codec =
-      (color === 72 && (diffuse || normal)) || (color === 71 && normal)
+      (color === 72 && (diffuse || normal || authoredColor)) ||
+      (color === 71 && (normal || authoredColor))
         ? color
-        : color === bc7
+        : !authoredColor && color === bc7
           ? bc7
           : undefined;
     if (!codec) return null;
     const format = codec === bc7 ? "bc7" : "bc1";
     if (!(supported & compressedMaterialFormats[format])) return null;
     const tileLayout =
-      (height || normal || diffuse) && supported & compressedMaterialFormats.tiled
+      surfaceChain && supported & compressedMaterialFormats.tiled
         ? terrainBaseLayout(format, texture.tileMode === 0, texture.width, texture.height)
         : undefined;
     const chain = await readPoolColorChain(pack, texture, codec, { keepBaseTiles: !!tileLayout });

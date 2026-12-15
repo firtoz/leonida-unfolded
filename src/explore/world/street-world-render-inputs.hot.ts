@@ -14,6 +14,7 @@ import {
   detailAtlasSlicePrefix,
   materialMaskPrefix,
   streetBlueNoiseId,
+  terrainColorPrefix,
   terrainTexturePrefix,
 } from "../terrain/street-terrain-material";
 import { streetHorizon, type StreetStreamView } from "../streaming/street-priority";
@@ -44,7 +45,7 @@ export const terrainTintPrefix = terrainTexturePrefix + "tint:";
 const propLayerRoles = ["diffuse", "diffuse", "material-mask", "material-mask", "color"] as const;
 export function propLayerTextures(layers: PropMaterialLayers) {
   const diffuse = layers.parallax ? authoredDiffusePrefix : terrainTexturePrefix + "diffuse:";
-  const control = layers.parallax ? authoredControlPrefix : terrainTexturePrefix + "color:";
+  const control = layers.parallax ? authoredControlPrefix : terrainColorPrefix;
   const mask = materialMaskPrefix;
   const ids = layers.textures.map(
     (key, index) => (index < 2 ? diffuse : index === 4 ? control : mask) + key,

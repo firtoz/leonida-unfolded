@@ -152,8 +152,16 @@ export const terrainHeightPrefix = terrainTexturePrefix + "height:";
 export const terrainWeightPrefix = terrainTexturePrefix + "weights:";
 export const terrainRgbWeightPrefix = terrainWeightPrefix + "rgb:";
 export const terrainParallaxControlPrefix = terrainTexturePrefix + "parallax-control:";
+export const terrainColorPrefix = terrainTexturePrefix + "color:";
+export const terrainNativeColorPrefix = terrainTexturePrefix + "native-color:";
+export const terrainColorBytes = ({ width, height }: { width: number; height: number }) =>
+  width * height * 4;
+export const isTerrainColorChain = (id: string) =>
+  id.startsWith(terrainColorPrefix) || id.startsWith(terrainNativeColorPrefix);
 export const isTerrainSurfaceChain = (id: string) =>
-  id.startsWith(authoredDiffusePrefix) || id.startsWith(terrainNormalPrefix);
+  id.startsWith(authoredDiffusePrefix) ||
+  id.startsWith(terrainNormalPrefix) ||
+  isTerrainColorChain(id);
 export const isTerrainBlockChain = (id: string) =>
   isTerrainSurfaceChain(id) || id.startsWith(materialMaskChainPrefix);
 export const authoredControlPrefix = terrainTexturePrefix + "control-chain:";

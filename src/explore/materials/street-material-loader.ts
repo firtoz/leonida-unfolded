@@ -19,6 +19,7 @@ import {
   dynamicTerrainPrefix,
   authoredDiffusePrefix,
   isTerrainBlockChain,
+  isTerrainColorChain,
   isTerrainSurfaceChain,
   materialMaskChainPrefix,
   roomGlassTexturePrefix,
@@ -26,6 +27,7 @@ import {
   streetBlueNoiseId,
   terrainSurfaceMip,
   terrainHeightPrefix,
+  terrainColorPrefix,
   terrainTexturePrefix,
   terrainWeightPrefix,
   type StreetBlockTexture,
@@ -82,6 +84,7 @@ function terrainUploadChain(
   const { levels, format } = chain;
   const base = levels[0];
   const mask = id.startsWith(materialMaskChainPrefix);
+  const color = isTerrainColorChain(id);
   const { side, blockBytes } = streetTerrainBlocks;
   if (
     !base ||
@@ -91,6 +94,10 @@ function terrainUploadChain(
     base.height % side ||
     levels.length > Math.floor(Math.log2(Math.max(base.width, base.height))) + 1 ||
     (mask && (format !== "bc7" || base.tileLayout)) ||
+    (color &&
+      (format !== "bc1" ||
+        levels.length < 2 ||
+        base.width * base.height < streetTerrainBlocks.minimumColorUploadTexels)) ||
     (levels.length === 1 && (mask || id.startsWith(authoredDiffusePrefix)))
   )
     return false;
@@ -108,6 +115,7 @@ function terrainUploadChain(
     if (
       level.width !== width ||
       level.height !== height ||
+      (color && (width % side !== 0 || height % side !== 0)) ||
       level.blocks.byteLength !==
         Math.ceil(width / side) * Math.ceil(height / side) * blockBytes[format]
     )
@@ -434,7 +442,7 @@ export class StreetMaterialLoader {
               ? `road-surface-tint-mips:${id}`
               : id.startsWith(roadWeightPrefix)
                 ? `road-weight-mips:${id}`
-                : id.startsWith(terrainTexturePrefix + "color:") ||
+                : id.startsWith(terrainColorPrefix) ||
                     id.startsWith(terrainTexturePrefix + "normal:") ||
                     id.startsWith(terrainTexturePrefix + "height:") ||
                     id.startsWith(terrainTexturePrefix + "weights:")
@@ -593,6 +601,7 @@ export class StreetMaterialLoader {
     if (
       terrainBlocks &&
       !directBlocks &&
+      !isTerrainColorChain(id) &&
       compression &&
       image &&
       image.width % streetTerrainBlocks.side === 0 &&

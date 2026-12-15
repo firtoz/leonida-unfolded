@@ -6,6 +6,8 @@ export const streetTerrainBlocks = {
   decoderSide: 512, // Maximum texel dimension in the material decoder.
   side: 4,
   blockBytes: { bc1: 8, bc7: 16 },
+  // Small color chains cost more to submit as a render pass per mip.
+  minimumColorUploadTexels: 1024 * 1024,
   minimumTileUploadBytes: 128 * 1024,
   maximumTileUploadBytes: 1024 * 1024,
 } as const;

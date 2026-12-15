@@ -291,6 +291,7 @@ export type GpuTextureSource = {
   cube?: true;
   tileLayout?: StreetBlockTexture["tileLayout"];
   expandRgbaMips?: true;
+  terrainBc1?: true;
 };
 
 export function isDirectMaterialTexture(source: GpuTextureSource) {

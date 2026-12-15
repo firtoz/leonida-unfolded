@@ -6,6 +6,8 @@ import { streetWebgpuShadowMasks } from "../lighting/street-shadow-constants";
 import type { RoadHeightMip } from "../materials/street-road-material";
 import {
   terrainNormalPrefix,
+  isTerrainColorChain,
+  terrainColorBytes,
   dynamicTerrainPrefix,
   terrainTexturePrefix,
   type StreetBlockTexture,
@@ -121,6 +123,7 @@ export interface StreetWebgpuTextureSourcesMethods {
     expandRgbaMips?: true,
     reload?: boolean,
     groundColor?: boolean,
+    terrainBc1?: true,
   ): void;
   forgetResidentTextureSource(handle: NativeTextureInput, source: GpuTextureSource): void;
   forgetTextureSource(handle: NativeTextureInput): void;
@@ -341,10 +344,15 @@ export const streetWebgpuTextureSources: StreetWebgpuTextureSourcesMethods &
     }
     const srgb = srgbImage || compressed?.roadColorLuminance !== undefined;
     const expandRgbaMips = compressed?.expandRgbaMips;
+    const terrainBc1 =
+      compressed?.format === "bc1" && sourceKey && isTerrainColorChain(sourceKey)
+        ? true
+        : undefined;
+    const blocks = terrainBc1 || expandRgbaMips ? undefined : compressed;
     const format = expandRgbaMips
       ? "rgba8unorm"
-      : compressed
-        ? compressed.format === "bc1"
+      : blocks
+        ? blocks.format === "bc1"
           ? srgb
             ? "bc1-rgba-unorm-srgb"
             : "bc1-rgba-unorm"
@@ -354,8 +362,8 @@ export const streetWebgpuTextureSources: StreetWebgpuTextureSourcesMethods &
         : srgbImage
           ? "rgba8unorm-srgb"
           : "rgba8unorm";
-    const blockSide = compressed && !expandRgbaMips ? 4 : 1;
-    const blockBytes = compressed && !expandRgbaMips ? (compressed.format === "bc1" ? 8 : 16) : 4;
+    const blockSide = blocks ? 4 : 1;
+    const blockBytes = blocks ? (blocks.format === "bc1" ? 8 : 16) : 4;
     this.installTextureSource(
       handle,
       baseOnly ? levels.slice(0, 1) : levels,
@@ -373,6 +381,7 @@ export const streetWebgpuTextureSources: StreetWebgpuTextureSourcesMethods &
       expandRgbaMips,
       reload,
       groundColor,
+      terrainBc1,
     );
     if (screenUpgrade) {
       const source = this.textureSources.get(handle);
@@ -507,10 +516,15 @@ export const streetWebgpuTextureSources: StreetWebgpuTextureSourcesMethods &
     expandRgbaMips?: true,
     reload = false,
     groundColor = false,
+    terrainBc1?: true,
   ) {
     const [base] = levels;
     if (!base || base.width % blockSide || base.height % blockSide) return;
-    const sourceBytes = levels.reduce((total, level) => total + level.bytes.byteLength, 0);
+    // Keep the same staging and admission charges as the CPU-decoded chain.
+    const sourceBytes = levels.reduce(
+      (total, level) => total + (terrainBc1 ? terrainColorBytes(level) : level.bytes.byteLength),
+      0,
+    );
     if (sourceBytes > streetWebgpuTextureSourceBudgetBytes) return;
     const mipLevelCount =
       generate && levels.length === 1
@@ -736,6 +750,7 @@ export const streetWebgpuTextureSources: StreetWebgpuTextureSourcesMethods &
       cube,
       tileLayout,
       expandRgbaMips,
+      terrainBc1,
     });
     this.textureSourceBytes += sourceBytes;
     if (shadow) this.shadowMaskSourceBytes += sourceBytes;

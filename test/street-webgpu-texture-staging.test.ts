@@ -1,3 +1,10 @@
+import { StreetWorld } from "../src/explore/world/street-world";
+import { compressedMaterialFormats as formats } from "../src/explore/streaming/street-capacity";
+import {
+  terrainColorPrefix,
+  terrainNativeColorPrefix,
+  type StreetBlockTexture,
+} from "../src/explore/terrain/street-terrain-material";
 import { expect, test } from "bun:test";
 import { nativeCanopyAtlasPrefix } from "../src/explore/foliage/street-canopy-atlas";
 import type { StreetChunk } from "../src/explore/assets/street-mesh";
@@ -95,10 +102,16 @@ test("the next frame can reclaim an unused reload and hard foreground pressure c
 test("only an uncapped packed canopy draw recovers an unplanned visible atlas", () => {
   const { preview, target } = stagingFixture();
   preview["forgetTextureSource"](target);
-  const mesh = {
+  const mesh: StreetChunk = {
+    id: "atlas",
+    kind: "foliage",
+    origin: [0, 0, 0],
+    bounds: [0, 0, 0, 1, 1, 1],
+    vertices: new Float32Array(16),
+    indices: new Uint16Array([0, 1, 2, 0, 2, 3]),
     packedSlodCenter: [0, 0, 0],
     instances: { affine: true, poses: new Float32Array(16) },
-  } as StreetChunk;
+  };
   Object.assign(preview, {
     pass: {},
     detailedCanopyInputs: new Map(),
@@ -182,3 +195,111 @@ test("repeating a draw refreshes a replacement source installed in the same fram
   preview["evictTexture"](target, resident);
   expect(preview["textureInputChangeFrame"]).toBe(preview["frame"]);
 });
+
+test.each([false, true])(
+  "terrain BC1 staging retains RGBA charges and view format, sRGB %j",
+  (srgb) => {
+    const { preview, target } = stagingFixture();
+    preview["forgetTextureSource"](target);
+    const [ballast] = preview["textureSources"].keys();
+    const id = (srgb ? terrainNativeColorPrefix : terrainColorPrefix) + "fixture";
+    Object.assign(preview, { residency: { textureBytes: streetWebgpuTextureSourceBudgetBytes } });
+    const world = new StreetWorld(
+      null,
+      [0, 0, 0],
+      () => {},
+      () => {},
+      undefined,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      preview,
+    );
+    expect(world.textureRequestCompression(id, false)).toBeUndefined();
+    const calls: unknown[] = [];
+    const descriptors: GPUTextureDescriptor[] = [];
+    Object.assign(preview, {
+      blockUntile: {
+        terrainColors: {},
+        decodeTerrainColor: (_encoder: unknown, _texture: unknown, levels: unknown) =>
+          calls.push(levels),
+      },
+      device: {
+        createTexture: (descriptor: GPUTextureDescriptor) => {
+          descriptors.push(descriptor);
+          return { createView: () => ({}) };
+        },
+        createBindGroup: () => ({}),
+      },
+      mipEncoder: {},
+      missingShadowTextures: new WeakSet(),
+      textureRecoveryLeases: { get: () => undefined, replaceSource: () => {}, release: () => {} },
+    });
+    expect(world.textureRequestCompression(id, false)).toBe(formats.bc1 | formats.tiled);
+    expect(world.textureRequestCompression(id, true)).toBeUndefined();
+    const chain: StreetBlockTexture = {
+      format: "bc1",
+      levels: [
+        { width: 8, height: 8, blocks: new Uint8Array(32) },
+        { width: 4, height: 4, blocks: new Uint8Array(8) },
+      ],
+    };
+    world.terrainPending.add(id);
+    world.terrainWanted.add(id);
+    world.installTexture(id, null, false, chain);
+    const handle = world.terrainTextures.get(id)!;
+    const recipe = world.nativeTextureRecipes.get(handle)!;
+    expect(world.terrainTextureBytes).toBe(320);
+    expect(preview["textureSources"].has(handle)).toBe(false);
+    // Only 128 bytes were free. Removing the protected entry makes space for a reload.
+    preview["forgetTextureSource"](ballast);
+    world.nativeReloadWanted = new Set([id]);
+    world.nativeReloads.set(1, { handle, recipe });
+    world.restoreNativeTexture(1, {
+      width: 8,
+      height: 8,
+      rgba: new Uint8ClampedArray(256),
+      authoredMips: [{ width: 4, height: 4, rgba: new Uint8ClampedArray(64) }],
+    });
+    const fallback = preview["textureSources"].get(handle)!;
+    expect(fallback.terrainBc1).toBeUndefined();
+    expect(fallback.bytes).toBe(320);
+    preview["forgetTextureSource"](handle);
+    world.nativeReloads.set(2, { handle, recipe });
+    world.restoreNativeTexture(2, null, chain);
+    const source = preview["textureSources"].get(handle)!;
+    expect(source.terrainBc1).toBe(true);
+    expect(source.format).toBe(fallback.format);
+    expect(source.format).toBe(srgb ? "rgba8unorm-srgb" : "rgba8unorm");
+    expect(source.sourceBytes).toBe(320);
+    expect(source.bytes).toBe(320);
+    expect(source.levels.map((mip) => mip.bytes.byteLength)).toEqual([32, 8]);
+    expect(preview["textureForDraw"](handle)).toBeUndefined();
+    expect(calls).toHaveLength(0);
+    Object.assign(preview, {
+      textureUploadBytes: 0,
+      residentTextureLimit: () => 64,
+      compactMaterialSides: new Map([[id, 4]]),
+    });
+    const previous = Object.getOwnPropertyDescriptor(globalThis, "GPUTextureUsage");
+    Object.defineProperty(globalThis, "GPUTextureUsage", {
+      configurable: true,
+      value: { COPY_DST: 1, TEXTURE_BINDING: 2, RENDER_ATTACHMENT: 4, COPY_SRC: 8 },
+    });
+    try {
+      expect(preview["textureForDraw"](handle)?.bytes).toBe(64);
+      expect(calls).toEqual([[source.levels[1]]]);
+      expect(descriptors[0].format).toBe(source.format);
+      expect(descriptors[0].viewFormats).toEqual(srgb ? ["rgba8unorm"] : undefined);
+      expect(descriptors[0].size).toEqual([4, 4, 1]);
+      expect(descriptors[0].usage & 4).toBe(4);
+      expect(preview["textureUploadBytes"]).toBe(64 + 8 + 16);
+    } finally {
+      if (previous) Object.defineProperty(globalThis, "GPUTextureUsage", previous);
+      else Reflect.deleteProperty(globalThis, "GPUTextureUsage");
+    }
+    preview["forgetTextureSource"](handle);
+    expect(preview["textureSourceBytes"]).toBe(0);
+  },
+);

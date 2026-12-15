@@ -680,6 +680,7 @@ export const streetWebgpuCompactMip = {
 } as const;
 
 export const streetWebgpuBlockUntile = {
+  terrainMipWords: 4,
   texelsPerBlock: 4,
   copyRowAlignmentBytes: 256,
   workgroupSide: 8,

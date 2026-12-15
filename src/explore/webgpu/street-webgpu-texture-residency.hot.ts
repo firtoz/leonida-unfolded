@@ -3,7 +3,11 @@ import { encodeStreetTextureMips } from "./street-webgpu-mip-pass.hot";
 import { streetRendererTrace } from "../inspection/street-pipeline-trace";
 import { batchTextureFormat } from "./street-webgpu-terrain-batch.hot";
 import { rendererReview } from "../inspection/street-renderer-review";
-import { streetBlockUntileTransientBytes } from "./street-webgpu-block-untile";
+import {
+  streetBlockUntileTransientBytes,
+  terrainColorUploadBytes,
+} from "./street-webgpu-block-untile";
+import { terrainColorBytes } from "../terrain/street-terrain-material";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import { streetDetailAtDistance, streetTextureFirstMip } from "./street-webgpu-quality";
 import { streetDistance } from "../streaming/street-priority";
@@ -252,7 +256,9 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
         ({ width, height }) => Math.max(width, height) <= streetWebgpuCoarseProps.maximumSide,
       );
       if (first > 0) {
-        for (let i = 0; i < first; i++) bytes -= levels[i].bytes.byteLength;
+        for (let i = 0; i < first; i++) {
+          bytes -= source.terrainBc1 ? terrainColorBytes(levels[i]) : levels[i].bytes.byteLength;
+        }
         levels = levels.slice(first);
         mipLevelCount -= first;
       }
@@ -318,7 +324,8 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
       let remaining = bytes;
       for (let i = 1; i < levels.length; i++) {
         if (Math.min(levels[i].width, levels[i].height) < minimumSide) break;
-        remaining -= levels[i - 1].bytes.byteLength;
+        const prior = levels[i - 1];
+        remaining -= source.terrainBc1 ? terrainColorBytes(prior) : prior.bytes.byteLength;
         if (this.textureBytes + remaining > limit) continue;
         levels = levels.slice(i);
         mipLevelCount = levels.length;
@@ -382,11 +389,13 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
       return resident;
     }
     const stagingBytes = compactFactor > 1 && !source.expandRgbaMips ? base.bytes.byteLength : 0;
-    const untileBytes = source.tileLayout
-      ? streetBlockUntileTransientBytes(levels, source.tileLayout)
-      : base.tileLayout
-        ? streetBlockUntileTransientBytes([base], base.tileLayout)
-        : 0;
+    const untileBytes = source.terrainBc1
+      ? terrainColorUploadBytes(levels)
+      : source.tileLayout
+        ? streetBlockUntileTransientBytes(levels, source.tileLayout)
+        : base.tileLayout
+          ? streetBlockUntileTransientBytes([base], base.tileLayout)
+          : 0;
     const uploadBytes =
       bytes + stagingBytes + untileBytes + (source.expandRgbaMips ? source.sourceBytes : 0);
     if (
@@ -403,7 +412,7 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
     const size = [width, height, source.cube ? streetCubeFaceCount : 1];
     // Compressed subresources use complete blocks even past the logical mip bounds.
     const generateMips = compactFactor > 1 || mipLevelCount > levels.length;
-    const descriptor = {
+    const descriptor: GPUTextureDescriptor = {
       size,
       format,
       mipLevelCount,
@@ -414,8 +423,10 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
         batchTextureFormat(format, Boolean(this.orderedSurfacePipelines))
           ? GPUTextureUsage.COPY_SRC
           : 0) |
-        (generateMips ? GPUTextureUsage.RENDER_ATTACHMENT : 0),
+        (generateMips || source.terrainBc1 ? GPUTextureUsage.RENDER_ATTACHMENT : 0),
     };
+    // Write the encoded bytes through a linear view and sample through the default sRGB view.
+    if (source.terrainBc1 && format === "rgba8unorm-srgb") descriptor.viewFormats = ["rgba8unorm"];
     const direct =
       this.textureAdmission &&
       "webgl" in handle &&
@@ -614,6 +625,13 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
     try {
       const { levels, blockSide, blockBytes, mipLevelCount, cube, tileLayout, expandRgbaMips } =
         source;
+      if (source.terrainBc1) {
+        const encoder = (this.mipEncoder ??= this.device.createCommandEncoder({
+          label: "Explore mip uploads",
+        }));
+        this.blockUntile.decodeTerrainColor(encoder, texture, levels, layer);
+        return;
+      }
       if (expandRgbaMips && tileLayout) {
         const encoder = (this.mipEncoder ??= this.device.createCommandEncoder({
           label: "Explore mip uploads",

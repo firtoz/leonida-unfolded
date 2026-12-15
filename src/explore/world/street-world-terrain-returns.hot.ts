@@ -2,7 +2,8 @@ import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import {
   terrainHeightPrefix,
   terrainNormalPrefix,
-  terrainTexturePrefix,
+  terrainColorPrefix,
+  terrainNativeColorPrefix,
 } from "../terrain/street-terrain-material";
 import type { StreetWebgpuPreview } from "../webgpu/street-webgpu-preview";
 import type { GpuDiffuse } from "../webgpu/street-webgpu-resources";
@@ -11,8 +12,8 @@ import { terrainTextureBudget } from "./street-world-render-inputs.hot";
 import type { NativeTextureRecipe } from "./street-world-types";
 
 const layerPrefixes = [
-  terrainTexturePrefix + "color:",
-  terrainTexturePrefix + "native-color:",
+  terrainColorPrefix,
+  terrainNativeColorPrefix,
   terrainHeightPrefix,
   terrainNormalPrefix,
 ];

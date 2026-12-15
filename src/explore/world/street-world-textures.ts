@@ -15,6 +15,10 @@ import {
   detailAtlasSlicePrefix,
   dynamicTerrainPrefix,
   isTerrainBlockChain,
+  isTerrainColorChain,
+  terrainColorPrefix,
+  terrainColorBytes,
+  terrainNativeColorPrefix,
   isTerrainSurfaceChain,
   materialMaskChainPrefix,
   materialMaskPrefix,
@@ -473,6 +477,12 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
       )
         return bc7;
       if (native && (id.startsWith(terrainHeightPrefix) || isTerrainBlockChain(id))) {
+        if (isTerrainColorChain(id))
+          return !ground &&
+            rendererReview.terrainBlockUpload &&
+            this.webgpuPreview?.blockUntile?.terrainColors
+            ? bc1 | (rendererReview.terrainUntile ? tiled : 0)
+            : undefined;
         const height = id.startsWith(terrainHeightPrefix);
         const untile =
           rendererReview.terrainUntile &&
@@ -580,7 +590,10 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
       return;
     switch (recipe.kind) {
       case "color":
-        if (recipe.format ? compressed?.format === recipe.format : image)
+        if (
+          (recipe.format ? compressed?.format === recipe.format : image) ||
+          (isTerrainColorChain(id) && !compressed && image?.authoredMips?.length)
+        )
           preview.installTexture(
             handle,
             image && !recipe.authoredMips ? { ...image, authoredMips: undefined } : image,
@@ -765,14 +778,21 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
           if (slice !== null) this.textureSelectionDirty = true;
         }
       }
+      const expandColor =
+        !image &&
+        this.usesNativeRenderer &&
+        compressed?.format === "bc1" &&
+        isTerrainColorChain(id);
       const linearBlocks =
         !image &&
         this.usesNativeRenderer &&
         (recordedSlice !== undefined ||
           id.startsWith(terrainNormalPrefix) ||
+          (expandColor && id.startsWith(terrainColorPrefix)) ||
           id.startsWith(terrainHeightPrefix));
       const diffuseBlocks =
-        !image && this.usesNativeRenderer && id.startsWith(authoredDiffusePrefix);
+        (!image && this.usesNativeRenderer && id.startsWith(authoredDiffusePrefix)) ||
+        (expandColor && id.startsWith(terrainNativeColorPrefix));
       const standaloneFormat =
         weights && compressed?.format === "bc1"
           ? this.gpuMaterialFormats.bc1
@@ -790,7 +810,8 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
       ) {
         const texture: StreetTextureHandle = { webgl: legacy ? gl.createTexture() : null };
         const bytes = compressed.levels.reduce(
-          (total, level) => total + level.blocks.byteLength,
+          (total, level) =>
+            total + (expandColor ? terrainColorBytes(level) : level.blocks.byteLength),
           0,
         );
         if (legacy) {
@@ -858,7 +879,7 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
       const tint = id.startsWith(terrainTintPrefix);
       const diffuse =
         id.startsWith(terrainTexturePrefix + "diffuse:") ||
-        id.startsWith(terrainTexturePrefix + "native-color:") ||
+        id.startsWith(terrainNativeColorPrefix) ||
         id.startsWith(authoredDiffusePrefix);
       const srgb = tint || diffuse || roomGlass;
       const baseLevelOnly = image.baseLevelOnly;
@@ -937,9 +958,7 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
         );
         if (
           this.anisotropy &&
-          (diffuse ||
-            id.startsWith(terrainTexturePrefix + "color:") ||
-            id.startsWith(detailAtlasSlicePrefix))
+          (diffuse || id.startsWith(terrainColorPrefix) || id.startsWith(detailAtlasSlicePrefix))
         )
           gl.texParameterf(
             gl.TEXTURE_2D,
@@ -965,7 +984,7 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
         roomGlass ||
         id === streetBlueNoiseId ||
         id.startsWith(terrainWeightPrefix) ||
-        id.startsWith(terrainTexturePrefix + "color:") ||
+        id.startsWith(terrainColorPrefix) ||
         id.startsWith(detailAtlasSlicePrefix) ||
         id.startsWith(materialMaskChainPrefix) ||
         id.startsWith(materialMaskPrefix) ||
