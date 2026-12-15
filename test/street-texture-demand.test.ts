@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { streetTextureOrder } from "../src/explore/world/street-texture-priority.hot";
 import { streetWorldTextureDemandHot } from "../src/explore/world/street-world-texture-demand.hot";
 import type { Chunk } from "../src/explore/world/street-world-types";
 import { canopyAtlasPrefix } from "../src/explore/foliage/street-canopy-atlas";
@@ -30,6 +31,37 @@ function mesh(
     ...options,
   };
 }
+
+test("focus ties retain mesh and input order within each texture priority class", () => {
+  const make = (id: string, kind: StreetChunk["kind"], score: number) =>
+    ({
+      mesh: { ...mesh(kind, []), id },
+      visibilityKind: kind,
+      textureRank: score,
+    }) as Chunk;
+  const sky = make("d", "skyline", 0);
+  const distant = make("z", "prop", Infinity);
+  const late = make("a", "skyline", Infinity);
+  const building = make("b", "structure", 1);
+  const first = make("a", "prop", 1 + Number.EPSILON);
+  const second = make("a", "prop", 1);
+  const terrain = make("a", "terrain", Infinity);
+  const visible = [late, distant, building, sky, first, second, terrain];
+  const visited: Chunk[] = [];
+  const ordered = streetTextureOrder(visible, (c) => {
+    visited.push(c);
+    return c.textureRank;
+  });
+  const expected = [first, second, building, terrain, distant, sky, late];
+  expect(ordered.length).toBe(expected.length);
+  for (const [i, c] of expected.entries()) expect(ordered[i]).toBe(c);
+  expect(visible).toEqual([late, distant, building, sky, first, second, terrain]);
+  expect(visited).toEqual(visible);
+  expect(first.textureRank).toBe(1);
+  expect(streetTextureOrder(visible, (c) => (c === second ? -1 : Infinity))[0]).toBe(second);
+  expect(streetTextureOrder([late, sky], () => Infinity)).toEqual([late, sky]);
+  expect(streetTextureOrder([], () => 0)).toEqual([]);
+});
 
 test("worker texture demand preserves fallback textures and ordered decal admission", () => {
   const demand = prepareStreetTextureDemand(

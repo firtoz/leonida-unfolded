@@ -10,6 +10,32 @@ import { StreetWebgpuTextureFeedback } from "../webgpu/street-webgpu-texture-fee
 import { streetTileVisibilityLayout } from "./street-instance-layout";
 import type { StreetWorld } from "./street-world";
 import type { Chunk } from "./street-world-types";
+import { compareKeys } from "./street-world-visibility.hot";
+
+function compareTextureRank(a: Chunk, b: Chunk) {
+  return a.textureRank - b.textureRank || compareKeys(a.mesh.id, b.mesh.id);
+}
+
+// Texture requests put every skyline behind nearby geometry, regardless
+// of focus. Preserve the shared draw list and input order within ties.
+export function streetTextureOrder(
+  visible: readonly Chunk[],
+  chunkFocus: (chunk: Chunk) => number,
+) {
+  const ordered: Chunk[] = [],
+    skyline: Chunk[] = [];
+  for (const chunk of visible) {
+    chunk.textureRank = Math.fround(chunkFocus(chunk));
+    if (chunk.visibilityKind === "skyline") skyline.push(chunk);
+    else ordered.push(chunk);
+  }
+  ordered.sort(compareTextureRank);
+  if (skyline.length) {
+    skyline.sort(compareTextureRank);
+    for (const chunk of skyline) ordered.push(chunk);
+  }
+  return ordered;
+}
 
 export function streetTexturePriority(
   world: StreetWorld,

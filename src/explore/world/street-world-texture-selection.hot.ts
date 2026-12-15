@@ -1,4 +1,4 @@
-import { streetTexturePriority } from "./street-texture-priority.hot";
+import { streetTextureOrder, streetTexturePriority } from "./street-texture-priority.hot";
 import { StreetMaterialMap } from "./street-world-material-map.hot";
 import { streetImposterBandGeometry } from "../foliage/street-imposter-constants";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
@@ -489,15 +489,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     };
     const distance = ([left, bottom, , right, top]: Bounds) =>
       Math.max(0, left - x, x - right) ** 2 + Math.max(0, bottom - y, y - top) ** 2;
-    // Keep the draw order intact. Only the ranking changes with this view.
-    const ordered = visible.slice();
-    for (const chunk of ordered) chunk.textureRank = Math.fround(chunkFocus(chunk));
-    ordered.sort(
-      (a, b) =>
-        Number(a.mesh.kind === "skyline") - Number(b.mesh.kind === "skyline") ||
-        a.textureRank - b.textureRank ||
-        compareKeys(a.mesh.id, b.mesh.id),
-    );
+    const ordered = streetTextureOrder(visible, chunkFocus);
     this.canopyWanted = new Set(textureOrder(sampledCanopies));
     for (const { mesh, textureDemand } of ordered) {
       if (mesh.vegetation === undefined) continue;
