@@ -54,7 +54,6 @@ import type {
   OrderedMeshResident,
   OrderedMeshPage,
   ResolvedOpaqueDraw,
-  GpuDiffuse,
   AlternateTint,
   StreetWebgpuPropInputs,
   OrderedMeshArray,
@@ -146,11 +145,7 @@ export interface StreetWebgpuObjectPassHotMethods {
   staticSpanPass(): false | StreetScenePass | undefined;
   beginResolvedOpaqueDrawCapture(mesh: StreetChunk): boolean;
   finishResolvedOpaqueDrawCapture(): ResolvedOpaqueDraw | undefined;
-  currentStaticSpanTexture(handle: StreetTextureHandle, expected: GpuDiffuse): boolean;
-  canReplayResolvedOpaqueDraw(draw: ResolvedOpaqueDraw): boolean;
-  touchResolvedOpaqueDraw(draw: ResolvedOpaqueDraw): void;
-  submitResolvedOpaqueDraw(draw: ResolvedOpaqueDraw): void;
-  drawResolvedOpaqueDirect(draw: ResolvedOpaqueDraw): void;
+  submitResolvedOpaqueDraw(draw: ResolvedOpaqueDraw): boolean;
   draw(
     mesh: StreetChunk,
     first: number,
@@ -596,48 +591,31 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     return draw;
   },
 
-  currentStaticSpanTexture(handle: StreetTextureHandle, expected: GpuDiffuse) {
-    return (
-      this.textures.get(handle) === expected &&
-      !this.needsCoarsePromotion(expected) &&
-      !this.needsScreenMipPromotion(expected, this.textureSources.get(handle))
-    );
-  },
-
-  canReplayResolvedOpaqueDraw(draw: ResolvedOpaqueDraw) {
-    return Boolean(
-      this.staticSpanPass() &&
-      draw.qualityRevision === this.staticSpanQualityRevision &&
-      this.geometry.get(draw.mesh) === draw.geometry &&
-      (!draw.tangents || draw.geometry.tangents === draw.tangents) &&
-      (!draw.texture || this.currentStaticSpanTexture(draw.texture, draw.diffuse)) &&
-      (!draw.normalHandle ||
-        (draw.normal && this.currentStaticSpanTexture(draw.normalHandle, draw.normal))),
-    );
-  },
-
-  touchResolvedOpaqueDraw(draw: ResolvedOpaqueDraw) {
-    this.mesh(draw.mesh, false);
-    if (draw.texture) {
-      this.textureForDraw(draw.texture)!.objectFrame = this.frame;
-      this.ordinaryTextureDraws.add(draw.texture);
-    } else draw.diffuse.objectFrame = this.frame;
-    if (draw.normalHandle) this.textureForDraw(draw.normalHandle)!.objectFrame = this.frame;
-    if (draw.cutout && draw.texture)
-      this.recordFocusCutout?.(draw.mesh, {
-        first: draw.first,
-        count: draw.count,
-        ranges: undefined,
-      });
-    this.ready = true;
-  },
-
   submitResolvedOpaqueDraw(draw: ResolvedOpaqueDraw) {
-    this.touchResolvedOpaqueDraw(draw);
-    this.drawResolvedOpaqueDirect(draw);
-  },
-
-  drawResolvedOpaqueDirect(draw: ResolvedOpaqueDraw) {
+    // The caller checked pass, geometry and quality once for this mesh. Keep
+    // the normal residency path on the first use of each input. It can replace
+    // the binding during a mip promotion, in which case resolve the draw anew.
+    const { geometry, diffuse, normal, texture, normalHandle } = draw;
+    if (
+      diffuse.retired ||
+      normal?.retired ||
+      (draw.tangents && geometry.tangents !== draw.tangents) ||
+      (geometry.frame !== this.frame && this.mesh(draw.mesh, false) !== geometry)
+    )
+      return false;
+    const inputsChanged = this.textureInputChangeFrame === this.frame;
+    if (
+      (texture &&
+        (diffuse.objectFrame !== this.frame || inputsChanged) &&
+        this.textureForDraw(texture) !== diffuse) ||
+      (normalHandle &&
+        (normal?.objectFrame !== this.frame || inputsChanged) &&
+        this.textureForDraw(normalHandle) !== normal)
+    )
+      return false;
+    diffuse.objectFrame = this.frame;
+    if (normal) normal.objectFrame = this.frame;
+    if (texture) this.ordinaryTextureDraws.add(texture);
     const pass = this.pass!;
     this.bindInteriorClip(pass, 0);
     this.bindDrawGeometry(pass, draw.pipeline, draw.geometry);
@@ -645,6 +623,14 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     this.bindDrawSurface(pass, draw.group, surfacesByKind.object.reference);
     pass.drawIndexed(draw.count, 1, draw.first);
     if (this.sceneDraws) this.sceneDraws.meshes++;
+    if (draw.cutout && texture)
+      this.recordFocusCutout?.(draw.mesh, {
+        first: draw.first,
+        count: draw.count,
+        ranges: undefined,
+      });
+    this.ready = true;
+    return true;
   },
 
   draw(
@@ -1284,13 +1270,10 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
         group,
         texture,
         diffuse: sourceMaterial,
-        material,
         normalHandle: prop?.normal,
         normal,
-        prop,
         tangents: tangents ? geometry.tangents : undefined,
-        mip: Math.min(firstMip, material.texture.mipLevelCount - 1),
-        singleSided,
+        firstMip,
         cutout,
         qualityRevision: this.staticSpanQualityRevision,
       };

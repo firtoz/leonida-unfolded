@@ -4,6 +4,7 @@ import { streetTexturePlanning } from "../streaming/street-streaming-constants";
 import { terrainWeightPrefix, type TerrainLayers } from "../terrain/street-terrain-material";
 import type { StreetWebgpuTerrainInputs } from "../webgpu/street-webgpu-terrain";
 import type { StreetDrawSpan } from "./street-world-types";
+import { StreetMaterialMap } from "./street-world-material-map.hot";
 
 const historySize = streetTexturePlanning.terrainLayerHistoryEntries;
 
@@ -19,26 +20,17 @@ type TerrainLayerSelection = {
 
 // A span can depend on optional normals or detail maps that were absent on
 // its first draw. Invalidate on arrivals as well as replacements and eviction.
-export class StreetTerrainTextures extends Map<string, StreetTextureHandle> {
+export class StreetTerrainTextures extends StreetMaterialMap<string, StreetTextureHandle> {
   private selections?: WeakMap<StreetDrawSpan, TerrainLayerSelection>;
-  private revision = 0;
   private readonly changes: string[] = [];
 
-  override set(key: string, handle: StreetTextureHandle) {
-    if (this.selections && this.get(key) !== handle)
-      this.changes[this.revision++ % historySize] = key;
-    return super.set(key, handle);
-  }
-
-  override delete(key: string) {
-    const removed = super.delete(key);
-    if (removed && this.selections) this.changes[this.revision++ % historySize] = key;
-    return removed;
+  protected override changed(key: string) {
+    if (this.selections) this.changes[this.revision % historySize] = key;
+    super.changed(key);
   }
 
   override clear() {
     this.selections = undefined;
-    this.revision = 0;
     this.changes.length = 0;
     super.clear();
   }

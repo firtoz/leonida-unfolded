@@ -50,7 +50,7 @@ export const rendererReview = {
   stableAsyncInstanceRanges,
   garageInstanceRanges,
   orderedMeshBatch: options.includes("orderedMeshBatch"),
-  staticSpanCache: options.includes("staticSpanCache"),
+  staticSpanCache: !options.includes("noStaticSpanCache"),
   ambientOcclusion: options.includes("ambientOcclusion"),
   waterHeightCoverage: options.includes("waterHeightCoverage"),
 };

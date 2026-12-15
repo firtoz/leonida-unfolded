@@ -44,7 +44,8 @@ import type { Chunk, Resident, InstanceRange } from "./street-world-types";
 import {
   supportsNativeSimpleDecal,
   supportsNativeLayeredExteriorDecal,
-  type StaticSpanTexture,
+  currentSpanNormals,
+  visibleSpanTail,
   hiddenOpaqueSpans,
   ordinaryObjectSpan,
 } from "./street-world-object-spans.hot";
@@ -83,7 +84,6 @@ type PrepareStreetChunkPainterInputs = {
   cullBackFaces: (enabled: boolean) => void;
   groundDraws: number;
   textured: number;
-  moving: boolean;
   occludedSpans: ReadonlyMap<Chunk, Uint8Array<ArrayBufferLike>> | undefined;
   inView: ((bounds: Bounds, horizon?: number) => boolean) & { contains(bounds: Bounds): boolean };
   cameraDepthReady: () => boolean;
@@ -175,7 +175,6 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
     useMaterial,
     useDetailNormal,
     cullBackFaces,
-    moving,
     occludedSpans,
     inView,
     cameraDepthReady,
@@ -525,11 +524,12 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
           ? previewChunk
           : undefined;
       const spanPreview =
-        rendererReview.staticSpanCache &&
-        !moving &&
-        !this.loading &&
+        previewChunk &&
+        (chunk.mesh.kind === "structure" || chunk.mesh.kind === "prop") &&
         !drawLegacyOpaque &&
         !reflectionOnlyColor &&
+        !garageReflectionProof &&
+        !reflectionWholeHidden &&
         !occludedSpans?.has(chunk) &&
         !insideProxy &&
         !interiorClip &&
@@ -544,13 +544,20 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
         !chunk.mesh.packedSlodCenter &&
         chunk.mesh.vegetation === undefined &&
         !placedCanopy &&
-        (chunk.mesh.kind === "structure" || chunk.mesh.kind === "prop")
+        !vegetationFade &&
+        !frameVariables.foliageLighting &&
+        previewChunk.staticSpanPass()
           ? previewChunk
           : undefined;
-      let spanRuns = spanPreview && this.staticSpanRuns.get(chunk);
+      let spanRuns =
+        spanPreview && this.staticSpans.lookup(spanPreview, chunk.mesh, this.lightingMaterials);
+      const normalRevision =
+        spanPreview && chunk.mesh.terrainTangents
+          ? this.detailNormals.revision +
+            (this.lightingMaterials ? this.terrainTextures.revision : 0)
+          : 0;
       let firstCachedSpan = -1;
       let lastCachedSpan = -1;
-      let cachedSources: StaticSpanTexture[] | undefined;
       let indexRanges: { first: number; count: number }[] | undefined;
       const drawRange = (first: number, count: number) => {
         draw(
@@ -576,24 +583,30 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
           const capture =
             count &&
             firstCachedSpan >= 0 &&
-            cachedSources &&
             spanPreview?.beginResolvedOpaqueDrawCapture(chunk.mesh);
           drawRange(first, count);
           if (capture) {
             const draw = spanPreview!.finishResolvedOpaqueDrawCapture();
-            if (draw && draw.first === first && draw.count === count) {
-              if (!spanRuns) this.staticSpanRuns.set(chunk, (spanRuns = new Map()));
-              spanRuns.set(firstCachedSpan, {
+            const expectedNormal =
+              currentBump ??
+              (current && chunk.mesh.terrainTangents ? this.detailNormals.get(current) : undefined);
+            // drawProp can temporarily drop a requested normal while it loads.
+            if (
+              draw &&
+              draw.first === first &&
+              draw.count === count &&
+              draw.normalHandle === expectedNormal
+            ) {
+              spanRuns ??= this.staticSpans.create(draw, this.lightingMaterials);
+              const key = spans[firstCachedSpan].texture;
+              spanRuns[firstCachedSpan] = {
                 draw,
                 lastSpan: lastCachedSpan,
-                sources: cachedSources!,
-                generatedNormal:
-                  draw.texture && chunk.mesh.terrainTangents
-                    ? this.detailNormals.get(draw.texture)
-                    : undefined,
-                lightingMaterials: this.lightingMaterials,
-              });
-            } else spanRuns?.delete(firstCachedSpan);
+                color: key ? this.staticSpans.color(key) : undefined,
+                authoredBump: currentBump,
+                normalRevision,
+              };
+            } else if (spanRuns) spanRuns[firstCachedSpan] = undefined;
           }
         } else if (
           current &&
@@ -609,7 +622,6 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
         indexRanges = undefined;
         firstCachedSpan = -1;
         lastCachedSpan = -1;
-        cachedSources = undefined;
       };
       // A contained cell encloses its member chunks, so its plane test
       // also proves containment for the individual chunk.
@@ -652,7 +664,11 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
         const span = spans[spanIndex];
         const spanBounds = cullSpans && chunk.spanBounds?.[spanIndex];
         if (spanBounds && !inView(spanBounds, Infinity)) {
-          if (!compactGround) flush();
+          if (!compactGround) {
+            // Do not replace a complete run with its visible prefix.
+            firstCachedSpan = -1;
+            flush();
+          }
           continue;
         }
         if (
@@ -663,26 +679,21 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
           flush();
           continue;
         }
-        const cached = spanRuns?.get(spanIndex);
+        const cached = spanRuns?.[spanIndex];
         if (
           cached &&
-          cached.lightingMaterials === this.lightingMaterials &&
-          cached.sources.every(
-            ({ key, base, refined, bumpKey, authoredBump }) =>
-              (!key ||
-                (this.textures.get(key) === base && this.closeTextures.get(key) === refined)) &&
-              (!bumpKey || this.terrainTextures.get(bumpKey) === authoredBump),
-          ) &&
-          (!cached.draw.texture ||
-            !chunk.mesh.terrainTangents ||
-            this.detailNormals.get(cached.draw.texture) === cached.generatedNormal) &&
-          spanPreview!.canReplayResolvedOpaqueDraw(cached.draw)
+          cached.color?.current !== false &&
+          !(count && current === cached.draw.texture && first + count === span.first) &&
+          (!cullSpans ||
+            cached.lastSpan === spanIndex ||
+            visibleSpanTail(chunk.spanBounds!, spanIndex, cached.lastSpan, inView)) &&
+          (cached.normalRevision === normalRevision ||
+            currentSpanNormals(cached, normalRevision, span, this))
         ) {
-          // Preserve the material run preceding this cached draw.
-          const pending = count !== 0;
-          if (pending) flush();
-          if (!pending || spanPreview!.canReplayResolvedOpaqueDraw(cached.draw)) {
-            spanPreview!.submitResolvedOpaqueDraw(cached.draw);
+          // Flush before touching residency. An earlier draw may upload a
+          // replacement for a binding used by this one.
+          if (count) flush();
+          if (spanPreview!.submitResolvedOpaqueDraw(cached.draw)) {
             spanIndex = cached.lastSpan;
             if (trackNativeDetail) nativeDetailIndices += cached.draw.count;
             drawnOpaque = true;
@@ -1763,6 +1774,12 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
             span.count > 0 &&
             (!span.texture || primary) &&
             !span.fallback &&
+            !span.room &&
+            !span.road &&
+            !span.terrainLodDiffuse &&
+            !span.plantSurface &&
+            !span.water &&
+            !span.overlay &&
             !span.terrain &&
             !span.staticLayers &&
             !span.propLayers &&
@@ -1780,23 +1797,21 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
               !refinedColor ||
               colorRoute !== streetDrawColorRoute.preferredRefinement ||
               primary === refinedColor);
-          if (!plain || (count && (firstCachedSpan < 0 || lastCachedSpan !== spanIndex - 1)))
+          // Cache only runs with one dependency pair. Two unrelated keys
+          // can transiently resolve to the same handles while streaming.
+          if (
+            !plain ||
+            (count &&
+              (firstCachedSpan < 0 ||
+                lastCachedSpan !== spanIndex - 1 ||
+                spans[firstCachedSpan].texture !== span.texture ||
+                spans[firstCachedSpan].bump !== span.bump ||
+                chunk.drawColorRoutes![firstCachedSpan] !== colorRoute))
+          )
             firstCachedSpan = -1;
           else {
             if (!count) firstCachedSpan = spanIndex;
             lastCachedSpan = spanIndex;
-            const key = span.texture ?? undefined;
-            const bumpKey = span.bump;
-            const sources = (cachedSources ??= []);
-            if (!sources.some((source) => source.key === key && source.bumpKey === bumpKey)) {
-              sources.push({
-                key,
-                base: key ? this.textures.get(key) : undefined,
-                refined: key ? this.closeTextures.get(key) : undefined,
-                bumpKey,
-                authoredBump: bumpKey ? this.terrainTextures.get(bumpKey) : undefined,
-              });
-            }
           }
         }
         count += span.count;

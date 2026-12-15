@@ -825,6 +825,8 @@ export const streetWebgpuTextureSources: StreetWebgpuTextureSourcesMethods &
   },
 
   evictTexture(handle: NativeTextureInput, diffuse: GpuDiffuse) {
+    // A resolved draw can outlive this handle's current GPU allocation.
+    diffuse.retired = true;
     const batch = this.terrainCellBatch;
     const owner = batch?.roadTextures.has(diffuse.texture) ? batch : undefined;
     if (owner) this.discardTerrainRoadBindings(owner, diffuse.texture);

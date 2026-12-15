@@ -169,6 +169,7 @@ export type GpuDiffuse = {
   frame: number;
   sourceKey?: string;
   objectFrame?: number;
+  retired?: true;
   surfaceFrame?: number;
   coarseProp?: true;
   ordinaryDirect?: true;
@@ -186,13 +187,10 @@ export type ResolvedOpaqueDraw = {
   group: GPUBindGroup;
   texture: StreetTextureHandle | null;
   diffuse: GpuDiffuse;
-  material: GpuDiffuse;
   normalHandle?: StreetTextureHandle;
   normal?: GpuDiffuse;
-  prop?: StreetWebgpuPropInputs;
   tangents?: GPUBuffer;
-  mip: number;
-  singleSided: boolean;
+  firstMip: number;
   cutout: boolean;
   qualityRevision: number;
 };

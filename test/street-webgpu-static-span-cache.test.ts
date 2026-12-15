@@ -1,54 +1,338 @@
 import { expect, test } from "bun:test";
+import type { StreetChunk } from "../src/explore/assets/street-mesh";
 import { rendererReview } from "../src/explore/inspection/street-renderer-review";
-import {
-  StreetWebgpuPreview,
-  type ResolvedOpaqueDraw,
-} from "../src/explore/webgpu/street-webgpu-preview";
+import { streetDrawColorRoute } from "../src/explore/materials/street-material-constants";
+import type { StreetTextureHandle } from "../src/explore/materials/street-texture-handle";
+import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
+import type { GpuDiffuse } from "../src/explore/webgpu/street-webgpu-resources";
+import { StreetWorld } from "../src/explore/world/street-world";
+import { prepareStreetChunkPainter } from "../src/explore/world/street-world-chunk-pass.hot";
 
-test("a resolved opaque draw expires when its resident resources or quality change", () => {
-  const mesh = {} as ResolvedOpaqueDraw["mesh"];
-  const handle = {} as NonNullable<ResolvedOpaqueDraw["texture"]>;
-  const diffuse = {
-    texture: { width: 64, height: 64 },
-  } as ResolvedOpaqueDraw["diffuse"];
-  const tangents = {} as GPUBuffer;
-  const geometry = { tangents } as ResolvedOpaqueDraw["geometry"];
-  const textureSources = new Map();
-  const textures = new Map([[handle, diffuse]]);
-  const preview: StreetWebgpuPreview = Object.assign(Object.create(StreetWebgpuPreview.prototype), {
-    pass: {},
-    geometry: new Map([[mesh, geometry]]),
-    textures,
-    textureSources,
-    staticSpanQualityRevision: 1,
-  });
-  const draw = {
+type Span = Partial<NonNullable<StreetChunk["appearance"]>["spans"][number]>;
+const handle = (): StreetTextureHandle => ({ webgl: null });
+
+// Run the real painter, material selection, residency and draw methods with
+// a synthetic pass. Count pipeline selections separately from submissions.
+function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
+  const origin = [0, 0, 0] as const;
+  const world = new StreetWorld(
+    null,
+    origin,
+    () => {},
+    () => {},
+  );
+  const spans = inputs.map((span, index) => ({ first: index * 3, count: 3, ...span }));
+  const mesh = {
+    id: "detail:detail",
+    replaces: "detail",
+    kind,
+    origin,
+    bounds: [0, 0, 0, 1, 1, 1],
+    appearance: { spans },
+  } as StreetChunk;
+  const chunk = {
     mesh,
-    geometry,
-    tangents,
-    texture: handle,
-    diffuse,
-    qualityRevision: 1,
-  } as ResolvedOpaqueDraw;
-  const previousCache = rendererReview.staticSpanCache;
-  const previousBatch = rendererReview.orderedMeshBatch;
-  rendererReview.staticSpanCache = true;
-  rendererReview.orderedMeshBatch = false;
+    spanBounds: spans.map((_, i) => [i, 0, 0, i + 1, 1, 1]),
+    drawColorRoutes: spans.map(() =>
+      kind === "structure"
+        ? streetDrawColorRoute.preferredRefinement
+        : streetDrawColorRoute.refined,
+    ),
+  };
+  const gpu = { count: spans.length * 3, opaqueCoverageFrame: 0 };
+  const geometry = { frame: 0, tangents: {} };
+  const draws: [number, number, string][] = [];
+  const focus: number[] = [];
+  let group = "";
+  let selections = 0;
+  const preview = Object.assign(Object.create(StreetWebgpuPreview.prototype), {
+    staticSpanQualityRevision: 0,
+    quality: {},
+    frameUniform: new Float32Array(20),
+    worldOrigin: origin,
+    distanceMipSelections: new WeakMap(),
+    colorMipMaterial(material: GpuDiffuse, mip: number) {
+      return { ...material, group: material.group + "/" + mip };
+    },
+    sky: { setAtmosphereQuality() {} },
+    textureInputChangeFrame: 0,
+    textureBytes: 0,
+    textures: new Map(),
+    textureSources: new Map(),
+    textureRecoverySource: () => undefined,
+    residentEarlyTextures: new Set(),
+    missingTextureInputs: new Set(),
+    missingVisibleColorInputs: new Set(),
+    ordinaryTextureDraws: new WeakSet(),
+    geometry: new Map([[mesh, geometry]]),
+    pipelines: new Map(),
+    propPipelines: new Map(),
+    surfacePipeline() {
+      selections++;
+      return {};
+    },
+    fallback: { group: "fallback" },
+    propGroup(material: GpuDiffuse, normal?: GpuDiffuse) {
+      return normal ? material.group + "+" + normal.group : material.group;
+    },
+    bindInteriorClip() {},
+    bindDrawGeometry() {},
+    bindAuxiliaryVertexBuffer() {},
+    bindDrawSurface(_pass: unknown, bound: string) {
+      group = bound;
+    },
+    pass: {
+      drawIndexed(count: number, instances: number, first: number) {
+        expect(instances).toBe(1);
+        draws.push([first, count, group]);
+      },
+    },
+    recordFocusCutout(_mesh: StreetChunk, draw: { first: number }) {
+      focus.push(draw.first);
+    },
+  });
+  function upload(color: StreetTextureHandle, name: string) {
+    const diffuse = {
+      texture: { width: 64, height: 64, destroy() {} },
+      bytes: 0,
+      frame: 0,
+      group: name,
+    } as unknown as GpuDiffuse;
+    preview.textures.set(color, diffuse);
+    return diffuse;
+  }
+  function install(key: string, label = key, table = world.textures) {
+    const color = handle();
+    table.set(key, color);
+    upload(color, label);
+    return color;
+  }
+  function paint(hiddenMask = 0) {
+    preview.frame = ++world.frame;
+    preview.sceneDraws = { meshes: 0 };
+    preview.ready = false;
+    draws.length = focus.length = selections = 0;
+    const frame = {
+      preview,
+      placedCanopyChildren: new Set(),
+      coveredOverviewCells: new Map(),
+      eye: origin,
+      textured: 0,
+      draws: 0,
+      detailDraws: 0,
+      inView: Object.assign(([i]: number[]) => !(hiddenMask & (1 << i)), { contains: () => false }),
+    };
+    const draw = prepareStreetChunkPainter(
+      frame as Parameters<typeof prepareStreetChunkPainter>[0],
+    );
+    draw.call(world, { chunk, gpu } as Parameters<typeof draw>[0]);
+    expect(frame.draws).toBe(1);
+    expect(preview.sceneDraws.meshes).toBe(draws.length);
+    expect(preview.ready).toBe(draws.length > 0);
+    return {
+      draws: [...draws],
+      selections,
+      textured: frame.textured,
+      covered: frame.coveredOverviewCells.size > 0,
+      ready: gpu.opaqueCoverageFrame === world.frame,
+    };
+  }
+  return { world, mesh, preview, paint, upload, install, geometry, focus };
+}
+
+test("moving across a merged run keeps draw order, culling, focus and detail coverage", () => {
+  const { world, paint, install, focus, preview, geometry } = scene([
+    { texture: "brick" },
+    { texture: "brick" },
+    { texture: "brick" },
+    { texture: "grate", cutout: true },
+  ]);
+  const brick = install("brick");
+  install("grate");
+  const full = paint();
+  expect(full).toEqual({
+    draws: [
+      [0, 9, "brick"],
+      [9, 3, "grate"],
+    ],
+    selections: 2,
+    textured: 2,
+    covered: true,
+    ready: true,
+  });
+  expect(paint()).toEqual({ ...full, selections: 0 });
+  expect(geometry.frame).toBe(world.frame);
+  expect(preview.textures.get(brick).objectFrame).toBe(world.frame);
+  expect(preview.ordinaryTextureDraws.has(brick)).toBeTrue();
+  expect(focus).toEqual([9]);
+  const partial = paint(1 << 1);
+  expect(partial.draws).toEqual([
+    [0, 3, "brick"],
+    [6, 3, "brick"],
+    [9, 3, "grate"],
+  ]);
+  expect(partial.covered).toBeFalse();
+  expect(paint()).toEqual({ ...full, selections: 0 });
+  expect(paint(1 << 0).draws).toEqual([
+    [3, 6, "brick"],
+    [9, 3, "grate"],
+  ]);
+  expect(paint()).toEqual({ ...full, selections: 0 });
+});
+
+test("partial visibility preserves the same ordered commands as direct selection", () => {
+  const spans = [
+    { texture: "a" },
+    { texture: "a" },
+    { texture: "a" },
+    { texture: "b" },
+    { texture: "b" },
+    { texture: "a", singleSided: true },
+  ];
+  const direct = scene(spans);
+  const cached = scene(spans);
+  for (const fixture of [direct, cached]) {
+    fixture.install("a");
+    fixture.install("b");
+  }
+  const enabled = rendererReview.staticSpanCache;
   try {
-    expect(preview.canReplayResolvedOpaqueDraw(draw)).toBeTrue();
-    textureSources.set(handle, { screenUpgrade: true, levels: [{ width: 128, height: 128 }] });
-    expect(preview.canReplayResolvedOpaqueDraw(draw)).toBeFalse();
-    textureSources.clear();
-    textures.set(handle, { ...diffuse });
-    expect(preview.canReplayResolvedOpaqueDraw(draw)).toBeFalse();
-    textures.set(handle, diffuse);
-    geometry.tangents = {} as GPUBuffer;
-    expect(preview.canReplayResolvedOpaqueDraw(draw)).toBeFalse();
-    geometry.tangents = tangents;
-    expect(preview.canReplayResolvedOpaqueDraw({ ...draw, qualityRevision: 0 })).toBeFalse();
-    expect(preview.canReplayResolvedOpaqueDraw(draw)).toBeTrue();
+    for (let mask = 0; mask < 1 << spans.length; mask++) {
+      rendererReview.staticSpanCache = false;
+      const reference = direct.paint(mask);
+      rendererReview.staticSpanCache = true;
+      const actual = cached.paint(mask);
+      expect(actual).toEqual({ ...reference, selections: actual.selections });
+    }
   } finally {
-    rendererReview.staticSpanCache = previousCache;
-    rendererReview.orderedMeshBatch = previousBatch;
+    rendererReview.staticSpanCache = enabled;
+  }
+});
+
+test("base and close colors invalidate only the matching runs, including arriving refinements", () => {
+  const { world, paint, install, preview, upload } = scene([
+    { texture: "one" },
+    { texture: "two" },
+  ]);
+  const base = install("one");
+  install("two");
+  const first = paint();
+  world.textures.set("one", base);
+  install("other");
+  expect(paint()).toEqual({ ...first, selections: 0 });
+  const refined = handle();
+  world.closeTextures.set("one", refined);
+  expect(paint()).toEqual({ ...first, selections: 1 });
+  expect(preview.missingVisibleColorInputs.has(refined)).toBeTrue();
+  upload(refined, "close");
+  const close = paint();
+  expect(close.draws).toEqual([
+    [0, 3, "close"],
+    [3, 3, "two"],
+  ]);
+  expect(close.selections).toBe(1);
+  expect(paint()).toEqual({ ...close, selections: 0 });
+  world.closeTextures.clear();
+  expect(paint()).toEqual({ ...first, selections: 1 });
+  world.textures.delete("one");
+  expect(paint().draws[0]).toEqual([0, 3, "fallback"]);
+  install("one", "replacement");
+  expect(paint().draws[0]).toEqual([0, 3, "replacement"]);
+});
+
+test("normal fallback, generated detail and authored bump maps update in place", () => {
+  const { world, paint, install, preview, upload, mesh, geometry } = scene(
+    [{ texture: "wall", bump: "rough", bumpStrength: 1 }],
+    "prop",
+  );
+  world.lightingMaterials = true;
+  mesh.terrainTangents = new Int16Array(4);
+  const base = install("wall");
+  paint();
+  expect(paint().selections).toBe(0);
+  const generated = handle();
+  world.detailNormals.set(base, generated);
+  upload(generated, "detail");
+  const detail = paint();
+  expect(detail.draws[0]).toEqual([0, 3, "wall+detail"]);
+  expect(paint()).toEqual({ ...detail, selections: 0 });
+  const normal = handle();
+  world.terrainTextures.set("rough", normal);
+  expect(paint().draws[0]).toEqual([0, 3, "wall"]);
+  expect(preview.missingTextureInputs.has(normal)).toBeTrue();
+  const authored = upload(normal, "rough");
+  const bump = paint();
+  expect(bump.draws[0]).toEqual([0, 3, "wall+rough"]);
+  expect(paint()).toEqual({ ...bump, selections: 0 });
+  expect(authored.objectFrame).toBe(world.frame);
+  world.terrainTextures.set("other", handle());
+  expect(paint()).toEqual({ ...bump, selections: 0 });
+  geometry.tangents = {};
+  expect(paint().selections).toBe(1);
+  world.lightingMaterials = false;
+  expect(paint()).toEqual(detail);
+  world.detailNormals.clear();
+  expect(paint().draws[0]).toEqual([0, 3, "wall"]);
+});
+
+test("eviction, promotion, quality and camera distance cannot replay old GPU bindings", () => {
+  const { paint, install, preview, upload, mesh } = scene([{ texture: "roof" }]);
+  const roof = install("roof");
+  paint();
+  expect(paint().selections).toBe(0);
+  preview.geometry.set(mesh, { frame: 0 });
+  expect(paint().selections).toBe(1);
+  const old = preview.textures.get(roof);
+  preview.evictTexture(roof, old);
+  const missing = paint();
+  expect(missing.draws).toBeEmpty();
+  expect(missing.ready).toBeFalse();
+  expect(missing.covered).toBeFalse();
+  upload(roof, "base");
+  paint();
+  preview.textureSources.set(roof, { screenUpgrade: true, levels: [{ width: 128, height: 128 }] });
+  preview.prepareTextureUpload = () => {
+    preview.evictTexture(roof, preview.textures.get(roof));
+    preview.textureSources.clear();
+    return upload(roof, "sharp");
+  };
+  const promoted = paint();
+  expect(promoted.draws).toEqual([[0, 3, "sharp"]]);
+  expect(paint()).toEqual({ ...promoted, selections: 0 });
+  preview.setLiveQuality({ distanceQuality: { nearMeters: 5, farMeters: 15 } });
+  expect(paint().selections).toBe(1);
+  preview.frameUniform[16] = 10;
+  expect(paint().draws[0]).toEqual([0, 3, "sharp/1"]);
+  preview.frameUniform[16] = 20;
+  expect(paint().draws[0]).toEqual([0, 3, "sharp/2"]);
+  expect(paint().selections).toBe(0);
+});
+
+test("inspection, special passes and explicit review controls retain their original path", () => {
+  const { preview, install, paint } = scene([{ texture: "wall" }]);
+  install("wall");
+  paint();
+  expect(paint().selections).toBe(0);
+  for (const [key, value] of Object.entries({
+    bindless: {},
+    portalIndex: 1,
+    solidFrame: {},
+    meshDebugDraws: new Map(),
+    inspection: { active: true },
+    drewWater: true,
+  })) {
+    preview[key] = value;
+    expect(preview.staticSpanPass()).toBeFalsy();
+    delete preview[key];
+  }
+  const previous = { ...rendererReview };
+  try {
+    rendererReview.orderedMeshBatch = true;
+    expect(paint().selections).toBe(1);
+    rendererReview.orderedMeshBatch = false;
+    rendererReview.staticSpanCache = false;
+    expect(paint().selections).toBe(1);
+  } finally {
+    Object.assign(rendererReview, previous);
   }
 });

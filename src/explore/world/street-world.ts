@@ -50,7 +50,8 @@ import type {
   PackedTileCell,
   VisibilityCell,
 } from "./street-world-types";
-import type { ResolvedStaticSpans } from "./street-world-object-spans.hot";
+import { StreetObjectSpans } from "./street-world-object-spans.hot";
+import { StreetMaterialMap } from "./street-world-material-map.hot";
 import { StreetTerrainTextures } from "./street-world-terrain-layers.hot";
 import { buildAttachedLodFamilies } from "./street-world-visibility.hot";
 import { type StreetWorldFrameHotMethods, streetWorldFrameHot } from "./street-world-frame.hot";
@@ -111,14 +112,13 @@ export class StreetWorld {
   flightTerrain = false;
   distantCanopy = false;
   readonly chunks = new Map<string, Chunk>();
-  staticSpanView?: VisibilityPlan;
-  staticSpanRuns = new WeakMap<Chunk, Map<number, ResolvedStaticSpans>>();
+  readonly staticSpans = new StreetObjectSpans();
   readonly navigation = new Map<string, Chunk>();
   readonly cache = new Map<Chunk, Resident>();
   readonly sharedGeometry = new Map<string, SharedGeometry>();
   readonly canopyTransformMatches = new WeakMap<Chunk, WeakMap<Chunk, boolean>>();
   readonly collision: CollisionCache = new Map();
-  readonly textures = new Map<string, StreetTextureHandle | null>();
+  readonly textures = this.staticSpans.base;
   readonly nativeTextureRecipes = new WeakMap<StreetTextureHandle, NativeTextureRecipe>();
   nativeReloadWanted: ReadonlySet<string> = new Set();
   nativeReloadFocus = new Map<string, number>();
@@ -135,7 +135,7 @@ export class StreetWorld {
   nativeReloadNextBatch = 0;
   visibleReloadNext = false;
   visibleReloadSequence = 0;
-  readonly closeTextures = new Map<string, StreetTextureHandle | null>();
+  readonly closeTextures = this.staticSpans.close;
   readonly canopyTextures = new Map<string, StreetTextureHandle | null>();
   readonly canopyPending = new Set<string>();
   canopyWanted = new Set<string>();
@@ -143,7 +143,7 @@ export class StreetWorld {
   closeGroundWanted = new Set<string>();
   closeForegroundWanted = new Set<string>();
   readonly closeRequested = new Set<string>();
-  readonly detailNormals = new Map<StreetTextureHandle, StreetTextureHandle>();
+  readonly detailNormals = new StreetMaterialMap<StreetTextureHandle, StreetTextureHandle>();
   readonly sectorReliefs = new Map<
     StreetTextureHandle,
     { image: StreetSectorReliefImage; packed: StreetTextureHandle; atlasIds: string[] }

@@ -290,10 +290,6 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         ? streetGarageDepthOwners.flatMap((id) => this.chunks.get(id) ?? [])
         : undefined;
     const visibility = this.visibleChunks(camera, inView, hasStencil, moving);
-    if (rendererReview.staticSpanCache && this.staticSpanView !== visibility) {
-      this.staticSpanView = visibility;
-      this.staticSpanRuns = new WeakMap();
-    }
     const focusViewUnchanged = sameStreetOcclusionView(camera, this.focusView);
     this.focusView = camera;
     const focusProof = this.focusCutoutProof;
@@ -1244,7 +1240,6 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       set textured(value) {
         textured = value;
       },
-      moving,
       occludedSpans,
       inView,
       cameraDepthReady,
