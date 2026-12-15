@@ -418,10 +418,17 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     };
     const scene = encoder.beginRenderPass(attachments);
     let pass: StreetScenePass = scene;
-    if (sceneReady && !inspection && !this.activeBindless) {
-      if (this.sceneBundles?.format !== color.format)
-        this.sceneBundles = new StreetSceneBundles(device, color.format);
-      if (rendererReview.opaqueSelection && !this.requestedOpaqueSelection) {
+    if (sceneReady && !inspection) {
+      const usesResourceTable = Boolean(this.activeBindless);
+      if (
+        this.sceneBundles?.format !== color.format ||
+        this.sceneBundles.usesResourceTable !== usesResourceTable
+      )
+        this.sceneBundles = new StreetSceneBundles(device, color.format, usesResourceTable);
+      // Depth selection reopens the pass without a texture table. Direct
+      // opaque draws and retained bundles inherit the original pass table.
+      const selectOpaque = rendererReview.opaqueSelection && !this.activeBindless;
+      if (selectOpaque && !this.requestedOpaqueSelection) {
         this.requestedOpaqueSelection = true;
         void createOpaqueSelectionPipeline(device)
           .then((pipeline) => {
@@ -439,7 +446,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
           });
       }
       const selection =
-        rendererReview.opaqueSelection && !camera.roll && !this.solidFrame
+        selectOpaque && !camera.roll && !this.solidFrame
           ? this.opaqueSelection?.begin(encoder, colorView, this.depth, this.depthView!)
           : undefined;
       pass = this.sceneBundles.begin(scene, selection);

@@ -195,13 +195,17 @@ export class StreetSceneBundles implements StreetScenePass {
   private drawIndex = 0;
   private reference = 0;
   private changed = false;
-  private readonly descriptor: GPURenderBundleEncoderDescriptor;
+  private readonly descriptor: GPURenderBundleEncoderDescriptor & {
+    usesResourceTable?: boolean;
+  };
 
   constructor(
     private readonly device: GPUDevice,
     readonly format: GPUTextureFormat,
+    readonly usesResourceTable = false,
   ) {
     this.descriptor = { colorFormats: [format], depthStencilFormat: streetWebgpuDepthFormat };
+    if (usesResourceTable) this.descriptor.usesResourceTable = true;
   }
 
   private selection?: StreetOpaqueSelection;

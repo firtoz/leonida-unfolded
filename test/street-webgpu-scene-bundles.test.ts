@@ -100,15 +100,16 @@ class Trace {
   }
 }
 
-function setup() {
+function setup(usesResourceTable = false) {
   let built = 0;
   const device = {
-    createRenderBundleEncoder() {
+    createRenderBundleEncoder(descriptor: { usesResourceTable?: boolean }) {
+      expect(descriptor.usesResourceTable).toBe(usesResourceTable || undefined);
       built++;
       return new Trace();
     },
   } as unknown as GPUDevice;
-  const bundles = new StreetSceneBundles(device, "bgra8unorm");
+  const bundles = new StreetSceneBundles(device, "bgra8unorm", usesResourceTable);
   return (paint: (pass: StreetScenePass) => void) => {
     const expected = new Trace();
     paint(expected);
@@ -418,4 +419,23 @@ test("a recorded command can change between direct, indirect and opaque blocks",
     expect(run(paint).executed).toBe(length);
     expect(run(paint).executed).toBe(length);
   }
+});
+
+test("texture slots and shadow bindings participate in bundle reuse", () => {
+  const run = setup(true);
+  const { minimumDraws } = streetWebgpuSceneBundle;
+  const shadow = ordinary.group;
+  const paint =
+    (slot: number, group: GPUBindGroup = shadow) =>
+    (pass: StreetScenePass) => {
+      bind(pass);
+      pass.setBindGroup(1, group);
+      for (let i = 0; i < minimumDraws; i++) pass.drawIndexed(6, 1, i * 6, 0, slot + i);
+      pass.end();
+    };
+  expect(run(paint(5)).executed).toBe(0);
+  expect(run(paint(5)).executed).toBe(minimumDraws);
+  expect(run(paint(6)).executed).toBe(0);
+  expect(run(paint(6)).executed).toBe(minimumDraws);
+  expect(run(paint(6, alternate.group)).executed).toBe(0);
 });
