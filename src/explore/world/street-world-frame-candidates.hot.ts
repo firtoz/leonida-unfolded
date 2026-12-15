@@ -1,0 +1,68 @@
+import { streetDistance, streetHorizon, type StreetStreamView } from "../streaming/street-priority";
+import type { Chunk, Resident, VisibilityPlan } from "./street-world-types";
+import { compareKeys, comparePriority } from "./street-world-visibility.hot";
+
+// Keep source order for texture priority and matching. Bridge residency can
+// change even when a held view reuses the same geometric visibility plan.
+export function streetFrameMeshes(
+  { visible, bridgeFallbacks }: Pick<VisibilityPlan, "visible" | "bridgeFallbacks">,
+  cache: ReadonlyMap<Chunk, Pick<Resident, "viewFrame">>,
+  prior: Chunk[] | undefined,
+  occluded?: ReadonlySet<Chunk>,
+  forReflection?: (chunk: Chunk) => unknown,
+) {
+  if (!bridgeFallbacks.size && !occluded?.size) return visible;
+  let filtered: Chunk[] | undefined;
+  for (let i = 0; i < visible.length; i++) {
+    const chunk = visible[i];
+    if (!occluded?.has(chunk) || forReflection?.(chunk)) {
+      const parent = bridgeFallbacks.size && bridgeFallbacks.get(chunk);
+      if (!parent || cache.get(parent)?.viewFrame === undefined) {
+        filtered?.push(chunk);
+        continue;
+      }
+    }
+    filtered ??= visible.slice(0, i);
+  }
+  if (!filtered) return visible;
+  return prior &&
+    prior.length === filtered.length &&
+    filtered.every((chunk, i) => chunk === prior[i])
+    ? prior
+    : filtered;
+}
+
+// Parent names, bounds and authored atlas keys belong to installed chunks.
+// The renderer still checks textures and coverage on every frame.
+export function streetSkylineCandidates(
+  visible: readonly Chunk[],
+  aggregate: ReadonlySet<Chunk>,
+  eye: StreetStreamView["eye"],
+) {
+  const parents: Chunk[] = [];
+  const clones: Chunk[] = [];
+  if (aggregate.size) {
+    const names = new Set<string>();
+    for (const chunk of visible) {
+      if (chunk.lodParent) {
+        names.add(chunk.lodParent);
+        if (chunk.lodClone) clones.push(chunk);
+      }
+      if (chunk.fallbackAtlasKeys?.length && aggregate.has(chunk)) parents.push(chunk);
+    }
+    let count = 0;
+    for (const parent of parents)
+      if (
+        names.has(parent.mesh.modelName ?? "") &&
+        streetDistance(parent.bounds, eye) < streetHorizon ** 2
+      )
+        parents[count++] = parent;
+    parents.length = count;
+    parents.sort(
+      (a, b) =>
+        comparePriority(streetDistance(a.bounds, eye), streetDistance(b.bounds, eye)) ||
+        compareKeys(a.mesh.id, b.mesh.id),
+    );
+  }
+  return { parents, clones };
+}

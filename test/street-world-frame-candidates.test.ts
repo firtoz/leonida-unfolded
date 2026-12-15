@@ -1,0 +1,116 @@
+import { expect, test } from "bun:test";
+import type { Chunk } from "../src/explore/world/street-world-types";
+import {
+  streetFrameMeshes,
+  streetSkylineCandidates,
+} from "../src/explore/world/street-world-frame-candidates.hot";
+import {
+  streetFrustum,
+  streetHorizon,
+  type StreetStreamView,
+} from "../src/explore/streaming/street-priority";
+import { StreetWorld } from "../src/explore/world/street-world";
+
+function member(id: string, x: number, modelName?: string): Chunk {
+  return {
+    mesh: { id, modelName },
+    bounds: [x, 0, 0, x + 1, 1, 1],
+    fallbackAtlasKeys: modelName ? [id] : undefined,
+  } as Chunk;
+}
+
+test("a bridge may become drawable or hidden during a held view", () => {
+  const visible = Array.from({ length: 5 }, (_, i) => member(String(i), i));
+  const [a, b, c, d, e] = visible;
+  const bridge = member("bridge", 2);
+  const plan = { visible, bridgeFallbacks: new Map([[c, bridge]]) };
+  const cache = new Map<Chunk, { viewFrame?: number }>();
+  expect(streetFrameMeshes(plan, cache, undefined)).toBe(visible);
+  cache.set(bridge, { viewFrame: 0 });
+  const hidden = new Set([a, b, d]);
+  const first = streetFrameMeshes(plan, cache, visible, hidden, (chunk) => chunk === d);
+  expect(first).toEqual([d, e]);
+  expect(streetFrameMeshes(plan, cache, first, hidden, (chunk) => chunk === d)).toBe(first);
+  const other = streetFrameMeshes(plan, cache, first, hidden, (chunk) => chunk === a);
+  expect(other).toEqual([a, e]);
+  expect(other).not.toBe(first);
+  cache.delete(bridge);
+  expect(streetFrameMeshes(plan, cache, other, hidden)).toEqual([c, e]);
+  expect(streetFrameMeshes(plan, cache, other)).toBe(visible);
+  expect(visible).toEqual([a, b, c, d, e]);
+});
+
+test("skyline candidates follow visible children, atlas availability and stable distance ties", () => {
+  const left = member("z", 7, "row"),
+    right = member("a", 7, "row"),
+    near = member("n", 1, "row");
+  const other = member("x", 0, "other"),
+    edge = member("edge", streetHorizon, "row");
+  const noAtlas = member("empty", 4, "row");
+  noAtlas.fallbackAtlasKeys = [];
+  const child = member("child", 2),
+    clone = member("clone", 1),
+    second = member("second", 4);
+  child.lodParent = clone.lodParent = second.lodParent = "row";
+  clone.lodClone = second.lodClone = true;
+  const aggregate = new Set([edge, other, right, near, noAtlas, left]);
+  const row = [left, other, right, near, edge, noAtlas];
+  const source = [...row, second, child, clone];
+  const eye = [0, 0, 0] as const;
+  expect(streetSkylineCandidates(source, aggregate, eye)).toEqual({
+    parents: [near, right, left],
+    clones: [second, clone],
+  });
+  expect(streetSkylineCandidates(source, new Set(), eye)).toEqual({ parents: [], clones: [] });
+  expect(streetSkylineCandidates(row, aggregate, eye)).toEqual({ parents: [], clones: [] });
+  expect(streetSkylineCandidates([left, child], aggregate, eye).parents).toEqual([left]);
+  expect(streetSkylineCandidates([edge, child], aggregate, [1, 0, 0]).parents).toEqual([edge]);
+  expect(source).toEqual([...row, second, child, clone]);
+});
+
+test("the native painter reuses a held skyline plan before texture admission", () => {
+  const world = new StreetWorld(
+    null,
+    [0, 0, 0],
+    () => {},
+    () => {},
+  );
+  const view: StreetStreamView = { eye: [0, 0, 0], yaw: 0, pitch: 0, aspect: 1, fov: 90 };
+  const preview = { setBridgeCoverage() {} };
+  Object.assign(world, { webgpuPreview: preview });
+  const plan = world.visibleChunks(view, streetFrustum(view), true);
+  const first = member("parent", 1, "building");
+  plan.visible.push(first);
+  let hits = 0;
+  plan.drawOrder = {
+    selected: plan.visible,
+    sorted: [first],
+    ready: new Set(),
+    get families() {
+      hits++;
+      return { parents: [], clones: [] };
+    },
+  };
+  world.prepareTextures = () => {
+    throw new Error("texture admission");
+  };
+  const paint = () =>
+    world.paint(
+      view,
+      [640, 480],
+      false,
+      undefined,
+      null,
+      null,
+      null,
+      null,
+      () => null,
+      null,
+      false,
+    );
+  expect(paint).toThrow("texture admission");
+  expect(hits).toBe(1);
+  plan.drawOrder.selected = [member("other", 1)];
+  expect(paint).toThrow("texture admission");
+  expect(hits).toBe(1);
+});

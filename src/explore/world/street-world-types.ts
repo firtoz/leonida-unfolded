@@ -140,7 +140,12 @@ export type VisibilityPlan = {
   pairedCanopyChildren: Set<Chunk>;
   placedCanopyChildren: Set<Chunk>;
   placedCanopyReplacements: Map<Chunk, Map<Chunk, ReturnType<typeof matchPlacedCanopyOrdinals>>>;
-  drawOrder?: { selected: Chunk[]; sorted: Chunk[]; ready: Set<Chunk> };
+  drawOrder?: {
+    selected: Chunk[];
+    sorted: Chunk[];
+    ready: Set<Chunk>;
+    families: { parents: Chunk[]; clones: Chunk[] };
+  };
 };
 export type TexturePlan = {
   wanted: Set<string>;

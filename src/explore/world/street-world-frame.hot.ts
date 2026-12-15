@@ -42,7 +42,6 @@ import {
   streetDistance,
   streetScreenProjector,
   streetFrustum,
-  streetHorizon,
   streetScreenBounds,
   type StreetStreamView,
 } from "../streaming/street-priority";
@@ -64,12 +63,8 @@ import { canopyAtlasPrefix, nativeCanopyAtlasPrefix } from "../foliage/street-ca
 import type { StreetLighting } from "../lighting/street-lighting";
 import { hiddenExteriorFoliage, visibleIndoorFoliage } from "../foliage/street-indoor-foliage";
 import type { Chunk, VisibilityPlan, Resident, InstanceRange } from "./street-world-types";
-import {
-  comparePriority,
-  compareKeys,
-  buildAttachedLodFamilies,
-  selectStreetVisibility,
-} from "./street-world-visibility.hot";
+import { streetFrameMeshes, streetSkylineCandidates } from "./street-world-frame-candidates.hot";
+import { buildAttachedLodFamilies, selectStreetVisibility } from "./street-world-visibility.hot";
 import { type StreetWorld } from "./street-world";
 import {
   shadowCaster,
@@ -528,13 +523,18 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       placedCanopyChildren,
       placedCanopyReplacements,
     } = visibility;
-    const bridgeCanDraw = (chunk: Chunk) => {
-      const parent = bridgeFallbacks.get(chunk);
-      return !parent || this.cache.get(parent)?.viewFrame === undefined;
-    };
-    let visible = visibility.visible.filter((chunk) => {
-      return (!occluded?.has(chunk) || needsReflectionPreparation?.(chunk)) && bridgeCanDraw(chunk);
-    });
+    const priorOrder = nativeRenderer ? visibility.drawOrder : undefined;
+    let visible = streetFrameMeshes(
+      visibility,
+      this.cache,
+      priorOrder?.selected,
+      occluded,
+      needsReflectionPreparation,
+    );
+    const families =
+      priorOrder?.selected === visible
+        ? priorOrder.families
+        : streetSkylineCandidates(visible, aggregateFallback, eye);
     let instanceRanges = visibility.instanceRanges;
     const room = visibility.indoorFoliage;
     // A streamed or moving shell can expose areas beyond authored apertures.
@@ -655,45 +655,29 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
     };
     const fills: StreetFrameFill[] = [];
     const coveredOverviewCells = new Map<string, number>();
-    const childNames = new Set(visible.flatMap(({ lodParent }) => (lodParent ? [lodParent] : [])));
     const fallbackParents = new Map<string, Chunk[]>();
     const readyParents = new Set<Chunk>(),
       fallbackAtlases = new Set<string>();
-    if (childNames.size) {
-      const candidates = visible
-        .filter(
-          (chunk) =>
-            aggregateFallback.has(chunk) &&
-            childNames.has(chunk.mesh.modelName ?? "") &&
-            streetDistance(chunk.bounds, eye) < streetHorizon ** 2,
-        )
-        .sort(
-          (a, b) =>
-            comparePriority(streetDistance(a.bounds, eye), streetDistance(b.bounds, eye)) ||
-            compareKeys(a.mesh.id, b.mesh.id),
-        );
-      for (const parent of candidates) {
-        const keys = parent.fallbackAtlasKeys;
-        if (!keys?.length) continue;
-        // Keep the priority slots tied to the authored keys. A failed key
-        // is already recorded in the texture cache and won't be requested again.
-        if (!garageTextureHidden?.(parent))
-          for (const id of keys) if (fallbackAtlases.size < 16) fallbackAtlases.add(id);
-        if (!keys.every((id) => this.textures.get(id))) continue;
-        readyParents.add(parent);
-        const name = parent.mesh.modelName!;
-        const group = fallbackParents.get(name) ?? [];
-        group.push(parent);
-        fallbackParents.set(name, group);
-      }
+    for (const parent of families.parents) {
+      const keys = parent.fallbackAtlasKeys;
+      if (!keys?.length) continue;
+      // Keep the priority slots tied to the authored keys. A failed key
+      // is already recorded in the texture cache and won't be requested again.
+      if (!garageTextureHidden?.(parent))
+        for (const id of keys) if (fallbackAtlases.size < 16) fallbackAtlases.add(id);
+      if (!keys.every((id) => this.textures.get(id))) continue;
+      readyParents.add(parent);
+      const name = parent.mesh.modelName!;
+      const group = fallbackParents.get(name) ?? [];
+      group.push(parent);
+      fallbackParents.set(name, group);
     }
     const coveredClones = new Set<Chunk>(),
       prefabClones = new Map<string, Array<StreetChunk["origin"]>>();
     if (fallbackParents.size)
-      for (const chunk of visible) {
+      for (const chunk of families.clones) {
         const { lodParent, mesh } = chunk;
-        if (!lodParent || !chunk.lodClone) continue;
-        const parents = fallbackParents.get(lodParent);
+        const parents = fallbackParents.get(lodParent!);
         if (!parents) continue;
         const [left, bottom, low, right, top, high] = chunk.bounds;
         if (
@@ -1058,17 +1042,16 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
     if (gl && rendererReview.opaque) beginOpaque(gl);
     // Draw distances are stable within the visibility plan. Bridge residency
     // and skyline material readiness can still change its sorted draw order.
-    const priorOrder = preview ? visibility.drawOrder : undefined;
     if (
-      priorOrder &&
-      priorOrder.selected.length === visible.length &&
-      visible.every((chunk, index) => chunk === priorOrder.selected[index]) &&
+      priorOrder?.selected === visible &&
       priorOrder.ready.size === readyParents.size &&
       Array.from(readyParents).every((chunk) => priorOrder.ready.has(chunk))
     ) {
       visible = priorOrder.sorted;
     } else {
-      const selected = preview ? visible.slice() : undefined;
+      // Never sort the selection shared with the visibility and reflection passes.
+      const selected = visible;
+      visible = selected.slice();
       // Upload replacements before spending the per-frame budget on other meshes.
       for (const chunk of visible) {
         const { mesh } = chunk,
@@ -1103,7 +1086,8 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         (a, b) =>
           a.drawOrder - b.drawOrder || a.drawRank - b.drawRank || a.drawDistance - b.drawDistance,
       );
-      if (selected) visibility.drawOrder = { selected, sorted: visible, ready: readyParents };
+      if (preview)
+        visibility.drawOrder = { selected, sorted: visible, ready: readyParents, families };
     }
     const stencil =
       hasStencil &&
