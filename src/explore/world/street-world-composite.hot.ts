@@ -1,3 +1,4 @@
+import { drawStaticDecals } from "../webgpu/street-webgpu-decal-pass.hot";
 import type { StreetFrameFill, StreetFrameWaterDraw } from "./street-world-frame-types";
 import type { StreetFrameOverlay, StreetReadyPropMaterial } from "./street-world-frame-types";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
@@ -389,31 +390,42 @@ export function finishStreetWorldFrame(
       legacyGl?.stencilMask(0);
       legacyGl?.stencilFunc(legacyGl.EQUAL, groundReceiver, groundReceiver);
     }
-    for (const {
-      gpu,
-      first,
-      count,
-      texture,
-      road,
-      groundOnly,
-      frontOnly,
-      singleSided,
-      layers,
-      nativeLayerKey,
-      terrainDecal,
-      retroBlend,
-      retroPrimaryUV0,
-      tintMasks,
-      tintMask,
-      fullTint,
-      alternateTint,
-      ranges,
-      surfaceBlend,
-      propMaterial,
-      clip,
-      nativeMesh,
-      exteriorDecal,
-    } of overlays) {
+    for (let i = 0; i < overlays.length; i++) {
+      const overlay = overlays[i];
+      if (native && preview && overlay.staticDecal) {
+        useInteriorClip();
+        const submitted = drawStaticDecals(preview, overlays, i);
+        if (submitted) {
+          frameVariables.groundDraws += submitted;
+          i += submitted - 1;
+          continue;
+        }
+      }
+      const {
+        gpu,
+        first,
+        count,
+        texture,
+        road,
+        groundOnly,
+        frontOnly,
+        singleSided,
+        layers,
+        nativeLayerKey,
+        terrainDecal,
+        retroBlend,
+        retroPrimaryUV0,
+        tintMasks,
+        tintMask,
+        fullTint,
+        alternateTint,
+        ranges,
+        surfaceBlend,
+        propMaterial,
+        clip,
+        nativeMesh,
+        exteriorDecal,
+      } = overlay;
       const receiver = stencil && groundOnly;
       useInteriorClip(clip);
       const nativeDraw =

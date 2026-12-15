@@ -7,7 +7,8 @@ import type {
 import type { StreetWebgpuPreview } from "../webgpu/street-webgpu-preview";
 import type { StreetChunk } from "../assets/street-mesh";
 import type { Bounds } from "../../map/native-spatial";
-import type { Chunk } from "./street-world-types";
+import type { Chunk, Resident } from "./street-world-types";
+import type { StreetFrameOverlay } from "./street-world-frame-types";
 import type { StreetWorld } from "./street-world";
 import { StreetMaterialMap } from "./street-world-material-map.hot";
 
@@ -59,6 +60,37 @@ export class StreetObjectSpans {
     this.bindings,
   );
   private readonly plans = new WeakMap<GpuGeometry, StaticSpanPlan>();
+  private readonly overlays = new WeakMap<StreetMaterialSpan, StreetFrameOverlay>();
+
+  // Geometry with a new resident or a replacement color starts a new run.
+  decal(mesh: StreetChunk, gpu: Resident, span: StreetMaterialSpan, texture: StreetTextureHandle) {
+    const prior = this.overlays.get(span);
+    if (prior && prior.gpu === gpu && prior.nativeMesh === mesh && prior.texture === texture)
+      return prior;
+    const fullTint = span.surfacePalette === true;
+    const overlay: StreetFrameOverlay = {
+      gpu,
+      first: span.first,
+      count: span.count,
+      texture,
+      nativeMesh: mesh,
+      exteriorDecal: true,
+      road: false,
+      groundOnly: false,
+      frontOnly: span.frontOnlyDecal,
+      singleSided: span.singleSided,
+      fullTint: fullTint || undefined,
+      staticDecal: span.frontOnlyDecal
+        ? fullTint
+          ? "frontPaletteDecal"
+          : "frontDecal"
+        : fullTint
+          ? "paletteDecal"
+          : "decal",
+    };
+    this.overlays.set(span, overlay);
+    return overlay;
+  }
 
   // Only watch keys with a resolved color. Eviction releases their entries.
   color(key: string) {

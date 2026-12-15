@@ -118,6 +118,7 @@ export type ResidentTerrainBatch = StreetTerrainCellBatch & {
 };
 
 export type GpuGeometry = {
+  exteriorDecals?: import("./street-webgpu-decal-pass.hot").ExteriorDecalBindings;
   vertices: GPUBuffer;
   mutableVertices?: Float32Array<ArrayBuffer>;
   overview?: { mask: number; x: number; y: number; buffer: GPUBuffer; group: GPUBindGroup };

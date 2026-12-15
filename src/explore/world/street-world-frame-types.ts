@@ -24,6 +24,7 @@ export type StreetFrameOverlay = {
   singleSided?: boolean;
   nativeMesh?: StreetChunk;
   exteriorDecal?: boolean;
+  staticDecal?: "decal" | "paletteDecal" | "frontDecal" | "frontPaletteDecal";
   layers?: [StreetTextureHandle, StreetTextureHandle?];
   nativeLayerKey?: object;
   terrainDecal?: TerrainDecal;

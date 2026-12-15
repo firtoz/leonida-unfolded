@@ -1437,6 +1437,18 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
           if (preview && !preview.decalsEnabled) continue;
           const terrainDecal = preview && span.terrainDecal;
           if (primary && (terrainDecal || span.vertexOpacity || this.alphaTextures.has(primary))) {
+            if (
+              spanPreview &&
+              !ground &&
+              !road &&
+              !ranges &&
+              !terrainDecal &&
+              !span.surfacePaletteAlternate &&
+              supportsNativeSimpleDecal(span)
+            ) {
+              overlays.push(this.staticSpans.decal(chunk.mesh, gpu, span, primary));
+              continue;
+            }
             // Packed relief and normal maps cannot substitute for a second color.
             const layerKeys = span.terrainDecal && !terrainDecal ? undefined : span.decalLayers;
             const [secondId, controlId] = layerKeys ?? [];
