@@ -3,6 +3,7 @@ export const vertexBlendedGroundEffect = 0x61e09df7;
 export const vertexBlendedUv3GroundEffect = 0x0ad54cb9;
 export const parallaxUv3GroundEffect = 0x27e5c49d;
 export const streetTerrainBlocks = {
+  decoderSide: 512, // Maximum texel dimension in the material decoder.
   side: 4,
   blockBytes: { bc1: 8, bc7: 16 },
   minimumTileUploadBytes: 128 * 1024,

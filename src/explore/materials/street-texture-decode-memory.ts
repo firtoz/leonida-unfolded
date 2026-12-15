@@ -3,7 +3,8 @@ import {
   streetWorkerActivityTrace,
   type StreetPipelineTrace,
 } from "../inspection/street-pipeline-trace";
-import { streetTextureAlphaCutout } from "./street-material-constants";
+import { uniformMaskSlice } from "./street-material-mask";
+import { streetTextureAlphaCutout, streetTerrainBlocks } from "./street-material-constants";
 import {
   bc7Order,
   bc7LinearOrder,
@@ -219,11 +220,69 @@ export async function decodePoolColor(
   }
 }
 
+// Every green value has to fall in the same bin, regardless of position.
+// Reshape complete BC7 blocks into batches that fit the decoder and
+// scan its scratch pixels before the next decode can overwrite them.
+export async function bc7MaskSlice(
+  level: StreetBlockTexture["levels"][number],
+  expected?: number,
+): Promise<number | null> {
+  const { width, height, blocks } = level;
+  const { side, blockBytes, decoderSide } = streetTerrainBlocks;
+  // A malformed level cannot prove a mixed mask. Reject it so the
+  // caller can retry the ordinary image path without caching a result.
+  if (
+    level.tileLayout !== undefined ||
+    !Number.isSafeInteger(width) ||
+    width <= 0 ||
+    !Number.isSafeInteger(height) ||
+    height <= 0 ||
+    !(blocks instanceof Uint8Array) ||
+    blocks.length !== Math.ceil(width / side) * Math.ceil(height / side) * blockBytes.bc7
+  )
+    throw new RangeError("Expected complete linear BC7 mask blocks");
+  if (width % side || height % side)
+    return uniformMaskSlice((await decodeBc7Level(level)).rgba, expected);
+  const wasm = await getColorDecoder();
+  const trace = textureDecodeTrace ?? streetWorkerActivityTrace;
+  const endDecode = trace?.enabled
+    ? trace("Decode BC pixels", `BC7 mask · ${width}×${height}`)
+    : undefined;
+  try {
+    const maxBlocks = decoderSide / side;
+    const input = new Uint8Array(
+      wasm.memory.buffer,
+      wasm.input(),
+      maxBlocks * maxBlocks * blockBytes.bc7,
+    );
+    const output = new Uint8ClampedArray(
+      wasm.memory.buffer,
+      wasm.output(),
+      decoderSide * decoderSide * 4,
+    );
+    let slice = expected;
+    for (let offset = 0; offset < blocks.length;) {
+      const remaining = (blocks.length - offset) / blockBytes.bc7;
+      const columns = Math.min(remaining, maxBlocks);
+      const rows = Math.min(maxBlocks, Math.floor(remaining / columns));
+      const size = rows * columns * blockBytes.bc7;
+      input.set(blocks.subarray(offset, offset + size));
+      wasm.decode_bc7(columns * side, rows * side);
+      const next = uniformMaskSlice(output.subarray(0, columns * rows * side * side * 4), slice);
+      if (next === null) return null;
+      slice = next;
+      offset += size;
+    }
+    return slice ?? null;
+  } finally {
+    endDecode?.();
+  }
+}
+
 export async function decodeBc7Level(
   level: NonNullable<Awaited<ReturnType<typeof readPoolBc16>>>,
 ): Promise<Image> {
-  // The WASM scratch buffer accepts at most 512 texels along either axis.
-  const side = 512;
+  const side = streetTerrainBlocks.decoderSide;
   const { width, height, blocks } = level;
   if (width <= side && height <= side) return decodePoolColor(level, 7);
   const rgba = new Uint8ClampedArray(width * height * 4),

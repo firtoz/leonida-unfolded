@@ -42,7 +42,7 @@ import { StreetTextures } from "./street-textures.disk";
 import { terrainBaseLayout } from "./street-color-block-layout";
 import { streetTerrainBlocks } from "./street-material-constants";
 import { classifiedMaskBlocks } from "./street-material-mask";
-import { decodeBc7Level, halfStreetColor, hasCutoutAlpha } from "./street-texture-decode-memory";
+import { bc7MaskSlice, halfStreetColor, hasCutoutAlpha } from "./street-texture-decode-memory";
 import { isStreetTexturePack } from "./street-texture-pack-path";
 import {
   closeMaterialPrefix,
@@ -469,7 +469,7 @@ export class StreetMaterialLoader {
           if (terrainUploadChain(id, compression, blocks)) compressed = blocks;
         }
         if (maskUpload && compressed && nativeReload === undefined)
-          compressed = await classifiedMaskBlocks(compressed, decodeBc7Level).catch(() => null);
+          compressed = await classifiedMaskBlocks(compressed, bc7MaskSlice).catch(() => null);
         // A warm mask without slice metadata needs only an in-place cache upgrade.
         if (compressed && compressed !== saved)
           this.cache?.put(

@@ -5,6 +5,10 @@ import {
   classifiedMaskBlocks,
   decodedMaskSlice,
 } from "../src/explore/materials/street-material-mask";
+import {
+  bc7MaskSlice,
+  decodeBc7Level,
+} from "../src/explore/materials/street-texture-decode-memory";
 import { StreetTextures } from "../src/explore/materials/street-textures.disk";
 import { compressedMaterialFormats } from "../src/explore/streaming/street-capacity";
 import {
@@ -66,9 +70,7 @@ test("a mixture in a small mip is decisive but no uniform result skips the base"
   const classify = (mixed: number) =>
     classifiedMaskBlocks(compressed, async ({ width }) => {
       seen.push(width);
-      return width === mixed
-        ? { ...pixel(1), width: 2, rgba: new Uint8ClampedArray([0, 1, 0, 0, 0, 16, 0, 0]) }
-        : pixel(2);
+      return width === mixed ? null : 0;
     });
   expect((await classify(2)).maskSlice).toBeNull();
   expect(seen.splice(0)).toEqual([1, 2]);
@@ -86,11 +88,11 @@ test("a mixture in a small mip is decisive but no uniform result skips the base"
   }
   for (const maskSlice of [-1, 0.5, 16])
     expect(
-      (await classifiedMaskBlocks({ ...compressed, maskSlice }, async () => pixel(42))).maskSlice,
+      (await classifiedMaskBlocks({ ...compressed, maskSlice }, async () => 2)).maskSlice,
     ).toBe(2);
 });
 
-test("warm BC7 masks gain slice metadata once and retain linear block uploads on reload", async () => {
+function useWasmDecoder() {
   const original = globalThis.fetch;
   globalThis.fetch = Object.assign(
     (input: RequestInfo | URL, init?: RequestInit) =>
@@ -101,6 +103,71 @@ test("warm BC7 masks gain slice metadata once and retain linear block uploads on
         : original(input, init),
     { preconnect: original.preconnect },
   );
+
+  return () => {
+    globalThis.fetch = original;
+  };
+}
+
+test("invalid BC7 mask levels cannot be recorded as mixed", async () => {
+  const base = chain().levels[0];
+  for (const patch of [
+    { blocks: new Uint8Array(15) },
+    { blocks: new Uint8Array(17) },
+    { blocks: new Uint8Array(32) },
+    { width: 5 },
+    { height: 5 },
+    { width: 0 },
+    { width: -1 },
+    { height: 0 },
+    { width: 3.5 },
+    { height: 1.25 },
+    { width: NaN },
+    { height: Infinity },
+    { tileLayout: "bc7Tile" as const },
+  ]) {
+    await expect(bc7MaskSlice({ ...base, ...patch })).rejects.toThrow(RangeError);
+  }
+});
+
+test("mask scratch batches preserve every green value and ignore padded pixels", async () => {
+  const restore = useWasmDecoder();
+  try {
+    // Mode 6 with only the top-left texel in slice 0. All padding
+    // resolves to slice 15 and must be ignored for a 1×1 mip.
+    const padding = new Uint8Array(16);
+    let bits = 64n | (127n << 28n) | (((1n << 60n) - 1n) << 68n);
+    for (let i = 0; i < 16; i++, bits >>= 8n) padding[i] = Number(bits & 255n);
+    expect(await bc7MaskSlice({ width: 1, height: 1, blocks: padding })).toBe(0);
+    expect(await bc7MaskSlice({ width: 4, height: 4, blocks: padding })).toBeNull();
+
+    const full = chain().levels[0].blocks;
+    const empty = chain(0).levels.at(-1)!.blocks;
+    for (const [width, height] of [
+      [4, 4],
+      [1, 2],
+      [10, 7],
+      [516, 4],
+      [512, 512],
+      [516, 516],
+      [1024, 512],
+    ]) {
+      const blocks = new Uint8Array(Math.ceil(width / 4) * Math.ceil(height / 4) * 16);
+      for (let i = 0; i < blocks.length; i += 16) blocks.set(full, i);
+      const level = { width, height, blocks };
+      expect(await bc7MaskSlice(level)).toBe(15);
+      expect(await bc7MaskSlice(level, 14)).toBeNull();
+      blocks.set(empty, blocks.length - 16);
+      expect(await bc7MaskSlice(level)).toBe(decodedMaskSlice(await decodeBc7Level(level)));
+      expect(await bc7MaskSlice(level, 15)).toBeNull();
+    }
+  } finally {
+    restore();
+  }
+});
+
+test("warm BC7 masks gain slice metadata once and retain linear block uploads on reload", async () => {
+  const restore = useWasmDecoder();
   const decoded = spyOn(StreetTextures.prototype, "image").mockResolvedValue(null);
   const source = spyOn(StreetTextures.prototype, "terrainBlockChain").mockResolvedValue(null);
   try {
@@ -170,7 +237,7 @@ test("warm BC7 masks gain slice metadata once and retain linear block uploads on
   } finally {
     decoded.mockRestore();
     source.mockRestore();
-    globalThis.fetch = original;
+    restore();
   }
 });
 

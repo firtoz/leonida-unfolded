@@ -4,7 +4,7 @@ import { staticDetailSliceLayout } from "./street-material-constants";
 // For 8-bit green the clamped floor(g * 16 / 255) is exactly the high
 // nibble. Linear interpolation cannot cross a slice boundary if every
 // texel in every mip is in the same bin.
-function uniformSlice(rgba: Uint8ClampedArray, expected?: number): number | null {
+export function uniformMaskSlice(rgba: Uint8ClampedArray, expected?: number): number | null {
   const { greenSliceShift } = staticDetailSliceLayout;
   const slice = expected ?? rgba[1] >>> greenSliceShift;
   for (let i = 1; i < rgba.length; i += 4) if (rgba[i] >>> greenSliceShift !== slice) return null;
@@ -12,15 +12,19 @@ function uniformSlice(rgba: Uint8ClampedArray, expected?: number): number | null
 }
 
 export function decodedMaskSlice(image: StreetTextureImage): number | null {
-  const slice = uniformSlice(image.rgba);
+  const slice = uniformMaskSlice(image.rgba);
   if (slice !== null && image.authoredMips)
-    for (const mip of image.authoredMips) if (uniformSlice(mip.rgba, slice) === null) return null;
+    for (const mip of image.authoredMips)
+      if (uniformMaskSlice(mip.rgba, slice) === null) return null;
   return slice;
 }
 
 export async function classifiedMaskBlocks(
   chain: StreetBlockTexture,
-  decode: (level: StreetBlockTexture["levels"][number]) => Promise<StreetTextureImage>,
+  classify: (
+    level: StreetBlockTexture["levels"][number],
+    expected?: number,
+  ) => Promise<number | null>,
 ): Promise<StreetBlockTexture> {
   const { maskSlice, levels } = chain;
   if (
@@ -36,8 +40,7 @@ export async function classifiedMaskBlocks(
   // the smallest mip, but require agreement all the way through the base.
   let slice: number | undefined;
   for (let i = levels.length - 1; i >= 0; i--) {
-    const { rgba } = await decode(levels[i]);
-    const next = uniformSlice(rgba, slice);
+    const next = await classify(levels[i], slice);
     if (next === null) return { ...chain, maskSlice: null };
     slice = next;
   }
