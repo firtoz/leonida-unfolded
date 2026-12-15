@@ -2,6 +2,7 @@ import { motionFieldLayout, StreetWebgpuMotionField } from "./street-webgpu-moti
 import { ExploreMemory } from "./street-webgpu-memory";
 import { rendererReview } from "../inspection/street-renderer-review";
 import { createCanopyCullingPipeline } from "./street-webgpu-canopy-culling";
+import { createPlantLevelPipeline } from "./street-webgpu-plant-levels";
 import { StreetWebgpuVertexPacker } from "./street-webgpu-vertex-packing";
 import { StreetWebgpuBlockUntile } from "./street-webgpu-block-untile";
 import {
@@ -1452,6 +1453,7 @@ ${bindings
       canopyPipeline,
       canopyRemapPipeline,
       canopyCullPipeline,
+      plantLevelPipeline,
       contactShadows,
       foliageRays,
       compactMip,
@@ -1537,6 +1539,12 @@ ${bindings
         ? scene.track(
             "trees",
             createCanopyCullingPipeline(device).catch(() => undefined),
+          )
+        : undefined,
+      cullCanopies
+        ? scene.track(
+            "plant levels",
+            createPlantLevelPipeline(device).catch(() => undefined),
           )
         : undefined,
       scene.track("contact shadows", StreetWebgpuContactShadows.create(device, format)),
@@ -1735,6 +1743,7 @@ ${bindings
       portalPipeline,
       streetWebgpuResidency[residency],
       onError,
+      plantLevelPipeline,
     ] as const;
     return {
       constructorArgs,

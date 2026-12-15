@@ -429,6 +429,7 @@ export type StreetWebgpuShadowCaster = {
   canopy?: true;
   shadowFootprint?: number;
   selection?: ShadowSelectionSource;
+  plantCommand?: import("./street-webgpu-plant-levels.hot").PlantLevelCommand;
 };
 type ResolvedShadowCaster = { geometry: ShadowGeometry; mask?: GPUBindGroup };
 type ResolveShadowCaster = (caster: StreetWebgpuShadowCaster) => ResolvedShadowCaster | undefined;
@@ -1150,7 +1151,7 @@ export class StreetWebgpuShadows {
       }
       if (geometry.poses) {
         const compacted = row >= 0 && caster.selection?.tiles;
-        const poses = compacted ? selection!.poses : geometry.poses;
+        const poses = compacted ? selection!.poses : (caster.plantCommand?.poses ?? geometry.poses);
         const poseOffset = compacted ? selection!.poseOffset(row) : 0;
         if (poses !== boundPoses || poseOffset !== boundPoseOffset) {
           pass.setVertexBuffer(1, poses, poseOffset);
@@ -1166,6 +1167,12 @@ export class StreetWebgpuShadows {
       if (resolved.mask && resolved.mask !== mask) {
         mask = resolved.mask;
         pass.setBindGroup(1, mask);
+      }
+      if (caster.plantCommand) {
+        const { commands, offset } = caster.plantCommand;
+        pass.drawIndexedIndirect(commands, offset);
+        draws++;
+        continue;
       }
       if (row >= 0) {
         pass.drawIndexedIndirect(selection!.commands, row * streetShadowSelection.commandBytes);

@@ -732,6 +732,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
       (this.mipEncoder ??= this.device.createCommandEncoder({ label: "Explore uploads" }));
     this.vertexPacker.flushBaseBatch(uploads);
     this.canopyCulling?.encode(uploads);
+    this.plantSelection?.encode(uploads);
     this.pass.end();
     const antialiasing = this.antialiasingFrame;
     if (antialiasing) {

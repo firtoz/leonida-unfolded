@@ -4,6 +4,7 @@ import {
   selectPlantLevels,
   type PlantLevelDraw,
 } from "./street-plant-levels.hot";
+import { residentPlantDraws, type ResidentPlantLevels } from "./street-world-plant-selection.hot";
 import type { StreetFrameFill } from "./street-world-frame-types";
 import type { StreetFrameOverlay, StreetReadyPropMaterial } from "./street-world-frame-types";
 import { streetImposterBandGeometry } from "../foliage/street-imposter-constants";
@@ -240,6 +241,8 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
     } = chunkVariables;
     let colorRanges = allColorRanges;
     let plantLevel: PlantLevelDraw | undefined;
+    let residentLevels: ResidentPlantLevels | undefined;
+    let plantIndex = 0;
     const priorVegetationDraws = frameVariables.vegetationDraws;
     const placedCanopy = placedCanopyChildren.has(chunk);
     const missingCanopyMaterials =
@@ -392,6 +395,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
                   {
                     ranges: colorRanges,
                     plantLevel,
+                    plantCommand: residentLevels?.command?.(plantIndex, first, count),
                     normal: detailNormal || undefined,
                     strength: bumpStrength,
                     plantSurface,
@@ -642,26 +646,50 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
         garageReflectionProof.hiddenBySpan.set(chunk, hiddenReflectionSpans);
       }
       const levels = chunk.mesh.plantLevels;
-      const plantDraws =
-        levels && preview && chunk.mesh.instances?.affine
-          ? selectPlantLevels(
-              chunk.mesh,
-              eye,
-              frameVariables.plantProjection *
-                (chunk.mesh.vegetationLod?.fallback
-                  ? 1
-                  : preview.modelLodScaleAt(chunk.drawDistance, true)),
-              allColorRanges,
-              residentPlantLevels(chunk.mesh, this.textures, this.closeTextures),
-            )
-          : undefined;
+      let plantDraws: PlantLevelDraw[] | undefined;
+      if (levels && preview && chunk.mesh.instances?.affine) {
+        const scale =
+          frameVariables.plantProjection *
+          (chunk.mesh.vegetationLod?.fallback
+            ? 1
+            : preview.modelLodScaleAt(chunk.drawDistance, true));
+        const ready = residentPlantLevels(chunk.mesh, this.textures, this.closeTextures);
+        if (
+          previewProp &&
+          meshFoliage &&
+          !drawLegacyOpaque &&
+          !placedCanopy &&
+          !handoffParent &&
+          !parentReady
+        )
+          residentLevels = residentPlantDraws(
+            this,
+            preview,
+            chunk.mesh,
+            eye,
+            scale,
+            allColorRanges,
+            ready,
+          );
+        if (!residentLevels)
+          plantDraws = selectPlantLevels(chunk.mesh, eye, scale, allColorRanges, ready);
+      }
       let nextLevel = 0;
       for (let spanIndex = 0; spanIndex < spans.length; spanIndex++) {
-        if (plantDraws && levels && spanIndex === levels[nextLevel]?.firstSpan) {
+        if (
+          (residentLevels || plantDraws) &&
+          levels &&
+          spanIndex === levels[nextLevel]?.firstSpan
+        ) {
           flush();
-          plantLevel = plantDraws[nextLevel++];
-          colorRanges = plantLevel.ranges;
-          if (!plantLevel.count) {
+          plantIndex = nextLevel++;
+          plantLevel = plantDraws?.[plantIndex];
+          if (plantLevel) colorRanges = plantLevel.ranges;
+          if (
+            residentLevels
+              ? plantIndex < residentLevels.first || plantIndex > residentLevels.last
+              : !plantLevel?.count
+          ) {
             spanIndex = (levels[nextLevel]?.firstSpan ?? spans.length) - 1;
             continue;
           }

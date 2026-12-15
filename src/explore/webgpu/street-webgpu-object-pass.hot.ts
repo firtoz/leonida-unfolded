@@ -86,7 +86,8 @@ function resolvedFoliageEdge(
   tangents: GPUBuffer | undefined,
   tint: GPUBuffer | undefined,
 ): (stage: FoliageEdgePass) => void {
-  const buffer = packed?.buffer ?? geometry.poses!;
+  const plant = inputs.plantCommand;
+  const buffer = plant?.poses ?? packed?.buffer ?? geometry.poses!;
   const ranges = packed ? undefined : inputs.ranges;
   const firstInstance = packed ? (inputs.plantLevel?.first ?? 0) : 0;
   const instances = packed ? (inputs.plantLevel?.count ?? packed.count) : poseCount;
@@ -99,7 +100,11 @@ function resolvedFoliageEdge(
     if (tangents) preview.bindAuxiliaryVertexBuffer(pass, 2, tangents);
     if (tint) preview.bindAuxiliaryVertexBuffer(pass, tangents ? 3 : 2, tint);
     preview.bindDrawSurface(pass, group, surfacesByKind.object.reference);
-    if (preview.sceneDraws) preview.sceneDraws.foliage += ranges?.length ?? 1;
+    if (preview.sceneDraws) preview.sceneDraws.foliage += plant ? 1 : (ranges?.length ?? 1);
+    if (plant) {
+      pass.drawIndexedIndirect!(plant.commands, plant.offset);
+      return;
+    }
     if (ranges) {
       for (const range of ranges) pass.drawIndexed(count, range.count, first, 0, range.first);
     } else pass.drawIndexed(count, instances, first, 0, firstInstance);
@@ -1088,8 +1093,12 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       pass.setBindGroup(2, paletteGroup);
       this.roadGroup = undefined;
     }
+    const plant = prop?.plantCommand;
     const packedPoses =
-      poses && !palette && (rendererReview.instanceRangeBatch || this.usesAsyncInstancePreparation)
+      poses &&
+      !plant &&
+      !palette &&
+      (rendererReview.instanceRangeBatch || this.usesAsyncInstancePreparation)
         ? this.packVisiblePoses(
             geometry,
             poses,
@@ -1099,7 +1108,11 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
           )
         : undefined;
     if (poses)
-      this.bindAuxiliaryVertexBuffer(pass, road ? 2 : 1, packedPoses?.buffer ?? geometry.poses!);
+      this.bindAuxiliaryVertexBuffer(
+        pass,
+        road ? 2 : 1,
+        plant?.poses ?? packedPoses?.buffer ?? geometry.poses!,
+      );
     if (tangents) this.bindAuxiliaryVertexBuffer(pass, poses ? 2 : 1, geometry.tangents!);
     if (packedTint)
       this.bindAuxiliaryVertexBuffer(pass, tangents ? 3 : 2, geometry.packedVegetationTint!);
@@ -1126,7 +1139,8 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
             : mesh.kind === "foliage"
               ? "foliage"
               : "meshes";
-      this.sceneDraws[category] += poses && prop?.ranges && !packedPoses ? prop.ranges.length : 1;
+      this.sceneDraws[category] +=
+        poses && prop?.ranges && !packedPoses && !plant ? prop.ranges.length : 1;
     }
     if (poses) {
       if (edge && instances.affine && !this.meshDebugDraws && !this.inspection?.active) {
@@ -1146,6 +1160,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       }
       if (packedPoses && prop?.plantLevel)
         pass.drawIndexed(count, prop.plantLevel.count, first, 0, prop.plantLevel.first);
+      else if (plant) pass.drawIndexedIndirect!(plant.commands, plant.offset);
       else if (packedPoses) pass.drawIndexed(count, packedPoses.count, first);
       else if (prop?.ranges)
         for (const range of prop.ranges)

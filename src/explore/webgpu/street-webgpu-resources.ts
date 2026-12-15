@@ -225,6 +225,7 @@ export type StreetMeshDebugDraw = {
 
 export type StreetWebgpuPropInputs = {
   plantLevel?: import("../world/street-plant-levels.hot").PlantLevelDraw;
+  plantCommand?: import("./street-webgpu-plant-levels.hot").PlantLevelCommand;
   ranges?: readonly Pick<InstanceTile, "first" | "count">[];
   fullPalette?: boolean;
   maskedPalette?: {

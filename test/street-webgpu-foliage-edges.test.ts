@@ -87,7 +87,16 @@ test("soft foliage retains authored grass and litter coverage through both passe
 });
 
 test("edge and temporal passes use the core material, attributes and exact pose ranges", () => {
-  for (const packed of [true, false]) {
+  for (const mode of ["indirect", "packed", "original"]) {
+    const packed = mode === "packed";
+    const plantCommand =
+      mode === "indirect"
+        ? ({
+            poses: "selected",
+            commands: "indirect",
+            offset: 20,
+          } as unknown as Prop[6]["plantCommand"])
+        : undefined;
     const draws: number[][] = [];
     const stages: number[] = [];
     const bindings: string[] = [];
@@ -96,6 +105,10 @@ test("edge and temporal passes use the core material, attributes and exact pose 
     const encoded = (pass: number) => ({
       drawIndexed(...args: number[]) {
         draws.push([pass, ...args]);
+      },
+      drawIndexedIndirect(commands: GPUBuffer, offset: number) {
+        expect(commands).toBe(plantCommand!.commands);
+        draws.push([pass, offset]);
       },
     });
     const state = {
@@ -156,27 +169,41 @@ test("edge and temporal passes use the core material, attributes and exact pose 
         ranges,
         normal: {} as Prop[6]["normal"],
         grassCoverageGain: 1,
-        plantLevel: { first: 5, count: 3, ranges, packedRanges: [{ first: 0, count: 8 }] },
+        plantCommand,
+        plantLevel: plantCommand
+          ? undefined
+          : { first: 5, count: 3, ranges, packedRanges: [{ first: 0, count: 8 }] },
       }),
     ).toBe(true);
     pass.drawFoliageEdges.call(state);
     state.pass = encoded(1);
     for (const { paint } of state.foliageEdgeDraws) paint(streetWebgpuFoliageEdgePass.historyDepth);
     expect(resolves).toBe(1);
-    expect(prepared).toBe(1);
+    expect(prepared).toBe(plantCommand ? 0 : 1);
     expect(stages).toEqual([
       streetWebgpuFoliageEdgePass.core,
       streetWebgpuFoliageEdgePass.edge,
       streetWebgpuFoliageEdgePass.historyDepth,
     ]);
     expect(bindings).toEqual(
-      stages.flatMap(() => [packed ? "packed" : "poses", "normal", "tint", "surface"]),
+      stages.flatMap(() => [
+        plantCommand ? "selected" : packed ? "packed" : "poses",
+        "normal",
+        "tint",
+        "surface",
+      ]),
     );
     const expected = packed ? [{ first: 5, count: 3 }] : ranges;
     expect(draws).toEqual(
-      [0, 0, 1].flatMap((pass) =>
-        expected.map((range) => [pass, 3, range.count, 6, 0, range.first]),
-      ),
+      plantCommand
+        ? [
+            [0, 20],
+            [0, 20],
+            [1, 20],
+          ]
+        : [0, 0, 1].flatMap((pass) =>
+            expected.map((range) => [pass, 3, range.count, 6, 0, range.first]),
+          ),
     );
     expect(state.sceneDraws.foliage).toBe(draws.length);
   }

@@ -24,6 +24,7 @@ import { streetCanopyShadowPriority } from "../foliage/street-canopy-shadow-prio
 import type { Chunk, Resident, InstanceRange } from "./street-world-types";
 import { type StreetWorld } from "./street-world";
 import { StreetShadowCasters } from "./street-world-shadow-casters.hot";
+import { residentPlantDraws, type ResidentPlantLevels } from "./street-world-plant-selection.hot";
 import {
   shadowCaster,
   distantShadowCaster,
@@ -275,6 +276,8 @@ export const streetWorldShadowsHot: StreetWorldShadowsHotMethods & ThisType<Stre
         ? streetCanopyShadowPriority(native.camera, native.receiverZ, native.axes[2])
         : undefined;
     let shadowFootprint: number | undefined;
+    let residentLevels: ResidentPlantLevels | undefined;
+    let plantIndex = 0;
     let instanceMode = 0,
       lastMask: StreetTextureHandle | null = null,
       masked = false;
@@ -309,6 +312,7 @@ export const streetWorldShadowsHot: StreetWorldShadowsHotMethods & ThisType<Stre
           maskDistance,
           canopy: nativeCanopy,
           shadowFootprint,
+          plantCommand: residentLevels?.command?.(plantIndex, first, count),
         });
       if (!gl || !drawLegacyShadow || !gpu.vao) return;
       if (defer) {
@@ -400,6 +404,7 @@ export const streetWorldShadowsHot: StreetWorldShadowsHotMethods & ThisType<Stre
         }
       }
       const spans = mesh.appearance?.spans;
+      residentLevels = undefined;
       if (!spans) {
         if (mesh.kind !== "foliage") draw(gpu, 0, gpu.count, null, ranges);
         continue;
@@ -407,25 +412,37 @@ export const streetWorldShadowsHot: StreetWorldShadowsHotMethods & ThisType<Stre
       let first = 0,
         count = 0;
       const levels = mesh.plantLevels;
-      const plantDraws =
-        levels && native && mesh.instances?.affine
-          ? selectPlantLevels(
-              mesh,
-              native.eye,
-              foliageScale * plantProjection,
-              ranges,
-              residentPlantLevels(mesh, this.textures),
-              true,
-            )
-          : undefined;
+      let plantDraws;
+      if (levels && native && mesh.instances?.affine) {
+        const scale = foliageScale * plantProjection;
+        const ready = residentPlantLevels(mesh, this.textures);
+        if (retained && nativeMesh && !nativeCanopy)
+          residentLevels = residentPlantDraws(
+            this,
+            preview!,
+            mesh,
+            native.eye,
+            scale,
+            ranges,
+            ready,
+            true,
+          );
+        if (!residentLevels)
+          plantDraws = selectPlantLevels(mesh, native.eye, scale, ranges, ready, true);
+      }
       let nextLevel = 0;
       for (let index = 0; index < spans.length; index++) {
         if (levels && index === levels[nextLevel]?.firstSpan) {
           // A legacy pass has no camera selector and uses the original near level.
-          if (!plantDraws && nextLevel > 0) break;
+          if (!plantDraws && !residentLevels && nextLevel > 0) break;
+          plantIndex = nextLevel;
           if (plantDraws) ranges = plantDraws[nextLevel].ranges;
           nextLevel++;
-          if (!ranges?.length && plantDraws) {
+          if (
+            residentLevels
+              ? plantIndex < residentLevels.first || plantIndex > residentLevels.last
+              : !ranges?.length && plantDraws
+          ) {
             index = (levels[nextLevel]?.firstSpan ?? spans.length) - 1;
             continue;
           }

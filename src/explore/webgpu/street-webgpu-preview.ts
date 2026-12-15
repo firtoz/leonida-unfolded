@@ -1,5 +1,6 @@
 import type { StreetOpaqueSelection } from "./street-webgpu-opaque-selection.hot";
 import type { StreetCanopyCulling } from "./street-webgpu-canopy-culling.hot";
+import type { StreetPlantSelection } from "./street-webgpu-plant-levels.hot";
 import type { StreetSceneBundles, StreetScenePass } from "./street-webgpu-scene-bundles.hot";
 import type { MemoryListener } from "./street-webgpu-memory";
 import { GeometryAdmission } from "./street-webgpu-geometry-admission.hot";
@@ -236,6 +237,7 @@ export class StreetWebgpuPreview {
   readonly canopyAtlasReclaims = new Map<NativeTextureInput, { key: string; bytes: number }>();
   skyMotion?: StreetWebgpuSkyMotion;
   canopyCulling?: StreetCanopyCulling;
+  plantSelection?: StreetPlantSelection;
   canopyBandIndices?: GPUBuffer;
   canopyRemapScratch = new Uint32Array(0);
   instancePreparation?: StreetVisibleInstances<GpuGeometry>;
@@ -510,6 +512,7 @@ export class StreetWebgpuPreview {
     readonly portalPipeline: (base: GPURenderPipeline) => GPURenderPipeline,
     readonly residency: (typeof streetWebgpuResidency)[StreetWebgpuResidency],
     readonly onError: (message: string) => void,
+    readonly plantLevelPipeline?: GPUComputePipeline,
   ) {
     this.geometryAdmission = new GeometryAdmission(
       device,
@@ -836,6 +839,7 @@ export class StreetWebgpuPreview {
     this.geometryAdmission.dispose();
     this.opaqueSelection?.dispose();
     this.canopyCulling?.dispose();
+    this.plantSelection?.dispose();
     this.shadows?.selection?.dispose();
     this.vertexPacker.dispose();
     this.sky.releaseSkyFields();
