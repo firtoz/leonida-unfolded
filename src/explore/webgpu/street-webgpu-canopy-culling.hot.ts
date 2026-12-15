@@ -19,6 +19,11 @@ export class StreetCanopyCulling {
   private readonly spans = new Uint32Array(this.bounds.buffer);
   private readonly batches = new Float32Array(layout.maxBatches * layout.batch.words);
   private readonly indices = new Uint32Array(this.batches.buffer);
+  // At most one partly occupied word per batch, even when every pose is masked.
+  private readonly excluded = new Uint32Array(
+    Math.ceil(layout.maxInstances / layout.bitsPerWord) + layout.maxBatches,
+  );
+  private maskWords = 0;
   private readonly view: GPUBuffer;
   private readonly tiles: GPUBuffer;
   private readonly input: GPUBuffer;
@@ -51,7 +56,7 @@ export class StreetCanopyCulling {
     this.tiles = create("Canopy tiles", this.bounds.byteLength, storage | GPUBufferUsage.COPY_DST);
     this.input = create(
       "Canopy batches",
-      this.batches.byteLength,
+      this.batches.byteLength + this.excluded.byteLength,
       storage | GPUBufferUsage.COPY_DST,
     );
     this.visible = create(
@@ -84,7 +89,8 @@ export class StreetCanopyCulling {
     first: number,
     count: number,
   ) {
-    const { data, view, instances } = tiles;
+    const { data, view, instances, covered, poseByOrdinal } = tiles;
+    if (covered && !poseByOrdinal) return;
     if (
       this.active >= layout.maxBatches ||
       this.instances + instances > layout.maxInstances ||
@@ -137,6 +143,23 @@ export class StreetCanopyCulling {
     this.indices[start + batch.indexCount] = count;
     this.batches[start + batch.horizon] = tiles.horizon;
     this.batches[start + batch.radius] = tiles.radius;
+    this.indices[start + batch.planes] = tiles.parent ? view.regular!.planes.length : layout.planes;
+    // A zero offset means all visible poses contribute. Translate only the
+    // ready children, preserving the order of every other pose in the tile.
+    this.indices[start + batch.mask] = 0;
+    if (covered && poseByOrdinal) {
+      const first = this.maskWords;
+      const bits = layout.bitsPerWord;
+      this.maskWords += Math.ceil(instances / bits);
+      this.excluded.fill(0, first, this.maskWords);
+      for (const ordinal of covered) {
+        const index = poseByOrdinal[ordinal];
+        if (!index) continue;
+        const pose = index - 1;
+        this.excluded[first + Math.floor(pose / bits)] |= 1 << (pose % bits);
+      }
+      this.indices[start + batch.mask] = first + 1;
+    }
     // The compact input and pose destinations follow submission order, but
     // a stable indirect address lets bundles survive nearby changes. If a
     // geometry reappears or draws twice, reserve a distinct free address.
@@ -168,6 +191,8 @@ export class StreetCanopyCulling {
       const queue = this.device.queue;
       queue.writeBuffer(this.view, 0, this.camera);
       queue.writeBuffer(this.input, 0, this.batches, 0, this.active * layout.batch.words);
+      if (this.maskWords)
+        queue.writeBuffer(this.input, this.batches.byteLength, this.excluded, 0, this.maskWords);
       if (this.uploaded < this.tileCount) {
         const first = this.uploaded * layout.tile.words;
         queue.writeBuffer(
@@ -185,7 +210,7 @@ export class StreetCanopyCulling {
       pass.dispatchWorkgroups(this.active);
       pass.end();
       this.frame = undefined;
-      this.active = this.instances = 0;
+      this.active = this.instances = this.maskWords = 0;
       this.used.fill(0);
     }
     // Repack only after the last use of the old offsets, and only if

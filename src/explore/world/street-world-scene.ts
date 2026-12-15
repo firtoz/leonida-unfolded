@@ -19,6 +19,19 @@ import { meshHorizon } from "./street-world-render-inputs.hot";
 import { streetChunkOwner } from "./street-world-installed-materials.hot";
 import { visibilityPlacement } from "./street-world-placement";
 
+// Ordinals are authored identifiers, while tiles refer to the sorted pose
+// stream. Retain a compact inverse only for a complete one-to-one mapping.
+function canopyPosesByOrdinal(ordinals: Uint16Array | undefined, count: number) {
+  if (!ordinals || ordinals.length !== count) return;
+  const poses = new Uint32Array(count);
+  for (let i = 0; i < count; i++) {
+    const ordinal = ordinals[i];
+    if (ordinal >= count || poses[ordinal]) return;
+    poses[ordinal] = i + 1;
+  }
+  return poses;
+}
+
 export interface StreetWorldSceneMethods {
   locate(mesh: StreetChunk): Chunk;
   setNavigation(enabled: boolean): void;
@@ -153,23 +166,18 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
         fullTileRange = { bounds, ranges: [{ first, count: next - first }] };
       }
     }
-    // Only independent, single-atlas batches can skip the per-span painter.
-    // LOD transitions and special material passes need exact CPU ranges.
+    // Only independent packed cards can skip the painter. Parent cards keep
+    // their usual texture, crop and fade decisions before submitting tiles.
     const card = spans?.length === 1 ? spans[0] : undefined;
-    const packedCanopy =
+    const tiledCard =
       fullTileRange &&
-      mesh.packedSlodCenter &&
       instances?.affine &&
       fullTileRange.ranges[0].first === 0 &&
       fullTileRange.ranges[0].count ===
         instances.poses.length / streetAffineInstanceLayout.strideFloats &&
       mesh.kind === "foliage" &&
       mesh.vegetation !== undefined &&
-      mesh.vegetationFadeStart === undefined &&
-      !mesh.vegetationLod &&
       !mesh.placementLod &&
-      !mesh.cropCanopy &&
-      !mesh.packedPlantFade &&
       !mesh.overview &&
       !mesh.aggregate &&
       !mesh.plantLevels &&
@@ -187,6 +195,25 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
             count: card.count,
             instances: fullTileRange.ranges[0].count,
             witness: 0,
+          }
+        : undefined;
+    const packedCanopy =
+      mesh.packedSlodCenter &&
+      mesh.vegetationFadeStart === undefined &&
+      !mesh.vegetationLod &&
+      !mesh.cropCanopy &&
+      !mesh.packedPlantFade
+        ? tiledCard
+        : undefined;
+    const parentCanopy =
+      tiledCard &&
+      !mesh.packedSlodCenter &&
+      mesh.vegetationLod?.fallback &&
+      !mesh.vegetationLod.parent
+        ? {
+            instances: tiledCard.instances,
+            witness: 0,
+            poseByOrdinal: canopyPosesByOrdinal(instances?.ordinals, tiledCard.instances),
           }
         : undefined;
     const foliage =
@@ -222,6 +249,7 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       visibilityTiles,
       fullTileRange,
       packedCanopy,
+      parentCanopy,
       textureBounds,
       sectorPageBounds,
       terrainLayers,

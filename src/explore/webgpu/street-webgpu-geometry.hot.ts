@@ -348,7 +348,7 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
       indices,
       indexFormat: mesh.indices instanceof Uint16Array ? "uint16" : "uint32",
       poseStorage: Boolean(
-        (mesh.packedSlodCenter && this.canopyRemap) ||
+        ((mesh.packedSlodCenter || mesh.vegetationLod?.fallback) && this.canopyRemap) ||
         (this.shadows?.selection && mesh.instances?.tiles?.length),
       ),
       bytes: 0,

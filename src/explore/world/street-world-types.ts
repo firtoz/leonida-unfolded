@@ -68,6 +68,11 @@ export type Chunk = {
     instances: number;
     witness: number;
   };
+  parentCanopy?: {
+    instances: number;
+    witness: number;
+    poseByOrdinal?: Uint32Array;
+  };
   focusTile?: InstanceTile;
   sectorPageBounds?: [string, Bounds][];
   fullTileRange?: { bounds: Bounds; ranges: InstanceRange[] };

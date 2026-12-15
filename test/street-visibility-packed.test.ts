@@ -323,3 +323,58 @@ test("only independent contiguous atlas cards can defer CPU ranges", () => {
   ]);
   expect(moving().instanceRanges.get(valid)).toEqual(baseline.instanceRanges.get(valid));
 });
+
+test("fallback atlases preserve ordinary clipping and recheck readiness without changing the plan", () => {
+  const world = new StreetWorld(
+    null,
+    [0, 0, 0],
+    () => {},
+    () => {},
+  );
+  function parent(id: string) {
+    const mesh = canopy(id);
+    delete mesh.packedSlodCenter;
+    mesh.vegetationLod = { key: id, count: 194, level: 1, fallback: true, instanceSlots: true };
+    mesh.vegetationFadeStart = 720;
+    mesh.instances!.ordinals = Uint16Array.from({ length: 194 }, (_, i) => 193 - i);
+    return mesh;
+  }
+  const root = parent("root"),
+    nested = parent("child"),
+    sparse = parent("sparse"),
+    duplicate = parent("duplicate");
+  nested.vegetationLod!.parent = "coarse";
+  sparse.instances!.ordinals![1] = 400;
+  duplicate.instances!.ordinals![1] = 193;
+  world.install(null, [root, nested, sparse, duplicate]);
+  const preview = { canopyRemap: { cull: {} }, foliageLodScale: 1 };
+  Object.defineProperty(world, "webgpuPreview", { value: preview });
+  const camera = { eye: [0, 0, 4] as const, yaw: 0, pitch: 0, aspect: 1.6, farPlane: 40 };
+  const view = streetFrustum(camera);
+  const stopped = world.visibleChunks(camera, view, true);
+  const moving = world.visibleChunks(camera, view, true, true);
+  const chunk = world.chunks.get("root")!;
+  expect(moving.visible).toEqual(stopped.visible);
+  expect(moving.instanceRanges.has(chunk)).toBeFalse();
+  expect(world.chunks.get("child")!.parentCanopy).toBeUndefined();
+  expect(world.chunks.get("sparse")!.parentCanopy?.poseByOrdinal).toBeUndefined();
+  expect(world.chunks.get("duplicate")!.parentCanopy?.poseByOrdinal).toBeUndefined();
+  const tiles = moving.canopyTiles!.get(chunk)!;
+  expect(tiles.parent).toBeTrue();
+  expect(tiles.poseByOrdinal![0]).toBe(194);
+  expect(tiles.poseByOrdinal![193]).toBe(1);
+  const direct = stopped.instanceRanges.get(chunk)!;
+  expect(tiles.ranges()).toEqual(direct);
+  expect(direct.length).toBeGreaterThan(2);
+  const poses = direct.flatMap(({ first, count }) =>
+    Array.from({ length: count }, (_, i) => first + i),
+  );
+  const ready = new Set(poses.map((pose) => 193 - pose));
+  expect(tiles.excluding(ready)).toBeUndefined();
+  const last = poses.at(-1)!;
+  ready.delete(193 - last);
+  const remaining = tiles.excluding(ready)!;
+  expect(remaining.ranges()).toEqual([{ first: last, count: 1 }]);
+  expect(tiles.ranges()).toEqual(direct);
+  expect(tiles.excluding(new Set())!.ranges()).toEqual(direct);
+});

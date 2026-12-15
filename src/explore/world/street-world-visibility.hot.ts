@@ -8,6 +8,7 @@ import type { Bounds } from "../../map/native-spatial";
 import {
   matchPlacedCanopyOrdinals,
   sameVegetationAffinesByOrdinal,
+  uncoveredVegetationRanges,
   vegetationDistance,
 } from "../foliage/street-vegetation";
 import {
@@ -107,23 +108,46 @@ type StreetVisibilityInputs = {
   attachedFamilies: () => ReturnType<typeof buildAttachedLodFamilies>;
 };
 
-type CanopyView = { frustum: ReturnType<typeof streetFrustum>; x: number; y: number };
+type CanopyView = {
+  frustum: ReturnType<typeof streetFrustum>;
+  regular?: ReturnType<typeof streetFrustum>;
+  x: number;
+  y: number;
+};
 
 // Texture planning and streaming only need to know whether a batch contributes.
 // Try the previous visible tile first. Its visibility is always tested anew.
-function hasVisibleTile(chunk: Chunk, view: CanopyView, horizon: number, radius: number) {
-  const card = chunk.packedCanopy!;
+function hasVisibleTile(
+  chunk: Chunk,
+  view: CanopyView,
+  horizon: number,
+  radius: number,
+  covered?: ReadonlySet<number>,
+) {
+  const card = chunk.packedCanopy ?? chunk.parentCanopy!;
   const data = chunk.visibilityTiles!;
   const { stride } = streetTileVisibilityLayout;
-  const { frustum, x, y } = view;
+  const { x, y } = view;
+  const frustum = chunk.parentCanopy ? view.regular! : view.frustum;
   let at = card.witness;
   for (let i = 0; i < data.length; i += stride) {
     if (
       frustum.visibleTile(data, horizon, at) &&
       vegetationDistance(x, y, data[at], data[at + 1], data[at + 3], data[at + 4]) <= radius
     ) {
-      card.witness = at;
-      return true;
+      if (covered) {
+        const { first, count } = streetTileVisibilityLayout;
+        const end = data[at + first] + data[at + count];
+        const ordinals = chunk.mesh.instances!.ordinals!;
+        for (let index = data[at + first]; index < end; index++) {
+          if (covered.has(ordinals[index])) continue;
+          card.witness = at;
+          return true;
+        }
+      } else {
+        card.witness = at;
+        return true;
+      }
     }
     at += stride;
     if (at === data.length) at = 0;
@@ -135,30 +159,46 @@ export class StreetCanopyTiles {
   private selected?: InstanceRange[];
   readonly data: Float64Array;
   readonly instances: number;
+  readonly parent: boolean;
+  readonly poseByOrdinal?: Uint32Array;
 
   constructor(
     private readonly chunk: Chunk,
     readonly view: CanopyView,
     readonly horizon: number,
     readonly radius: number,
+    readonly covered?: ReadonlySet<number>,
   ) {
     this.data = chunk.visibilityTiles!;
-    this.instances = chunk.packedCanopy!.instances;
+    this.instances = (chunk.packedCanopy ?? chunk.parentCanopy!).instances;
+    this.parent = Boolean(chunk.parentCanopy);
+    this.poseByOrdinal = chunk.parentCanopy?.poseByOrdinal;
+  }
+
+  // Readiness can change without a camera change. Never modify a cached
+  // visibility plan with the current frame's detailed child coverage.
+  excluding(covered: ReadonlySet<number>) {
+    if (hasVisibleTile(this.chunk, this.view, this.horizon, this.radius, covered))
+      return new StreetCanopyTiles(this.chunk, this.view, this.horizon, this.radius, covered);
   }
 
   // A close detail query, focus sample or exhausted pool may still need
   // the CPU ranges for this exact camera. No GPU readback is necessary.
   ranges() {
-    const { frustum, x, y } = this.view;
-    return (this.selected ??= selectTileRanges(
+    if (this.selected) return this.selected;
+    const { x, y } = this.view;
+    const ranges = selectTileRanges(
       this.chunk,
-      frustum,
+      this.parent ? this.view.regular! : this.view.frustum,
       x,
       y,
       this.horizon,
       this.radius,
       false,
-    ));
+    );
+    return (this.selected = this.covered
+      ? uncoveredVegetationRanges(ranges, this.chunk.mesh.instances!.ordinals!, this.covered)
+      : ranges);
   }
 }
 
@@ -262,7 +302,7 @@ export function selectStreetVisibility(
   const instanceRanges = new Map<Chunk, InstanceRange[]>();
   const packedInView = streetFrustum(camera, 1, camera.farPlane);
   const canopyTiles = cullCanopies ? new Map<Chunk, StreetCanopyTiles>() : undefined;
-  const canopyView = { frustum: packedInView, x, y };
+  const canopyView = { frustum: packedInView, regular: inView, x, y };
   // Only the CPU range builder uses the packed-cell shortcuts.
   if (!canopyTiles)
     for (const cell of packedTileCells.values()) {
@@ -411,7 +451,12 @@ export function selectStreetVisibility(
         if (clip) interiorClips.set(chunk, clip);
       }
       const { rigidProp } = chunk;
-      if (canopyTiles && chunk.packedCanopy && !mesh.placementLod && radius !== undefined) {
+      if (
+        canopyTiles &&
+        (chunk.packedCanopy || chunk.parentCanopy) &&
+        !mesh.placementLod &&
+        radius !== undefined
+      ) {
         if (!hasVisibleTile(chunk, canopyView, horizon, radius)) continue;
         canopyTiles.set(chunk, new StreetCanopyTiles(chunk, canopyView, horizon, radius));
       } else if (
@@ -753,11 +798,12 @@ export function selectStreetVisibility(
   for (const parent of canopyParents.values()) {
     if (!parent || replacements.has(parent) || !parent.mesh.vegetationLod?.instanceSlots) continue;
     const name = parent.mesh.modelName,
-      instances = parent.mesh.instances,
-      ranges = instanceRanges.get(parent);
-    if (!name || !instances || !ranges) continue;
+      instances = parent.mesh.instances;
+    if (!name || !instances) continue;
     const candidates = placedFoliage.get(name);
     if (!candidates) continue;
+    const ranges = instanceRanges.get(parent) ?? canopyTiles?.get(parent)?.ranges();
+    if (!ranges) continue;
     // A vegetation impostor can back a rigid batch or a standalone drawable.
     // Join only matching model pivots in the current world coordinates.
     const matches = new Map<Chunk, ReturnType<typeof matchPlacedCanopyOrdinals>>();

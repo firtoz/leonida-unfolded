@@ -913,7 +913,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
           streetDistance(child.bounds, eye) < 64 ** 2
         )
           continue;
-        const ranges = instanceRanges.get(parent),
+        const ranges = instanceRanges.get(parent) ?? visibility.canopyTiles?.get(parent)?.ranges(),
           placements = parent.mesh.instances?.ordinals?.length;
         if (
           !placements ||
@@ -1396,6 +1396,8 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       let cropStart = 0,
         cropEnd = 0;
       let ranges = instanceRanges.get(chunk);
+      let parentTiles =
+        chunk.parentCanopy && !ranges ? visibility.canopyTiles?.get(chunk) : undefined;
       if (ranges?.length === 0) continue;
       const attachedSkyline = skylineChildren.get(chunk);
       const webglSkylineCovered = Boolean(
@@ -1438,7 +1440,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         const paired = children?.length === 1 && pairedCanopyChildren.has(children[0]);
         if (
           (chunk.mesh.vegetationLod.instanceSlots || paired) &&
-          ranges &&
+          (ranges || parentTiles) &&
           children?.length &&
           chunk.mesh.instances?.ordinals
         ) {
@@ -1502,8 +1504,16 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
             }
           }
           if (allCovered) continue;
-          if (covered.size) {
-            ranges = uncoveredVegetationRanges(ranges, chunk.mesh.instances.ordinals, covered);
+          if (covered.size && parentTiles?.poseByOrdinal) {
+            parentTiles = parentTiles.excluding(covered);
+            if (!parentTiles) continue;
+          } else if (covered.size) {
+            ranges = uncoveredVegetationRanges(
+              ranges ?? parentTiles!.ranges(),
+              chunk.mesh.instances.ordinals,
+              covered,
+            );
+            parentTiles = undefined;
             if (!ranges.length) continue;
           }
         } else if (
@@ -1780,6 +1790,21 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         }
         continue;
       }
+      if (
+        parentTiles &&
+        (drawLegacyOpaque ||
+          interiorClip ||
+          fallback ||
+          lodFill ||
+          read ||
+          write ||
+          validGarageDepth ||
+          pendingSolidProof ||
+          occludedSpans?.has(chunk))
+      ) {
+        ranges = parentTiles.ranges();
+        parentTiles = undefined;
+      }
       let colorRanges =
         hiddenFoliage &&
         foliage &&
@@ -1850,6 +1875,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         drawNativeSkyline,
         skylineState,
         colorRanges,
+        parentTiles,
         cropStart,
         cropEnd,
         webglSkylineCovered,

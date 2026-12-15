@@ -18,6 +18,12 @@ struct Batch {
   horizon: f32,
   radius: f32,
   command: u32,
+  planes: u32,
+  mask: u32,
+}
+struct Inputs {
+  batches: array<Batch, ${layout.maxBatches}>,
+  excluded: array<u32>,
 }
 struct DrawIndexed {
   indexCount: u32,
@@ -32,7 +38,7 @@ struct View {
 }
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var<storage, read> tiles: array<Tile>;
-@group(0) @binding(2) var<storage, read> batches: array<Batch>;
+@group(0) @binding(2) var<storage, read> inputs: Inputs;
 @group(0) @binding(3) var<storage, read_write> visible: array<u32>;
 @group(0) @binding(4) var<storage, read_write> draws: array<DrawIndexed>;
 
@@ -46,7 +52,7 @@ fn inView(tile: Tile, batch: Batch) -> bool {
   if (any(delta > vec2f(batch.horizon)) || dot(delta, delta) > batch.radius * batch.radius) {
     return false;
   }
-  for (var i = 0u; i < ${layout.planes}u; i++) {
+  for (var i = 0u; i < batch.planes; i++) {
     let plane = view.planes[i];
     let point = select(tile.high, tile.low, plane.xyz < vec3f(0));
     let error = dot(abs(plane.xyz), abs(point)) + abs(plane.w);
@@ -55,13 +61,19 @@ fn inView(tile: Tile, batch: Batch) -> bool {
   return true;
 }
 
+fn excluded(batch: Batch, pose: u32) -> bool {
+  const bits = ${layout.bitsPerWord}u;
+  let word = inputs.excluded[batch.mask - 1u + pose / bits];
+  return (word & (1u << (pose % bits))) != 0u;
+}
+
 const lanes = ${layout.lanes}u;
 var<workgroup> offsets: array<u32, lanes>;
 var<workgroup> emitted: u32;
 
 @compute @workgroup_size(${layout.lanes})
 fn compact(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) lane: u32) {
-  let batch = batches[id.x];
+  let batch = inputs.batches[id.x];
   // A workgroup owns one draw. Scan its tile counts in source order so
   // overlapping cutouts have the same depth ties as the original ranges.
   for (var base = 0u; base < batch.tiles; base += lanes) {
@@ -70,7 +82,14 @@ fn compact(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) la
     var count = 0u;
     if (index < batch.tiles) {
       tile = tiles[batch.tileStart + index];
-      if (inView(tile, batch)) { count = tile.count; }
+      if (inView(tile, batch)) {
+        count = tile.count;
+        if (batch.mask != 0u) {
+          for (var i = 0u; i < tile.count; i++) {
+            if (excluded(batch, tile.first + i)) { count--; }
+          }
+        }
+      }
     }
     offsets[lane] = count;
     workgroupBarrier();
@@ -85,7 +104,18 @@ fn compact(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) la
     }
     workgroupBarrier();
     let start = batch.destination + offsets[lane];
-    for (var i = 0u; i < count; i++) { visible[start + i] = tile.first + i; }
+    if (batch.mask == 0u) {
+      for (var i = 0u; i < count; i++) { visible[start + i] = tile.first + i; }
+    } else if (count > 0u) {
+      var next = start;
+      for (var i = 0u; i < tile.count; i++) {
+        let pose = tile.first + i;
+        if (!excluded(batch, pose)) {
+          visible[next] = pose;
+          next++;
+        }
+      }
+    }
     workgroupBarrier();
   }
   if (lane == 0u) {

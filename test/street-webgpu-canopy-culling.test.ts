@@ -250,3 +250,44 @@ test("the canopy draw remaps poses lazily and falls back to exact ranges when fu
     expect(indirect).toEqual([0, 0]);
     expect(focused).toEqual([[{ first: 0, count: 3 }]]);
   }));
+
+test("mixed canopy batches mask covered parent poses and never reuse a previous mask", () =>
+  withCulling(({ add, encode, writes, geometry }) => {
+    const camera = { ...view(1), regular: view().frustum };
+    const inverse = Uint32Array.from({ length: 65 }, (_, i) => 65 - i);
+    const chunk = {
+      visibilityTiles: new Float64Array([5, 2, 1, 7, 3, 2, 0, 65]),
+      parentCanopy: { instances: 65, witness: 0, poseByOrdinal: inverse },
+    } as Chunk;
+    const first = geometry(),
+      second = geometry(),
+      packed = geometry();
+    const selected = (covered?: Set<number>) =>
+      new StreetCanopyTiles(chunk, camera, 80, 50, covered);
+    expect(add(selected(new Set([0, 32, 33, 60, 64, 999])), first)).toBeDefined();
+    expect(add(tiles(camera), packed)).toBeDefined();
+    expect(add(selected(new Set([1, 63])), second)).toBeDefined();
+    encode();
+    const { batch } = layout;
+    const words = new Uint32Array(writes[1].values.buffer);
+    expect(words[batch.planes]).toBe(camera.regular.planes.length);
+    expect(words[batch.mask]).toBe(1);
+    expect(words[batch.words + batch.planes]).toBe(layout.planes);
+    expect(words[batch.words + batch.mask]).toBe(0);
+    expect(words[2 * batch.words + batch.mask]).toBe(4);
+    expect(writes[2].offset).toBe(layout.maxBatches * batch.words * 4);
+    expect([...new Uint32Array(writes[2].values.buffer)]).toEqual([
+      0x80000011, 1, 1, 2, 0x80000000, 0,
+    ]);
+    writes.length = 0;
+    expect(add(selected(), first)).toBeDefined();
+    encode();
+    expect(writes).toHaveLength(2);
+    expect(new Uint32Array(writes[1].values.buffer)[batch.mask]).toBe(0);
+    writes.length = 0;
+    expect(add(selected(new Set([0])), first)).toBeDefined();
+    encode();
+    expect([...new Uint32Array(writes[2].values.buffer)]).toEqual([0, 0, 1]);
+    delete chunk.parentCanopy!.poseByOrdinal;
+    expect(add(selected(new Set([0])), first)).toBeUndefined();
+  }));

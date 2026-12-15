@@ -1517,6 +1517,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       if (parameters.values) parameters.values.set(values);
       else parameters.values = values.slice();
     }
+    const indexCount = bands ? canopyExtent.bands * canopyBand.indicesPerBand : count;
     const indirect =
       tiles &&
       this.canopyRemap?.cull &&
@@ -1530,7 +1531,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
             parameters.buffer,
             this.canopyRemap.layout,
             first,
-            count,
+            indexCount,
           )
         : undefined;
     if (tiles && (!indirect || this.recordFocusCutout)) ranges = tiles.ranges();
@@ -1576,7 +1577,6 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     pass.setBindGroup(2, indirect?.group ?? remap?.group ?? parameters.group);
     this.roadGroup = undefined;
     material.objectFrame = this.frame;
-    const indexCount = bands ? canopyExtent.bands * canopyBand.indicesPerBand : count;
     if (this.inspection?.active)
       this.inspection.describe(
         mesh,

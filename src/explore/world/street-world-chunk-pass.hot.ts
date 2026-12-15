@@ -57,6 +57,7 @@ import {
   staticDetailSlice,
 } from "./street-world-material-inputs";
 import { type StreetWorld } from "./street-world";
+import type { StreetCanopyTiles } from "./street-world-visibility.hot";
 import {
   chunkSize,
   nativeMeshFoliage,
@@ -149,6 +150,7 @@ type PrepareStreetChunkPainterChunk = {
   drawNativeSkyline: boolean | undefined;
   skylineState: StreetSkylineStencil | undefined;
   colorRanges: InstanceRange[] | undefined;
+  parentTiles?: StreetCanopyTiles;
   cropStart: number;
   cropEnd: number;
   webglSkylineCovered: boolean;
@@ -227,6 +229,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
       drawNativeSkyline,
       skylineState,
       colorRanges: allColorRanges,
+      parentTiles,
       cropStart,
       cropEnd,
       webglSkylineCovered,
@@ -278,6 +281,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
       chunk.mesh.appearance.spans[0].texture?.startsWith(nativeCanopyAtlasPrefix)
         ? previewOpaque
         : undefined;
+    if (parentTiles && !nativeCanopy) colorRanges = parentTiles.ranges();
     let detailedCanopy: boolean | undefined;
     const previewProp =
       previewOpaque &&
@@ -382,7 +386,11 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
                       2,
                 ),
                 nativeCanopy.hasDetailedCanopyInput(texture) &&
-                  (detailedCanopy ??= hasVisibleCanopyDetail(chunk, colorRanges)),
+                  (detailedCanopy ??= parentTiles
+                    ? hasVisibleCanopyDetail(chunk, undefined) &&
+                      hasVisibleCanopyDetail(chunk, parentTiles.ranges())
+                    : hasVisibleCanopyDetail(chunk, colorRanges)),
+                parentTiles,
               )
             : propDraw
               ? previewProp?.drawProp(

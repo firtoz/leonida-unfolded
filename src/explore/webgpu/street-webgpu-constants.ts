@@ -618,8 +618,9 @@ export const streetWebgpuCanopyCulling = {
   relativeTolerance: 8 * 2 ** -23,
   commandBytes: 5 * Uint32Array.BYTES_PER_ELEMENT,
   tile: { words: 8, first: 3, high: 4, count: 7 },
+  bitsPerWord: Uint32Array.BYTES_PER_ELEMENT * 8,
   batch: {
-    words: 8,
+    words: 10,
     tileStart: 0,
     tiles: 1,
     destination: 2,
@@ -628,6 +629,8 @@ export const streetWebgpuCanopyCulling = {
     horizon: 5,
     radius: 6,
     command: 7,
+    planes: 8,
+    mask: 9,
   },
 } as const;
 
