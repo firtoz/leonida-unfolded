@@ -41,9 +41,11 @@ export function streetSkylineCandidates(
 ) {
   const parents: Chunk[] = [];
   const clones: Chunk[] = [];
+  const prefabs: Chunk[] = [];
   if (aggregate.size) {
     const names = new Set<string>();
     for (const chunk of visible) {
+      if (chunk.prefabTarget) prefabs.push(chunk);
       if (chunk.lodParent) {
         names.add(chunk.lodParent);
         if (chunk.lodClone) clones.push(chunk);
@@ -64,5 +66,5 @@ export function streetSkylineCandidates(
         compareKeys(a.mesh.id, b.mesh.id),
     );
   }
-  return { parents, clones };
+  return { parents, clones, prefabs };
 }

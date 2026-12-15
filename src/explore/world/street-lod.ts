@@ -64,9 +64,16 @@ export function authoredLodParent(name: string) {
   return /^(.+_s?lod\d*)_children_/i.exec(name)?.[1];
 }
 
+const prefabPrefix = "prefab_";
+
+export function prefabTargetName(id: string, modelName?: string) {
+  const name = modelName ?? id.split(":", 3)[1];
+  return name?.startsWith(prefabPrefix) ? name : undefined;
+}
+
 export function clonedPrefabName(name: string) {
   const clone = /^.+_s?lod\d*(?:_[a-z])?_children_(.+)_s?lod\d*_cln$/i.exec(name)?.[1];
-  if (clone) return `prefab_${clone.replace(/^am_e_/i, "am_")}`;
+  if (clone) return `${prefabPrefix}${clone.replace(/^am_e_/i, "am_")}`;
 }
 
 export const bridgeHorizon = 1450;

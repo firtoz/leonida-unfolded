@@ -705,13 +705,10 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       }
     const coveredPrefabs = new Set<Chunk>();
     if (prefabClones.size)
-      for (const chunk of visible) {
-        const { mesh } = chunk,
-          instances = mesh.instances;
-        if (mesh.kind !== "prop" || !instances || instances.affine) continue;
-        const name = mesh.modelName ?? mesh.id.split(":", 3)[1];
-        const clones = prefabClones.get(name);
+      for (const chunk of families.prefabs) {
+        const clones = prefabClones.get(chunk.prefabTarget!);
         if (!clones) continue;
+        const instances = chunk.mesh.instances!;
         const ranges: InstanceRange[] = [];
         const candidates = instanceRanges.get(chunk) ?? [
           { first: 0, count: instances.poses.length / streetRigidInstanceLayout.strideFloats },

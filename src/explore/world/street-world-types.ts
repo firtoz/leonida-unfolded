@@ -84,6 +84,7 @@ export type Chunk = {
   horizon: number;
   rangeScale?: "vegetation" | "foliage" | "mesh";
   rigidProp: boolean;
+  prefabTarget?: string;
   nativeFoliage: boolean;
   placedFoliageName?: string;
   visibilityPlacement?: ReturnType<typeof visibilityPlacement>;
@@ -147,7 +148,7 @@ export type VisibilityPlan = {
     selected: Chunk[];
     sorted: Chunk[];
     ready: Set<Chunk>;
-    families: { parents: Chunk[]; clones: Chunk[] };
+    families: { parents: Chunk[]; clones: Chunk[]; prefabs: Chunk[] };
   };
 };
 export type TexturePlan = {

@@ -9,7 +9,12 @@ import type { StreetChunk } from "../assets/street-mesh";
 import { emptyBounds, extendBounds, type Bounds } from "../../map/native-spatial";
 import { dynamicTerrainPrefix } from "../terrain/street-terrain-material";
 import { streetFrustum } from "../streaming/street-priority";
-import { authoredLodParent, streetLodVariant, streetPropLodVariant } from "./street-lod";
+import {
+  authoredLodParent,
+  prefabTargetName,
+  streetLodVariant,
+  streetPropLodVariant,
+} from "./street-lod";
 import { canopyAtlasPrefix, nativeCanopyAtlasPrefix } from "../foliage/street-canopy-atlas";
 import type { Chunk } from "./street-world-types";
 import { supportsNativeSimpleDecal } from "./street-world-object-spans.hot";
@@ -234,6 +239,7 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       visibilityCell: undefined,
       bounds: local(bounds),
       rigidProp: Boolean(rigidProp),
+      prefabTarget: rigidProp ? prefabTargetName(mesh.id, mesh.modelName) : undefined,
       nativeFoliage: nativeMeshFoliage(mesh),
       placedFoliageName: placedFoliage ? mesh.modelName : undefined,
       // Explicit vegetation radii can shrink as well as grow. Other models

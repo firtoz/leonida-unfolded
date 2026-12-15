@@ -11,6 +11,7 @@ import {
   streetHorizon,
   type StreetStreamView,
 } from "../src/explore/streaming/street-priority";
+import { clonedPrefabName } from "../src/explore/world/street-lod";
 import { StreetWorld } from "../src/explore/world/street-world";
 
 function member(id: string, x: number, modelName?: string): Chunk {
@@ -62,9 +63,18 @@ test("skyline candidates follow visible children, atlas availability and stable 
   expect(streetSkylineCandidates(source, aggregate, eye)).toEqual({
     parents: [near, right, left],
     clones: [second, clone],
+    prefabs: [],
   });
-  expect(streetSkylineCandidates(source, new Set(), eye)).toEqual({ parents: [], clones: [] });
-  expect(streetSkylineCandidates(row, aggregate, eye)).toEqual({ parents: [], clones: [] });
+  expect(streetSkylineCandidates(source, new Set(), eye)).toEqual({
+    parents: [],
+    clones: [],
+    prefabs: [],
+  });
+  expect(streetSkylineCandidates(row, aggregate, eye)).toEqual({
+    parents: [],
+    clones: [],
+    prefabs: [],
+  });
   expect(streetSkylineCandidates([left, child], aggregate, eye).parents).toEqual([left]);
   expect(streetSkylineCandidates([edge, child], aggregate, [1, 0, 0]).parents).toEqual([edge]);
   expect(source).toEqual([...row, second, child, clone]);
@@ -90,7 +100,7 @@ test("the native painter reuses a held skyline plan before texture admission", (
     ready: new Set(),
     get families() {
       hits++;
-      return { parents: [], clones: [] };
+      return { parents: [], clones: [], prefabs: [] };
     },
   };
   world.prepareTextures = () => {
@@ -150,4 +160,62 @@ test("native foliage follows the installed geometry and all its material spans",
   expect(plant("leaves", { packedSlodCenter: [0, 0, 0] }).nativeFoliage).toBeFalse();
   expect(plant(canopyAtlasPrefix + "leaves").nativeFoliage).toBeFalse();
   expect(detailed.nativeFoliage).toBeTrue();
+});
+
+test("prefab matching considers visible rigid copies in source order", () => {
+  const world = new StreetWorld(
+    null,
+    [0, 0, 0],
+    () => {},
+    () => {},
+  );
+  const name = clonedPrefabName("row_lod_children_am_e_shop_lod_cln");
+  expect(name).toBe("prefab_am_shop");
+  const poses = new Float32Array(9);
+  function prop(overrides: Partial<StreetChunk> = {}) {
+    return world.locate({
+      id: "block:prefab_am_shop:1",
+      kind: "prop",
+      origin: [0, 0, 0],
+      bounds: [0, 0, 0, 1, 1, 1],
+      vertices: new Float32Array(12),
+      indices: new Uint16Array([0, 1, 2]),
+      instances: { poses },
+      ...overrides,
+    });
+  }
+  const named = prop({ id: "direct", modelName: name });
+  const fallback = prop();
+  const missing = prop({ id: "missing" });
+  const affine = prop({ instances: { poses: new Float32Array(16), affine: true } });
+  const other = prop({ modelName: "unrelated" });
+  const parent = member("parent", 1, "row_lod");
+  const clone = member("child", 2);
+  clone.lodParent = "row_lod";
+  clone.lodClone = true;
+  const source = [
+    fallback,
+    other,
+    affine,
+    parent,
+    missing,
+    prop({ instances: undefined }),
+    prop({ kind: "structure" }),
+    clone,
+    named,
+  ];
+  const eye = [0, 0, 0] as const;
+  const aggregate = new Set([parent]);
+  const plan = streetSkylineCandidates(source, aggregate, eye);
+  expect(plan.prefabs).toEqual([fallback, named]);
+  expect(plan.prefabs.map((chunk) => chunk.prefabTarget)).toEqual([name, name]);
+  expect(plan.parents).toEqual([parent]);
+  expect(plan.clones).toEqual([clone]);
+  const selected = streetFrameMeshes(
+    { visible: source, bridgeFallbacks: new Map([[fallback, parent]]) },
+    new Map([[parent, { viewFrame: 0 }]]),
+    source,
+  );
+  expect(streetSkylineCandidates(selected, aggregate, eye).prefabs).toEqual([named]);
+  expect(streetSkylineCandidates(source, new Set(), eye).prefabs).toEqual([]);
 });
