@@ -243,6 +243,8 @@ export class StreetWebgpuPreview {
   previousInstanceView?: { camera: StreetStreamView; time: number };
   instancePreparationWake?: () => void;
   visiblePoseRevision = 0;
+  poseCopyBytes = 0;
+  poseCopies = 0;
   readonly instanceDrawStats = { uploadedBytes: 0, uploads: 0, hits: 0, savedDraws: 0 };
   canopyEnvironment?: StreetWebgpuCanopyEnvironment;
   readonly canopyParameters = new WeakMap<

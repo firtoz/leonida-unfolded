@@ -6,6 +6,7 @@ import { streetGarageBookmarkEye } from "../src/explore/world/street-garage-visi
 import { terrainArrayLayerBytes } from "../src/explore/webgpu/street-webgpu-terrain-batch.hot";
 import {
   streetWebgpuGeometryUploadBytesPerFrame,
+  streetWebgpuInstancePreparation as preparationLimits,
   streetWebgpuOrderedMeshBatch as layout,
   streetWebgpuTerrainCellBatch as cells,
 } from "../src/explore/webgpu/street-webgpu-constants";
@@ -205,4 +206,75 @@ test("ordered mesh material rows preserve the bank while remapping a shared laye
     arrays.map((_, bank) => [1, bank]),
   );
   assert.ok(resident.every((page) => page.references === 2));
+});
+
+test("resident pose copies keep source order, overlap, stride and the shared frame budget", () => {
+  for (const stride of [9, 16]) {
+    const poses = Float32Array.from({ length: 6 * stride }, (_, i) => i);
+    const target = new Float32Array(poses.length);
+    const copies: number[][] = [];
+    const buffer = { size: target.byteLength };
+    const source = { size: poses.byteLength };
+    const stats = { uploadedBytes: 0, uploads: 0, hits: 0, savedDraws: 0 };
+    const gpu = Object.assign(Object.create(StreetWebgpuPreview.prototype), {
+      frame: 1,
+      initialSceneReady: true,
+      poseCopies: 0,
+      poseCopyBytes: 0,
+      visiblePoseRevision: 0,
+      instanceDrawStats: stats,
+      geometryBytes: 64,
+      geometryUploadBytes: streetWebgpuGeometryUploadBytesPerFrame,
+      residency: { geometryBytes: 64 },
+      mipEncoder: {
+        copyBufferToBuffer(
+          from: unknown,
+          start: number,
+          to: unknown,
+          offset: number,
+          size: number,
+        ) {
+          assert.equal(from, source);
+          assert.equal(to, buffer);
+          copies.push([start, offset, size]);
+          target.set(poses.subarray(start / 4, (start + size) / 4), offset / 4);
+        },
+      },
+    });
+    const geometry = {
+      poses: source,
+      poseSource: poses,
+      visiblePoses: { frame: 0, ranges: [], count: 0, buffer },
+    };
+    const ranges = [
+      { first: 3, count: 2 },
+      { first: 1, count: 3 },
+    ];
+    const select = () => gpu.packVisiblePoses(geometry, poses, stride, ranges);
+    const packed = select();
+    assert.equal(packed.count, 5);
+    assert.equal(select(), packed);
+    assert.deepEqual(
+      [...target.slice(0, 5 * stride)],
+      [...poses.slice(3 * stride, 5 * stride), ...poses.slice(stride, 4 * stride)],
+    );
+    assert.equal(gpu.packVisiblePoses(geometry, poses, stride, [...ranges].reverse()), undefined);
+    assert.equal(gpu.geometryBytes, 64);
+    assert.equal(gpu.poseCopyBytes, 5 * stride * 4);
+    assert.deepEqual(stats, { uploadedBytes: 0, uploads: 0, hits: 1, savedDraws: 2 });
+    gpu.frame++;
+    ranges[0].first = 5;
+    assert.equal(select(), undefined);
+    ranges[0].first = 2;
+    gpu.poseCopies = preparationLimits.maximumPoseCopiesPerFrame - 1;
+    assert.equal(select(), undefined);
+    gpu.poseCopies = 0;
+    gpu.poseCopyBytes = preparationLimits.maximumPoseCopyBytesPerFrame - 1;
+    assert.equal(select(), undefined);
+    gpu.poseCopyBytes = 0;
+    assert.equal(gpu.packVisiblePoses(geometry, poses.slice(), stride, ranges), undefined);
+    assert.equal(copies.length, 2);
+    assert.equal(select().revision, 2);
+    assert.equal(copies.length, 4);
+  }
 });

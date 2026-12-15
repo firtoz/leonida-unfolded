@@ -129,6 +129,7 @@ export type GpuGeometry = {
   bands?: { points: GPUBuffer; shape: GPUBuffer };
   poses?: GPUBuffer;
   poseStorage?: boolean;
+  poseSource?: Float32Array<ArrayBuffer>;
   visiblePoses?: {
     buffer: GPUBuffer;
     source: Float32Array<ArrayBuffer>;

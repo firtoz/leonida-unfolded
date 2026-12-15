@@ -232,6 +232,10 @@ export const streetWebgpuSceneBundle = { minimumDraws: 2, targetDraws: 12 } as c
 // Allow two 60 Hz refresh intervals before waking a stalled worker callback.
 export const streetWebgpuWorkerFrameWakeMilliseconds = 1000 / 30;
 export const streetWebgpuInstancePreparation = {
+  // Bound both the GPU copy bandwidth and host commands before falling
+  // back to direct draws or background packing.
+  maximumPoseCopyBytesPerFrame: 4 * 1024 * 1024,
+  maximumPoseCopiesPerFrame: 1024,
   maximumInputBytesPerBatch: 256 * 1024,
   movingInputBytesPerBatch: 64 * 1024,
   workerSourceCacheBytes: 4 * 1024 * 1024,

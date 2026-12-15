@@ -17,6 +17,7 @@ import type { StreetChunk } from "../assets/street-mesh";
 import {
   streetWebgpuDecalVertexLayout,
   streetWebgpuGeometryUploadBytesPerFrame,
+  streetWebgpuInstancePreparation as preparationLimits,
   streetWebgpuPlacedDecalGeometryHeadroomBytes,
   streetWebgpuAtlasOriginFloats,
   streetWebgpuOpacityByteScale,
@@ -551,8 +552,29 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     const additional = Math.max(0, bytes - (resident?.buffer.size ?? 0));
     if (!count || this.geometryBytes + additional > this.residency.geometryBytes) return;
     const canUpload = this.geometryUploadBytes + bytes <= streetWebgpuGeometryUploadBytesPerFrame;
-    let data: Float32Array<ArrayBuffer>;
-    if (this.usesAsyncInstancePreparation) {
+    // Preserve the exact ordered selection, including overlapping ranges
+    // and packed plant levels. A copy never alters the immutable pose input
+    // shared with shadow, focus and reflection passes.
+    const source =
+      this.initialSceneReady &&
+      !rendererReview.active &&
+      !this.inspection?.active &&
+      !this.meshDebugDraws &&
+      geometry.poseSource === poses &&
+      this.poseCopies + ranges.length <= preparationLimits.maximumPoseCopiesPerFrame &&
+      this.poseCopyBytes + bytes <= preparationLimits.maximumPoseCopyBytesPerFrame
+        ? geometry.poses
+        : undefined;
+    let data: Float32Array<ArrayBuffer> | undefined;
+    if (source) {
+      for (const range of ranges)
+        if (
+          range.first < 0 ||
+          range.count < 0 ||
+          (range.first + range.count) * stride > poses.length
+        )
+          return;
+    } else if (this.usesAsyncInstancePreparation) {
       const preparation = this.instancePreparation;
       if (!this.prepareInstancesThisFrame || !preparation) return;
       const packet = preparation.get(geometry, poses, stride, ranges);
@@ -594,10 +616,25 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
       geometry.bytes += additional;
       this.geometryBytes += additional;
     }
-    this.device.queue.writeBuffer(buffer, 0, data);
-    this.geometryUploadBytes += bytes;
-    this.instanceDrawStats.uploads++;
-    this.instanceDrawStats.uploadedBytes += bytes;
+    if (source) {
+      const encoder = (this.mipEncoder ??= this.device.createCommandEncoder({
+        label: "Explore uploads",
+      }));
+      const step = stride * Float32Array.BYTES_PER_ELEMENT;
+      let destination = 0;
+      for (const range of ranges) {
+        const size = range.count * step;
+        encoder.copyBufferToBuffer(source, range.first * step, buffer, destination, size);
+        destination += size;
+      }
+      this.poseCopyBytes += bytes;
+      this.poseCopies += ranges.length;
+    } else {
+      this.device.queue.writeBuffer(buffer, 0, data!);
+      this.geometryUploadBytes += bytes;
+      this.instanceDrawStats.uploads++;
+      this.instanceDrawStats.uploadedBytes += bytes;
+    }
     this.instanceDrawStats.savedDraws += ranges.length - 1;
     return (geometry.visiblePoses = {
       buffer,
@@ -626,16 +663,21 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
       (pendingTint?.byteLength ?? 0);
     if (!bytes) return true;
     if (!this.geometryRoom(bytes, placedDecal)) return false;
-    const upload = (data: Float32Array<ArrayBuffer> | Int16Array<ArrayBuffer>, storage = false) => {
+    const upload = (data: Float32Array<ArrayBuffer> | Int16Array<ArrayBuffer>, extraUsage = 0) => {
       const buffer = this.device.createBuffer({
         size: data.byteLength,
-        usage:
-          GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | (storage ? GPUBufferUsage.STORAGE : 0),
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | extraUsage,
       });
       this.device.queue.writeBuffer(buffer, 0, data);
       return buffer;
     };
-    if (pendingPoses) geometry.poses = upload(pendingPoses, geometry.poseStorage);
+    if (pendingPoses) {
+      geometry.poses = upload(
+        pendingPoses,
+        GPUBufferUsage.COPY_SRC | (geometry.poseStorage ? GPUBufferUsage.STORAGE : 0),
+      );
+      geometry.poseSource = pendingPoses;
+    }
     if (pendingTangents) geometry.tangents = upload(pendingTangents);
     if (pendingTint) geometry.packedVegetationTint = upload(pendingTint);
     this.accountGeometryUpload(geometry, bytes, placedDecal);

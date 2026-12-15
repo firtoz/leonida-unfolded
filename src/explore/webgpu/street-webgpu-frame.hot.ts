@@ -197,6 +197,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     this.portalIndex = 0;
     this.boundPortalIndex = 0;
     this.geometryUploadBytes = 0;
+    this.poseCopyBytes = this.poseCopies = 0;
     this.textureUploadBytes = 0;
     this.deferredUpload = false;
     this.reclaimGeometryBytes = 0;
