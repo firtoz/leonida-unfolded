@@ -848,10 +848,13 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
     if (patch.count) {
       const bytes = patch.count * word;
       if (this.geometryUploadBytes + bytes > streetWebgpuGeometryUploadBytesPerFrame) return;
-      const scratch = terrainIndexScratch(batch, patch.count);
-      const count = updateTerrainTableIndices(scratch, batch, inputs, patch.start, patch.end);
-      if (count === undefined) return;
-      this.device.queue.writeBuffer(batch.indices, patch.offset * word, scratch, 0, count);
+      if (!this.terrainIndexScatter?.queue(this.frame, this.geometry, batch, inputs, patch)) {
+        const scratch = terrainIndexScratch(batch, patch.count);
+        const count = updateTerrainTableIndices(scratch, batch, inputs, patch.start, patch.end);
+        if (count === undefined) return;
+        this.device.queue.writeBuffer(batch.indices, patch.offset * word, scratch, 0, count);
+      }
+      // Keep the same logical work budget and depth invalidation for both paths.
       this.geometryUploadBytes += bytes;
     }
     batch.inputs = inputs;

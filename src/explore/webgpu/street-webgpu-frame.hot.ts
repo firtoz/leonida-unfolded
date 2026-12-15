@@ -731,6 +731,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     const uploads = () =>
       (this.mipEncoder ??= this.device.createCommandEncoder({ label: "Explore uploads" }));
     this.vertexPacker.flushBaseBatch(uploads);
+    this.terrainIndexScatter?.encode(uploads);
     this.canopyCulling?.encode(uploads);
     this.plantSelection?.encode(uploads);
     this.pass.end();

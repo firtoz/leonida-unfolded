@@ -379,6 +379,17 @@ export const streetWebgpuTerrainBatchStreaming = {
   spareAtlasOrigins: 16,
   admissionsPerFrame: 1,
 } as const;
+export const streetWebgpuTerrainScatter = {
+  workgroup: 128,
+  // Direct writes are cheaper for small patches, especially when a patch
+  // changes sources and needs several dispatches.
+  minimumIndicesPerDispatch: 8192,
+  maxDispatches: 128,
+  // One aligned uniform slot covers several source ranges from the same mesh.
+  rangesPerDispatch: 16,
+  wordsPerRange: 4,
+  packed16Bit: 0x80000000,
+} as const;
 export const streetWebgpuUnifiedTerrain = {
   tableBinding: 2,
   samplerBinding: 3,

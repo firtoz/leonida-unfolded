@@ -8,6 +8,7 @@ import { rendererReview } from "../src/explore/inspection/street-renderer-review
 import { StreetFrameInspectorTextureReader } from "../src/explore/inspection/street-frame-inspector-texture";
 import { StreetWebgpuAntialiasingPass } from "../src/explore/webgpu/street-webgpu-antialiasing";
 import { createTextureFeedbackPipeline } from "../src/explore/webgpu/street-webgpu-texture-feedback";
+import { createTerrainScatterPipeline } from "../src/explore/webgpu/street-webgpu-terrain-scatter";
 import { createOceanPipelines } from "../src/explore/webgpu/street-webgpu-ocean";
 import { createWaterSelectionPipeline } from "../src/explore/webgpu/street-webgpu-water-selection";
 import { createTerrainLipPipeline } from "../src/explore/webgpu/street-webgpu-terrain-lips";
@@ -141,6 +142,7 @@ await createOpaqueSelectionPipeline(device);
 new StreetWebgpuSolidDepth(device, standIn());
 new StreetWebgpuMeshMap(device, canvas, standIn(), standIn());
 await createTextureFeedbackPipeline(device);
+await createTerrainScatterPipeline(device);
 await createOceanPipelines(device);
 await createWaterSelectionPipeline(device);
 await createTerrainLipPipeline(device);

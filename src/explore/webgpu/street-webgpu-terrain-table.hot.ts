@@ -1,5 +1,6 @@
 import type { StreetChunk } from "../assets/street-mesh";
 import { terrainIndexExtent } from "../terrain/street-terrain-index-bounds";
+import { terrainIndexStorageUsage } from "./street-webgpu-terrain-scatter";
 import {
   streetWebgpuAtlasOriginFloats,
   streetWebgpuRoadVertexLayout,
@@ -323,7 +324,7 @@ export function uploadTerrainTable(
   });
   const indices = device.createBuffer({
     size: plan.sizes.indices,
-    usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+    usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST | terrainIndexStorageUsage(),
     mappedAtCreation: true,
   });
   const table = device.createBuffer({
@@ -426,10 +427,9 @@ export function residentTerrainTableBlock(
   return table.byVertices.get(vertices)?.get(terrainBlockKey(row, projected, singleSided));
 }
 
-// Repack just the selected indices if their original vertices and material rows
-// are already resident. The order of primitives is the order of the current draws.
-export function updateTerrainTableIndices(
-  output: Uint32Array,
+// Validate the complete patch before any CPU writes or GPU dispatches.
+export function terrainTableIndexBlocks(
+  capacity: number,
   table: TerrainTableIndex,
   inputs: readonly TerrainTableInput[],
   start = 0,
@@ -439,7 +439,7 @@ export function updateTerrainTableIndices(
   let next = 0;
   for (let i = start; i < end; i++) {
     const input = inputs[i];
-    if (next + input.count > output.length) return;
+    if (next + input.count > capacity) return;
     const block = residentTerrainTableBlock(
       table,
       input.vertices,
@@ -453,7 +453,19 @@ export function updateTerrainTableIndices(
     selected.push(block);
     next += input.count;
   }
-  next = 0;
+  return selected;
+}
+
+export function updateTerrainTableIndices(
+  output: Uint32Array,
+  table: TerrainTableIndex,
+  inputs: readonly TerrainTableInput[],
+  start = 0,
+  end = inputs.length,
+) {
+  const selected = terrainTableIndexBlocks(output.length, table, inputs, start, end);
+  if (!selected) return;
+  let next = 0;
   for (let at = start; at < end; at++) {
     const input = inputs[at];
     const block = selected[at - start];

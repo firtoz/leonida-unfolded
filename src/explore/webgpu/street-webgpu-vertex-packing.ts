@@ -8,6 +8,7 @@ import {
   streetWebgpuVertexLayout as baseLayout,
   streetWebgpuOpacityByteScale,
 } from "./street-webgpu-constants";
+import { terrainIndexStorageUsage } from "./street-webgpu-terrain-scatter";
 
 const wordBytes = Uint32Array.BYTES_PER_ELEMENT;
 const growCapacity = (required: number, ceiling = config.batchLimitBytes) =>
@@ -500,7 +501,9 @@ export class StreetWebgpuVertexPacker {
           usage:
             GPUBufferUsage.INDEX |
             GPUBufferUsage.COPY_DST |
-            (request.mesh.kind === "terrain" ? GPUBufferUsage.COPY_SRC : 0),
+            (request.mesh.kind === "terrain"
+              ? GPUBufferUsage.COPY_SRC | terrainIndexStorageUsage()
+              : 0),
         },
       ]);
       if (!buffers) return null;

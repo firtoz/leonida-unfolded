@@ -9,6 +9,11 @@ import { ResidencyPressure } from "./street-webgpu-pressure";
 import { installRendererMethods } from "../renderer-methods";
 import { StreetWebgpuPipelineTimer } from "./street-webgpu-pipeline-timer";
 import type { TerrainTableMaterial, TerrainTableTexture } from "./street-webgpu-terrain-table.hot";
+import {
+  createTerrainScatterPipeline,
+  terrainIndexStorageUsage,
+} from "./street-webgpu-terrain-scatter";
+import { StreetTerrainIndexScatter } from "./street-webgpu-terrain-scatter.hot";
 import type { StreetWebgpuTerrainInputs } from "./street-webgpu-terrain";
 import type { StreetSceneDraws } from "../inspection/street-draw-chart";
 import type {
@@ -209,6 +214,7 @@ export class StreetWebgpuPreview {
     };
   };
   readonly terrainTableBatches = new Set<ResidentTerrainTable>();
+  terrainIndexScatter?: StreetTerrainIndexScatter;
   terrainTableRebuilt = false;
   terrainTableTextureBytes = 0;
   readonly terrainTableTextures = new Map<GPUTexture, { references: number; bytes: number }>();
@@ -581,6 +587,11 @@ export class StreetWebgpuPreview {
       const preview = new StreetWebgpuPreview(...resources.constructorArgs);
       preview.inspectionDescriptors = resources.descriptors;
       preview.terrainTablePipeline = resources.terrainTablePipeline;
+      if (preview.terrainTablePipeline && terrainIndexStorageUsage()) {
+        const pipeline = await createTerrainScatterPipeline(preview.device).catch(() => undefined);
+        if (pipeline)
+          preview.terrainIndexScatter = new StreetTerrainIndexScatter(preview.device, pipeline);
+      }
       preview.overviewBatchPipeline = resources.overviewBatchPipeline;
       preview.terrainCellBatchPipeline = resources.terrainCellBatchPipeline;
       preview.orderedSurfacePipelines = resources.orderedSurfacePipelines;
@@ -856,6 +867,7 @@ export class StreetWebgpuPreview {
     this.terrainNoise.destroy();
     this.foliageCoverage?.dispose();
     for (const batch of this.terrainTableBatches) this.releaseTerrainTable(batch);
+    this.terrainIndexScatter?.dispose();
     this.releaseTerrainCellBatch();
     this.pendingTerrain = undefined;
     this.pendingOrderedMeshes = undefined;

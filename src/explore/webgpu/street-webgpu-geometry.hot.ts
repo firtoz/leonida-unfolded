@@ -2,6 +2,7 @@ import type { StreetScenePass } from "./street-webgpu-scene-bundles.hot";
 import type { MeshRequest } from "./street-webgpu-geometry-admission.hot";
 import { streetRendererTrace } from "../inspection/street-pipeline-trace";
 import { rendererReview } from "../inspection/street-renderer-review";
+import { terrainIndexStorageUsage } from "./street-webgpu-terrain-scatter";
 import { withinGarageSideOfExit } from "../streaming/street-garage-streaming";
 import { sameStreetInstanceRanges } from "../world/street-visible-instances";
 import type { StreetStreamView } from "../streaming/street-priority";
@@ -332,7 +333,7 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
         usage:
           GPUBufferUsage.INDEX |
           (writeIndices ? GPUBufferUsage.COPY_DST : 0) |
-          (mesh.kind === "terrain" ? GPUBufferUsage.COPY_SRC : 0),
+          (mesh.kind === "terrain" ? GPUBufferUsage.COPY_SRC | terrainIndexStorageUsage() : 0),
         mappedAtCreation: !writeIndices,
       });
     if (request?.indices && indexData.byteLength !== indexBytes) {
