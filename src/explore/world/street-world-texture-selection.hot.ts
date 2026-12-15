@@ -1,4 +1,5 @@
 import { streetTexturePriority } from "./street-texture-priority.hot";
+import { StreetMaterialMap } from "./street-world-material-map.hot";
 import { streetImposterBandGeometry } from "../foliage/street-imposter-constants";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import {
@@ -626,7 +627,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     const objectNormals = new Map(sampledCutoutNormals);
     const layeredMaterials: { ids: string[]; score: number; focus?: number }[] = [];
     const onScreen = streetFrustum(camera);
-    const mipTargets = new Map<string, number>();
+    const mipTargets = new StreetMaterialMap<string, number>();
     function materialScore(bounds: Bounds, range: number, visible: boolean) {
       const [x0, y0, z0, x1, y1, z1] = bounds;
       const dx = x1 - x0,
@@ -1211,12 +1212,11 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
           this.textures.get(texture) !== null
         ) {
           const range = extent ? streetDistance(extent, eye) : objectRange;
-          if (
-            nativeRenderer &&
-            inFrame &&
-            texture.startsWith("0x") &&
-            mipTargets.get(texture) !== streetBudgets.materialSide
-          ) {
+          const requestedSide =
+            nativeRenderer && inFrame && texture.startsWith("0x")
+              ? (mipTargets.get(texture) ?? 0)
+              : undefined;
+          if (requestedSide !== undefined && requestedSide !== streetBudgets.materialSide) {
             const ordinary =
               !overlay &&
               !authored &&
@@ -1234,7 +1234,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
                   projectedBounds,
                 )
               : streetBudgets.materialSide;
-            mipTargets.set(texture, Math.max(mipTargets.get(texture) ?? 0, target));
+            mipTargets.set(texture, Math.max(requestedSide, target));
           }
           const score =
             (extent ? materialScore(extent, range, inFrame) + objectScore * 0.08 : objectScore) *

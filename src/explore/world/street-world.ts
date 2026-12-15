@@ -255,7 +255,7 @@ export class StreetWorld {
     width: number;
     height: number;
   };
-  materialMipTargets = new Map<string, number>();
+  materialMipTargets = new StreetMaterialMap<string, number>();
   readonly materialMipAttempts = new WeakMap<StreetTextureHandle, number>();
   readonly materialMipUpgrades = new Map<string, number>();
   textureProjections?: {

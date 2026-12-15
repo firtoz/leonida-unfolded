@@ -41,6 +41,9 @@ import {
 // bindings use revisions so deletion plus replacement at the same size
 // also invalidates a completed pass.
 export type SettledTextureRequests = {
+  complete: boolean;
+  preview: StreetWorld["webgpuPreview"];
+  targetRevision: number;
   materials: TexturePlan;
   ground: TexturePlan;
   terrain: Set<string>;
@@ -53,16 +56,31 @@ export type SettledTextureRequests = {
   canopyRevision: number;
 };
 
-function idleTextureRequests(world: StreetWorld) {
+function idleMaterialRequests(world: StreetWorld) {
   return (
     !world.loading &&
     !world.textureSelectionDirty &&
     !world.pending.size &&
-    !world.groundPending.size &&
-    !world.terrainPending.size &&
-    !world.canopyPending.size &&
     !streetRendererTrace &&
-    world.usesNativeRenderer
+    world.usesNativeRenderer &&
+    world.webgpuPreview?.acceptsStreamingSources === true &&
+    world.materialMipTargets.revision !== undefined
+  );
+}
+
+function idleOtherRequests(world: StreetWorld) {
+  return !world.groundPending.size && !world.terrainPending.size && !world.canopyPending.size;
+}
+
+function sameMaterialRequests(world: StreetWorld, settled: SettledTextureRequests) {
+  return (
+    settled.materials === world.materialPlan &&
+    settled.preview === world.webgpuPreview &&
+    settled.targets === world.materialMipTargets &&
+    settled.targetRevision === world.materialMipTargets.revision &&
+    settled.materialRevision === world.textures.revision &&
+    settled.closeRevision === world.closeTextures.revision &&
+    idleMaterialRequests(world)
   );
 }
 
@@ -801,6 +819,10 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
       });
     }
     if (ground) return;
+    // Terrain, ground and canopy reads do not change material mip demand.
+    // Service pages and ordinary reads first, including any canceled reads.
+    const settled = this.settledTextureRequests;
+    if (settled && plan === this.materialPlan && sameMaterialRequests(this, settled)) return;
     for (const [id, target] of this.materialMipTargets) {
       if (scheduled() >= parallel) break;
       if (pending.has(id) || !plan.wanted.has(id)) continue;
@@ -830,29 +852,29 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
   requestPlannedTextures() {
     const settled = this.settledTextureRequests;
     if (
-      settled &&
-      settled.materials === this.materialPlan &&
+      settled?.complete &&
+      sameMaterialRequests(this, settled) &&
       settled.ground === this.groundPlan &&
       settled.terrain === this.terrainWanted &&
       settled.canopy === this.canopyWanted &&
-      settled.targets === this.materialMipTargets &&
-      settled.materialRevision === this.textures.revision &&
-      settled.closeRevision === this.closeTextures.revision &&
       settled.groundRevision === this.groundTextures.revision &&
       settled.terrainRevision === this.terrainTextures.revision &&
       settled.canopyRevision === this.canopyTextures.revision &&
-      idleTextureRequests(this)
+      idleOtherRequests(this)
     )
       return;
     if (this.groundPlan) this.requestTextureSet(true, this.groundPlan);
     this.requestTerrainTextures();
     if (this.materialPlan) this.requestTextureSet(false, this.materialPlan);
     this.requestCanopyTextures();
-    // Only a full pass with no outstanding reads is reusable. Native
-    // residency and refinement run independently after this call.
+    // A partial pass can only skip the mip sweep. Recheck all other
+    // lanes once their last read completes, even after a cancellation.
     this.settledTextureRequests =
-      this.materialPlan && this.groundPlan && idleTextureRequests(this)
+      this.materialPlan && this.groundPlan && idleMaterialRequests(this)
         ? {
+            complete: idleOtherRequests(this),
+            preview: this.webgpuPreview,
+            targetRevision: this.materialMipTargets.revision,
             materials: this.materialPlan,
             ground: this.groundPlan,
             terrain: this.terrainWanted,

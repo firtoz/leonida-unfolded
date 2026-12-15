@@ -6,6 +6,7 @@ import {
 } from "../src/explore/terrain/street-terrain-material";
 import { nativeCanopyAtlasPrefix } from "../src/explore/foliage/street-canopy-atlas";
 import { StreetWorld } from "../src/explore/world/street-world";
+import { StreetMaterialMap } from "../src/explore/world/street-world-material-map.hot";
 import type { TexturePlan } from "../src/explore/world/street-world-types";
 
 function plan(ids: string[] = []): TexturePlan {
@@ -89,12 +90,21 @@ test("material upgrades, terrain pages and replacements cannot be hidden by a co
     authoredMips: true,
   });
   world.materialPlan = plan([color]);
+  world.materialMipTargets.set(color, 64);
   run();
   expect(run()).toBe(0);
-  world.materialMipTargets = new Map([[color, 256]]);
+  world.materialMipTargets.set(color, 256);
   expect(run()).toBe(2);
   expect(requests).toEqual([[color, false, 256]]);
+  world.pending.delete(color);
+  world.materialMipUpgrades.delete(color);
+  expect(run()).toBe(2);
+  expect(requests).toEqual([
+    [color, false, 256],
+    [color, false, 256],
+  ]);
   world.pending.clear();
+  world.materialMipUpgrades.delete(color);
   world.materialMipAttempts.set(current, 256);
   run();
   expect(run()).toBe(0);
@@ -111,7 +121,7 @@ test("material upgrades, terrain pages and replacements cannot be hidden by a co
   expect(world.terrainPageSchedulingActive).toBe(true);
   world.textures.delete(page);
   expect(run()).toBe(2);
-  expect(requests.map(([id]) => id)).toEqual([color, page, page]);
+  expect(requests.map(([id]) => id)).toEqual([color, color, page, page]);
 });
 
 test("loading, pending reads, dirty selections and traces continue servicing the queues", () => {
@@ -150,4 +160,84 @@ test("loading, pending reads, dirty selections and traces continue servicing the
   Object.assign(world, { webgpuPreview: undefined });
   expect(run()).toBe(2);
   expect(run()).toBe(2);
+});
+
+class ObservedTargets extends StreetMaterialMap<string, number> {
+  sweeps = 0;
+  override [Symbol.iterator]() {
+    this.sweeps++;
+    return super[Symbol.iterator]();
+  }
+}
+
+test("quiet material mips still allow other lanes to fill and retry canceled reads", () => {
+  const { world, requests, run } = fixture();
+  const targets = new ObservedTargets();
+  world.materialMipTargets = targets;
+  world.terrainPending.add("busy");
+  expect(run()).toBe(2);
+  world.groundPlan = plan(["ground"]);
+  expect(run()).toBe(2);
+  world.groundPending.clear();
+  world.terrainPending.clear();
+  expect(run()).toBe(2);
+  expect(requests).toEqual([
+    ["ground", true, undefined],
+    ["ground", true, undefined],
+  ]);
+  world.groundTextures.set("ground", texture());
+  world.groundPending.clear();
+  expect(run()).toBe(2);
+  expect(run()).toBe(0);
+  expect(targets.sweeps).toBe(1);
+});
+
+test("only the active, unchanged material plan can skip mip work", () => {
+  const { world, run } = fixture();
+  const targets = new ObservedTargets();
+  world.materialMipTargets = targets;
+  world.canopyPending.add("busy");
+  let sweeps = 0;
+  const expectSweep = () => {
+    run();
+    expect(targets.sweeps).toBe(++sweeps);
+  };
+  expectSweep();
+  run();
+  expect(targets.sweeps).toBe(sweeps);
+  world.requestTextureSet(false, plan());
+  expect(targets.sweeps).toBe(++sweeps);
+  world.materialPlan = plan();
+  expectSweep();
+  targets.set("color", 64);
+  expectSweep();
+  targets.set("color", 256);
+  expectSweep();
+  targets.clear();
+  expectSweep();
+  world.textures.set("color", texture());
+  expectSweep();
+  world.textures.set("color", texture());
+  expectSweep();
+  world.closeTextures.set("color", texture());
+  expectSweep();
+  world.closeTextures.delete("color");
+  expectSweep();
+  world.textureSelectionDirty = "camera";
+  expectSweep();
+  world.textureSelectionDirty = false;
+  expectSweep();
+  world.pending.add("pending");
+  expectSweep();
+  world.pending.clear();
+  expectSweep();
+  const preview = { acceptsStreamingSources: true };
+  Object.assign(world, { webgpuPreview: preview });
+  expectSweep();
+  preview.acceptsStreamingSources = false;
+  expectSweep();
+  preview.acceptsStreamingSources = true;
+  expectSweep();
+  run();
+  expect(targets.sweeps).toBe(sweeps);
 });
