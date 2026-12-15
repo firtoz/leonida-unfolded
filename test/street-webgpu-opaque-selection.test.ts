@@ -3,11 +3,15 @@ import type { StreetOpaqueBlock } from "../src/explore/webgpu/street-webgpu-reso
 import { StreetOpaqueSelection } from "../src/explore/webgpu/street-webgpu-opaque-selection.hot";
 import { streetWebgpuOpaqueSelection as layout } from "../src/explore/webgpu/street-webgpu-constants";
 
-function block(n: number) {
+function block(n: number): StreetOpaqueBlock {
+  const draw = { first: 45, count: 6 } as StreetOpaqueBlock["draws"][number];
   return {
     bounds: Array(n).fill([-1, -2, -3, 1, 2, 3]),
-    draws: Array(n).fill({ first: 45, count: 6 }),
-  } as StreetOpaqueBlock;
+    draws: Array<StreetOpaqueBlock["draws"][number]>(n).fill(draw),
+    indexCount: n * draw.count,
+    textured: n,
+    lastSpan: n - 1,
+  };
 }
 
 test("active opaque ranges stay compact while immutable bounds keep their GPU addresses", () => {

@@ -168,7 +168,8 @@ test("single-mip BC1 material reads its first block rather than the packed tail"
   const loader = new StreetTextures(new Map(), new Map([[path, pack]]));
   const key = "terrain-layer:color:" + id;
   const image = await loader.image(key, false);
-  expect(image?.rgba.every((value) => value === 255)).toBeTrue();
+  if (!image) throw new Error("Missing terrain color layer");
+  expect(image.rgba.every((value) => value === 255)).toBeTrue();
   const tint = await loader.image(`terrain-layer:tint:${id}`, false);
   expect(tint).toEqual({ ...image, baseLevelOnly: true });
 
@@ -494,7 +495,7 @@ test("BC1 GPU materials preserve authored mip coordinates and cutout alpha", asy
       [16, 16, 128],
     ],
   );
-  expect(blocks?.alphaCutout).toBeTrue();
+  expect(blocks && "alphaCutout" in blocks && blocks.alphaCutout).toBeTrue();
   expect(view(blocks!.levels[0].blocks).getUint16(32 * 8, true)).toBe(0x001f);
   expect(view(blocks!.levels[2].blocks).getUint16(0, true)).toBe(0x07e0);
   expect((await source.image(id, false))?.rgba[4 * 128 + 3]).toBe(0);
