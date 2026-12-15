@@ -278,15 +278,22 @@ test("indirect replay retains the argument address across updates and resets on 
   expect(run(paint(commands, 0)).executed).toBe(0);
 });
 
+// A pass trace consumes only the pipeline, material and index range.
+function opaqueBlock(
+  [first, count]: [number, number],
+  [next, length]: [number, number],
+): StreetOpaqueBlock {
+  type Draw = StreetOpaqueBlock["draws"][number];
+  const draws: readonly Pick<Draw, "pipeline" | "group" | "first" | "count">[] = [
+    { pipeline: alternate.pipeline, group: alternate.group, first, count },
+    { pipeline: ordinary.pipeline, group: ordinary.group, first: next, count: length },
+  ];
+  return { draws: draws as readonly Draw[], indexCount: count + length, textured: 2, lastSpan: 1 };
+}
+
 test("opaque block replay uses the first material and leaves the final bindings for later draws", () => {
   const run = setup();
-  const block = (first: number) =>
-    ({
-      draws: [
-        { pipeline: alternate.pipeline, group: alternate.group, first, count: 3 },
-        { pipeline: ordinary.pipeline, group: ordinary.group, first: 3, count: 6 },
-      ],
-    }) as StreetOpaqueBlock;
+  const block = (first: number) => opaqueBlock([first, 3], [3, 6]);
   const initial = block(0),
     next = block(9);
   const paint = (current: StreetOpaqueBlock) => (pass: StreetScenePass) => {
@@ -310,12 +317,7 @@ test("opaque selection splits once, preserves stencil and bindings and keeps rej
     } as unknown as GPUDevice,
     "bgra8unorm",
   );
-  const block = {
-    draws: [
-      { pipeline: alternate.pipeline, group: alternate.group, first: 3, count: 6 },
-      { pipeline: ordinary.pipeline, group: ordinary.group, first: 12, count: 9 },
-    ],
-  } as StreetOpaqueBlock;
+  const block = opaqueBlock([3, 6], [12, 9]);
   const commands = resources("selection").buffer;
   const stride = streetWebgpuOpaqueSelection.commandBytes;
   for (const start of [0, 0, 4, 4]) {
@@ -375,4 +377,21 @@ test("opaque selection splits once, preserves stencil and bindings and keeps rej
     expect([...before.draws, ...after.draws]).toEqual(expected.draws);
     expect(pass.selectsOpaque).toBeFalse();
   }
+});
+
+test("a non-indexed sky draw uses its own pipeline immediately after a retained opaque block", () => {
+  const run = setup();
+  const block = opaqueBlock([0, 3], [3, 6]);
+  const paint = (pass: StreetScenePass) => {
+    bind(pass);
+    pass.setBindGroup(1, ordinary.group);
+    pass.drawIndexed(3);
+    pass.drawOpaqueBlock!(block);
+    pass.setPipeline(sky.pipeline);
+    pass.setBindGroup(0, sky.group);
+    pass.draw(3);
+    pass.end();
+  };
+  expect(run(paint).executed).toBe(0);
+  expect(run(paint).executed).toBe(3);
 });

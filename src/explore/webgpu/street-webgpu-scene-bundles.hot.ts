@@ -324,6 +324,8 @@ export class StreetSceneBundles implements StreetScenePass {
   draw(count: number) {
     this.finishBatch();
     const pass = this.pass!;
+    // The sky pass supplies its own bindings after the final opaque block.
+    this.state.block = undefined;
     this.state.bind(pass, this.previous);
     pass.draw(count);
     this.previous = undefined;
