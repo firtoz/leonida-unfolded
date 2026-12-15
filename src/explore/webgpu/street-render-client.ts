@@ -18,6 +18,7 @@ import {
   type StreetViewSource,
 } from "../view/street-view";
 import { headingDegrees } from "../view/street-destination";
+import { streetRenderEnvironment } from "./street-render-environment";
 import { rendererReview } from "../inspection/street-renderer-review";
 
 type Ready = Extract<StreetRenderWorkerReply, { kind: "ready" }>;
@@ -330,6 +331,7 @@ export async function mountStreetRenderWorker(
       );
     };
     const local = {
+      ...streetRenderEnvironment(invoke, signal),
       dispose,
       savePose: () => pose,
       destination: () => destination,
