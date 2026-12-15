@@ -3,8 +3,11 @@ import { emptyBounds, extendBounds, type Bounds } from "../src/map/native-spatia
 import type { StreetChunk } from "../src/explore/assets/street-mesh";
 import { streetFocusPriority, streetFrustum } from "../src/explore/streaming/street-priority";
 import { streetAffineInstanceLayout } from "../src/explore/world/street-instance-layout";
+import { prepareStreetChunkPainter } from "../src/explore/world/street-world-chunk-pass.hot";
+import type { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
 import { StreetWorld } from "../src/explore/world/street-world";
 import { vegetationDistance } from "../src/explore/foliage/street-vegetation";
+import { plantLevelSettings } from "../src/explore/foliage/street-plant-level-constants";
 import { nativeCanopyAtlasPrefix } from "../src/explore/foliage/street-canopy-atlas";
 
 function packed(id: string, offset: number): StreetChunk {
@@ -377,4 +380,116 @@ test("fallback atlases preserve ordinary clipping and recheck readiness without 
   expect(remaining.ranges()).toEqual([{ first: last, count: 1 }]);
   expect(tiles.ranges()).toEqual(direct);
   expect(tiles.excluding(new Set())!.ranges()).toEqual(direct);
+});
+
+test("installed canopy cards keep their live crop, fade, detail and atlas during replay", () => {
+  const world = new StreetWorld(
+    null,
+    [0, 0, 0],
+    () => {},
+    () => {},
+  );
+  type Draw = Parameters<StreetWebgpuPreview["drawCanopy"]>;
+  const calls: Draw[] = [];
+  let ready = true;
+  type Frame = Parameters<typeof prepareStreetChunkPainter>[0];
+  const preview: Partial<StreetWebgpuPreview> = {
+    hasDetailedCanopyInput: () => true,
+    wantsVisibleColorTexture: () => true,
+    drawCanopy(...inputs: Draw) {
+      calls.push(inputs);
+      return ready;
+    },
+  } satisfies Pick<
+    StreetWebgpuPreview,
+    "hasDetailedCanopyInput" | "drawCanopy" | "wantsVisibleColorTexture"
+  >;
+  const setup: Partial<Frame> = {
+    preview: preview as StreetWebgpuPreview,
+    placedCanopyChildren: new Set(),
+    hasVisibleCanopyDetail: () => true,
+    draws: 0,
+    vegetationDraws: 0,
+    textured: 0,
+    drawableCanopy: new Map(),
+  };
+  const frame = setup as Frame;
+  const draw = prepareStreetChunkPainter(frame);
+  type Item = Parameters<typeof draw>[0];
+  for (const parent of [true, false]) {
+    const mesh = canopy(parent ? "parent" : "packed");
+    if (parent) {
+      delete mesh.packedSlodCenter;
+      mesh.packedPlantFade = true;
+      mesh.vegetationLod = {
+        key: mesh.id,
+        count: 194,
+        level: 1,
+        fallback: true,
+        instanceSlots: true,
+      };
+    }
+    const chunk = world.locate(mesh);
+    expect(Boolean(parent ? chunk.parentCanopy : chunk.packedCanopy)).toBeTrue();
+    const atlas = nativeCanopyAtlasPrefix + mesh.id;
+    const inputs = chunk.drawColorRoutes;
+    let checks = 0;
+    Object.defineProperty(chunk, "drawColorRoutes", {
+      get: () => {
+        checks++;
+        return inputs;
+      },
+    });
+    const tiles = parent ? ({} as Item["parentTiles"]) : undefined;
+    const gpu = { instanceMode: 1 } as Item["gpu"];
+    const ranges = parent ? undefined : [{ first: 4, count: 2 }];
+    const paint = (extra?: Partial<Item>) => {
+      calls.length = 0;
+      world.frame++;
+      draw.call(world, {
+        chunk,
+        gpu,
+        foliage: true,
+        parentTiles: tiles,
+        colorRanges: ranges,
+        from: 30,
+        to: 42,
+        linear: 1,
+        cropStart: 4,
+        cropEnd: 18,
+        ...extra,
+      } as Item);
+    };
+    const color = { webgl: null };
+    world.canopyTextures.set(atlas, color);
+    ready = true;
+    paint();
+    const mode = parent ? plantLevelSettings.packedFadeMode : 1;
+    expect(calls).toEqual([[mesh, 0, 6, color, ranges, [30, 42, mode], 4, 18, false, true, tiles]]);
+    expect(gpu.opaqueCoverageFrame).toBe(world.frame);
+    expect(checks).toBe(0);
+    ready = false;
+    paint();
+    expect(gpu.opaqueCoverageFrame).not.toBe(world.frame);
+    world.canopyTextures.delete(atlas);
+    paint();
+    expect(calls).toHaveLength(0);
+    const next = { webgl: null };
+    world.canopyTextures.set(atlas, next);
+    ready = true;
+    paint();
+    expect(calls[0][3]).toBe(next);
+    expect(gpu.opaqueCoverageFrame).toBe(world.frame);
+    ready = false;
+    paint({ handoffParent: chunk });
+    expect(world.nativeLodHandoffInputs.has(next)).toBeTrue();
+    ready = true;
+    frame.placedCanopyChildren.add(chunk);
+    paint({ colorRanges: [{ first: 7, count: 1 }] });
+    expect(frame.drawableCanopy.get(chunk)?.ranges).toEqual([{ first: 7, count: 1 }]);
+    frame.placedCanopyChildren.delete(chunk);
+  }
+  expect(frame.draws).toBe(12);
+  expect(frame.vegetationDraws).toBe(10);
+  expect(frame.textured).toBe(10);
 });

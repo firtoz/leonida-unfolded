@@ -214,6 +214,40 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
     coveredOverviewCells,
   } = frameVariables;
   const replay = new StreetObjectReplay(frameVariables);
+  function paintCanopy(
+    renderer: StreetWebgpuPreview,
+    item: PrepareStreetChunkPainterChunk,
+    first: number,
+    count: number,
+    texture: StreetTextureHandle,
+    ranges: InstanceRange[] | undefined,
+    fade: readonly [number, number, number] | undefined,
+  ) {
+    const { chunk, parentTiles } = item;
+    return renderer.drawCanopy(
+      chunk.mesh,
+      first,
+      count,
+      texture,
+      ranges,
+      fade,
+      item.cropStart,
+      item.cropEnd,
+      Boolean(
+        chunk.mesh.canopyExtents &&
+        (rendererReview.canopyCrop || rendererReview.canopyBands) &&
+        streetDistance(chunk.bounds, eye) <
+          Math.max(
+            streetImposterBandGeometry.distanceFloorMeters,
+            (chunk.bounds[5] - chunk.bounds[2]) * streetImposterBandGeometry.heightMultiplier,
+          ) **
+            2,
+      ),
+      renderer.hasDetailedCanopyInput(texture) &&
+        hasVisibleCanopyDetail(chunk, parentTiles ?? ranges),
+      parentTiles,
+    );
+  }
   function paintChunk(
     this: StreetWorld,
     chunkVariables: PrepareStreetChunkPainterChunk,
@@ -240,8 +274,6 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
       skylineState,
       colorRanges: allColorRanges,
       parentTiles,
-      cropStart,
-      cropEnd,
       webglSkylineCovered,
       skylineMesh,
       handoffParent,
@@ -292,7 +324,6 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
         ? previewOpaque
         : undefined;
     if (parentTiles && !nativeCanopy) colorRanges = parentTiles.ranges();
-    let detailedCanopy: boolean | undefined;
     const previewProp =
       previewOpaque &&
       nativeSurface === "object" &&
@@ -375,29 +406,14 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
               coarseSkyline,
             )
           : nativeCanopy && texture && !projected
-            ? nativeCanopy.drawCanopy(
-                chunk.mesh,
+            ? paintCanopy(
+                nativeCanopy,
+                chunkVariables,
                 first,
                 count,
                 texture,
                 colorRanges,
                 vegetationFade,
-                cropStart,
-                cropEnd,
-                Boolean(
-                  chunk.mesh.canopyExtents &&
-                  (rendererReview.canopyCrop || rendererReview.canopyBands) &&
-                  streetDistance(chunk.bounds, eye) <
-                    Math.max(
-                      streetImposterBandGeometry.distanceFloorMeters,
-                      (chunk.bounds[5] - chunk.bounds[2]) *
-                        streetImposterBandGeometry.heightMultiplier,
-                    ) **
-                      2,
-                ),
-                nativeCanopy.hasDetailedCanopyInput(texture) &&
-                  (detailedCanopy ??= hasVisibleCanopyDetail(chunk, parentTiles ?? colorRanges)),
-                parentTiles,
               )
             : propDraw
               ? previewProp?.drawProp(
@@ -1855,6 +1871,33 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
   return function paintVisibleChunk(this: StreetWorld, item: PrepareStreetChunkPainterChunk) {
     const { chunk, gpu } = item;
     const { mesh } = chunk;
+    // Installed cards have a single cutout atlas and no dependent layers.
+    // Preserve the ordinary painter for missing inputs and coverage handoffs.
+    if (
+      item.foliage &&
+      (chunk.parentCanopy || chunk.packedCanopy) &&
+      !item.aggregate &&
+      !item.lodFill &&
+      !item.read &&
+      !item.write &&
+      !item.handoffParent &&
+      !item.garageReflectionProof &&
+      !item.reflectionWholeHidden &&
+      !placedCanopyChildren.has(chunk)
+    ) {
+      const span = mesh.appearance!.spans[0];
+      const atlas = this.canopyTextures.get(span.texture!);
+      if (atlas) {
+        const mode = mesh.packedPlantFade ? plantLevelSettings.packedFadeMode : item.linear;
+        const fade = item.to > 0 ? ([item.from, item.to, mode] as const) : undefined;
+        if (paintCanopy(preview, item, span.first, span.count, atlas, item.colorRanges, fade))
+          gpu.opaqueCoverageFrame = this.frame;
+        frameVariables.draws++;
+        frameVariables.textured++;
+        frameVariables.vegetationDraws += item.colorRanges?.length ?? 1;
+        return;
+      }
+    }
     if (
       !chunk.staticObject ||
       gpu.instanceMode ||
