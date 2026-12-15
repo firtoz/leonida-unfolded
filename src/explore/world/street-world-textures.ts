@@ -96,7 +96,7 @@ export interface StreetWorldTexturesMethods {
     handles: readonly (StreetTextureHandle | undefined)[],
   ): void;
   retainsNativeStaticTexture(texture: StreetTextureHandle): boolean;
-  trimTerrainTextures(): void;
+  trimTerrainTextures(previous?: ReadonlySet<string>): void;
   stageNativeColor(
     texture: StreetTextureHandle,
     id: string,
@@ -155,6 +155,7 @@ function terrainTextureMissing(world: StreetWorld, id: string) {
 
 export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWorld> = {
   refreshTextures() {
+    this.terrainReturns?.clear();
     if (this.occlusionReview) this.occlusionRevision++;
     this.shadowRevision++;
     this.reflectionMaterials++;
@@ -382,18 +383,25 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
     return nearby;
   },
 
-  trimTerrainTextures() {
-    if (this.loading || this.terrainTextureBytes <= terrainTextureBudget) return;
+  trimTerrainTextures(previous) {
+    const retained = this.terrainReturns?.prepare(previous);
+    if (this.loading || this.terrainTextureBytes <= terrainTextureBudget) {
+      retained?.balance();
+      return;
+    }
     for (const [id, texture] of this.terrainTextures) {
       // Keep a painted nearby layer group intact while the camera turns away.
       // Native device residency and regional chunk ownership still apply.
       if (this.terrainWanted.has(id) || this.retainsNativeStaticTexture(texture)) continue;
-      this.deleteMaterialTexture(texture);
+      const bytes = this.terrainTextureSizes.get(id) ?? 0;
+      if (!previous?.has(id) || !retained?.keep(id, texture, bytes))
+        this.deleteMaterialTexture(texture);
       this.terrainTextures.delete(id);
-      this.terrainTextureBytes -= this.terrainTextureSizes.get(id) ?? 0;
+      this.terrainTextureBytes -= bytes;
       this.terrainTextureSizes.delete(id);
       if (this.terrainTextureBytes <= terrainTextureBudget) break;
     }
+    retained?.balance();
   },
 
   stageNativeColor(

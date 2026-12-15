@@ -90,7 +90,9 @@ export class ResidencyPressure {
 
   private async release(view: StreetWebgpuPreview, bytes: number) {
     const before = view.geometryBytes + view.textureBytes;
-    let freed = this.releaseMeshes(view, bytes);
+    view.releaseInactiveTerrain?.();
+    let freed = before - view.geometryBytes - view.textureBytes;
+    if (freed < bytes) freed += this.releaseMeshes(view, bytes - freed);
     const prior = view.textureBytes;
     try {
       if (freed < bytes) {

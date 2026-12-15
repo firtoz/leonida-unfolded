@@ -394,7 +394,12 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
       for (const id of required) {
         wanted.add(id);
         promote(id, focus);
-        if (!foreground.length && !this.terrainTextures.has(id)) foreground = required;
+        if (
+          !foreground.length &&
+          !this.terrainTextures.has(id) &&
+          !this.terrainReturns?.willReturn(id)
+        )
+          foreground = required;
         // Groups outside road detail priority still cover visible ground.
         nativeSurfaceSources?.add(id);
         if (early) nativeEarlySurfaceSources!.add(id);
@@ -466,6 +471,7 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
       }
     }
     for (const key of waterCoverage) nativeSurfaceSources?.add(key);
+    const previousTerrain = this.terrainWanted;
     this.terrainWanted = waterCoverage.length ? new Set([...waterCoverage, ...wanted]) : wanted;
     const focusOrder = [...focused].sort((a, b) => comparePriority(a[1], b[1]));
     const next = new Set([...focusOrder.map(([id]) => id), ...foreground]);
@@ -477,7 +483,7 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
       }
     this.foregroundTerrainTextures = [...next];
     this.layeredMaterialWanted = layeredWanted;
-    this.trimTerrainTextures();
+    this.trimTerrainTextures(previousTerrain);
   },
 
   requestTerrainTextures() {

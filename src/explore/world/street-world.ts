@@ -54,6 +54,7 @@ import { StreetInstalledMaterials } from "./street-world-installed-materials.hot
 import { StreetObjectSpans } from "./street-world-object-spans.hot";
 import { StreetMaterialMap } from "./street-world-material-map.hot";
 import { StreetTerrainTextures } from "./street-world-terrain-layers.hot";
+import { StreetTerrainReturns } from "./street-world-terrain-returns.hot";
 import { StreetRoadLayers } from "./street-world-road-layers.hot";
 import { buildAttachedLodFamilies } from "./street-world-visibility.hot";
 import { type StreetWorldFrameHotMethods, streetWorldFrameHot } from "./street-world-frame.hot";
@@ -161,6 +162,7 @@ export class StreetWorld {
   readonly roadLayers?: StreetRoadLayers;
   readonly groundPending = new Set<string>();
   readonly terrainTextures = new StreetTerrainTextures();
+  readonly terrainReturns?: StreetTerrainReturns;
   readonly nativeStaticTextureOwners = new WeakMap<StreetTextureHandle, Set<string>>();
   readonly materialMaskSlices = new Map<string, number | null>();
   readonly terrainTextureSizes = new Map<string, number>();
@@ -417,6 +419,10 @@ export class StreetWorld {
     if (webgpuPreview) {
       this.installedMaterials = new StreetInstalledMaterials();
       this.roadLayers = new StreetRoadLayers(this);
+      if (webgpuPreview.canRetainTerrainLayers) {
+        this.terrainReturns = new StreetTerrainReturns(this, webgpuPreview);
+        webgpuPreview.releaseInactiveTerrain = () => this.terrainReturns?.clear();
+      }
     }
     webgpuPreview?.setTextureReloadRecipe((handle) => {
       const recipe = this.nativeTextureRecipes.get(handle);
@@ -478,6 +484,9 @@ export class StreetWorld {
     if (this.lastTerrainPageOrder?.length) this.reportTerrainPageOrder?.([]);
     this.garageReceiverWorker?.terminate();
     this.webgpuPreview?.setGeometryEvictionListener(undefined);
+    this.terrainReturns?.clear();
+    if (this.terrainReturns && this.webgpuPreview)
+      this.webgpuPreview.releaseInactiveTerrain = undefined;
     this.terrainLipShadows.stop();
     if (this.wrappingTerrainMask) this.gl?.deleteSampler(this.wrappingTerrainMask);
     this.occlusionReview?.dispose();

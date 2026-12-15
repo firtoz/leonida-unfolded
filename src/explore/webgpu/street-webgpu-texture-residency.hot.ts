@@ -747,6 +747,11 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
     }
     reclaimed += this.reclaimRankedCanopyAtlases();
     if (!this.reclaimTextureBytes) return reclaimed > 0;
+    if (this.releaseInactiveTerrain) {
+      const before = this.textureBytes;
+      this.releaseInactiveTerrain();
+      reclaimed += before - this.textureBytes;
+    }
     // Submit all references from this frame before destroying textures.
     // Prefer evicting resources that this frame did not use.
     if (this.orderedMeshTextureBytes && reclaimed < this.reclaimTextureBytes) {

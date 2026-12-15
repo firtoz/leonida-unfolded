@@ -692,6 +692,35 @@ export class StreetWebgpuPreview {
     return this.quality.authoredTreeNormals === true;
   }
 
+  releaseInactiveTerrain?: () => void;
+
+  get canRetainTerrainLayers() {
+    return (
+      this.acceptsStreamingSources &&
+      this.uncappedTextureBudget &&
+      !this.pressure.recovery &&
+      !this.reclaimTextureBytes
+    );
+  }
+
+  inactiveTerrainAllocation(id: string, handle: StreetTextureHandle) {
+    const allocation = this.textures.get(handle);
+    if (
+      allocation?.sourceKey === id &&
+      !allocation.coarseProp &&
+      !allocation.retired &&
+      !this.textureAdmission?.pending(handle) &&
+      !this.pendingPriorityTextures.has(handle) &&
+      !this.residentEarlyTextures.has(handle) &&
+      !this.reloadedTextureInputs.has(handle) &&
+      !this.missingTextureInputs.has(handle) &&
+      !this.missingVisibleColorInputs.has(handle) &&
+      !this.shadowMaskInputs.has(handle) &&
+      !this.detailIds.has(handle)
+    )
+      return allocation;
+  }
+
   private get uncappedTextureBudget() {
     // After an allocation failure, stay within the learned working set.
     return !Number.isFinite(this.residency.textureBytes) && !Number.isFinite(this.pressure.limit);
@@ -838,6 +867,8 @@ export class StreetWebgpuPreview {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.releaseInactiveTerrain?.();
+    this.releaseInactiveTerrain = undefined;
     this.stopPipelineTiming();
     this.inspection?.clear();
     for (const resolve of this.inspectionImageReaders ?? []) resolve(null);
