@@ -11,7 +11,10 @@ import type {
   StreetEnvironment,
 } from "../environment/street-environment";
 import { streetSolarTransmittanceTable } from "../environment/street-solar-transmittance";
-import { sampleStreetSkyScattering } from "../environment/street-sky-scattering";
+import {
+  sampleStreetSkyScattering,
+  type StreetSkyProfiles,
+} from "../environment/street-sky-scattering";
 import { streetFarPlane } from "../world/street-grid";
 
 type RGB = readonly [number, number, number];
@@ -132,6 +135,7 @@ export function streetLighting(
   let cloudType = cloudCover;
   let atmosphere: StreetAtmosphere | undefined;
   let skyScatter: Float32Array | undefined;
+  let skyProfiles: StreetSkyProfiles | undefined;
   let ambientSkyGain: RGB = [1, 1, 1];
   let farClip: number | undefined;
   let shear: readonly [number, number] = [0, 0];
@@ -189,6 +193,13 @@ export function streetLighting(
       };
       if (lower.scatterTable && upper.scatterTable)
         skyScatter = sampleStreetSkyScattering(lower.scatterTable, upper.scatterTable, ratio, z);
+      else
+        skyProfiles = {
+          lower: { atmosphere: lower.atmosphere, planetRadius: lower.planetRadius },
+          upper: { atmosphere: upper.atmosphere, planetRadius: upper.planetRadius },
+          weatherMix: ratio,
+          sunZ: z,
+        };
     }
     if (near.sun && far.sun) {
       const [red, green, blue, multiplier] = near.sun.map(
@@ -257,6 +268,7 @@ export function streetLighting(
     hazeAirProfile: hazeAirProfile(atmosphere),
     atmosphere,
     skyScatter,
+    skyProfiles,
     solarTransmittance: streetSolarTransmittanceTable(atmosphere, cloudLayer[3], z),
     waveStrength,
     rippleSpeed,

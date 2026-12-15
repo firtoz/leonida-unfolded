@@ -147,6 +147,14 @@ export function createStreetEnvironmentStreaming(
         if (scene.files() !== currentFiles) return;
         const environment = base && curves ? { ...base, windResponse: curves } : base;
         send({ kind: "streetEnvironment", environment });
+        // A renderer switch can request the host tables after water was loaded.
+        if (request.hdrSky && environment)
+          void withStreetSkyScattering(environment, () => scene.files() === currentFiles)
+            .then((lighting) => {
+              if (lighting && scene.files() === currentFiles)
+                send({ kind: "streetEnvironment", environment: lighting });
+            })
+            .catch(() => {});
         if (waterSourcesRequested) return;
         waterSourcesRequested = true;
         const textureFile = currentFiles["textures.rpf"];
@@ -202,13 +210,6 @@ export function createStreetEnvironmentStreaming(
             cloudWorker = undefined;
           }
         }
-        if (request.hdrSky && environment)
-          void withStreetSkyScattering(environment, () => scene.files() === currentFiles)
-            .then((lighting) => {
-              if (lighting && scene.files() === currentFiles)
-                send({ kind: "streetEnvironment", environment: lighting });
-            })
-            .catch(() => {});
         const grids = environment?.waterGrids,
           found = scene.textures();
         const textures = found

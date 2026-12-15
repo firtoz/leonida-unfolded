@@ -32,6 +32,7 @@ export type StreetRenderClientView = Pick<
   | "destination"
   | "dispose"
   | "supportsCloudNoise"
+  | "preparesSkyFields"
   | "supportsNativeClouds"
   | "supportsHdrSky"
   | "setMemoryListener"
@@ -333,6 +334,7 @@ export async function mountStreetRenderWorker(
       savePose: () => pose,
       destination: () => destination,
       supportsCloudNoise: true,
+      preparesSkyFields: capabilities.preparesSkyFields,
       supportsNativeClouds: true,
       supportsHdrSky: true,
       setMemoryListener(listener?: MemoryListener) {

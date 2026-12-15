@@ -61,6 +61,7 @@ const limits = {
   maxBindGroups: 4,
   maxBindingsPerBindGroup: 1000,
   maxTextureDimension2D: 8192,
+  maxTextureDimension3D: 2048,
   maxTextureArrayLayers: 256,
   maxBufferSize: 1 << 28,
   maxStorageBufferBindingSize: 1 << 27,
@@ -72,6 +73,9 @@ const limits = {
   maxComputeInvocationsPerWorkgroup: 256,
   maxComputeWorkgroupSizeX: 256,
   maxComputeWorkgroupSizeY: 256,
+  maxComputeWorkgroupSizeZ: 64,
+  maxComputeWorkgroupStorageSize: 16384,
+  maxComputeWorkgroupsPerDimension: 65535,
 };
 const device = standIn({
   limits,
@@ -83,6 +87,10 @@ const device = standIn({
   ]),
   lost: new Promise(() => {}),
   popErrorScope: async () => null,
+  createBuffer({ size }: GPUBufferDescriptor) {
+    // Startup kernels initialize small lookup tables before unmapping.
+    return standIn({ size, getMappedRange: () => new ArrayBuffer(size) });
+  },
   createResourceTable() {
     let slot = 0;
     return standIn({ insert: () => slot++ });

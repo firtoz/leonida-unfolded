@@ -110,6 +110,7 @@ export type StreetRenderWorkerReply =
       supportsDirectFoliageRays: boolean;
       supportsOverheadOcclusion: boolean;
       supportsLocalShadowDetail: boolean;
+      preparesSkyFields: boolean;
       pose: ReturnType<StreetView["savePose"]>;
       destination: ReturnType<StreetView["destination"]>;
     }

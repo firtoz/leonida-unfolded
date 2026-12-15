@@ -1,16 +1,23 @@
 import type { StreetAtmosphere, StreetEnvironment } from "./street-environment";
+import { streetSkyScattering as grid } from "./street-sky-constants";
 
-export const streetSkyScatteringAltitudes = 16;
-const solarSamples = [-0.12, -0.06, 0, 0.1, 0.25, 0.45, 0.65, 0.8, 0.95, 1];
+export type StreetSkyProfiles = {
+  lower: { atmosphere: StreetAtmosphere; planetRadius: number };
+  upper: { atmosphere: StreetAtmosphere; planetRadius: number };
+  weatherMix: number;
+  sunZ: number;
+};
+
+export const streetSkyScatteringAltitudes = grid.altitudes;
+const { solarSamples, elevationSamples, azimuthSamples, raySamples } = grid;
 const altitudeStride = streetSkyScatteringAltitudes * 3;
-const elevationSamples = 12,
-  azimuthSamples = 8,
-  raySamples = 24;
 const directions = Array.from({ length: elevationSamples * azimuthSamples }, (_, i) => {
   const z = (2 * (Math.floor(i / azimuthSamples) + 0.5)) / elevationSamples - 1;
   const azimuth = (((i % azimuthSamples) + 0.5) * 2 * Math.PI) / azimuthSamples;
   return [Math.sqrt(1 - z * z) * Math.cos(azimuth), z] as const;
 });
+
+export const streetSkyScatteringGrid = { ...grid, directions } as const;
 
 function scatteringSlice(
   atmosphere: StreetAtmosphere,
@@ -39,7 +46,10 @@ function scatteringSlice(
       const pRay = (3 * (1 + alignment * alignment)) / (16 * Math.PI);
       const pMie =
         (3 * (1 - g * g) * (1 + alignment * alignment)) /
-        (8 * Math.PI * (2 + g * g) * Math.max(0.001, 1 + g * g - 2 * g * alignment) ** 1.5);
+        (8 *
+          Math.PI *
+          (2 + g * g) *
+          Math.max(grid.minimumMiePhase, 1 + g * g - 2 * g * alignment) ** 1.5);
       let start = 0,
         columnRay = 0,
         columnMie = 0;
@@ -81,7 +91,8 @@ function scatteringSlice(
     // Solve the isotropic series using the angular-average source and return.
     for (let channel = 0; channel < 3; channel++)
       output[offset + k * 3 + channel] =
-        source[channel] / Math.max(0.1 * directions.length, directions.length - returns[channel]);
+        source[channel] /
+        Math.max(grid.minimumReturn * directions.length, directions.length - returns[channel]);
   }
 }
 
@@ -114,12 +125,7 @@ export async function withStreetSkyScattering(
   return { ...environment, clouds };
 }
 
-export function sampleStreetSkyScattering(
-  lower: Float32Array,
-  upper: Float32Array,
-  weatherMix: number,
-  sunZ: number,
-) {
+export function streetSkySolarBracket(sunZ: number) {
   const after = solarSamples.findIndex((z) => z >= sunZ);
   const upperIndex = after < 0 ? solarSamples.length - 1 : after,
     lowerIndex = Math.max(0, upperIndex - 1);
@@ -127,6 +133,16 @@ export function sampleStreetSkyScattering(
     lowerIndex === upperIndex
       ? 0
       : (sunZ - solarSamples[lowerIndex]) / (solarSamples[upperIndex] - solarSamples[lowerIndex]);
+  return { lowerIndex, upperIndex, solarMix };
+}
+
+export function sampleStreetSkyScattering(
+  lower: Float32Array,
+  upper: Float32Array,
+  weatherMix: number,
+  sunZ: number,
+) {
+  const { lowerIndex, upperIndex, solarMix } = streetSkySolarBracket(sunZ);
   const start = lowerIndex * altitudeStride,
     end = upperIndex * altitudeStride;
   const result = new Float32Array(altitudeStride);

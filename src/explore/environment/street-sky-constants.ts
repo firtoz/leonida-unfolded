@@ -10,6 +10,25 @@ export const streetSkyEnvironment = {
   settledRebakeKm: 0.1,
 } as const;
 
+export const streetCloudNoiseGrid = {
+  side: 48,
+  cells: 6,
+  channels: 2,
+  nearScale: 0.87,
+  gapScale: 1.55,
+  workgroupSide: 4,
+} as const;
+
+export const streetSkyScattering = {
+  altitudes: 16,
+  solarSamples: [-0.12, -0.06, 0, 0.1, 0.25, 0.45, 0.65, 0.8, 0.95, 1],
+  elevationSamples: 12,
+  azimuthSamples: 8,
+  raySamples: 24,
+  minimumMiePhase: 0.001,
+  minimumReturn: 0.1,
+} as const;
+
 export const streetCloudVolume = {
   mapSide: 256,
   densitySlices: 16,

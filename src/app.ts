@@ -308,7 +308,7 @@ const mapDestination = get<HTMLDialogElement>("map-destination"),
   mapXYZ = input("map-xyz");
 let street: StreetView | StreetRenderClientView | null = null;
 let streetEnvironment: StreetEnvironment | undefined,
-  requestedStreetEnvironment = false;
+  requestedStreetEnvironment: "device" | "worker" | undefined;
 let streetCloudNoise: Uint8Array<ArrayBuffer> | undefined;
 let streetTerrainNoise: Uint8Array<ArrayBuffer> | undefined;
 let streetPlantMotion: Uint8Array<ArrayBuffer> | undefined;
@@ -757,7 +757,7 @@ function changedInputs() {
   streetWaterOptics = undefined;
   streetWaterTileRegion = undefined;
   streetWaterMaterials = undefined;
-  requestedStreetEnvironment = false;
+  requestedStreetEnvironment = undefined;
   materialWorker?.terminate();
   materialWorker = null;
   materialReload = false;
@@ -3849,12 +3849,20 @@ function updateStreetLighting() {
   if (streetWaterOptics) street?.setWaterOptics(streetWaterOptics);
   if (streetWaterTileRegion) street?.setWaterTileRegion(streetWaterTileRegion);
   if (streetWaterMaterials) street?.setWaterMaterials(streetWaterMaterials);
-  if (street && enabled && worldEntry && !requestedStreetEnvironment) {
-    requestedStreetEnvironment = true;
+  // A renderer switch can require the host sky even when the files and
+  // previously loaded environment are still active.
+  const workerSky = !street?.preparesSkyFields;
+  if (
+    street &&
+    enabled &&
+    worldEntry &&
+    (!requestedStreetEnvironment || (workerSky && requestedStreetEnvironment === "device"))
+  ) {
+    requestedStreetEnvironment = workerSky ? "worker" : "device";
     send({
       kind: "streetEnvironment",
-      cloudNoise: street.supportsCloudNoise ? true : undefined,
-      hdrSky: street.supportsHdrSky ? true : undefined,
+      cloudNoise: workerSky && street.supportsCloudNoise ? true : undefined,
+      hdrSky: workerSky && street.supportsHdrSky ? true : undefined,
       nativeClouds: street.supportsNativeClouds ? true : undefined,
       plantMotion: streetStatusIsWebgpu ? true : undefined,
       terrainNoise: streetStatusIsWebgpu ? true : undefined,

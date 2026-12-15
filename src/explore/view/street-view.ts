@@ -1150,6 +1150,11 @@ export class StreetView {
     this.draw();
   }
 
+  get preparesSkyFields() {
+    return Boolean(
+      this.world?.usesNativeRenderer && this.world.webgpuPreview?.sky.preparesSkyFields,
+    );
+  }
   get supportsCloudNoise() {
     return this.sky?.supportsCloudNoise || Boolean(this.world?.supportsNativeSky);
   }

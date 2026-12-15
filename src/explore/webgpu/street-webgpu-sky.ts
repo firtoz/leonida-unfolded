@@ -3,6 +3,7 @@ import { bakeEnvironmentBrdf } from "./street-webgpu-environment-brdf";
 import type { StreetCloudAssets } from "../environment/street-cloud-assets";
 import type { StreetCloudConfig } from "../environment/street-cloud-config";
 import { streetCloudNoiseSide } from "../environment/street-cloud-noise";
+import { StreetWebgpuSkyFields } from "./street-webgpu-sky-scattering";
 import { streetProjection } from "../view/street-destination";
 import type { StreetLighting } from "../lighting/street-lighting";
 import type { StreetStreamView } from "../streaming/street-priority";
@@ -100,6 +101,7 @@ export class StreetWebgpuSky {
     readonly environmentBrdf: GPUBuffer,
     private highContrastClouds: boolean,
     private fullSkyScattering: boolean,
+    private readonly fields?: StreetWebgpuSkyFields,
   ) {
     const filtering = { minFilter: "linear", magFilter: "linear" } as const;
     this.linear = device.createSampler({
@@ -168,38 +170,42 @@ export class StreetWebgpuSky {
             : undefined,
       });
     };
-    const [bake, screen, mip, irradiance, clouds, shadow, environmentBrdf] = await sky.all([
-      sky.track("the sky lighting map", pipeline("bake", skyFormat)),
-      sky.track("the sky backdrop", pipeline("screen", format)),
-      sky.track("sky texture levels", pipeline("mip", skyFormat)),
-      sky.track(
-        "ambient light",
-        device.createComputePipelineAsync({
-          label: "Explore diffuse sky irradiance",
-          layout: "auto",
-          compute: {
-            module: device.createShaderModule({ code: streetWebgpuSkyIrradianceProjection }),
-            entryPoint: "project",
-          },
-        }),
-      ),
-      sky.track("clouds", StreetWebgpuClouds.create(device)),
-      sky.track(
-        "cloud shadows",
-        device.createComputePipelineAsync({
-          label: "Explore cloud sunlight bake",
-          layout: "auto",
-          compute: {
-            module: device.createShaderModule({
-              label: "Explore cloud sunlight bake",
-              code: streetWebgpuSkyShaders.bake,
-            }),
-            entryPoint: "cloudShadow",
-          },
-        }),
-      ),
-      sky.track("reflections", bakeEnvironmentBrdf(device)),
-    ]);
+    const [bake, screen, mip, irradiance, [clouds, fields], shadow, environmentBrdf] =
+      await sky.all([
+        sky.track("the sky lighting map", pipeline("bake", skyFormat)),
+        sky.track("the sky backdrop", pipeline("screen", format)),
+        sky.track("sky texture levels", pipeline("mip", skyFormat)),
+        sky.track(
+          "ambient light",
+          device.createComputePipelineAsync({
+            label: "Explore diffuse sky irradiance",
+            layout: "auto",
+            compute: {
+              module: device.createShaderModule({ code: streetWebgpuSkyIrradianceProjection }),
+              entryPoint: "project",
+            },
+          }),
+        ),
+        sky.track(
+          "clouds",
+          Promise.all([StreetWebgpuClouds.create(device), StreetWebgpuSkyFields.create(device)]),
+        ),
+        sky.track(
+          "cloud shadows",
+          device.createComputePipelineAsync({
+            label: "Explore cloud sunlight bake",
+            layout: "auto",
+            compute: {
+              module: device.createShaderModule({
+                label: "Explore cloud sunlight bake",
+                code: streetWebgpuSkyShaders.bake,
+              }),
+              entryPoint: "cloudShadow",
+            },
+          }),
+        ),
+        sky.track("reflections", bakeEnvironmentBrdf(device)),
+      ]);
     return new StreetWebgpuSky(
       device,
       bake,
@@ -211,7 +217,19 @@ export class StreetWebgpuSky {
       environmentBrdf,
       quality?.highContrastClouds === true,
       quality?.fullSkyScattering === true,
+      fields,
     );
+  }
+
+  get preparesSkyFields() {
+    return Boolean(this.fields);
+  }
+
+  releaseSkyFields() {
+    this.fields?.dispose();
+    this.noise?.texture.destroy();
+    this.noise = undefined;
+    this.noiseSource = undefined;
   }
 
   get waterEnvironment(): StreetWebgpuWaterSky | undefined {
@@ -310,6 +328,7 @@ export class StreetWebgpuSky {
   }
 
   private writeAtmosphere(
+    encoder: GPUCommandEncoder,
     lighting: StreetLighting,
     observer: Observer,
     cloudConfig: StreetCloudConfig | undefined,
@@ -361,6 +380,13 @@ export class StreetWebgpuSky {
       for (let i = 0; i < streetSkyScatteringAltitudes; i++)
         input.set(lighting.skyScatter.subarray(i * 3, i * 3 + 3), scatterOffset + i * 4);
     this.device.queue.writeBuffer(this.atmosphere, 0, input);
+    if (lighting.skyProfiles)
+      this.fields?.write(
+        encoder,
+        lighting.skyProfiles,
+        this.atmosphere,
+        scatterOffset * Float32Array.BYTES_PER_ELEMENT,
+      );
     if (this.lastDensity !== volumes?.density) {
       this.bakeGroup = undefined;
       this.cloudShadowGroup = undefined;
@@ -392,7 +418,7 @@ export class StreetWebgpuSky {
     cloudConfig: StreetCloudConfig | undefined,
     volumes: { density: GPUTextureView; noise: GPUTextureView } | undefined,
   ) {
-    this.writeAtmosphere(lighting, observer, cloudConfig, volumes);
+    this.writeAtmosphere(encoder, lighting, observer, cloudConfig, volumes);
     this.bakeGroup ??= this.device.createBindGroup({
       layout: this.bakePipeline.getBindGroupLayout(0),
       entries: this.atmosphereBindings(volumes),
@@ -450,7 +476,7 @@ export class StreetWebgpuSky {
       previous?.[0] !== region[0] ||
       previous[1] !== region[1]
     ) {
-      this.writeAtmosphere(lighting, observer, cloudConfig, volumes);
+      this.writeAtmosphere(encoder, lighting, observer, cloudConfig, volumes);
       this.device.queue.writeBuffer(this.cloudRegionBuffer, 0, new Float32Array([...region, 0]));
       this.cloudShadowGroup ??= this.device.createBindGroup({
         layout: this.shadowPipeline.getBindGroupLayout(0),
@@ -501,7 +527,11 @@ export class StreetWebgpuSky {
       number,
     ];
     const volumes = this.clouds.prepare(encoder, motion?.cloudConfig, lighting.cloudBlend);
-    this.hdr = Boolean(lighting.skyScatter);
+    if (!volumes && this.fields && !this.noise && lighting.cloudCover > 0) {
+      this.noise = this.fields.bakeNoise();
+      this.invalidate();
+    }
+    this.hdr = Boolean(lighting.skyScatter || (this.fields && lighting.skyProfiles));
     if (this.lighting !== lighting || this.lastDensity !== volumes?.density) {
       this.bake(encoder, this.current, lighting, observer, 0, height, motion?.cloudConfig, volumes);
       this.lighting = lighting;

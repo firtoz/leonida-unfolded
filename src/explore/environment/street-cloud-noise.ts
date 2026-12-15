@@ -1,13 +1,10 @@
-export const streetCloudNoiseSide = 48;
+import { streetCloudNoiseGrid } from "./street-sky-constants";
 
-// Periodic inverted cellular noise and distance to the second-nearest point.
-// Compute it once in the worker so the cached sky can filter the cloud volumes
-// at several scales without repeating the neighborhood search for every ray.
-export function streetCloudNoise() {
-  const size = streetCloudNoiseSide,
-    cells = 6,
-    cellWidth = size / cells;
-  const grid = new Float32Array(cells ** 3 * 3);
+export const streetCloudNoiseSide = streetCloudNoiseGrid.side;
+
+// Share the same rounded feature points across both renderers.
+export function streetCloudNoisePoints() {
+  const grid = new Float32Array(streetCloudNoiseGrid.cells ** 3 * 3);
   let seed = 0x82673c45;
   for (let i = 0; i < grid.length; i++) {
     seed ^= seed << 13;
@@ -15,8 +12,17 @@ export function streetCloudNoise() {
     seed ^= seed << 5;
     grid[i] = 0.19 + (0.62 * (seed >>> 0)) / 4294967296;
   }
+  return grid;
+}
+
+// Periodic inverted cellular noise and distance to the second-nearest point.
+export function streetCloudNoise() {
+  const { cells, channels, nearScale, gapScale } = streetCloudNoiseGrid;
+  const size = streetCloudNoiseSide,
+    cellWidth = size / cells;
+  const grid = streetCloudNoisePoints();
   const wrapped = Array.from({ length: cells + 2 }, (_, i) => (i + cells - 1) % cells);
-  const volume = new Uint8Array(size ** 3 * 2);
+  const volume = new Uint8Array(size ** 3 * channels);
   const smooth = (value: number) => value * value * (3 - 2 * value);
   for (let z = 0; z < size; z++)
     for (let y = 0; y < size; y++)
@@ -45,11 +51,11 @@ export function streetCloudNoise() {
                 first = d;
               } else if (d < second) second = d;
             }
-        const at = ((z * size + y) * size + x) * 2;
+        const at = ((z * size + y) * size + x) * channels;
         const near = Math.sqrt(first),
           gap = Math.sqrt(second) - near;
-        volume[at] = Math.round(255 * (1 - smooth(Math.min(1, near * 0.87))));
-        volume[at + 1] = Math.round(255 * smooth(Math.min(1, gap * 1.55)));
+        volume[at] = Math.round(255 * (1 - smooth(Math.min(1, near * nearScale))));
+        volume[at + 1] = Math.round(255 * smooth(Math.min(1, gap * gapScale)));
       }
   return volume;
 }

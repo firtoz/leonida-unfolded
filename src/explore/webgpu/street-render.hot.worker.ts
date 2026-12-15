@@ -104,6 +104,7 @@ host.onmessage = ({ data }: MessageEvent<StreetRenderWorkerRequest>) => {
         supportsDirectFoliageRays: preview.supportsDirectFoliageRays,
         supportsOverheadOcclusion: preview.supportsOverheadOcclusion,
         supportsLocalShadowDetail: preview.supportsLocalShadowDetail,
+        preparesSkyFields: view.preparesSkyFields,
         pose: view.savePose(),
         destination: view.destination(),
       });
