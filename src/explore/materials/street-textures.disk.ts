@@ -28,6 +28,7 @@ import {
   materialMaskChainPrefix,
   roomGlassTexturePrefix,
   signGlyphPrefix,
+  terrainHeightPrefix,
   terrainNormalPrefix,
   terrainParallaxControlPrefix,
   terrainTexturePrefix,
@@ -345,6 +346,7 @@ export class StreetTextures {
   async terrainBlockChain(id: string, supported: number): Promise<StreetBlockTexture | null> {
     const diffuse = id.startsWith(authoredDiffusePrefix);
     const normal = id.startsWith(terrainNormalPrefix);
+    const height = id.startsWith(terrainHeightPrefix);
     const weights = id.startsWith(terrainWeightPrefix);
     const prefix = diffuse
       ? authoredDiffusePrefix
@@ -354,7 +356,9 @@ export class StreetTextures {
           ? id.startsWith(terrainRgbWeightPrefix)
             ? terrainRgbWeightPrefix
             : terrainWeightPrefix
-          : materialMaskChainPrefix;
+          : height
+            ? terrainHeightPrefix
+            : materialMaskChainPrefix;
     const key = id.slice(prefix.length);
     const source =
       weights && compactMaskKeys.has(key)
@@ -364,6 +368,9 @@ export class StreetTextures {
     const { pack, texture } = source,
       { surface } = texture;
     if (surface?.dimension !== 1 || surface.depth !== 1) return null;
+    // Only use a complete linear BC7 chain here. Its mip validation matches
+    // authoredTerrainMips. Keep BC1 height interpolation on the decoded path.
+    if (height && (texture.width % 4 || texture.height % 4)) return null;
     if (weights)
       return supported & compressedMaterialFormats.bc1
         ? readCompressedWideWeights(pack, texture)

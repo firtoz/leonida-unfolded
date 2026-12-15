@@ -302,7 +302,12 @@ export class StreetMaterialLoader {
     }
     const close = id.startsWith(closeMaterialPrefix);
     const glass = id.startsWith(roomGlassTexturePrefix);
-    const terrainBlocks = compression && isTerrainBlockChain(id);
+    const heightBlocks =
+      id.startsWith(terrainHeightPrefix) &&
+      !ground &&
+      (terrainHeightUpload || nativeReload !== undefined) &&
+      Boolean((compression ?? 0) & compressedMaterialFormats.bc7);
+    const terrainBlocks = compression && (heightBlocks || isTerrainBlockChain(id));
     const terrainBlockKey = `terrain-layer-blocks-v${streetTextureCacheVersions.terrainLayerBlocks}:${id}`;
     const blocksOnlyNormal =
       terrainNormalBlocksOnly && !ground && terrainBlocks && id.startsWith(terrainNormalPrefix);
@@ -378,9 +383,9 @@ export class StreetMaterialLoader {
       compressed: StreetBlockTexture | null = null,
       cached = false;
     try {
-      if (nativeReload !== undefined && terrainBlocks) {
-        // Native reloads ask for blocks only when the original upload already
-        // matched the decoded mip chain. The legacy texture is still resident.
+      if ((nativeReload !== undefined || heightBlocks) && terrainBlocks) {
+        // Height blocks use the original linear lanes, so a complete authored
+        // chain needs no decoded copy. Other reloads already matched a chain.
         const saved = await this.cache?.get("blocks", terrainBlockKey);
         if (saved && compression & compressedMaterialFormats[saved.format]) {
           compressed = saved;
@@ -511,6 +516,7 @@ export class StreetMaterialLoader {
     }
     if (
       terrainBlocks &&
+      !heightBlocks &&
       compression &&
       image &&
       image.width % 4 === 0 &&
@@ -587,7 +593,7 @@ export class StreetMaterialLoader {
         packedTerrainHeight: { levels, generateMips: !image.baseLevelOnly && !authored.length },
         cached: cached ? true : undefined,
       };
-      return { event, transfer: levels.map((level) => level.channels.buffer) };
+      return { event, transfer: [...new Set(levels.map((level) => level.channels.buffer))] };
     }
     const event: Event = {
       kind: "streetTexture",

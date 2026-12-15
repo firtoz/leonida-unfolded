@@ -450,6 +450,7 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
         id.startsWith(roomGlassTexturePrefix)
       )
         return bc7;
+      if (native && id.startsWith(terrainHeightPrefix)) return bc7;
       if (native && isTerrainBlockChain(id)) return bc1 | bc7;
       const formats = this.terrainColorBlockFormats(id);
       if (formats) return (formats.bc1 ? bc1 : 0) | (formats.bc7 ? bc7 : 0);
@@ -731,8 +732,10 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
       }
       const roomGlass = id.startsWith(roomGlassTexturePrefix);
       const weights = id.startsWith(terrainWeightPrefix);
-      const blocksOnlyNormal =
-        !image && this.usesNativeRenderer && id.startsWith(terrainNormalPrefix);
+      const linearBlocks =
+        !image &&
+        this.usesNativeRenderer &&
+        (id.startsWith(terrainNormalPrefix) || id.startsWith(terrainHeightPrefix));
       const standaloneFormat =
         weights && compressed?.format === "bc1"
           ? this.gpuMaterialFormats.bc1
@@ -743,7 +746,7 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
         compressed &&
         (standaloneFormat !== undefined ||
           (!legacy &&
-            (blocksOnlyNormal ||
+            (linearBlocks ||
               (weights && compressed.format === "bc1") ||
               (roomGlass && compressed.format === "bc7"))))
       ) {
@@ -794,8 +797,8 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
           ground,
           null,
           compressed,
-          weights || (blocksOnlyNormal && compressed.levels.length === 1),
-          !weights && !blocksOnlyNormal,
+          weights || (linearBlocks && compressed.levels.length === 1),
+          !weights && !linearBlocks,
         );
         this.trimTerrainTextures();
         return;

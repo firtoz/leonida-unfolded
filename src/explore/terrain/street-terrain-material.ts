@@ -24,17 +24,9 @@ export type StreetTerrainHeightUpload = {
   generateMips: boolean;
 };
 
-// Keep the relief and opacity lanes where the two-channel road path expects
-// them. Only WebGPU layered terrain needs the dry roughness from material G.
+// WebGPU reads the original channels for both RGBA and linear BC7 terrain.
 export function terrainSurfaceMip({ width, height, rgba }: Image): RoadHeightMip {
-  const channels = new Uint8Array(width * height * 4);
-  for (let i = 0; i < channels.length; i += 4) {
-    channels[i] = rgba[i + 2];
-    channels[i + 1] = rgba[i + 3];
-    channels[i + 2] = rgba[i + 1];
-    channels[i + 3] = rgba[i];
-  }
-  return { width, height, channels };
+  return { width, height, channels: new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength) };
 }
 
 export function terrainChannels({ width, height, rgba }: Image, channel: 0 | 2): RoadHeightMip {

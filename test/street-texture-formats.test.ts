@@ -9,6 +9,8 @@ import { decodeBcpackColor } from "../src/textures/bcpack-color";
 import { readTerrainLayerInput } from "../src/explore/materials/street-texture-inputs.disk";
 import { StreetTextures } from "../src/explore/materials/street-textures.disk";
 import { readStreetCube } from "../src/explore/environment/street-cube-texture";
+import { compressedMaterialFormats } from "../src/explore/streaming/street-capacity";
+import { terrainHeightPrefix } from "../src/explore/terrain/street-terrain-material";
 
 test("RDS5 and ETPF join to a real swizzled BC1 mip", async () => {
   const texture = new Uint8Array(8192),
@@ -612,6 +614,18 @@ test("compact BC7 materials decode the authored top mip at its packed tile coord
     ]);
     expect(blocks?.levels[0].blocks.slice(0, 16)).toEqual(green);
     expect(blocks?.levels[1].blocks.slice(0, 16)).toEqual(blue);
+    // The same bytes must stay linear for terrain, including the authored
+    // blue lower mip. An sRGB descriptor is not interchangeable here.
+    const heightId = terrainHeightPrefix + id;
+    const heightTexture = { ...glass, surface: { ...glass.surface!, format: 98 } };
+    const heights = new StreetTextures(
+      new Map(),
+      new Map([[path, { ...glassPack, descriptors: [heightTexture] }]]),
+    );
+    const { bc1, bc7 } = compressedMaterialFormats;
+    expect(await heights.terrainBlockChain(heightId, bc7)).toEqual(blocks);
+    expect(await heights.terrainBlockChain(heightId, bc1)).toBeNull();
+    expect(await glassTextures.terrainBlockChain(heightId, bc7)).toBeNull();
     const glassImage = await glassTextures.image(glassId, false);
     expect([...glassImage!.rgba.slice(0, 4)]).toEqual([0, 254, 0, 254]);
     expect([...glassImage!.authoredMips![0].rgba.slice(0, 4)]).toEqual([0, 0, 254, 254]);

@@ -103,18 +103,23 @@ fn unpackTerrainNormal(rg: vec2<f32>, strength: f32) -> vec3<f32> {
   let xy = (rg*2.0-1.0)*strength;
   return safeNormalize(vec3(xy,sqrt(max(.0001,1.0-dot(xy,xy)))));
 }
+// Decode original linear RGBA or BC7 after filtering. Road height and the
+// sector relief table have different layouts and do not use this function.
+fn terrainSurfaceChannels(sampled: vec4f) -> vec3f {
+  return sampled.bag; // height, tint control, roughness
+}
 fn terrainParallaxOffset(heightMap: texture_2d<f32>, uv: vec2f, dx: vec2f, dy: vec2f, ray: vec2f, center: f32, steps: i32) -> vec2f {
   if (steps <= 0 || dot(ray,ray) == 0.0) { return vec2(0.0); }
   let start = ray * center;
   let step = 1.0 / f32(steps);
   var lastHeight = 1.0;
-  let first = textureSampleGrad(heightMap,baseSampler,uv+start,dx,dy).r;
+  let first = terrainSurfaceChannels(textureSampleGrad(heightMap,baseSampler,uv+start,dx,dy)).r;
   var lastGap = lastHeight - (first+${pxm.initialHeightEpsilon});
   if (lastGap <= 0.0) { return start; }
   for (var i = 1; i <= min(steps,${pxm.marchLimit}); i++) {
     let travel = f32(i) * step;
     let level = 1.0-travel;
-    let height = textureSampleGrad(heightMap,baseSampler,uv+start-ray*travel,dx,dy).r;
+    let height = terrainSurfaceChannels(textureSampleGrad(heightMap,baseSampler,uv+start-ray*travel,dx,dy)).r;
     let gap = level-height;
     if (gap <= 0.0 || i == steps) {
       let divisor = lastGap-gap;
@@ -372,12 +377,11 @@ ${
   var sectorWeight = 0.0;
   var sectorColor = vec3(0.0);
   if (road.flags.z != 0.0) {
-    let h0 = ${sample("roadHeight0", 5, "baseSampler", "uv0")};
-    let h1 = ${sample("roadHeight1", 6, "baseSampler", "uv1")};
-    let h2 = ${sample("roadHeight2", 7, "baseSampler", "uv2")};
-    let h3 = ${sample("roadHeight3", 8, "baseSampler", "uv3")};
+    let h0 = terrainSurfaceChannels(${sample("roadHeight0", 5, "baseSampler", "uv0")});
+    let h1 = terrainSurfaceChannels(${sample("roadHeight1", 6, "baseSampler", "uv1")});
+    let h2 = terrainSurfaceChannels(${sample("roadHeight2", 7, "baseSampler", "uv2")});
+    let h3 = terrainSurfaceChannels(${sample("roadHeight3", 8, "baseSampler", "uv3")});
     packedAlpha = vec4(h0.y,h1.y,h2.y,h3.y);
-    // The material upload carries relief, tint control and roughness in RGB.
     roughness = vec4f(h0.b,h1.b,h2.b,h3.b);
     let height = vec4(h0.r,h1.r,h2.r,h3.r);
     localHeights = height;
@@ -444,10 +448,10 @@ ${
       default: { offset = terrainParallaxOffset(roadHeight3,uv3,dx[3],dy[3],ray*amplitude,road.parallaxCenter.w,steps); }
     }
     uv0 += offset; uv1 += offset; uv2 += offset; uv3 += offset;
-    let post0 = textureSample(roadHeight0,baseSampler,uv0);
-    let post1 = textureSample(roadHeight1,baseSampler,uv1);
-    let post2 = textureSample(roadHeight2,baseSampler,uv2);
-    let post3 = textureSample(roadHeight3,baseSampler,uv3);
+    let post0 = terrainSurfaceChannels(textureSample(roadHeight0,baseSampler,uv0));
+    let post1 = terrainSurfaceChannels(textureSample(roadHeight1,baseSampler,uv1));
+    let post2 = terrainSurfaceChannels(textureSample(roadHeight2,baseSampler,uv2));
+    let post3 = terrainSurfaceChannels(textureSample(roadHeight3,baseSampler,uv3));
     packedAlpha = vec4(post0.g,post1.g,post2.g,post3.g);
     roughness = vec4(post0.b,post1.b,post2.b,post3.b);
     localHeights = vec4(post0.r,post1.r,post2.r,post3.r);
