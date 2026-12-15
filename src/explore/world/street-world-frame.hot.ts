@@ -144,6 +144,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       prior.flightTerrain === this.flightTerrain &&
       prior.camera.yaw === yaw &&
       prior.camera.pitch === pitch &&
+      (prior.camera.roll ?? 0) === (camera.roll ?? 0) &&
       prior.camera.aspect === aspect &&
       prior.camera.fov === fov &&
       prior.camera.farPlane === camera.farPlane &&
@@ -798,6 +799,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         yaw,
         pitch,
         aspect,
+        roll: camera.roll,
         pixelHeight: camera.pixelHeight,
         fov,
         time,

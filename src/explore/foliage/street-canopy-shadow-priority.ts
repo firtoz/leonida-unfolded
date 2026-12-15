@@ -1,6 +1,6 @@
 import type { Bounds } from "../../map/native-spatial";
 import { streetNearPlane } from "../world/street-grid";
-import { streetProjection } from "../view/street-destination";
+import { streetCameraClipOffset } from "../view/street-camera-projection.hot";
 import type { StreetStreamView } from "../streaming/street-priority";
 
 type Point = [number, number];
@@ -54,26 +54,13 @@ export function streetCanopyShadowPriority(
   receiverZ: number,
   sunAxis: readonly number[],
 ) {
-  const { eye, yaw, pitch, aspect, fov } = camera;
-  const cos = Math.cos(yaw),
-    sin = Math.sin(yaw),
-    ct = Math.cos(pitch),
-    st = Math.sin(pitch);
-  const scale = streetProjection(fov),
-    height = receiverZ - eye[2];
+  const { eye } = camera;
+  const projectOffset = streetCameraClipOffset(camera);
+  const height = receiverZ - eye[2];
   const shiftX = sunAxis[0] / sunAxis[2],
     shiftY = sunAxis[1] / sunAxis[2];
   if (!Number.isFinite(shiftX) || !Number.isFinite(shiftY)) return () => 0;
-  const project = ([x, y]: Point): ClipPoint => {
-    const dx = x - eye[0],
-      dy = y - eye[1],
-      ahead = dx * cos + dy * sin;
-    return [
-      ((dx * sin - dy * cos) * scale) / aspect,
-      (height * ct - ahead * st) * scale,
-      ahead * ct + height * st,
-    ];
-  };
+  const project = ([x, y]: Point): ClipPoint => projectOffset(x - eye[0], y - eye[1], height);
   return (bounds: Bounds) => {
     const points: Point[] = [];
     for (const z of [bounds[2], bounds[5]]) {

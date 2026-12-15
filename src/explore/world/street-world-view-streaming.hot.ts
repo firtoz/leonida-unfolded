@@ -52,6 +52,7 @@ export const streetWorldViewStreaming: StreetWorldViewStreamingMethods & ThisTyp
           (depth.eye.some((value, axis) => value !== camera.eye[axis]) ||
             depth.yaw !== camera.yaw ||
             depth.pitch !== camera.pitch ||
+            (depth.roll ?? 0) !== (camera.roll ?? 0) ||
             depth.fov !== camera.fov ||
             depth.aspect !== camera.aspect ||
             depth.farPlane !== camera.farPlane ||
@@ -94,6 +95,7 @@ export const streetWorldViewStreaming: StreetWorldViewStreamingMethods & ThisTyp
         canopyViewChanged ||
         vegetationCellChanged ||
         camera.aspect !== previous.aspect ||
+        (camera.roll ?? 0) !== (previous.roll ?? 0) ||
         camera.pixelHeight !== previous.pixelHeight ||
         camera.fov !== previous.fov ||
         Math.abs(camera.yaw - previous.yaw) + Math.abs(camera.pitch - previous.pitch) > 0.18 ||

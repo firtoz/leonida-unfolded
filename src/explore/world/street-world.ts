@@ -195,6 +195,7 @@ export class StreetWorld {
     yaw: number;
     pitch: number;
     aspect: number;
+    roll?: number;
     pixelHeight: number | undefined;
     fov: number;
     time: number;

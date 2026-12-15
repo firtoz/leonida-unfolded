@@ -1,6 +1,6 @@
 import type { Bounds } from "../../map/native-spatial";
 import { placementMatrix, readPlacement, type Placement } from "../assets/street-placement";
-import { streetProjection } from "../view/street-destination";
+import { streetCameraClipOffset } from "../view/street-camera-projection.hot";
 import type { StreetStreamView } from "../streaming/street-priority";
 import type { TerrainPlacementLink } from "../inspection/street-placement-probe";
 
@@ -360,29 +360,11 @@ export function visibleInteriorRooms(
 ) {
   const {
     eye: [ex, ey, ez],
-    yaw,
-    pitch,
-    aspect,
-    fov,
     farPlane,
   } = view;
-  const cos = Math.cos(yaw),
-    sin = Math.sin(yaw),
-    ct = Math.cos(pitch),
-    st = Math.sin(pitch),
-    scale = streetProjection(fov);
+  const project = streetCameraClipOffset(view);
   const apertures = scene.portals.map((portal) => {
-    let polygon = portal.corners.map(([x, y, z]): Point3 => {
-      const dx = x - ex,
-        dy = y - ey,
-        dz = z - ez,
-        ahead = dx * cos + dy * sin;
-      return [
-        ((dx * sin - dy * cos) * scale) / aspect,
-        (dz * ct - ahead * st) * scale,
-        ahead * ct + dz * st,
-      ];
-    });
+    let polygon = portal.corners.map(([x, y, z]) => project(x - ex, y - ey, z - ez));
     // The aperture still matters when crossing inside the render near plane.
     polygon = clipPolygon(polygon, (point) => point[2] - screenEpsilon);
     if (farPlane !== undefined) polygon = clipPolygon(polygon, (point) => farPlane - point[2]);

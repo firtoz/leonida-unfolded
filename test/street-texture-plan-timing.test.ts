@@ -36,6 +36,8 @@ test("small movements keep their place until the moving or settled deadline", ()
   const tick = (camera: StreetStreamView, time: number, moving = true) =>
     streetTexturePlanTiming(world, camera, moving, time, ready, undefined, undefined);
   expect(tick(view, 10000).due).toBe(false);
+  expect(tick({ ...view, roll: 0 }, 0).due).toBe(false);
+  expect(tick({ ...view, roll: Math.PI / 2 }, 0).due).toBe(true);
   expect(tick(small, limits.warmWebgpuMilliseconds - 1)).toEqual({
     interval: limits.warmWebgpuMilliseconds,
     due: false,

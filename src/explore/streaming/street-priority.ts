@@ -7,7 +7,12 @@ import {
   streetNearPlane,
 } from "../world/street-grid";
 import { defaultStreetFov, streetProjection } from "../view/street-destination";
-import { streetCameraClipDepths } from "../view/street-camera-projection.hot";
+import {
+  streetUnrollOffset,
+  streetCameraAxes,
+  streetCameraClipOffset,
+  streetCameraClipDepths,
+} from "../view/street-camera-projection.hot";
 import { streetAffineInstanceLayout } from "../world/street-instance-layout";
 
 export type StreetStreamView = {
@@ -32,16 +37,25 @@ export function streetViewChanged(view: StreetStreamView, previous: StreetStream
       Math.cos(view.pitch) * Math.cos(previous.pitch) * Math.cos(view.yaw - previous.yaw) <
       Math.cos(Math.PI / 6) ||
     Math.abs((view.fov ?? defaultStreetFov) - (previous.fov ?? defaultStreetFov)) >= 8 ||
-    Math.abs(view.aspect / previous.aspect - 1) >= 0.12
+    Math.abs(view.aspect / previous.aspect - 1) >= 0.12 ||
+    (view.roll ?? 0) !== (previous.roll ?? 0)
   );
 }
 
 export function streetFrustum(
-  { eye: [x, y, z], yaw, pitch, aspect, fov }: StreetStreamView,
+  camera: StreetStreamView,
   margin = 1,
   farDepth = Infinity,
   nearDepth = 0,
 ) {
+  const {
+    eye: [x, y, z],
+    yaw,
+    pitch,
+    aspect,
+    fov,
+  } = camera;
+  const axes = camera.roll ? streetCameraAxes(camera) : undefined;
   const cos = Math.cos(yaw),
     sin = Math.sin(yaw),
     ct = Math.cos(pitch),
@@ -49,8 +63,12 @@ export function streetFrustum(
   const vertical = streetProjection(fov) / margin,
     horizontal = vertical / aspect;
   const forward = [cos * ct, sin * ct, st],
-    right = [sin * horizontal, -cos * horizontal, 0];
-  const up = [-cos * st * vertical, -sin * st * vertical, ct * vertical];
+    right = axes
+      ? axes.right.map((value) => value * horizontal)
+      : [sin * horizontal, -cos * horizontal, 0];
+  const up = axes
+    ? axes.up.map((value) => value * vertical)
+    : [-cos * st * vertical, -sin * st * vertical, ct * vertical];
   const plane = (axis: number[], sign: number) => forward.map((v, i) => v + axis[i] * sign);
   const makePlane = ([a, b, c]: number[], offset = 0) =>
     [
@@ -131,10 +149,9 @@ export function streetTerrainFrustum(view: StreetStreamView) {
 
 // Undefined means the bounds can cross the near plane, so a caller
 // cannot safely use the projected rectangle to prove separation.
-export function streetScreenBounds(
-  bounds: Bounds,
-  { eye, yaw, pitch, aspect, fov }: StreetStreamView,
-) {
+export function streetScreenBounds(bounds: Bounds, camera: StreetStreamView) {
+  if (camera.roll) return rotatedScreenProjector(camera)(bounds);
+  const { eye, yaw, pitch, aspect, fov } = camera;
   return projectStreetBounds(
     bounds,
     eye,
@@ -147,10 +164,9 @@ export function streetScreenBounds(
   );
 }
 
-export function streetScreenProjector(
-  { eye, yaw, pitch, aspect, fov }: StreetStreamView,
-  reuseCornerTerms = false,
-) {
+export function streetScreenProjector(camera: StreetStreamView, reuseCornerTerms = false) {
+  if (camera.roll) return rotatedScreenProjector(camera);
+  const { eye, yaw, pitch, aspect, fov } = camera;
   const cos = Math.cos(yaw),
     sin = Math.sin(yaw),
     ct = Math.cos(pitch),
@@ -158,6 +174,29 @@ export function streetScreenProjector(
     scale = streetProjection(fov);
   const project = reuseCornerTerms ? projectStreetBoundsWithSharedCornerTerms : projectStreetBounds;
   return (bounds: Bounds) => project(bounds, eye, cos, sin, ct, st, scale, aspect);
+}
+
+function rotatedScreenProjector(camera: StreetStreamView) {
+  const clip = streetCameraClipOffset(camera);
+  const { eye } = camera;
+  return (bounds: Bounds) => {
+    const result: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < 8; i++) {
+      const [x, y, depth] = clip(
+        bounds[i & 1 ? 3 : 0] - eye[0],
+        bounds[i & 2 ? 4 : 1] - eye[1],
+        bounds[i & 4 ? 5 : 2] - eye[2],
+      );
+      if (depth <= streetNearPlane) return;
+      const right = x / depth,
+        up = y / depth;
+      result[0] = Math.min(result[0], right);
+      result[1] = Math.min(result[1], up);
+      result[2] = Math.max(result[2], right);
+      result[3] = Math.max(result[3], up);
+    }
+    return result;
+  };
 }
 
 function projectStreetBounds(
@@ -381,13 +420,14 @@ export function streetFocusPriority(
 // Test the actual center ray after a mesh has arrived. A wide part can overlap
 // the center in its bounds while leaving empty space between its triangles.
 export function streetCenterSurface(
-  { eye, yaw, pitch, aspect, fov }: StreetStreamView,
+  { eye, yaw, pitch, roll, aspect, fov }: StreetStreamView,
   screenX = 0,
   screenY = 0,
 ) {
   const projection = streetProjection(fov);
-  const right = (screenX * aspect) / projection;
-  const up = screenY / projection;
+  let right = (screenX * aspect) / projection;
+  let up = screenY / projection;
+  if (roll) [right, up] = streetUnrollOffset(roll)(right, up);
   const cos = Math.cos(yaw),
     sin = Math.sin(yaw),
     ct = Math.cos(pitch),

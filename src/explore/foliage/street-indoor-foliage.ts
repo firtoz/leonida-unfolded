@@ -1,4 +1,5 @@
 import type { Bounds } from "../../map/native-spatial";
+import { streetCameraClipOffset } from "../view/street-camera-projection.hot";
 import { streetProjection } from "../view/street-destination";
 import { streetNearPlane } from "../world/street-grid";
 import {
@@ -55,6 +56,7 @@ export function hiddenExteriorFoliage(
     fov,
     farPlane,
   } = camera;
+  const rolled = camera.roll ? streetCameraClipOffset(camera) : undefined;
   const cy = Math.cos(yaw),
     sy = Math.sin(yaw),
     cp = Math.cos(pitch),
@@ -87,8 +89,9 @@ export function hiddenExteriorFoliage(
         depth = ahead * cp + z * sp;
       if (!(depth > fineNear)) return false;
       nearest = Math.min(nearest, depth);
-      const px = ((x * sy - y * cy) * scale) / (depth * aspect),
-        py = ((z * cp - ahead * sp) * scale) / depth;
+      const clip = rolled?.(x, y, z);
+      const px = clip ? clip[0] / depth : ((x * sy - y * cy) * scale) / (depth * aspect),
+        py = clip ? clip[1] / depth : ((z * cp - ahead * sp) * scale) / depth;
       left = Math.min(left, px);
       right = Math.max(right, px);
       bottom = Math.min(bottom, py);

@@ -11,7 +11,7 @@ export function streetCameraClipDepths(view: StreetStreamView) {
   return { near: streetNearPlane / scale, far, scale };
 }
 
-function streetCameraAxes({ yaw, pitch, roll }: StreetStreamView) {
+export function streetCameraAxes({ yaw, pitch, roll }: StreetStreamView) {
   const cos = Math.cos(yaw),
     sin = Math.sin(yaw),
     cp = Math.cos(pitch),
@@ -30,6 +30,41 @@ function streetCameraAxes({ yaw, pitch, roll }: StreetStreamView) {
     up: [-cos * sp, -sin * sp, cp] as Point3,
     forward: [cos * cp, sin * cp, sp] as Point3,
   };
+}
+
+// Eye-relative clip coordinates for CPU visibility. Defer the divide
+// until callers have clipped apertures against the near plane.
+export function streetCameraClipOffset(view: StreetStreamView) {
+  const vertical = streetProjection(view.fov);
+  if (!view.roll) {
+    const cos = Math.cos(view.yaw),
+      sin = Math.sin(view.yaw);
+    const ct = Math.cos(view.pitch),
+      st = Math.sin(view.pitch);
+    return (x: number, y: number, z: number): [number, number, number] => {
+      const ahead = x * cos + y * sin;
+      return [
+        ((x * sin - y * cos) * vertical) / view.aspect,
+        (z * ct - ahead * st) * vertical,
+        ahead * ct + z * st,
+      ];
+    };
+  }
+  const { right, up, forward } = streetCameraAxes(view);
+  const horizontal = vertical / view.aspect;
+  return (x: number, y: number, z: number): [number, number, number] => [
+    (x * right[0] + y * right[1] + z * right[2]) * horizontal,
+    (x * up[0] + y * up[1] + z * up[2]) * vertical,
+    x * forward[0] + y * forward[1] + z * forward[2],
+  ];
+}
+
+// Screen offsets here have already been scaled by the horizontal and
+// vertical field of view. Rotate them back before tracing world rays.
+export function streetUnrollOffset(roll: number) {
+  const c = Math.cos(roll),
+    s = Math.sin(roll);
+  return (right: number, up: number) => [right * c - up * s, right * s + up * c] as const;
 }
 
 export function streetWebgpuProjection(view: StreetStreamView) {

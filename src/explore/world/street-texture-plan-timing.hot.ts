@@ -45,6 +45,7 @@ export function streetTexturePlanTiming(
     (centerCutout && centerCutout !== previous.centerCutout) ||
     (!moving && previous.deferredEdgeSamples) ||
     camera.aspect !== previous.aspect ||
+    (camera.roll ?? 0) !== (previous.roll ?? 0) ||
     camera.pixelHeight !== previous.pixelHeight ||
     Math.abs(fov - previous.fov) > streetTexturePlanning.immediateZoomDegrees ||
     travel > streetTexturePlanning.immediateMoveMeters ** 2 ||

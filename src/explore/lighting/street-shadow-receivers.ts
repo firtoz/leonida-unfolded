@@ -1,7 +1,7 @@
 import { emptyBounds, extendBounds, type Bounds } from "../../map/native-spatial";
 import { streetAffineInstanceLayout } from "../world/street-instance-layout";
 import type { StreetChunk } from "../assets/street-mesh";
-import { streetCameraClipDepths } from "../view/street-camera-projection.hot";
+import { streetCameraClipDepths, streetUnrollOffset } from "../view/street-camera-projection.hot";
 import { streetProjection } from "../view/street-destination";
 import { streetNearPlane } from "../world/street-grid";
 import type { StreetStreamView } from "../streaming/street-priority";
@@ -120,6 +120,7 @@ export function streetShadowReceiverFootprints(
     s = Math.sin(camera.yaw);
   const cp = Math.cos(camera.pitch),
     sp = Math.sin(camera.pitch);
+  const unroll = camera.roll ? streetUnrollOffset(camera.roll) : undefined;
   const tiles: Point[][] = [];
   for (const [index, z] of confirmed.entries()) {
     if (!(z >= 0 && z + depthMargin < 1)) return;
@@ -129,8 +130,9 @@ export function streetShadowReceiverFootprints(
     const points: Point[] = [camera.eye];
     for (const pixelX of [left, Math.min(left + tilePixels, width)]) {
       for (const pixelY of [top, Math.min(top + tilePixels, height)]) {
-        const x = ((2 * pixelX) / width - 1) * tanHalf * camera.aspect;
-        const y = (1 - (2 * pixelY) / height) * tanHalf;
+        let x = ((2 * pixelX) / width - 1) * tanHalf * camera.aspect;
+        let y = (1 - (2 * pixelY) / height) * tanHalf;
+        if (unroll) [x, y] = unroll(x, y);
         points.push([
           camera.eye[0] + distance * (c * cp + s * x - c * sp * y),
           camera.eye[1] + distance * (s * cp - c * x - s * sp * y),

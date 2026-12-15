@@ -635,7 +635,8 @@ export function finishStreetWorldFrame(
           redraw();
         }
       }
-      if (!sampleOcclusion) return;
+      // A late sample belongs to the pixel grid on which its depth was recorded.
+      if (!sampleOcclusion || (this.focusView?.roll ?? 0) !== (camera.roll ?? 0)) return;
       if (tiles.solid || rendererReview.solidDepthStreaming || garageShell) {
         const current = this.solidOcclusionFrame;
         if (
@@ -705,8 +706,8 @@ export function finishStreetWorldFrame(
         (!rendererReview.occlusionStreamPriority || this.streamShadowAxes !== undefined)
           ? solid
           : undefined;
-      // The streaming projector has no roll axis. Drop a previous hint
-      // instead of testing rolled depth against unrolled screen bounds.
+      // The current-frame selector does not run on rolled views.
+      // Keep its fallback independent of any previous streaming hint.
       if (rendererReview.onlyOpaqueSelection && camera.roll) this.invalidateStreamingDepth();
       else
         this.reportOccludingDepth(

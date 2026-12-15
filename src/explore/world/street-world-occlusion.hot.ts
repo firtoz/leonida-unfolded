@@ -24,6 +24,7 @@ import type { Bounds } from "../../map/native-spatial";
 import { collisionFaces, collisionVertex } from "./street-world-collision.hot";
 import { streetFrustum, type StreetStreamView } from "../streaming/street-priority";
 import { poseRoller } from "./street-roller";
+import { streetCameraClipOffset } from "../view/street-camera-projection.hot";
 import { streetProjection } from "../view/street-destination";
 import { canopyAtlasPrefix } from "../foliage/street-canopy-atlas";
 import type { Chunk } from "./street-world-types";
@@ -98,6 +99,7 @@ export const streetWorldOcclusionHot: StreetWorldOcclusionHotMethods & ThisType<
       ct = Math.cos(pitch),
       st = Math.sin(pitch),
       scale = streetProjection(fov);
+    const rolled = view.roll ? streetCameraClipOffset(view) : undefined;
     let nearest = 12;
     let result: { id: string; x: number; y: number; open: boolean } | undefined;
     for (const [id, { mesh }] of this.rollers) {
@@ -109,8 +111,9 @@ export const streetWorldOcclusionHot: StreetWorldOcclusionHotMethods & ThisType<
         ahead = dx * cos + dy * sin,
         depth = ahead * ct + dz * st;
       if (distance >= nearest || depth <= streetNearPlane) continue;
-      const sx = ((dx * sin - dy * cos) * scale) / (depth * aspect),
-        sy = ((dz * ct - ahead * st) * scale) / depth;
+      const clip = rolled?.(dx, dy, dz);
+      const sx = clip ? clip[0] / depth : ((dx * sin - dy * cos) * scale) / (depth * aspect),
+        sy = clip ? clip[1] / depth : ((dz * ct - ahead * st) * scale) / depth;
       if (
         Math.abs(sx) > 0.88 ||
         Math.abs(sy) > 0.84 ||

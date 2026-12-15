@@ -25,6 +25,7 @@ import { rendererReview } from "../src/explore/inspection/street-renderer-review
 import { finishStreetWorldFrame } from "../src/explore/world/street-world-composite.hot";
 import type { Chunk } from "../src/explore/world/street-world-types";
 import { StreetWorld } from "../src/explore/world/street-world";
+import { streetWebgpuProjection } from "../src/explore/view/street-camera-projection.hot";
 import { StreetView } from "../src/explore/view/street-view";
 import { streetLighting } from "../src/explore/lighting/street-lighting";
 import {
@@ -878,6 +879,9 @@ function delayedVisibility(view: StreetStreamView, latest = view, reclaim?: Recl
     () => {},
   );
   const visibility = world.visibleChunks(view, streetFrustum(view), true);
+  // Keep the synthetic props in the frame even when a changed view would
+  // normally invalidate the plan. Check depth reuse independently.
+  world.visibleChunks = () => visibility;
   const bounds: Bounds = [24, -14, -0.4, 25, -13, 0.4];
   for (let i = 0; i < streetWebgpuOcclusion.minimumHiddenChunks; ++i)
     visibility.visible.push({ mesh: { kind: "prop", id: String(i) }, bounds } as Chunk);
@@ -926,7 +930,7 @@ function delayedVisibility(view: StreetStreamView, latest = view, reclaim?: Recl
   };
   finishStreetWorldFrame.call(world, frame as Frame);
   pending?.();
-  const accepted = !reclaim?.current;
+  const accepted = (latest.roll ?? 0) === (view.roll ?? 0) && !reclaim?.current;
   expect(Boolean(world.opaqueOcclusion)).toBe(accepted);
   const prepare = (next = view) => {
     world.update(0, 0, false, next);
@@ -986,6 +990,63 @@ test("current depth selection keeps delayed camera data advisory", () => {
     expect(rolled.prepare()).toEqual(rolled.visible);
   } finally {
     Object.assign(rendererReview, previous);
+  }
+});
+
+test("a rolled camera cannot inherit or publish unrolled depth coverage", () => {
+  const view = { ...camera, roll: Math.PI / 2 };
+  const held = delayedVisibility(camera);
+  expect(held.prepare({ ...camera, roll: 0 })).toEqual([]);
+  expect(held.reports).toHaveLength(1);
+
+  const changed = delayedVisibility(camera);
+  expect(changed.prepare(view)).toEqual(changed.visible);
+  expect(changed.reports).toHaveLength(2);
+  expect(changed.reports[1]).toBeUndefined();
+
+  const rolled = delayedVisibility(view);
+  expect(rolled.hidden.size).toBe(0);
+  expect(rolled.prepare()).toEqual(rolled.visible);
+  const tiles = rolled.reports[0]!;
+  const occludes = streetOpaqueOccluder(view, tiles);
+  expect(occludes(rolled.visible[0].bounds)).toBe(false);
+  // A prop above the camera now projects onto the covered right side.
+  expect(occludes([24, -0.4, 13, 25, 0.4, 14])).toBe(true);
+
+  const late = delayedVisibility(camera, view);
+  expect(late.reports).toEqual([]);
+  expect(late.hidden.size).toBe(0);
+});
+
+test("a clear tile at any rolled corner prevents occlusion", () => {
+  const bounds: Bounds = [25, -9, -4, 29, -6, -2];
+  for (const [roll, aspect] of [
+    [Math.PI / 4, 1.6],
+    [-Math.PI / 3, 0.8],
+    [Math.PI, 1],
+  ]) {
+    const view = { ...camera, roll, aspect, yaw: 0.1, pitch: -0.1 };
+    const transform = streetWebgpuProjection(view);
+    const columns = 16,
+      width = columns * tile,
+      height = Math.round(width / aspect);
+    const values = new Float32Array(columns * Math.ceil(height / tile)).fill(0.96);
+    const occludes = streetOpaqueOccluder(view, { width, height, columns, values });
+    expect(occludes(bounds)).toBe(true);
+    for (let i = 0; i < 8; ++i) {
+      const clip = (axis: number) =>
+        transform[axis] * bounds[i & 1 ? 3 : 0] +
+        transform[axis + 4] * bounds[i & 2 ? 4 : 1] +
+        transform[axis + 8] * bounds[i & 4 ? 5 : 2] +
+        transform[axis + 12];
+      const x = Math.floor(((1 + clip(0) / clip(3)) * width) / (2 * tile));
+      const y = Math.floor(((1 - clip(1) / clip(3)) * height) / (2 * tile));
+      const index = y * columns + x;
+      expect(values[index]).toBeCloseTo(0.96);
+      values[index] = 1;
+      expect(occludes(bounds)).toBe(false);
+      values[index] = 0.96;
+    }
   }
 });
 

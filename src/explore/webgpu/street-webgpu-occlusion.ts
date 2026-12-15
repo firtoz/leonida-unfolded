@@ -119,6 +119,7 @@ export function sameStreetOcclusionView(camera: StreetStreamView, view?: StreetS
     camera.eye.every((value, axis) => value === view.eye[axis]) &&
     camera.yaw === view.yaw &&
     camera.pitch === view.pitch &&
+    (camera.roll ?? 0) === (view.roll ?? 0) &&
     camera.fov === view.fov &&
     camera.aspect === view.aspect &&
     camera.pixelHeight === view.pixelHeight &&
