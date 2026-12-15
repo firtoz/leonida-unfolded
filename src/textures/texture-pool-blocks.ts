@@ -202,7 +202,12 @@ export async function readPoolBc1Chain(pack: Pack, texture: Texture) {
   return levels.length === texture.surface.mipLevels ? levels : null;
 }
 
-export async function readPoolBc1BlockChain(pack: Pack, texture: Texture, format: 71 | 72 = 72) {
+export async function readPoolBc1BlockChain(
+  pack: Pack,
+  texture: Texture,
+  format: 71 | 72 = 72,
+  decodeTail = false,
+) {
   if (texture.surface?.format !== format) return null;
   const levels = [];
   let tail: Image | undefined;
@@ -222,11 +227,12 @@ export async function readPoolBc1BlockChain(pack: Pack, texture: Texture, format
         blocks.set(raw.subarray(at, at + blockBytes), (row * across + col) * blockBytes);
       }
     levels.push({ width, height, blocks });
-    if (levels.length === texture.surface.mipLevels) tail = decodePoolBc1(level, true);
+    if (decodeTail && levels.length === texture.surface.mipLevels)
+      tail = decodePoolBc1(level, true);
     width = Math.max(1, width >> 1);
     height = Math.max(1, height >> 1);
   }
-  return tail ? { levels, tail } : null;
+  return levels.length && levels.length === texture.surface.mipLevels ? { levels, tail } : null;
 }
 
 export async function readImposterBc1Mips(

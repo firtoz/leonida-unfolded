@@ -13,7 +13,7 @@ import {
   detailAtlasSlicePrefix,
   dynamicTerrainPrefix,
   streetBlueNoiseId,
-  terrainNormalPrefix,
+  isTerrainSurfaceChain,
   terrainHeightPrefix,
   type TerrainLayers,
 } from "../terrain/street-terrain-material";
@@ -481,13 +481,12 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
   },
   requestTerrainTexture(id: string) {
     this.terrainPending.add(id);
-    const blocksOnly =
-      rendererReview.terrainNormalBlocksOnly &&
-      this.usesNativeRenderer &&
-      id.startsWith(terrainNormalPrefix);
     this.requestTexture(id, false, {
       compression: this.textureRequestCompression(id, false),
-      terrainNormalBlocksOnly: blocksOnly ? true : undefined,
+      terrainBlockUpload:
+        rendererReview.terrainBlockUpload && this.usesNativeRenderer && isTerrainSurfaceChain(id)
+          ? true
+          : undefined,
       terrainHeightUpload:
         this.usesNativeRenderer && id.startsWith(terrainHeightPrefix) ? true : undefined,
     });

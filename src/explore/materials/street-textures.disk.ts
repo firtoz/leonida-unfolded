@@ -1,5 +1,6 @@
 import {
   neutralSurfaceNormalTexture,
+  streetTerrainBlocks,
   opaqueMaterialBTexture,
   streetTextureAlphaCutout,
 } from "./street-material-constants";
@@ -309,9 +310,10 @@ export class StreetTextures {
     if (!format || !(supported & compressedRoadColorFormats[format])) return null;
     let levels: StreetBlockTexture["levels"], tail: Image;
     if (format === "bc1") {
-      const chain = await readPoolBc1BlockChain(pack, texture);
-      if (!chain) return null;
-      ({ levels, tail } = chain);
+      const chain = await readPoolBc1BlockChain(pack, texture, srgbBc1DxgiFormat, true);
+      if (!chain?.tail) return null;
+      levels = chain.levels;
+      tail = chain.tail;
     } else {
       const chain = await readPoolBc7Chain(pack, texture);
       if (!chain?.length) return null;
@@ -361,16 +363,21 @@ export class StreetTextures {
             : materialMaskChainPrefix;
     const key = id.slice(prefix.length);
     const source =
-      weights && compactMaskKeys.has(key)
+      (weights || diffuse || normal) && compactMaskKeys.has(key)
         ? await this.findSource(key)
         : await this.findSourceWithAlias(key);
     if (!source) return null;
     const { pack, texture } = source,
       { surface } = texture;
     if (surface?.dimension !== 1 || surface.depth !== 1) return null;
-    // Only use a complete linear BC7 chain here. Its mip validation matches
-    // authoredTerrainMips. Keep BC1 height interpolation on the decoded path.
-    if (height && (texture.width % 4 || texture.height % 4)) return null;
+    // GPU block textures require aligned base dimensions. Single diffuse
+    // levels rely on generated mips and still need a decoded image.
+    if (
+      (height || normal || diffuse) &&
+      (texture.width % streetTerrainBlocks.side || texture.height % streetTerrainBlocks.side)
+    )
+      return null;
+    if (diffuse && surface.mipLevels === 1) return null;
     if (weights)
       return supported & compressedMaterialFormats.bc1
         ? readCompressedWideWeights(pack, texture)

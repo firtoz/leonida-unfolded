@@ -95,7 +95,7 @@ export type Request =
       nativeSkyline?: true;
       nativeCanopyShadow?: true;
       mipSide?: number;
-      terrainNormalBlocksOnly?: true;
+      terrainBlockUpload?: true;
       centerTerrainLookahead?: CenterTerrainLookahead;
       terrainPageRank?: number;
       terrainHeightUpload?: true;

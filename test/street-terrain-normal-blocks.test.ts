@@ -1,8 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
 import type { Request } from "../src/viewer/protocol";
+import type { StreetAssetCache } from "../src/explore/assets/street-asset-cache.idb";
 import { StreetMaterialLoader } from "../src/explore/materials/street-material-loader";
 import { compressedMaterialFormats } from "../src/explore/streaming/street-capacity";
 import {
+  authoredDiffusePrefix,
+  materialMaskChainPrefix,
   terrainHeightPrefix,
   terrainNormalPrefix,
   terrainParallaxControlPrefix,
@@ -35,7 +38,8 @@ test("native terrain normals transfer only validated blocks and keep the decoded
   );
   try {
     const loader = new StreetMaterialLoader({});
-    const normal = await loader.read({ ...request, terrainNormalBlocksOnly: true });
+    const normal = await loader.read({ ...request, terrainBlockUpload: true });
+    expect(decode).not.toHaveBeenCalled();
     expect(normal.event.image).toBeNull();
     expect(normal.event.compressed).toBe(compressed);
     expect(normal.transfer).toEqual([blocks.buffer]);
@@ -45,13 +49,90 @@ test("native terrain normals transfer only validated blocks and keep the decoded
     expect(original.transfer).toEqual([blocks.buffer, rgba.buffer]);
 
     blockChain.mockResolvedValueOnce({ ...compressed, levels: [{ width: 8, height: 4, blocks }] });
-    const fallback = await loader.read({ ...request, terrainNormalBlocksOnly: true });
+    const fallback = await loader.read({ ...request, terrainBlockUpload: true });
+    expect(blockChain).toHaveBeenCalledTimes(3);
     expect(fallback.event.image).toBe(image);
     expect(fallback.event.compressed).toBeUndefined();
     expect(fallback.transfer).toEqual([rgba.buffer]);
   } finally {
     decode.mockRestore();
     blockChain.mockRestore();
+  }
+});
+
+test("the native path keeps mask analysis and generated diffuse mips on decoded sources", async () => {
+  const blocks = new Uint8Array(8);
+  const rgba = new Uint8ClampedArray(64);
+  const compressed: StreetBlockTexture = {
+    format: "bc1",
+    levels: [{ width: 4, height: 4, blocks }],
+  };
+  const image: StreetTextureImage = { width: 4, height: 4, rgba, authoredMips: [] };
+  const decode = spyOn(StreetTextures.prototype, "image").mockResolvedValue(image);
+  const chain = spyOn(StreetTextures.prototype, "terrainBlockChain").mockResolvedValue(compressed);
+  try {
+    const loader = new StreetMaterialLoader({});
+    const direct = { ...request, terrainBlockUpload: true as const };
+    const singleton = await loader.read({ ...direct, id: authoredDiffusePrefix + "fixture" });
+    expect(singleton.event.image).toBe(image);
+    expect(singleton.event.compressed).toBeUndefined();
+    expect(singleton.transfer).toEqual([rgba.buffer]);
+    decode.mockResolvedValueOnce({ ...image, baseLevelOnly: true });
+    const mask = await loader.read({ ...direct, id: materialMaskChainPrefix + "fixture" });
+    expect(mask.event.image?.rgba).toBe(rgba);
+    expect(mask.transfer).toEqual([blocks.buffer, rgba.buffer]);
+    const fallback = await loader.read({ ...direct, compression: undefined });
+    expect(fallback.event.image).toBe(image);
+    expect(fallback.event.compressed).toBeUndefined();
+    expect(chain).toHaveBeenCalledTimes(2);
+    expect(decode).toHaveBeenCalledTimes(3);
+  } finally {
+    decode.mockRestore();
+    chain.mockRestore();
+  }
+});
+
+test("stale cached blocks retry the authored chain once and validated hits skip both reads", async () => {
+  const blocks = new Uint8Array(8);
+  const mip = { width: 4, height: 4, blocks };
+  const valid: StreetBlockTexture = { format: "bc1", levels: [mip] };
+  const decode = spyOn(StreetTextures.prototype, "image").mockResolvedValue(null);
+  const chain = spyOn(StreetTextures.prototype, "terrainBlockChain").mockResolvedValue(valid);
+  const writes: unknown[][] = [];
+  let stored: StreetBlockTexture = valid;
+  const cache = {
+    get: async (kind: string) => (kind === "blocks" ? stored : undefined),
+    put: (...args: unknown[]) => writes.push(args),
+  } as unknown as StreetAssetCache;
+  try {
+    const loader = new StreetMaterialLoader({}, cache);
+    const direct = { ...request, terrainBlockUpload: true as const };
+    const cached = await loader.read(direct);
+    expect(cached.event.cached).toBe(true);
+    expect(cached.event.compressed).toBe(valid);
+    expect(chain).not.toHaveBeenCalled();
+    expect(writes).toHaveLength(0);
+    const malformed: StreetBlockTexture[] = [
+      { format: "bc7", levels: [{ ...mip, blocks: new Uint8Array(16) }] },
+      { format: "bc1", levels: [{ ...mip, width: 3 }] },
+      { format: "bc1", levels: [mip, { ...mip, width: 1, height: 1 }] },
+      { format: "bc1", levels: [mip, { ...mip, width: 2, height: 2, blocks: new Uint8Array(4) }] },
+      { format: "bc1", levels: [] },
+    ];
+    for (const value of malformed) {
+      stored = value;
+      const result = await loader.read(direct);
+      expect(result.event.cached).toBeUndefined();
+      expect(result.event.compressed).toBe(valid);
+      expect(result.transfer).toEqual([blocks.buffer]);
+    }
+    expect(chain).toHaveBeenCalledTimes(malformed.length);
+    expect(writes).toHaveLength(malformed.length);
+    expect(writes[0].slice(2)).toEqual([valid, blocks.byteLength]);
+    expect(decode).not.toHaveBeenCalled();
+  } finally {
+    decode.mockRestore();
+    chain.mockRestore();
   }
 });
 
@@ -161,61 +242,73 @@ test.each([
   },
 );
 
-test("native terrain heights bypass decode for complete linear BC7 chains and reuse the reload recipe", async () => {
-  const bc7 = compressedMaterialFormats.bc7;
-  const compressed: StreetBlockTexture = {
-    format: "bc7",
-    levels: [4, 2, 1].map((side) => ({ width: side, height: side, blocks: new Uint8Array(16) })),
-  };
-  const decode = spyOn(StreetTextures.prototype, "image").mockResolvedValue(null);
-  const blockChain = spyOn(StreetTextures.prototype, "terrainBlockChain").mockResolvedValue(
-    compressed,
-  );
-  try {
-    const loader = new StreetMaterialLoader({});
-    const uploads: unknown[][] = [];
-    const world = Object.assign(Object.create(StreetWorld.prototype) as StreetWorld, {
-      webgpuPreview: {
-        acceptsStreamingSources: true,
-        installTexture: (...args: unknown[]) => uploads.push(args),
-        isCanopyShadowInput: () => false,
-        hasTextureReloadInput: () => false,
-        markReloadedTexture: () => {},
-      },
-      nativeReloads: new Map(),
-      nativeTextureRecipes: new Map(),
-      nativeReloadWanted: new Set([heightId]),
-      terrainPending: new Set([heightId]),
-      terrainTextures: new Map(),
-      terrainTextureSizes: new Map(),
-      terrainTextureBytes: 0,
-    });
-    const compression = world.textureRequestCompression(heightId, false);
-    expect(compression).toBe(bc7);
-    const query = { ...request, id: heightId, compression };
-    const first = await loader.read({ ...query, terrainHeightUpload: true });
-    expect(first.event.image).toBeNull();
-    expect(first.event.compressed).toBe(compressed);
-    expect(first.transfer).toEqual(compressed.levels.map((level) => level.blocks.buffer));
-    world.installTexture(heightId, null, false, first.event.compressed);
-    const handle = world.terrainTextures.get(heightId);
-    expect(world.terrainTextureSizes.get(heightId)).toBe(48);
-    const recipe = world.nativeTextureRecipes.get(handle);
-    expect(recipe).toMatchObject({ kind: "color", format: "bc7", baseOnly: false, srgb: false });
-    world.nativeReloads.set(1, { recipe, handle });
-    const reload = await loader.read({ ...query, nativeReload: 1 });
-    world.installTexture(heightId, null, false, reload.event.compressed, undefined, undefined, 1);
-    expect(uploads).toEqual([
-      [handle, null, compressed, false, false, heightId, false, false, false],
-      [handle, null, compressed, false, false, heightId, true],
-    ]);
-    expect(decode).not.toHaveBeenCalled();
-    expect(blockChain).toHaveBeenCalledTimes(2);
-  } finally {
-    decode.mockRestore();
-    blockChain.mockRestore();
-  }
-});
+test.each([
+  { id: heightId, srgb: false },
+  { id: terrainNormalPrefix + "fixture", srgb: false },
+  { id: authoredDiffusePrefix + "fixture", srgb: true },
+])(
+  "$id bypasses decode for complete BC7 chains and reuses its color space on reload",
+  async ({ id, srgb }) => {
+    const bc7 = compressedMaterialFormats.bc7;
+    const compressed: StreetBlockTexture = {
+      format: "bc7",
+      levels: [4, 2, 1].map((side) => ({ width: side, height: side, blocks: new Uint8Array(16) })),
+    };
+    const decode = spyOn(StreetTextures.prototype, "image").mockResolvedValue(null);
+    const blockChain = spyOn(StreetTextures.prototype, "terrainBlockChain").mockResolvedValue(
+      compressed,
+    );
+    try {
+      const loader = new StreetMaterialLoader({});
+      const uploads: unknown[][] = [];
+      let options: Partial<Extract<Request, { kind: "streetTexture" }>> = {};
+      const world = Object.assign(Object.create(StreetWorld.prototype) as StreetWorld, {
+        requestTexture: (_id: string, _ground: boolean, next: typeof options) => {
+          options = next;
+        },
+        webgpuPreview: {
+          acceptsStreamingSources: true,
+          installTexture: (...args: unknown[]) => uploads.push(args),
+          isCanopyShadowInput: () => false,
+          hasTextureReloadInput: () => false,
+          markReloadedTexture: () => {},
+        },
+        nativeReloads: new Map(),
+        nativeTextureRecipes: new Map(),
+        nativeReloadWanted: new Set([id]),
+        terrainPending: new Set<string>(),
+        terrainTextures: new Map(),
+        terrainTextureSizes: new Map(),
+        terrainTextureBytes: 0,
+      });
+      world.requestTerrainTexture(id);
+      const compression = options.compression;
+      expect(compression).toBe(id === heightId ? bc7 : compressedMaterialFormats.bc1 | bc7);
+      const query = { ...request, id, compression };
+      const first = await loader.read({ ...query, ...options });
+      expect(first.event.image).toBeNull();
+      expect(first.event.compressed).toBe(compressed);
+      expect(first.transfer).toEqual(compressed.levels.map((level) => level.blocks.buffer));
+      world.installTexture(id, null, false, first.event.compressed);
+      const handle = world.terrainTextures.get(id);
+      expect(world.terrainTextureSizes.get(id)).toBe(48);
+      const recipe = world.nativeTextureRecipes.get(handle);
+      expect(recipe).toMatchObject({ kind: "color", format: "bc7", baseOnly: false, srgb });
+      world.nativeReloads.set(1, { recipe, handle });
+      const reload = await loader.read({ ...query, nativeReload: 1 });
+      world.installTexture(id, null, false, reload.event.compressed, undefined, undefined, 1);
+      expect(uploads).toEqual([
+        [handle, null, compressed, false, srgb, id, false, false, false],
+        [handle, null, compressed, false, srgb, id, true],
+      ]);
+      expect(decode).not.toHaveBeenCalled();
+      expect(blockChain).toHaveBeenCalledTimes(2);
+    } finally {
+      decode.mockRestore();
+      blockChain.mockRestore();
+    }
+  },
+);
 
 test("terrain height fallback transfers a shared chain of RGBA subviews once", async () => {
   const bytes = new Uint8ClampedArray([0, ...heightBase, ...heightMip, 0]);

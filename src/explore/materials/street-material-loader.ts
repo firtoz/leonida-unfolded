@@ -17,14 +17,15 @@ import {
 } from "../terrain/street-dynamic-terrain";
 import {
   dynamicTerrainPrefix,
+  authoredDiffusePrefix,
   isTerrainBlockChain,
+  isTerrainSurfaceChain,
   roomGlassTexturePrefix,
   signGlyphPrefix,
   streetBlueNoiseId,
   terrainSurfaceMip,
   terrainHeightPrefix,
   terrainTexturePrefix,
-  terrainNormalPrefix,
   terrainWeightPrefix,
   type StreetBlockTexture,
   type StreetTextureImage,
@@ -37,6 +38,7 @@ import {
   roadWeightPrefix,
 } from "./street-road-material";
 import { StreetTextures } from "./street-textures.disk";
+import { streetTerrainBlocks } from "./street-material-constants";
 import { halfStreetColor, hasCutoutAlpha } from "./street-texture-decode-memory";
 import { isStreetTexturePack } from "./street-texture-pack-path";
 import {
@@ -58,6 +60,49 @@ const textureProfiles = new Map(
     .filter(({ path }) => path.startsWith("data/ttdb/") || path === "textures.rpf")
     .map((spec) => [spec.path, spec]),
 );
+
+// Both block readers require the same complete, full-resolution authored
+// chain as the decoded path. Check cached block sizes as well. Diffuse
+// singletons still need their RGBA base so the renderer can generate mips.
+function terrainUploadChain(
+  id: string,
+  supported: number,
+  chain?: StreetBlockTexture | null,
+): chain is StreetBlockTexture {
+  if (
+    !chain ||
+    !(supported & compressedMaterialFormats[chain.format]) ||
+    chain.expandRgbaMips ||
+    chain.tileLayout
+  )
+    return false;
+  const { levels, format } = chain;
+  const base = levels[0];
+  const { side, blockBytes } = streetTerrainBlocks;
+  if (
+    !base ||
+    base.width <= 0 ||
+    base.height <= 0 ||
+    base.width % side ||
+    base.height % side ||
+    levels.length > Math.floor(Math.log2(Math.max(base.width, base.height))) + 1 ||
+    (levels.length === 1 && id.startsWith(authoredDiffusePrefix))
+  )
+    return false;
+  let { width, height } = base;
+  for (const level of levels) {
+    if (
+      level.width !== width ||
+      level.height !== height ||
+      level.blocks.byteLength !==
+        Math.ceil(width / side) * Math.ceil(height / side) * blockBytes[format]
+    )
+      return false;
+    width = Math.max(1, width >> 1);
+    height = Math.max(1, height >> 1);
+  }
+  return true;
+}
 
 export class StreetMaterialLoader {
   private textures?: StreetTextures;
@@ -132,7 +177,7 @@ export class StreetMaterialLoader {
       nativeReload,
       nativeSkyline,
       mipSide,
-      terrainNormalBlocksOnly,
+      terrainBlockUpload,
       centerTerrainLookahead,
       terrainHeightUpload,
     }: Extract<Request, { kind: "streetTexture" }>,
@@ -309,8 +354,11 @@ export class StreetMaterialLoader {
       Boolean((compression ?? 0) & compressedMaterialFormats.bc7);
     const terrainBlocks = compression && (heightBlocks || isTerrainBlockChain(id));
     const terrainBlockKey = `terrain-layer-blocks-v${streetTextureCacheVersions.terrainLayerBlocks}:${id}`;
-    const blocksOnlyNormal =
-      terrainNormalBlocksOnly && !ground && terrainBlocks && id.startsWith(terrainNormalPrefix);
+    // A material mask still needs its decoded green channel for CPU detail selection.
+    const directBlocks =
+      nativeReload !== undefined ||
+      heightBlocks ||
+      (terrainBlockUpload && !ground && isTerrainSurfaceChain(id));
     const roadColor = id.startsWith(closeMaterialPrefix + roadSurfacePrefix);
     if (roadColor && compression) {
       const key = `road-color-srgb-blocks-v${streetTextureCacheVersions.roadColorBlocks}:${id}`;
@@ -383,24 +431,24 @@ export class StreetMaterialLoader {
       compressed: StreetBlockTexture | null = null,
       cached = false;
     try {
-      if ((nativeReload !== undefined || heightBlocks) && terrainBlocks) {
-        // Height blocks use the original linear lanes, so a complete authored
-        // chain needs no decoded copy. Other reloads already matched a chain.
+      if (directBlocks && terrainBlocks) {
         const saved = await this.cache?.get("blocks", terrainBlockKey);
-        if (saved && compression & compressedMaterialFormats[saved.format]) {
+        if (terrainUploadChain(id, compression, saved)) {
           compressed = saved;
           cached = true;
         } else {
-          compressed = await this.openTextures()
+          const blocks = await this.openTextures()
             .terrainBlockChain(id, compression)
             .catch(() => null);
-          if (compressed)
+          if (terrainUploadChain(id, compression, blocks)) {
+            compressed = blocks;
             this.cache?.put(
               "blocks",
               terrainBlockKey,
               compressed,
               compressed.levels.reduce((bytes, mip) => bytes + mip.blocks.byteLength, 0),
             );
+          }
         }
       }
       const format = glass ? compressedMaterialFormats.bc7 : compressedMaterialFormats.bc1;
@@ -516,11 +564,11 @@ export class StreetMaterialLoader {
     }
     if (
       terrainBlocks &&
-      !heightBlocks &&
+      !directBlocks &&
       compression &&
       image &&
-      image.width % 4 === 0 &&
-      image.height % 4 === 0 &&
+      image.width % streetTerrainBlocks.side === 0 &&
+      image.height % streetTerrainBlocks.side === 0 &&
       (image.baseLevelOnly || image.authoredMips?.length)
     ) {
       const saved = await this.cache?.get("blocks", terrainBlockKey);
@@ -575,8 +623,6 @@ export class StreetMaterialLoader {
         };
       }
     }
-    // The WebGPU normal upload uses the validated block chain directly.
-    if (blocksOnlyNormal && compressed) image = null;
     if (terrainHeightUpload && id.startsWith(terrainHeightPrefix) && image && !compressed) {
       const end = this.trace?.("Pack terrain height upload", id);
       const authored = image.authoredMips ?? [];

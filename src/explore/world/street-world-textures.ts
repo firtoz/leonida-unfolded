@@ -736,6 +736,8 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
         !image &&
         this.usesNativeRenderer &&
         (id.startsWith(terrainNormalPrefix) || id.startsWith(terrainHeightPrefix));
+      const diffuseBlocks =
+        !image && this.usesNativeRenderer && id.startsWith(authoredDiffusePrefix);
       const standaloneFormat =
         weights && compressed?.format === "bc1"
           ? this.gpuMaterialFormats.bc1
@@ -747,6 +749,7 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
         (standaloneFormat !== undefined ||
           (!legacy &&
             (linearBlocks ||
+              diffuseBlocks ||
               (weights && compressed.format === "bc1") ||
               (roomGlass && compressed.format === "bc7"))))
       ) {

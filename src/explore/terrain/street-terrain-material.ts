@@ -145,10 +145,10 @@ export const terrainHeightPrefix = terrainTexturePrefix + "height:";
 export const terrainWeightPrefix = terrainTexturePrefix + "weights:";
 export const terrainRgbWeightPrefix = terrainWeightPrefix + "rgb:";
 export const terrainParallaxControlPrefix = terrainTexturePrefix + "parallax-control:";
+export const isTerrainSurfaceChain = (id: string) =>
+  id.startsWith(authoredDiffusePrefix) || id.startsWith(terrainNormalPrefix);
 export const isTerrainBlockChain = (id: string) =>
-  id.startsWith(authoredDiffusePrefix) ||
-  id.startsWith(materialMaskChainPrefix) ||
-  id.startsWith(terrainNormalPrefix);
+  isTerrainSurfaceChain(id) || id.startsWith(materialMaskChainPrefix);
 export const authoredControlPrefix = terrainTexturePrefix + "control-chain:";
 export const streetBlueNoiseId = terrainTexturePrefix + "blue-noise-64";
 export const standardPaletteMaterial = 83;
