@@ -201,3 +201,80 @@ test("terrain controls follow the surface layers and an arriving normal refreshe
   preview.textureInputChangeFrame = preview.frame;
   assert.equal(draw(), false);
 });
+
+test("a terrain group reuses its current layers and validates the missing tail before any touches", () => {
+  const handles = Array.from({ length: 6 }, (_, id) => ({ webgl: null, id }));
+  const live = new Map<StreetTextureHandle, { surfaceFrame: number }>(
+    handles.map((handle) => [handle, { surfaceFrame: 0 }]),
+  );
+  const layeredMaterials = new WeakMap<object, object[]>();
+  const group = (colors: StreetTextureHandle[], control?: StreetTextureHandle) => {
+    const inputs = {
+      material: { ...material },
+      colors,
+      maskClamp: false,
+      vertexTint: false,
+      parallaxControl: control,
+    };
+    const terrain = {
+      inputs,
+      sources: colors.map((handle) => ({ handle, diffuse: live.get(handle)! })),
+      control: control && live.get(control),
+      checkedFrame: 1,
+    };
+    layeredMaterials.set(inputs.material, [{ group: {}, terrain }]);
+    return inputs;
+  };
+  const warm = group(handles.slice(0, 4));
+  const shared = group(handles.slice(0, 4));
+  const mixed = group([handles[0], handles[1], handles[4], handles[5]]);
+  const controlled = group(handles.slice(0, 4), handles[5]);
+  const checks: StreetTextureHandle[] = [],
+    touches: StreetTextureHandle[] = [];
+  const preview = {
+    ...streetWebgpuLayeredPassHot,
+    frame: 2,
+    textureInputChangeFrame: 1,
+    pass: {},
+    terrainPipelines: new Set(["terrain"]),
+    textureFirstMip: () => 0,
+    layeredMaterials,
+    textures: {
+      get(handle: StreetTextureHandle) {
+        checks.push(handle);
+        return live.get(handle);
+      },
+    },
+    textureForDraw(handle: StreetTextureHandle) {
+      touches.push(handle);
+      return live.get(handle);
+    },
+    prepareLayeredTerrain: () => undefined,
+    draw: () => true,
+  };
+  const draw = (inputs: StreetWebgpuTerrainInputs) =>
+    preview.drawLayeredTerrain({} as StreetChunk, 0, 3, false, "terrain", inputs);
+  assert.ok(draw(warm));
+  assert.deepEqual(touches, warm.colors);
+  checks.length = touches.length = 0;
+  assert.ok(draw(shared));
+  assert.deepEqual(checks, []);
+  assert.deepEqual(touches, []);
+  const last = live.get(handles[5])!;
+  live.delete(handles[5]);
+  assert.equal(draw(mixed), false);
+  assert.deepEqual(checks, handles.slice(4));
+  assert.deepEqual(touches, []);
+  assert.equal(draw(controlled), false);
+  live.set(handles[5], last);
+  assert.ok(draw(mixed));
+  assert.deepEqual(touches, handles.slice(4));
+  assert.ok(draw(controlled));
+  assert.deepEqual(touches, [...handles.slice(4), handles[5]]);
+  // An eviction after this frame's first use invalidates the shared prefix.
+  preview.textureInputChangeFrame = preview.frame;
+  live.set(handles[1], { surfaceFrame: 0 });
+  touches.length = 0;
+  assert.equal(draw(shared), false);
+  assert.deepEqual(touches, []);
+});

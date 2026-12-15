@@ -468,11 +468,20 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
       // Every eviction and replacement marks the texture input frame. A
       // complete group checked since then can skip the preflight map lookups.
       const stable = this.textureInputChangeFrame < checkedFrame;
+      let firstPending = 0;
+      if (checkedFrame !== this.frame && this.textureInputChangeFrame < this.frame) {
+        while (
+          firstPending < sources.length &&
+          sources[firstPending].diffuse.surfaceFrame === this.frame
+        )
+          firstPending++;
+      }
       if (!stable) {
         // Verify all layers before refreshing any of them. Missing layers
         // can defer the entire draw, even when others remain resident.
         if (parallaxControl && this.textures.get(parallaxControl) !== control) group = undefined;
-        for (const { handle, diffuse } of sources) {
+        for (let i = firstPending; i < sources.length; i++) {
+          const { handle, diffuse } = sources[i];
           if (this.textures.get(handle) !== diffuse) {
             group = undefined;
             break;
@@ -480,7 +489,8 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
         }
       }
       if (group && (!stable || checkedFrame !== this.frame)) {
-        for (const { handle, diffuse } of sources) {
+        for (let i = firstPending; i < sources.length; i++) {
+          const { handle, diffuse } = sources[i];
           if (this.textureInputChangeFrame < this.frame && diffuse.surfaceFrame === this.frame)
             continue;
           // A mip promotion can replace the texture during this call.
