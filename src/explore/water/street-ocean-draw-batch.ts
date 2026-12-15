@@ -42,7 +42,38 @@ function batchBytes({
   return vertexCount * streetWebgpuVertexLayout.strideBytes + count * Uint32Array.BYTES_PER_ELEMENT;
 }
 
+function selectOceanRun(packets: readonly StreetWebgpuWaterPacket[]) {
+  const limit = streetOceanRenderBatch.maximumBytes;
+  let first = 0,
+    end = 0,
+    start = 0,
+    bytes = 0;
+  for (const [index, packet] of packets.entries()) {
+    const cost = batchBytes(packet);
+    if (!cost || cost > limit) {
+      start = index + 1;
+      bytes = 0;
+      continue;
+    }
+    if (bytes + cost > limit) {
+      start = index;
+      bytes = 0;
+    }
+    bytes += cost;
+    if (index + 1 - start > end - first) {
+      first = start;
+      end = index + 1;
+    }
+  }
+  return { first, end };
+}
+
 export class StreetOceanDrawBatch {
+  // The packet planner publishes a new immutable list on selection changes.
+  private readonly runs = new WeakMap<
+    readonly StreetWebgpuWaterPacket[],
+    { first: number; end: number }
+  >();
   private resident?: { sources: StreetChunk[]; packet: StreetWebgpuWaterPacket };
   private rebuildAt = -Infinity;
 
@@ -51,33 +82,18 @@ export class StreetOceanDrawBatch {
     origin: readonly [number, number, number],
     now: number,
   ): OceanBatch | undefined {
-    const limit = streetOceanRenderBatch.maximumBytes;
-    let first = 0,
-      end = 0,
-      start = 0,
-      bytes = 0;
-    for (const [index, packet] of packets.entries()) {
-      const cost = batchBytes(packet);
-      if (!cost || cost > limit) {
-        start = index + 1;
-        bytes = 0;
-        continue;
-      }
-      if (bytes + cost > limit) {
-        start = index;
-        bytes = 0;
-      }
-      bytes += cost;
-      if (index + 1 - start > end - first) {
-        first = start;
-        end = index + 1;
-      }
+    let run = this.runs.get(packets);
+    if (!run) {
+      run = selectOceanRun(packets);
+      this.runs.set(packets, run);
     }
+    const { first, end } = run;
     if (end - first < 2) return;
 
     const previous = this.resident;
     if (
       previous?.sources.length === end - first &&
+      previous.packet.mesh.origin.every((value, axis) => value === origin[axis]) &&
       previous.sources.every((mesh, index) => mesh === packets[first + index].mesh)
     )
       return { first, end, packet: previous.packet };

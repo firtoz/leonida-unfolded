@@ -1,4 +1,5 @@
 import type { StreetWebgpuReflectionSample } from "./street-webgpu-water-reflection";
+import { rendererReview } from "../inspection/street-renderer-review";
 import type { StreetOceanPhase, StreetOceanWave } from "../water/street-ocean-waves";
 import {
   streetInlandWater,
@@ -35,6 +36,8 @@ import {
 } from "./street-webgpu-shadows";
 
 import type { StreetWebgpuWaterMoments } from "./street-webgpu-water-moments";
+import { prepareOceanResources } from "./street-webgpu-ocean";
+import { StreetWebgpuOcean } from "./street-webgpu-ocean.hot";
 
 const parameterFloats = 56;
 const emptyReflectionMatrix = new Float32Array(16);
@@ -89,6 +92,11 @@ type Geometry = {
 type Draw = StreetWebgpuWaterDraw<Geometry>;
 type InstanceMode = "ordinary" | "rigid" | "affine";
 type SampledTexture = { texture: GPUTexture; view: GPUTextureView };
+type FrameBindings = {
+  views: readonly GPUTextureView[];
+  sampler: GPUSampler;
+  group: GPUBindGroup;
+};
 type Spectrum = {
   source: StreetWaterMaterials;
   bump: SampledTexture;
@@ -143,10 +151,14 @@ export class StreetWebgpuWater {
   private readonly coverageBindings = new WeakMap<GPUTextureView, GPUBindGroup>();
   private readonly oceanTextures: [SampledTexture?, SampledTexture?] = [];
   private readonly oceanMipUploads = new Set<GPUTexture>();
+  private ocean?: StreetWebgpuOcean;
+  private oceanDisposed = false;
   private readonly repeat: GPUSampler;
   private readonly clamp: GPUSampler;
   private readonly uniform: GPUBuffer;
-  private frameGroup?: { group: GPUBindGroup; views: readonly GPUTextureView[] };
+  // Each phase swaps the same two textures. Preserve both binding orders.
+  private readonly frameGroups: [FrameBindings?, FrameBindings?] = [];
+  private readonly frameViews: GPUTextureView[] = [];
 
   private constructor(
     private readonly device: GPUDevice,
@@ -454,6 +466,11 @@ export class StreetWebgpuWater {
     return group;
   }
 
+  private clearBindings() {
+    this.frameGroups.length = 0;
+    this.frameViews.length = 0;
+  }
+
   setMaterials(source: StreetWaterMaterials) {
     if (this.materials?.source === source || !source.bump.length || !source.foam.length) return;
     const { device } = this;
@@ -482,7 +499,7 @@ export class StreetWebgpuWater {
       moments: this.roughness?.prepare(bump.texture),
       foam: upload(source.foam, "bc7-rgba-unorm"),
     };
-    this.frameGroup = undefined;
+    this.clearBindings();
     return true;
   }
 
@@ -509,13 +526,37 @@ export class StreetWebgpuWater {
       : undefined;
     if (tile) this.tile = optics;
     else this.optics = optics;
-    this.frameGroup = undefined;
+    this.clearBindings();
     return true;
   }
 
-  uploadOceanPhase(slot: 0 | 1, { pixels }: StreetOceanWave) {
+  async prepareOcean() {
+    if (!rendererReview.oceanCompute) return false;
+    if (this.ocean) return true;
+    const active = () => !this.oceanDisposed && !this.ocean;
+    const resources = await prepareOceanResources(this.device, active);
+    if (!resources) return Boolean(this.ocean);
+    if (!active()) {
+      resources.dispose();
+      return Boolean(this.ocean);
+    }
+    this.ocean = new StreetWebgpuOcean(this.device, resources);
+    return true;
+  }
+
+  disposeOcean() {
+    this.oceanDisposed = true;
+    this.ocean?.dispose();
+    this.ocean = undefined;
+    for (const entry of this.oceanTextures) entry?.texture.destroy();
+    this.oceanTextures.length = 0;
+    this.clearBindings();
+    this.oceanMipUploads.clear();
+  }
+
+  private oceanTexture(slot: 0 | 1) {
     const { device } = this,
-      { side, bands, slopeChannels, bytesPerSlope } = streetOceanSpectrum;
+      { side, bands } = streetOceanSpectrum;
     let entry = this.oceanTextures[slot];
     if (!entry) {
       const texture = device.createTexture({
@@ -533,13 +574,19 @@ export class StreetWebgpuWater {
         view: texture.createView({ dimension: "2d-array" }),
       };
     }
-    device.queue.writeTexture(
-      { texture: entry.texture },
+    return entry.texture;
+  }
+
+  uploadOceanPhase(slot: 0 | 1, { pixels }: StreetOceanWave) {
+    const { side, bands, slopeChannels, bytesPerSlope } = streetOceanSpectrum;
+    const texture = this.oceanTexture(slot);
+    this.device.queue.writeTexture(
+      { texture },
       halfFloatSlopes(pixels),
       { bytesPerRow: side * slopeChannels * bytesPerSlope, rowsPerImage: side },
       [side, side, bands],
     );
-    this.oceanMipUploads.add(entry.texture);
+    this.oceanMipUploads.add(texture);
   }
 
   private opaqueSnapshot(encoder: GPUCommandEncoder, frame: WaterFrame) {
@@ -576,7 +623,7 @@ export class StreetWebgpuWater {
         sourceDepth: frame.depth,
         depthGroup,
       };
-      this.frameGroup = undefined;
+      this.clearBindings();
     }
     const { color, depthGroup } = this.snapshot;
     encoder.copyTextureToTexture({ texture: frame.color }, { texture: color }, dimensions);
@@ -620,7 +667,9 @@ export class StreetWebgpuWater {
     }
     const bump = materials?.bump,
       foam = materials?.foam;
-    const views = [
+    const views = this.frameViews;
+    views.length = 0;
+    views.push(
       sky?.current ?? empty,
       sky?.previous ?? empty,
       bump?.view ?? this.fallbackWave ?? empty,
@@ -631,7 +680,7 @@ export class StreetWebgpuWater {
       tile?.extinction.view ?? empty,
       snapshot?.opaqueColor ?? empty,
       snapshot?.opaqueDepth ?? this.emptyDepth,
-    ];
+    );
     const phase = frame.oceanPhase;
     const first = phase && this.oceanTextures[phase.slots[0]]?.view,
       second = phase && this.oceanTextures[phase.slots[1]]?.view;
@@ -675,33 +724,37 @@ export class StreetWebgpuWater {
         ...(reflection?.heading ?? [1, 0]),
       ]),
     );
-    if (!this.frameGroup || !views.every((view, i) => view === this.frameGroup!.views[i])) {
-      const group = device.createBindGroup({
-        layout: this.layout,
-        entries: [
-          { binding: 0, resource: { buffer: this.uniform } },
-          ...views.slice(0, 10).map((resource, i) => ({ binding: i + 1, resource })),
-          { binding: 11, resource: this.repeat },
-          { binding: 12, resource: this.clamp },
-          { binding: 13, resource: sky?.sampler ?? this.clamp },
-          { binding: 14, resource: views[10] },
-          { binding: 15, resource: views[11] },
-          { binding: 16, resource: views[12] },
-          ...(this.roughness
-            ? [
-                { binding: streetWaterRoughness.bindings.moments, resource: views[13] },
-                {
-                  binding: streetWaterRoughness.bindings.momentSampler,
-                  resource: this.roughness.sampler,
-                },
-                { binding: streetWaterRoughness.bindings.reflectance, resource: views[14] },
-              ]
-            : []),
-        ],
-      });
-      this.frameGroup = { views, group };
-    }
-    return this.frameGroup.group;
+    const slot = phase?.slots[0] ?? 0;
+    if (!phase && this.frameGroups.length > 1) this.frameGroups.length = 1;
+    const cached = this.frameGroups[slot];
+    const sampler = sky?.sampler ?? this.clamp;
+    if (cached && sampler === cached.sampler && views.every((view, i) => view === cached.views[i]))
+      return cached.group;
+    const group = device.createBindGroup({
+      layout: this.layout,
+      entries: [
+        { binding: 0, resource: { buffer: this.uniform } },
+        ...views.slice(0, 10).map((resource, i) => ({ binding: i + 1, resource })),
+        { binding: 11, resource: this.repeat },
+        { binding: 12, resource: this.clamp },
+        { binding: 13, resource: sampler },
+        { binding: 14, resource: views[10] },
+        { binding: 15, resource: views[11] },
+        { binding: 16, resource: views[12] },
+        ...(this.roughness
+          ? [
+              { binding: streetWaterRoughness.bindings.moments, resource: views[13] },
+              {
+                binding: streetWaterRoughness.bindings.momentSampler,
+                resource: this.roughness.sampler,
+              },
+              { binding: streetWaterRoughness.bindings.reflectance, resource: views[14] },
+            ]
+          : []),
+      ],
+    });
+    this.frameGroups[slot] = { views: views.slice(), sampler, group };
+    return group;
   }
 
   private waterInputGroup(view: GPUTextureView, owner: GPUBuffer) {
@@ -722,6 +775,19 @@ export class StreetWebgpuWater {
     draws: readonly Draw[],
     generateMips: WaterMipEncoder,
   ) {
+    const phase = frame.oceanPhase;
+    if (this.ocean && phase?.computation) {
+      const { seed, step } = phase.computation;
+      const [first, second] = phase.slots;
+      const current = this.oceanTexture(first);
+      if (this.ocean.generate(encoder, seed, step, first, current))
+        this.oceanMipUploads.add(current);
+      if (second !== first) {
+        const next = this.oceanTexture(second);
+        if (this.ocean.generate(encoder, seed, step + 1, second, next))
+          this.oceanMipUploads.add(next);
+      }
+    }
     for (const texture of this.oceanMipUploads) {
       for (let layer = 0; layer < streetOceanSpectrum.bands; layer++)
         generateMips(texture, oceanMipCount, layer);

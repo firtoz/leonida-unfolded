@@ -54,6 +54,7 @@ import { StreetWebgpuShadows } from "./street-webgpu-shadows";
 import type { StreetShadowSample } from "../lighting/street-shadows";
 import { StreetWebgpuSky, type StreetWebgpuSkyMotion } from "./street-webgpu-sky";
 import { StreetWebgpuWater } from "./street-webgpu-water";
+import { StreetWaterPackets } from "../water/street-water-packets.hot";
 import { StreetOceanDrawBatch } from "../water/street-ocean-draw-batch";
 import type { StreetWaterMaterials } from "../water/street-water-materials";
 import type { StreetWaterOptics } from "../water/street-water-optics";
@@ -264,6 +265,7 @@ export class StreetWebgpuPreview {
   staticSpanQualityRevision = 0;
   staticSpanCapture?: { mesh: StreetChunk; draw?: ResolvedOpaqueDraw };
   readonly oceanDrawBatch = new StreetOceanDrawBatch();
+  readonly waterPackets = new StreetWaterPackets();
   readonly textures = new Map<NativeTextureInput, GpuDiffuse>();
   // A later source or eviction may invalidate a touch earlier in this frame.
   textureInputChangeFrame = 0;
@@ -741,6 +743,9 @@ export class StreetWebgpuPreview {
     this.waterTime = time;
   }
 
+  async prepareOcean() {
+    return !this.disposed && this.water.prepareOcean();
+  }
   uploadOceanPhase(slot: 0 | 1, wave: StreetOceanWave) {
     if (!this.disposed) this.water.uploadOceanPhase(slot, wave);
   }
@@ -819,6 +824,8 @@ export class StreetWebgpuPreview {
     this.textureRecoveryLeases.clear();
     this.waterFrame = undefined;
     this.antialiasingFrame = undefined;
+    this.water.disposeOcean();
+    this.waterReflection.dispose();
     this.antialiasingPass?.releaseTarget();
     this.context.unconfigure();
     this.meshMap?.dispose();

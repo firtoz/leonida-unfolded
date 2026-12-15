@@ -54,4 +54,6 @@ export const rendererReview = {
   staticSpanCache: !options.includes("noStaticSpanCache"),
   ambientOcclusion: options.includes("ambientOcclusion"),
   waterHeightCoverage: options.includes("waterHeightCoverage"),
+  oceanCompute: !options.includes("noOceanCompute"),
+  waterReflectionSelection: options.includes("waterReflectionSelection"),
 };

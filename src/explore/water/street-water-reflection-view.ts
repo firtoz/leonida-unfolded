@@ -43,22 +43,23 @@ export function streetWaterExpandedOccluder(
 
 export function streetWaterReflectionCandidate(camera: StreetStreamView, plane: number) {
   const inView = streetFrustum(camera, settings.casterFrustumScale);
-  return ({ mesh, bounds }: { mesh: Pick<StreetChunk, "kind">; bounds: Bounds }) =>
-    bounds[5] > plane + settings.casterPlaneClearanceMeters &&
-    (mesh.kind === "structure" ||
-      mesh.kind === "skyline" ||
-      (mesh.kind === "road" && bounds[5] > plane + settings.elevatedRoadMeters)) &&
-    inView(
-      [
-        bounds[0],
-        bounds[1],
-        2 * plane - bounds[5],
-        bounds[3],
-        bounds[4],
-        2 * plane - Math.max(plane, bounds[2]),
-      ],
-      settings.casterRadiusMeters,
-    );
+  const reflected: Bounds = [0, 0, 0, 0, 0, 0];
+  return ({ mesh, bounds }: { mesh: Pick<StreetChunk, "kind">; bounds: Bounds }) => {
+    if (
+      !(bounds[5] > plane + settings.casterPlaneClearanceMeters) ||
+      (mesh.kind !== "structure" &&
+        mesh.kind !== "skyline" &&
+        !(mesh.kind === "road" && bounds[5] > plane + settings.elevatedRoadMeters))
+    )
+      return false;
+    reflected[0] = bounds[0];
+    reflected[1] = bounds[1];
+    reflected[2] = 2 * plane - bounds[5];
+    reflected[3] = bounds[3];
+    reflected[4] = bounds[4];
+    reflected[5] = 2 * plane - Math.max(plane, bounds[2]);
+    return inView(reflected, settings.casterRadiusMeters);
+  };
 }
 
 export function streetWaterReflectionStreamCandidate(
@@ -103,6 +104,7 @@ export class StreetWaterReflectionView {
     const projectionChanged =
       previous &&
       (previous.aspect !== view.aspect ||
+        (previous.roll ?? 0) !== (view.roll ?? 0) ||
         previous.fov !== view.fov ||
         previous.farPlane !== view.farPlane);
     const viewpointChanged =
@@ -121,7 +123,7 @@ export class StreetWaterReflectionView {
   }
 
   store(camera: StreetStreamView, revision: string, lighting: object, now: number) {
-    this.camera = camera;
+    this.camera = { ...camera, eye: [...camera.eye] };
     this.signature = revision;
     this.lighting = lighting;
     this.drawnAt = now;

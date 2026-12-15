@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { Bounds } from "../src/map/native-spatial";
 import { streetWaterOwnership as layout } from "../src/explore/water/street-water-constants";
 import { packStreetWaterOwnership } from "../src/explore/water/street-water-ownership";
 import { preferAuthoredWater } from "../src/explore/water/street-pause-map-water.hot";
@@ -29,7 +30,7 @@ test("only the admitted triangle range owns exact XY across grid boundaries", ()
       2, 2, 30, 0, 12, 2, 30, 0, 2, 12, 30, 0, 12, 12, -10, 0, 10, 14, -10, 0, 10, 10, -10, 0,
     ]),
   };
-  const bounds = [1, 1, 5, 17, 17, 8] as const;
+  const bounds: Bounds = [1, 1, 5, 17, 17, 8];
   const words = packStreetWaterOwnership(bounds, [{ mesh, first: 0, count: 3 }], 4096)!;
   expect(covered(words, 3, 4)).toBe(true);
   expect(covered(words, 10, 4)).toBe(true);

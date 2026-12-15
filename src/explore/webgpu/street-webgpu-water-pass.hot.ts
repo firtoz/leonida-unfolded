@@ -1,3 +1,5 @@
+import type { GpuGeometry } from "./street-webgpu-resources";
+import type { StreetWebgpuWaterDraw } from "./street-webgpu-water-ownership.hot";
 import type { StreetWebgpuReflectionRequest } from "./street-webgpu-water-reflection";
 import type { StreetOceanPhase } from "../water/street-ocean-waves";
 import type { StreetWebgpuWaterPacket } from "./street-webgpu-water";
@@ -34,31 +36,31 @@ export const streetWebgpuWaterPassHot: StreetWebgpuWaterPassHotMethods &
     if (!frame || !this.pass || !this.encoder) return;
     const ocean = this.oceanDrawBatch.prepare(packets, this.worldOrigin, performance.now());
     if (ocean?.retired) this.deleteGeometry(ocean.retired);
-    let mergedUntil = 0;
-    const draws = packets.flatMap((packet, index) => {
-      if (index < mergedUntil || packet.ranges?.length === 0) return [];
+    const draws: StreetWebgpuWaterDraw<GpuGeometry>[] = [];
+    for (let index = 0; index < packets.length; index++) {
+      const packet = packets[index];
+      if (packet.ranges?.length === 0) continue;
       const packed = ocean?.first === index ? this.mesh(ocean.packet.mesh, true) : undefined;
       if (packed && ocean) {
-        mergedUntil = ocean.end;
-        return [{ packet: ocean.packet, geometry: packed }];
+        index = ocean.end - 1;
+        draws.push({ packet: ocean.packet, geometry: packed });
+        continue;
       }
       const geometry = this.mesh(packet.mesh, true),
         poses = packet.mesh.instances?.poses;
-      if (!geometry || (poses && !this.ensurePropGeometry(geometry, poses, undefined))) return [];
+      if (!geometry || (poses && !this.ensurePropGeometry(geometry, poses, undefined))) continue;
       const portal = this.interiorClips.index(packet.clip);
       const coverage =
         packet.coverage && this.useTextureInput(packet.coverage)
           ? this.textureForDraw(packet.coverage)?.view
           : undefined;
-      return [
-        {
-          packet,
-          geometry,
-          coverage,
-          cameraGroup: portal ? this.cameraBindings(portal) : undefined,
-        },
-      ];
-    });
+      draws.push({
+        packet,
+        geometry,
+        coverage,
+        cameraGroup: portal ? this.cameraBindings(portal) : undefined,
+      });
+    }
     if (!draws.length) return;
     this.finishScenePass(this.pass);
     const encoder = this.encoder,
@@ -89,6 +91,7 @@ export const streetWebgpuWaterPassHot: StreetWebgpuWaterPassHotMethods &
                 first: packet.first,
                 count: packet.count,
                 cutout: packet.cutout,
+                bounds: packet.bounds,
                 geometry,
                 material: (material ?? this.fallback).group,
               };
@@ -113,7 +116,7 @@ export const streetWebgpuWaterPassHot: StreetWebgpuWaterPassHotMethods &
         reflection,
       },
       draws,
-      (texture, count, layer) => this.encodeTextureMips(texture, count, layer),
+      (texture, count, layer) => this.encodeTextureMips(texture, count, layer, encoder),
     );
     this.pass = submitted.pass;
     if (this.sceneDraws)

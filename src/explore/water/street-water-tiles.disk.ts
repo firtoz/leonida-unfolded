@@ -4,6 +4,7 @@ import { readCarvedZlib } from "../index/street-index-scan";
 import { linearBc16 } from "../../textures/texture";
 import type { StreetWaterOptics } from "./street-water-optics";
 import { waterTileGraphicsBytes } from "./street-water-resource";
+import { streetWaterOpticsRegion } from "./street-water-constants";
 import {
   type WaterTileSource,
   type Resource,
@@ -136,6 +137,31 @@ export async function buildStreetWaterTileIndex(
   if (offsets) return { bounds, tileSize, offsets };
 }
 
+const regionSide = streetWaterOpticsRegion.radiusTiles * 2 + 1;
+const retainedTiles = streetWaterOpticsRegion.retainedRegions * regionSide ** 2;
+const nearby = new WeakMap<Archive, Map<number, ReturnType<typeof readTile>>>();
+
+// Adjacent regions share most tiles. The output atlas owns its bytes,
+// so it can transfer to the renderer without detaching the decoded tiles.
+function regionTile(archive: Archive, offset: number) {
+  let entries = nearby.get(archive);
+  if (!entries) nearby.set(archive, (entries = new Map()));
+  let tile = entries.get(offset);
+  if (tile) entries.delete(offset);
+  else {
+    tile = readTile(archive, offset);
+    const retry = () => {
+      if (entries.get(offset) === tile) entries.delete(offset);
+    };
+    void tile.then((result) => {
+      if (!result) retry();
+    }, retry);
+  }
+  entries.set(offset, tile);
+  if (entries.size > retainedTiles) entries.delete(entries.keys().next().value!);
+  return tile;
+}
+
 export async function loadStreetWaterTileRegion(
   archive: Archive,
   index: StreetWaterTileIndex,
@@ -145,8 +171,8 @@ export async function loadStreetWaterTileRegion(
   const { bounds, tileSize, offsets } = index,
     columns = bounds[2] / tileSize,
     rows = bounds[3] / tileSize;
-  const radius = 2,
-    side = radius * 2 + 1;
+  const radius = streetWaterOpticsRegion.radiusTiles,
+    side = regionSide;
   const width = side * tileSide,
     height = width;
   const scatter = new Uint8Array(width * height),
@@ -160,7 +186,7 @@ export async function loadStreetWaterTileRegion(
         y = top + row;
       const offset = x >= 0 && y >= 0 && x < columns && y < rows ? offsets[y * columns + x] : 0;
       if (!offset) continue;
-      const tile = await readTile(archive, offset);
+      const tile = await regionTile(archive, offset);
       if (!tile) continue;
       placeTile(tile.extinction, extinct, side, col, row);
       placeTile(tile.scattering, scatter, side, col, row);

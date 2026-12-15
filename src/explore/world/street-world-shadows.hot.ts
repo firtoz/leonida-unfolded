@@ -15,9 +15,9 @@ import type { StreetChunk } from "../assets/street-mesh";
 import type { Bounds } from "../../map/native-spatial";
 import { streetDistance, type StreetStreamView } from "../streaming/street-priority";
 import {
-  streetWaterReflectionCandidate,
-  streetWaterReflectionSpan,
-} from "../water/street-water-reflection-view";
+  waterReflectionCandidates,
+  waterReflectionInputs,
+} from "../water/street-water-reflection-inputs.hot";
 import { streetWaterReflection as reflectionSettings } from "../water/street-water-constants";
 import { canopyAtlasPrefix, nativeCanopyMaterial } from "../foliage/street-canopy-atlas";
 import { streetCanopyShadowPriority } from "../foliage/street-canopy-shadow-priority";
@@ -82,6 +82,7 @@ export interface StreetWorldShadowsHotMethods {
       count: number;
       texture: StreetTextureHandle | null;
       cutout: boolean;
+      bounds?: Bounds;
     },
     void,
     unknown
@@ -493,16 +494,14 @@ export const streetWorldShadowsHot: StreetWorldShadowsHotMethods & ThisType<Stre
 
   *waterReflectionPackets(camera: StreetStreamView, plane: number, visible: Chunk[]) {
     const settings = reflectionSettings;
-    const candidates = visible
-      .filter(streetWaterReflectionCandidate(camera, plane))
-      .sort((a, b) => a.drawDistance - b.drawDistance);
+    const candidates = waterReflectionCandidates(camera, plane, visible);
     let remainingIndices: number = settings.maximumIndices,
       remainingDraws: number = settings.maximumDraws;
     for (const chunk of candidates) {
       const gpu = this.cache.get(chunk);
       if (!gpu || gpu.viewFrame !== this.frame || gpu.instances) continue;
-      for (const span of chunk.mesh.appearance?.spans ?? []) {
-        if (!streetWaterReflectionSpan(span, remainingIndices)) continue;
+      for (const { span, bounds } of waterReflectionInputs(chunk)) {
+        if (span.count > remainingIndices) continue;
         const texture = span.texture ? (this.textures.get(span.texture) ?? null) : null;
         if (span.cutout && !texture) continue;
         yield {
@@ -512,6 +511,7 @@ export const streetWorldShadowsHot: StreetWorldShadowsHotMethods & ThisType<Stre
           count: span.count,
           texture,
           cutout: Boolean(span.cutout),
+          bounds,
         };
         remainingIndices -= span.count;
         if (--remainingDraws <= 0) return;

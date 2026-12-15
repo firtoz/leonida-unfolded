@@ -195,7 +195,10 @@ async function buildWaterHeightReader(common: Archive, levels: Archive, prepare:
       throw error;
     }));
   }
-  function readTile(column: number, row: number): Promise<StreetWaterHeightTile | undefined> {
+  function readTile(
+    column: number,
+    row: number,
+  ): Promise<StreetWaterHeightTile | null | undefined> {
     const local = grid.local;
     if (!local || column < 0 || column >= local.columns || row < 0 || row >= local.rows)
       return Promise.resolve(undefined);
@@ -206,7 +209,9 @@ async function buildWaterHeightReader(common: Archive, levels: Archive, prepare:
     if (ongoing) return ongoing;
     const name = local.prefix + id;
     const entry = entries.get(nameKey(name));
-    if (!entry) return Promise.resolve(undefined);
+    // Sparse cells are absent for the life of this archive. Distinguish
+    // them from failed reads that should prevent topology reuse.
+    if (!entry) return Promise.resolve(null);
     const pending = readHeightImage(
       levels,
       mount,
@@ -241,6 +246,7 @@ async function buildWaterHeightReader(common: Archive, levels: Archive, prepare:
   async function readRegion(
     [west, south, east, north]: StreetWaterHeightBounds,
     active = () => true,
+    incomplete?: () => void,
   ) {
     const local = grid.local;
     if (
@@ -259,6 +265,7 @@ async function buildWaterHeightReader(common: Archive, levels: Archive, prepare:
       for (let column = fromX; column < toX && active(); column++) {
         const tile = await readTile(column, row);
         if (tile) decoded.push(tile);
+        else if (tile === undefined) incomplete?.();
       }
     return decoded;
   }

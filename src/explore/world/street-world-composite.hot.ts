@@ -30,7 +30,6 @@ import { rendererReview } from "../inspection/street-renderer-review";
 import type { StreetChunk } from "../assets/street-mesh";
 import type { streetFrustum, StreetStreamView } from "../streaming/street-priority";
 import { streetWaterReflection as reflectionSettings } from "../water/street-water-constants";
-import { waterHeightCoverageKey } from "../water/street-inland-water";
 import { createStreetWaveTexture } from "../water/street-water-spectrum";
 import { StreetFrameSnapshot } from "../inspection/street-frame-snapshot";
 import type { StreetLighting } from "../lighting/street-lighting";
@@ -809,45 +808,22 @@ export function finishStreetWorldFrame(
   if (preview?.usesFoliageRayShadows && !this.loading)
     preview.drawFoliageRayShadows(this.shadowRevision, moving, () => this.chunks.values());
 
-  if (preview && water.length) {
-    const packets = water
-      .filter((entry) => !useWaterDepthProof || !entry.coveredByOpaqueDepth)
-      .sort((a, b) => Number(a.ocean) - Number(b.ocean))
-      .flatMap(({ mesh, first, count, ranges, ocean, clip, bounds, nativeWaterOwners }) => {
-        const packet = {
-          mesh,
-          first,
-          count,
-          ranges,
-          ocean,
-          clip,
-          ownership: nativeWaterOwners && { bounds, owners: nativeWaterOwners },
-        };
-        const authored = mesh.inlandWater?.parts;
-        if (ocean || !authored?.length || first !== 0 || count !== mesh.indices.length)
-          return [packet];
-        const coverageEnabled = rendererReview.waterHeightCoverage && Boolean(mesh.inlandWater?.uv);
-        const parts = authored.map((part) => {
-          const key = coverageEnabled ? waterHeightCoverageKey(part) : undefined;
-          const archiveMedium = !clip && !mesh.instances && Boolean(part.maps?.archiveMedium);
-          return {
-            ...packet,
-            first: part.first,
-            count: part.count,
-            archiveMedium,
-            coverage: key ? this.terrainTextures.get(key) : undefined,
-          };
-        });
-        return parts.some((part) => part.coverage || part.archiveMedium) ? parts : [packet];
-      });
-    preview.drawWater(
-      packets,
-      Boolean(ocean && (frameVariables.animateWater || aerialBackdrop) && lighting),
-      aerialBackdrop,
-      seaLevel,
-      oceanPhase,
-      reflectionRequest,
+  if (preview) {
+    const packets = preview.waterPackets.prepare(
+      water,
+      useWaterDepthProof,
+      rendererReview.waterHeightCoverage,
+      this.terrainTextures,
     );
+    if (packets.length)
+      preview.drawWater(
+        packets,
+        Boolean(ocean && (frameVariables.animateWater || aerialBackdrop) && lighting),
+        aerialBackdrop,
+        seaLevel,
+        oceanPhase,
+        reflectionRequest,
+      );
   }
   const nativeUploadPending = preview?.present();
   if (this.meshDebugEnabled)

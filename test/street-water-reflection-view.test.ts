@@ -22,6 +22,11 @@ import {
   streetOpaqueOccluder,
 } from "../src/explore/webgpu/street-webgpu-occlusion";
 import { StreetWorld } from "../src/explore/world/street-world";
+import type { Chunk } from "../src/explore/world/street-world-types";
+import {
+  waterReflectionCandidates,
+  waterReflectionInputs,
+} from "../src/explore/water/street-water-reflection-inputs.hot";
 
 test("reflection projection changes refresh immediately during movement", () => {
   const view = new StreetWaterReflectionView();
@@ -36,7 +41,7 @@ test("reflection projection changes refresh immediately during movement", () => 
   };
   view.store(camera, "same", lighting, 100);
   expect(view.needsRefresh(camera, "same", lighting, 101, true)).toBe(false);
-  for (const projection of [{ aspect: 1.61 }, { fov: 59 }, { farPlane: 600 }])
+  for (const projection of [{ aspect: 1.61 }, { fov: 59 }, { farPlane: 600 }, { roll: 0.1 }])
     expect(view.needsRefresh({ ...camera, ...projection }, "same", lighting, 101, true)).toBe(true);
   view.reset();
   expect(view.needsRefresh(camera, "same", lighting, 101, true)).toBe(true);
@@ -174,4 +179,43 @@ test("a hole in camera depth keeps the water receiver even when the shell covers
   expect(streetOpaqueOccluder(camera, sample, true)(water)).toBe(true);
   const confirmed = streetConfirmedSolidDepth(sample);
   expect(streetOpaqueOccluder(camera, { ...sample, solid: confirmed }, true)(water)).toBe(false);
+});
+
+test("mirrored input plans retain stable distance order without caching live cutout availability", () => {
+  const camera: StreetStreamView = { eye: [0, 0, 4], yaw: 0, pitch: -0.5, fov: 30, aspect: 1 };
+  const bounds: Bounds = [10, -1, 2, 12, 1, 4];
+  const spanBounds: Bounds = [10, -1, 2, 10.5, 0, 3];
+  const mesh = {
+    kind: "structure",
+    appearance: {
+      spans: [
+        { first: 0, count: 3, texture: "alpha", cutout: true },
+        { first: 3, count: 3, texture: null, overlay: true },
+        { first: 6, count: 3, texture: null },
+      ],
+    },
+  };
+  const chunk = { mesh, bounds, spanBounds: [spanBounds], drawDistance: 10 } as unknown as Chunk;
+  const farther = { ...chunk, drawDistance: 20 };
+  const visible = [farther, chunk];
+  const first = waterReflectionCandidates(camera, 0, visible);
+  expect(first).toEqual([chunk, farther]);
+  expect(waterReflectionCandidates({ ...camera }, 0, visible)).toBe(first);
+  expect(waterReflectionCandidates(camera, 5, visible)).toEqual([]);
+  expect(waterReflectionCandidates({ ...camera, yaw: Math.PI }, 0, visible)).toEqual([]);
+  const inputs = waterReflectionInputs(chunk);
+  expect(waterReflectionInputs(chunk)).toBe(inputs);
+  expect(inputs.map((row) => row.bounds)).toEqual([spanBounds, bounds]);
+  const textures = new Map();
+  const gpu = { viewFrame: 12, instances: 0 };
+  const world = Object.setPrototypeOf(
+    { frame: 12, cache: new Map([[chunk, gpu]]), textures },
+    StreetWorld.prototype,
+  ) as StreetWorld;
+  const packets = () => [...world.waterReflectionPackets(camera, 0, visible)].map((p) => p.first);
+  expect(packets()).toEqual([6]);
+  textures.set("alpha", { webgl: null });
+  expect(packets()).toEqual([0, 6]);
+  gpu.viewFrame--;
+  expect(packets()).toEqual([]);
 });

@@ -26,6 +26,13 @@ export const streetOceanRenderBatch = {
   maximumBytes: 4 * 1024 * 1024,
   rebuildIntervalMilliseconds: 150,
 } as const;
+// Two nearby 3 x 3 shoreline neighborhoods, with a separate byte ceiling
+// for densely tessellated coasts.
+export const streetOceanShorelineCache = {
+  maximumTiles: 18,
+  maximumBytes: 16 * 1024 * 1024,
+} as const;
+export const streetWaterOpticsRegion = { radiusTiles: 2, retainedRegions: 2 } as const;
 export const streetWaterAnimation = {
   framesPerSecond: 30,
   settledNativeFramesPerSecond: 20,
@@ -94,6 +101,16 @@ export const streetOceanSpectrum = {
   slopeChannels: 2,
   bytesPerSlope: 2,
   phaseStepMs: 100,
+  coefficientWords: 4,
+  // vec3 gradient scales followed by the low and high step words, padded
+  // to the uniform struct's 16 byte alignment.
+  phaseWords: 8,
+  phaseFractionBits: 16,
+  complexChannels: 2,
+} as const;
+
+export const streetOceanCompute = {
+  bindings: { spectrum: 0, twiddles: 1, rows: 2, displacement: 3, slopes: 4, phase: 5 },
 } as const;
 
 const reflectionRadiusMeters = 580;
@@ -114,4 +131,13 @@ export const streetWaterReflection = {
   maximumIndices: 780000,
   maximumDraws: 220,
   alphaCutout: 0.48,
+  parameters: { words: 20, plane: 16, drawCount: 17 },
+  selection: {
+    minimumDraws: 32,
+    minimumIndices: 96 * 1024,
+    workgroup: 64,
+    tile: { words: 8, first: 3, high: 4, count: 7 },
+    commandWords: 5,
+    tolerance: 16 * 2 ** -23,
+  },
 } as const;

@@ -89,3 +89,64 @@ test("live water shares the low-water edge with the fine shore and keeps a fixed
     expect(water.vertices[i + 2] - depth - 0.15).toBeCloseTo(bed.vertices[i + 2]);
   }
 });
+
+test("complete shore tiles retain their paired land after transfer and retry partial reads", async () => {
+  const elevation = new Uint16Array(25).fill(28100);
+  for (let i = 0; i < 5; i++) elevation[5 * i] = 27700;
+  const size = 32;
+  const samples = new Uint16Array(size * size).fill(33000);
+  for (let y = 0; y < size; y++) samples.fill(32000, y * size, y * size + size / 2);
+  let reads = 0;
+  const ocean = streetOceanFromElevation(
+    [0, -1, 1, 1],
+    elevation,
+    5,
+    5,
+    undefined,
+    async (_bounds, _active, incomplete) => {
+      reads++;
+      if (reads === 1) throw Error("Transient read");
+      if (reads === 2) incomplete?.();
+      return [
+        {
+          column: 0,
+          row: 0,
+          west: 0,
+          north: 128,
+          width: size,
+          height: size,
+          stepX: 4,
+          stepY: 4,
+          samples,
+        },
+      ];
+    },
+    undefined,
+    2,
+    -0.45,
+  );
+  const load = (known = new Set<string>()) => ocean.shoreline([20, 60], known, () => true);
+  expect((await load()).meshes.length).toBeGreaterThan(0);
+  await load();
+  const first = await load();
+  expect(reads).toBe(3);
+  expect(first.wanted).toEqual(["overview:0,0", "ocean:shore:0,0"]);
+  const transfer = first.meshes.flatMap((mesh) => [
+    mesh.vertices.buffer,
+    mesh.indices.buffer,
+    ...(mesh.appearance ? [mesh.appearance.uv.buffer] : []),
+    ...(mesh.normals ? [mesh.normals.buffer] : []),
+  ]);
+  const reference = structuredClone(first, { transfer });
+  expect(first.meshes[0].vertices.byteLength).toBe(0);
+  const next = await load();
+  expect(next).toEqual(reference);
+  next.meshes[0].vertices[0] = 1234;
+  next.meshes[1].origin[0] = 1234;
+  expect(await load()).toEqual(reference);
+  expect(await load(new Set(reference.wanted))).toEqual({
+    wanted: ["ocean:shore:0,0"],
+    meshes: [],
+  });
+  expect(reads).toBe(3);
+});

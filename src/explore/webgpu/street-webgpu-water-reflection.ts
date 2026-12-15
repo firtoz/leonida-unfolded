@@ -1,4 +1,8 @@
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
+import type { Bounds } from "../../map/native-spatial";
+import { rendererReview } from "../inspection/street-renderer-review";
+import { createWaterSelectionPipeline } from "./street-webgpu-water-selection";
+import { reflectionCommandBytes, StreetWaterSelection } from "./street-webgpu-water-selection.hot";
 import type { StreetLighting } from "../lighting/street-lighting";
 import type { StreetChunk } from "../assets/street-mesh";
 import type { StreetStreamView } from "../streaming/street-priority";
@@ -11,7 +15,6 @@ import { streetWebgpuVertexLayout } from "./street-webgpu-constants";
 
 const reflectionFormat = "rgba8unorm";
 const reflectionDepth = "depth16unorm";
-const reflectionParameterFloats = 20;
 
 export type StreetWebgpuReflectionPacket = {
   mesh: StreetChunk;
@@ -19,6 +22,7 @@ export type StreetWebgpuReflectionPacket = {
   count: number;
   texture: StreetTextureHandle | null;
   cutout: boolean;
+  bounds?: Bounds;
 };
 export type StreetWebgpuReflectionRequest = {
   plane: number;
@@ -27,7 +31,10 @@ export type StreetWebgpuReflectionRequest = {
   moving: boolean;
   packets: () => Iterable<StreetWebgpuReflectionPacket>;
 };
-type ReflectionDraw = Pick<StreetWebgpuReflectionPacket, "first" | "count" | "cutout"> & {
+type ReflectionDraw = Pick<
+  StreetWebgpuReflectionPacket,
+  "first" | "count" | "cutout" | "bounds"
+> & {
   geometry: { vertices: GPUBuffer; indices: GPUBuffer; indexFormat: GPUIndexFormat };
   material: GPUBindGroup;
 };
@@ -85,7 +92,10 @@ export class StreetWebgpuWaterReflection {
   private readonly view = new StreetWaterReflectionView();
   private target?: Target;
   private sample?: StreetWebgpuReflectionSample;
-  private readonly parameters = new Float32Array(reflectionParameterFloats);
+  private readonly parameters = new Float32Array(settings.parameters.words);
+  private selection?: StreetWaterSelection;
+  private preparing = false;
+  private disposed = false;
   private readonly uniform: GPUBuffer;
   private readonly group: GPUBindGroup;
 
@@ -171,6 +181,33 @@ export class StreetWebgpuWaterReflection {
     this.view.reset();
   }
 
+  dispose() {
+    this.disposed = true;
+    this.selection?.dispose();
+    this.target?.color.destroy();
+    this.target?.depth.destroy();
+    this.uniform.destroy();
+  }
+
+  private select(encoder: GPUCommandEncoder, draws: readonly ReflectionDraw[], indices: number) {
+    if (
+      draws.length < settings.selection.minimumDraws ||
+      indices < settings.selection.minimumIndices
+    )
+      return;
+    if (this.selection) return this.selection.encode(encoder, draws);
+    if (this.preparing) return;
+    // Keep sparse reflections and the first dense refresh on direct draws.
+    // If the optional pipeline cannot compile, those draws remain available.
+    this.preparing = true;
+    void createWaterSelectionPipeline(this.device)
+      .then((pipeline) => {
+        if (!this.disposed)
+          this.selection = new StreetWaterSelection(this.device, pipeline, this.uniform);
+      })
+      .catch(() => {});
+  }
+
   draw(
     encoder: GPUCommandEncoder,
     request: StreetWebgpuReflectionRequest,
@@ -216,9 +253,24 @@ export class StreetWebgpuWaterReflection {
     )
       return this.sample;
     const matrix = project();
+    // The direct path can resolve and issue each draw immediately. Only
+    // selection needs the entire admitted list before its compute pass.
+    const draws: ReflectionDraw[] | undefined = rendererReview.waterReflectionSelection
+      ? []
+      : undefined;
+    let indices = 0;
+    if (draws)
+      for (const packet of request.packets()) {
+        const draw = resolve(packet);
+        if (!draw) continue;
+        draws.push(draw);
+        if (draw.bounds) indices += draw.count;
+      }
     this.parameters.set(matrix);
-    this.parameters[16] = plane;
+    this.parameters[settings.parameters.plane] = plane;
+    this.parameters[settings.parameters.drawCount] = draws?.length ?? 0;
     device.queue.writeBuffer(this.uniform, 0, this.parameters);
+    const commands = draws && this.select(encoder, draws, indices);
     const pass = encoder.beginRenderPass({
       label: "Setup · Near-shore reflection",
       colorAttachments: [
@@ -234,18 +286,23 @@ export class StreetWebgpuWaterReflection {
     pass.setBindGroup(0, cameraGroup);
     pass.setBindGroup(2, this.group);
     let prior: ReflectionDraw | undefined;
-    for (const packet of request.packets()) {
-      const draw = resolve(packet);
-      if (!draw) continue;
+    const paint = (draw: ReflectionDraw, index: number) => {
       if (prior?.cutout !== draw.cutout) pass.setPipeline(this.pipelines[Number(draw.cutout)]);
       if (prior?.material !== draw.material) pass.setBindGroup(1, draw.material);
       if (prior?.geometry !== draw.geometry) {
         pass.setVertexBuffer(0, draw.geometry.vertices);
         pass.setIndexBuffer(draw.geometry.indices, draw.geometry.indexFormat);
       }
-      pass.drawIndexed(draw.count, 1, draw.first);
+      if (commands) pass.drawIndexedIndirect(commands, index * reflectionCommandBytes);
+      else pass.drawIndexed(draw.count, 1, draw.first);
       prior = draw;
-    }
+    };
+    if (draws) draws.forEach(paint);
+    else
+      for (const packet of request.packets()) {
+        const draw = resolve(packet);
+        if (draw) paint(draw, 0);
+      }
     pass.end();
     generateMips(color, color.mipLevelCount);
     this.view.store(camera, revision, lighting, now);

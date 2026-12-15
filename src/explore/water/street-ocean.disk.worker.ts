@@ -12,7 +12,9 @@ import { openStreetWaterResources } from "./street-water-resource";
 
 import { streetOceanSpectrum } from "./street-water-constants";
 
-const { side: N, slopeChannels } = streetOceanSpectrum,
+import { createOceanFrames, packOceanSpectrum, type StreetOceanSeed } from "./street-ocean-fft";
+
+const { side: N } = streetOceanSpectrum,
   count = N * N;
 const half = (
   globalThis as typeof globalThis & {
@@ -23,10 +25,11 @@ const half = (
 export type StreetOceanSource = { exe: File; common: File; textures: File };
 export type StreetOceanRequest =
   | { source: StreetOceanSource }
-  | { beaufort: number; ticks: number };
+  | { beaufort: number; ticks: number; compute?: boolean };
 export type StreetOceanReply =
   | { ready: true }
   | { error: true }
+  | { lengths: [number, number, number]; beaufort: number; seed: StreetOceanSeed }
   | {
       lengths: [number, number, number];
       beaufort: number;
@@ -36,50 +39,6 @@ export type StreetOceanReply =
 
 function assert(value: unknown): asserts value {
   if (!value) throw new Error("Invalid ocean spectrum source");
-}
-const reversed = Uint16Array.from({ length: N }, (_, i) => {
-  let value = 0;
-  for (let bit = 1; bit < N; bit *= 2) {
-    value = (value << 1) | (i & 1);
-    i >>= 1;
-  }
-  return value;
-});
-const butterflies = Array.from({ length: Math.log2(N) }, (_, level) => {
-  const span = 2 << level,
-    half = span / 2;
-  return {
-    span,
-    half,
-    cos: Float64Array.from({ length: half }, (_, lane) => Math.cos((2 * Math.PI * lane) / span)),
-    sin: Float64Array.from({ length: half }, (_, lane) => Math.sin((2 * Math.PI * lane) / span)),
-  };
-});
-function inverseFFT(real: Float64Array, imag: Float64Array) {
-  for (let i = 1; i < N; i++) {
-    const j = reversed[i];
-    if (i >= j) continue;
-    const r = real[j],
-      im = imag[j];
-    real[j] = real[i];
-    imag[j] = imag[i];
-    real[i] = r;
-    imag[i] = im;
-  }
-  for (const { span, half, cos, sin } of butterflies)
-    for (let lane = 0; lane < half; lane++) {
-      const c = cos[lane],
-        s = sin[lane];
-      for (let a = lane; a < N; a += span) {
-        const b = a + half,
-          tr = real[b] * c - imag[b] * s,
-          ti = real[b] * s + imag[b] * c;
-        real[b] = real[a] - tr;
-        imag[b] = imag[a] - ti;
-        real[a] += tr;
-        imag[a] += ti;
-      }
-    }
 }
 function seededMask(x: number, y: number) {
   const mul = (a: number, b: number, c: number) =>
@@ -236,10 +195,6 @@ async function openSpectrum({
       azimuthFloor = asFloat(0x3e22f983),
       azimuthGain = asFloat(0x3f22f983);
 
-    const real = new Float64Array(count),
-      imag = new Float64Array(count),
-      colReal = new Float64Array(N),
-      colImag = new Float64Array(N);
     const bands = lengths.map((_, band) => {
       const step = steps[band],
         lower = band
@@ -282,64 +237,30 @@ async function openSpectrum({
         }
 
       const gradientScale = f32(1 / f32(compiled.tau / f32(N * step)));
-      return (ticks: number, frame: Float32Array) => {
-        for (let y = 0; y < N; y++)
-          for (let x = 0; x < N; x++) {
-            const mirror = x === 0 || y === 0 ? -1 : (N - y) * N + (N - x);
-            const i = y * N + x;
-            const mirrorRe = mirror < 0 ? 0 : h0r[mirror],
-              mirrorIm = mirror < 0 ? 0 : h0i[mirror];
-            const omega = frequencies[i];
-            const angle = ticks * conversion * omega,
-              c = Math.cos(angle),
-              s = Math.sin(angle);
-            real[i] = (h0r[i] + mirrorRe) * c - (h0i[i] + mirrorIm) * s;
-            imag[i] = (h0r[i] - mirrorRe) * s + (h0i[i] - mirrorIm) * c;
-          }
-        for (let y = 0; y < N; y++)
-          inverseFFT(real.subarray(y * N, (y + 1) * N), imag.subarray(y * N, (y + 1) * N));
-        for (let x = 0; x < N; x++) {
-          for (let y = 0; y < N; y++) {
-            colReal[y] = real[y * N + x];
-            colImag[y] = imag[y * N + x];
-          }
-          inverseFFT(colReal, colImag);
-          for (let y = 0; y < N; y++) real[y * N + x] = (x + y) & 1 ? -colReal[y] : colReal[y];
-        }
-        for (let y = 0; y < N; y++)
-          for (let x = 0; x < N; x++) {
-            const dy =
-              0.5 * gradientScale * (real[((y + 1) & 255) * N + x] - real[((y - 1) & 255) * N + x]);
-            const dx =
-              0.5 * gradientScale * (real[y * N + ((x + 1) & 255)] - real[y * N + ((x - 1) & 255)]);
-            const at = (band * count + y * N + x) * slopeChannels;
-            frame[at] = dx;
-            frame[at + 1] = dy;
-          }
-      };
+      return { h0r, h0i, frequencies, gradientScale };
     });
-
-    return {
-      lengths,
-      frame(ticks: number) {
-        const output = new Float32Array(count * slopeChannels * bands.length);
-        for (const update of bands) update(ticks, output);
-        return half ? new Uint16Array(new half(output).buffer) : output;
-      },
-    };
+    return { lengths, bands, conversion };
   };
 }
 
 const worker = self as DedicatedWorkerGlobalScope;
 let source: Awaited<ReturnType<typeof openSpectrum>> | undefined;
-let spectrum: ReturnType<NonNullable<typeof source>> | undefined;
+let spectrum:
+  | {
+      lengths: [number, number, number];
+      frame: ReturnType<typeof createOceanFrames>;
+    }
+  | undefined;
 let wind = -1;
 worker.onmessage = async ({ data }: MessageEvent<StreetOceanRequest | WorkerTraceInit>) => {
   if ("kind" in data) return installExploreWorkerTrace(data);
   const end =
     "source" in data
       ? beginExploreWorkerJob("Load ocean spectrum", "Ocean sources")
-      : beginExploreWorkerJob("Simulate ocean waves", data.ticks);
+      : beginExploreWorkerJob(
+          "Simulate ocean waves",
+          data.compute ? "Initial spectrum" : data.ticks,
+        );
   try {
     if ("source" in data) {
       source = await openSpectrum(data.source);
@@ -356,11 +277,22 @@ worker.onmessage = async ({ data }: MessageEvent<StreetOceanRequest | WorkerTrac
         Number.isFinite(ticks) &&
         ticks >= 0,
     );
+    if (data.compute) {
+      spectrum = undefined;
+      const { lengths, bands, conversion } = source(beaufort);
+      const seed = packOceanSpectrum(bands, conversion);
+      worker.postMessage({ lengths, beaufort, seed } satisfies StreetOceanReply, [
+        seed.coefficients.buffer,
+      ]);
+      return;
+    }
     if (!spectrum || beaufort !== wind) {
-      spectrum = source(beaufort);
+      const { lengths, bands, conversion } = source(beaufort);
+      spectrum = { lengths, frame: createOceanFrames(bands, conversion) };
       wind = beaufort;
     }
-    const pixels = spectrum.frame(ticks);
+    const output = spectrum.frame(ticks);
+    const pixels = half ? new Uint16Array(new half(output).buffer) : output;
     worker.postMessage(
       { lengths: spectrum.lengths, beaufort, ticks, pixels } satisfies StreetOceanReply,
       [pixels.buffer],

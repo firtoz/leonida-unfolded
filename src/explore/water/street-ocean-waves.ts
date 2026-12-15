@@ -6,6 +6,7 @@ import type {
 } from "./street-ocean.disk.worker";
 
 import { streetOceanSpectrum } from "./street-water-constants";
+import type { StreetOceanSeed } from "./street-ocean-fft";
 
 export const streetOceanWaveUnits = [27, 28] as const;
 const { phaseStepMs: phaseStep, side, bands } = streetOceanSpectrum;
@@ -16,6 +17,7 @@ export type StreetOceanPhase = {
   slots: readonly [Slot, Slot];
   lengths: StreetOceanWave["lengths"];
   blend: number;
+  computation?: { seed: StreetOceanSeed; step: number };
 };
 
 export class StreetOceanWaves {
@@ -24,6 +26,8 @@ export class StreetOceanWaves {
   private ready = false;
   private pending = false;
   private failed = false;
+  private compute = false;
+  private seed?: StreetOceanSeed;
   private next?: StreetOceanWave;
   private textures?: [WebGLTexture, WebGLTexture];
   private phases: { ticks: number; slot: Slot }[] = [];
@@ -37,6 +41,7 @@ export class StreetOceanWaves {
     private readonly wake: () => void,
     private readonly native?: {
       available: () => boolean;
+      prepareOcean?: () => Promise<boolean>;
       upload: (slot: Slot, wave: StreetOceanWave) => void;
     },
   ) {
@@ -57,7 +62,10 @@ export class StreetOceanWaves {
         "Ocean worker",
       );
       this.worker = worker;
-      worker.onmessage = ({ data }: MessageEvent<StreetOceanReply>) => {
+      // Compile in parallel with the initial file reads. Devices that cannot
+      // run the transform keep the worker's existing texture upload path.
+      const preparation = this.native?.prepareOcean?.().catch(() => false);
+      worker.onmessage = async ({ data }: MessageEvent<StreetOceanReply>) => {
         if (this.worker !== worker) return;
         this.pending = false;
         if ("error" in data) {
@@ -65,6 +73,9 @@ export class StreetOceanWaves {
           return;
         }
         if ("ready" in data) {
+          const compute = preparation ? await preparation : false;
+          if (this.worker !== worker) return;
+          this.compute = compute;
           this.ready = true;
           this.wake();
           return;
@@ -73,7 +84,10 @@ export class StreetOceanWaves {
           this.wake();
           return;
         }
-        this.next = data;
+        if ("seed" in data) {
+          this.seed = data.seed;
+          this.lengths = data.lengths;
+        } else this.next = data;
         // Changes from the procedural surface need a main render even in
         // reduced motion. Later phases use the existing water timer.
         if (!this.phases.length) this.wake();
@@ -92,6 +106,7 @@ export class StreetOceanWaves {
     this.open();
     if (!this.ready) return;
     if (this.beaufort !== beaufort || (!moving && this.clock !== undefined)) {
+      if (this.beaufort !== beaufort) this.seed = undefined;
       this.beaufort = beaufort;
       this.phases = [];
       this.next = undefined;
@@ -99,6 +114,29 @@ export class StreetOceanWaves {
     }
     if (moving) this.clock ??= now;
     const time = moving ? Math.max(0, now - this.clock!) : 0;
+    if (this.compute) {
+      if (!this.seed || !this.lengths) {
+        if (!this.pending) {
+          this.pending = true;
+          this.worker?.postMessage({
+            beaufort,
+            ticks: 0,
+            compute: true,
+          } satisfies StreetOceanRequest);
+        }
+        return;
+      }
+      // Adjacent steps always use opposite textures. A skipped interval can
+      // jump straight to the surrounding pair without replaying stale work.
+      const step = Math.floor(time / phaseStep);
+      const first = (step % 2) as Slot;
+      return {
+        slots: [first, moving ? (first ? 0 : 1) : first],
+        lengths: this.lengths,
+        blend: (time - step * phaseStep) / phaseStep,
+        computation: { seed: this.seed, step },
+      };
+    }
     if (this.phases.length && time - this.phases.at(-1)!.ticks > 2 * phaseStep) {
       // Resume near the new clock after an inactive view or a slow frame.
       this.phases = [];
@@ -197,6 +235,13 @@ export class StreetOceanWaves {
   dispose() {
     this.worker?.terminate();
     this.worker = undefined;
+    this.ready = false;
+    this.pending = false;
+    this.compute = false;
+    this.seed = undefined;
+    this.phases = [];
+    this.clock = undefined;
+    this.lengths = undefined;
     for (const texture of this.textures ?? []) this.gl?.deleteTexture(texture);
     this.textures = undefined;
     this.next = undefined;

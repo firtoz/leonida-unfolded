@@ -10,6 +10,7 @@ import type { Archive } from "../../archives/archive.disk";
 import type { StreetChunk } from "../assets/street-mesh";
 import type { StreetWaterHeightReader } from "./street-water-height-atlas.disk";
 import { buildStreetOceanShoreline, type OverviewShoreCuts } from "./street-ocean-shoreline";
+import { streetOceanShorelineCache } from "./street-water-constants";
 import {
   oceanConnectedSamples,
   refineCoastalElevation,
@@ -28,6 +29,44 @@ const minimumDepth = 0.15;
 // and uses signed shoreline thresholds centered on half that span.
 const coastalHeightRangeMeters = 1600;
 const coastalHeightUnormMax = 0xffff;
+
+// The worker transfers output arrays and the renderer relocates vertices.
+// Keep a private copy of the connected shore and the matching cut terrain
+// together. Each elevation source and tide interval owns its own cache.
+class ShorelineTiles {
+  private readonly tiles = new Map<string, { meshes: StreetChunk[]; bytes: number }>();
+  private bytes = 0;
+
+  get(id: string) {
+    const tile = this.tiles.get(id);
+    if (!tile) return;
+    this.tiles.delete(id);
+    this.tiles.set(id, tile);
+    return structuredClone(tile.meshes);
+  }
+
+  remember(id: string, meshes: StreetChunk[]) {
+    const { maximumTiles, maximumBytes } = streetOceanShorelineCache;
+    const bytes = meshes.reduce(
+      (sum, mesh) =>
+        sum +
+        mesh.vertices.byteLength +
+        mesh.indices.byteLength +
+        (mesh.appearance?.uv.byteLength ?? 0) +
+        (mesh.normals?.byteLength ?? 0) +
+        (mesh.terrainColors?.byteLength ?? 0),
+      0,
+    );
+    if (bytes > maximumBytes || this.tiles.has(id)) return;
+    while (this.tiles.size >= maximumTiles || this.bytes + bytes > maximumBytes) {
+      const [oldest, tile] = this.tiles.entries().next().value!;
+      this.tiles.delete(oldest);
+      this.bytes -= tile.bytes;
+    }
+    this.tiles.set(id, { meshes: structuredClone(meshes), bytes });
+    this.bytes += bytes;
+  }
+}
 
 export async function loadStreetOcean(
   common: Archive,
@@ -111,6 +150,7 @@ export function streetOceanFromElevation(
   const emptyTerrain = new Set<string>(),
     emptyOcean = new Set<string>();
   const emptyShoreline = new Set<string>();
+  const shorelines = new ShorelineTiles();
   const pairedOverview = new Set<string>();
   function tileExtent(col: number, row: number) {
     const origin: StreetChunk["origin"] = [col * terrainTile, row * terrainTile, 0];
@@ -516,6 +556,14 @@ export function streetOceanFromElevation(
           continue;
         }
         if (emptyShoreline.has(id)) continue;
+        const cached = shorelines.get(id);
+        if (cached) {
+          for (const mesh of cached) {
+            meshes.push(mesh);
+            wanted.push(mesh.id);
+          }
+          continue;
+        }
         const tile = tileExtent(col, row);
         const { x0, x1, y0, y1 } = tile;
         if (
@@ -527,6 +575,7 @@ export function streetOceanFromElevation(
           emptyShoreline.add(id);
           continue;
         }
+        let complete = true;
         const fine = await readRegion(
           [
             worldLeft + x0 * xStep - terrainTile,
@@ -535,6 +584,9 @@ export function streetOceanFromElevation(
             worldTop - y0 * yStep + terrainTile,
           ],
           active,
+          () => {
+            complete = false;
+          },
         ).catch(() => []);
         if (!active()) break;
         const cuts: OverviewShoreCuts = new Map();
@@ -552,6 +604,7 @@ export function streetOceanFromElevation(
         );
         // Don't remember absent/corrupt archive reads as an empty mesh.
         if (!mesh) continue;
+        const start = meshes.length;
         if (cuts.size) {
           const overviewId = `overview:${col},${row}`;
           const replacement = terrainMesh(col, row, overviewId, cuts);
@@ -562,6 +615,9 @@ export function streetOceanFromElevation(
         }
         meshes.push(mesh);
         wanted.push(id);
+        // A partial read can still produce a usable intertidal fallback.
+        // Revisit the archive on the next request in that case.
+        if (complete && fine.length) shorelines.remember(id, meshes.slice(start));
       }
     return { meshes, wanted };
   }

@@ -279,6 +279,7 @@ export class StreetView {
                   () => this.draw(),
                   mesh.webgpuPreview && {
                     available: () => Boolean(mesh.webgpuPreview?.acceptsStreamingSources),
+                    prepareOcean: () => mesh.webgpuPreview!.prepareOcean(),
                     upload: (slot, wave) => mesh.webgpuPreview?.uploadOceanPhase(slot, wave),
                   },
                 )
