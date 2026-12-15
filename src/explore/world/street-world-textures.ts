@@ -1,4 +1,5 @@
 import { rendererReview } from "../inspection/street-renderer-review";
+import { decodedMaskSlice } from "../materials/street-material-mask";
 import type { StreetWebgpuQualityOptions } from "../webgpu/street-webgpu-quality";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import { streetWebgpuStaticLayerRetentionMeters } from "../webgpu/street-webgpu-constants";
@@ -739,10 +740,24 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
       }
       const roomGlass = id.startsWith(roomGlassTexturePrefix);
       const weights = id.startsWith(terrainWeightPrefix);
+      const mask = id.startsWith(materialMaskChainPrefix);
+      const recordedSlice =
+        mask && this.usesNativeRenderer && compressed?.format === "bc7"
+          ? compressed.maskSlice
+          : undefined;
+      if (mask && !this.materialMaskSlices.has(id)) {
+        const slice = image ? decodedMaskSlice(image) : recordedSlice;
+        if (slice !== undefined) {
+          this.materialMaskSlices.set(id, slice);
+          if (slice !== null) this.textureSelectionDirty = true;
+        }
+      }
       const linearBlocks =
         !image &&
         this.usesNativeRenderer &&
-        (id.startsWith(terrainNormalPrefix) || id.startsWith(terrainHeightPrefix));
+        (recordedSlice !== undefined ||
+          id.startsWith(terrainNormalPrefix) ||
+          id.startsWith(terrainHeightPrefix));
       const diffuseBlocks =
         !image && this.usesNativeRenderer && id.startsWith(authoredDiffusePrefix);
       const standaloneFormat =
@@ -817,20 +832,6 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
         this.terrainMissing.add(id);
         this.textureSelectionDirty = true;
         return;
-      }
-      if (id.startsWith(materialMaskChainPrefix) && !this.materialMaskSlices.has(id)) {
-        const slice = Math.min(15, Math.floor((image.rgba[1] * 16) / 255));
-        // Linear filtering and generated mips cannot leave a shared slice bin.
-        // Keep a margin for rounding to the next RGBA8 value.
-        const low = Math.ceil((slice * 255) / 16),
-          high = slice === 15 ? 255 : Math.ceil(((slice + 1) * 255) / 16) - 1;
-        const withinSlice = [image, ...(image.authoredMips ?? [])].every(({ rgba }) => {
-          for (let i = 1; i < rgba.length; i += 4)
-            if (rgba[i] < low || rgba[i] > high) return false;
-          return rgba.length > 0;
-        });
-        this.materialMaskSlices.set(id, withinSlice ? slice : null);
-        if (withinSlice) this.textureSelectionDirty = true;
       }
       if (id.startsWith(terrainWeightPrefix)) {
         const pixels = image.width * image.height;

@@ -14,6 +14,7 @@ import {
   dynamicTerrainPrefix,
   streetBlueNoiseId,
   isTerrainSurfaceChain,
+  materialMaskChainPrefix,
   terrainHeightPrefix,
   type TerrainLayers,
 } from "../terrain/street-terrain-material";
@@ -484,7 +485,10 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
     this.requestTexture(id, false, {
       compression: this.textureRequestCompression(id, false),
       terrainBlockUpload:
-        rendererReview.terrainBlockUpload && this.usesNativeRenderer && isTerrainSurfaceChain(id)
+        rendererReview.terrainBlockUpload &&
+        this.usesNativeRenderer &&
+        (isTerrainSurfaceChain(id) ||
+          (rendererReview.terrainMaskUpload && id.startsWith(materialMaskChainPrefix)))
           ? true
           : undefined,
       terrainHeightUpload:

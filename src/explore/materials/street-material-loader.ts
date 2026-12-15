@@ -20,6 +20,7 @@ import {
   authoredDiffusePrefix,
   isTerrainBlockChain,
   isTerrainSurfaceChain,
+  materialMaskChainPrefix,
   roomGlassTexturePrefix,
   signGlyphPrefix,
   streetBlueNoiseId,
@@ -40,7 +41,8 @@ import {
 import { StreetTextures } from "./street-textures.disk";
 import { terrainBaseLayout } from "./street-color-block-layout";
 import { streetTerrainBlocks } from "./street-material-constants";
-import { halfStreetColor, hasCutoutAlpha } from "./street-texture-decode-memory";
+import { classifiedMaskBlocks } from "./street-material-mask";
+import { decodeBc7Level, halfStreetColor, hasCutoutAlpha } from "./street-texture-decode-memory";
 import { isStreetTexturePack } from "./street-texture-pack-path";
 import {
   closeMaterialPrefix,
@@ -63,8 +65,8 @@ const textureProfiles = new Map(
 );
 
 // Both block readers require the same complete, full-resolution authored
-// chain as the decoded path. Check cached block sizes as well. Diffuse
-// singletons still need their RGBA base so the renderer can generate mips.
+// chain as the decoded path. Check cached block sizes as well. Diffuse and
+// mask singletons need their RGBA base so the renderer can generate mips.
 function terrainUploadChain(
   id: string,
   supported: number,
@@ -79,6 +81,7 @@ function terrainUploadChain(
     return false;
   const { levels, format } = chain;
   const base = levels[0];
+  const mask = id.startsWith(materialMaskChainPrefix);
   const { side, blockBytes } = streetTerrainBlocks;
   if (
     !base ||
@@ -87,7 +90,8 @@ function terrainUploadChain(
     base.width % side ||
     base.height % side ||
     levels.length > Math.floor(Math.log2(Math.max(base.width, base.height))) + 1 ||
-    (levels.length === 1 && id.startsWith(authoredDiffusePrefix))
+    (mask && (format !== "bc7" || base.tileLayout)) ||
+    (levels.length === 1 && (mask || id.startsWith(authoredDiffusePrefix)))
   )
     return false;
   let { width, height } = base;
@@ -364,10 +368,15 @@ export class StreetMaterialLoader {
       Boolean((compression ?? 0) & compressedMaterialFormats.bc7);
     const terrainBlocks = compression && (heightBlocks || isTerrainBlockChain(id));
     const terrainBlockKey = `terrain-layer-blocks-v${streetTextureCacheVersions.terrainLayerBlocks}:${id}`;
-    // A material mask still needs its decoded green channel for CPU detail selection.
+    const maskUpload =
+      terrainBlockUpload &&
+      !ground &&
+      id.startsWith(materialMaskChainPrefix) &&
+      Boolean((compression ?? 0) & compressedMaterialFormats.bc7);
     const directBlocks =
       nativeReload !== undefined ||
       heightBlocks ||
+      maskUpload ||
       (terrainBlockUpload && !ground && isTerrainSurfaceChain(id));
     const roadColor = id.startsWith(closeMaterialPrefix + roadSurfacePrefix);
     if (roadColor && compression) {
@@ -457,16 +466,18 @@ export class StreetMaterialLoader {
           const blocks = await this.openTextures()
             .terrainBlockChain(id, compression)
             .catch(() => null);
-          if (terrainUploadChain(id, compression, blocks)) {
-            compressed = blocks;
-            this.cache?.put(
-              "blocks",
-              blocks.levels[0].tileLayout ? tiledKey : terrainBlockKey,
-              compressed,
-              compressed.levels.reduce((bytes, mip) => bytes + mip.blocks.byteLength, 0),
-            );
-          }
+          if (terrainUploadChain(id, compression, blocks)) compressed = blocks;
         }
+        if (maskUpload && compressed && nativeReload === undefined)
+          compressed = await classifiedMaskBlocks(compressed, decodeBc7Level).catch(() => null);
+        // A warm mask without slice metadata needs only an in-place cache upgrade.
+        if (compressed && compressed !== saved)
+          this.cache?.put(
+            "blocks",
+            compressed.levels[0].tileLayout ? tiledKey : terrainBlockKey,
+            compressed,
+            compressed.levels.reduce((bytes, mip) => bytes + mip.blocks.byteLength, 0),
+          );
       }
       const format = glass ? compressedMaterialFormats.bc7 : compressedMaterialFormats.bc1;
       if (!close && !ground && !terrainBlocks && (compression ?? 0) & format) {

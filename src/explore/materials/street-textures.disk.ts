@@ -365,7 +365,7 @@ export class StreetTextures {
             : materialMaskChainPrefix;
     const key = id.slice(prefix.length);
     const source =
-      (weights || diffuse || normal) && compactMaskKeys.has(key)
+      !height && compactMaskKeys.has(key)
         ? await this.findSource(key)
         : await this.findSourceWithAlias(key);
     if (!source) return null;

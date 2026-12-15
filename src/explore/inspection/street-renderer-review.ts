@@ -39,6 +39,7 @@ export const rendererReview = {
   roadTrilinear: options.includes("roadTrilinear"),
   terrainBlockUpload: !options.includes("noTerrainBlockUpload"),
   terrainUntile: !options.includes("noTerrainUntile"),
+  terrainMaskUpload: !options.includes("noTerrainMaskUpload"),
   layeredTerrainTable: !options.includes("noLayeredTerrainTable"),
   terrainIndexScatter: !options.includes("noTerrainIndexScatter"),
   terrainFillBatch: !options.includes("noTerrainFillBatch"),

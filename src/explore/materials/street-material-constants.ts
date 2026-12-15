@@ -189,6 +189,7 @@ export const retroreflectionDirtEffect = 0x0ab44d8e; // standard_retroreflection
 export const layeredPavementEffect = 0x1251cae5; // standard_2lyr_pxm_ground
 export const staticDetailSliceLayout = {
   indexCount: 16,
+  greenSliceShift: 4,
   atlasSlices: 32,
   bitsPerWordLane: 2,
   laneMask: 3,

@@ -66,6 +66,8 @@ export type StreetBlockTexture = {
   expandRgbaMips?: true;
   alphaCutout?: boolean;
   roadColorLuminance?: number;
+  // A number selects one detail slice. Null means a verified mixture.
+  maskSlice?: number | null;
 };
 
 type Vec4 = [number, number, number, number];
