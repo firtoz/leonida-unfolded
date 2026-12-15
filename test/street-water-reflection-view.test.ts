@@ -274,3 +274,43 @@ test("empty and negative reflection ranges never claim a draw or extend the inde
   const chunk = { mesh: { appearance } } as unknown as Chunk;
   expect(waterReflectionInputs(chunk)).toEqual([]);
 });
+
+test("mirrored candidates reject unrelated kinds before reading bounds and keep both height cutoffs", () => {
+  const camera: StreetStreamView = { eye: [0, 0, 4], yaw: 0, pitch: -0.5, fov: 30, aspect: 1 };
+  const visible = streetWaterReflectionCandidate(camera, 0);
+  let reads = 0;
+  const bounds = (top: number): Bounds => [10, -1, -5, 12, 1, top];
+  expect(
+    visible({
+      mesh: { kind: "foliage" },
+      get bounds() {
+        reads++;
+        return bounds(4);
+      },
+    }),
+  ).toBe(false);
+  expect(reads).toBe(0);
+  const { casterPlaneClearanceMeters: minimum, elevatedRoadMeters: road } = streetWaterReflection;
+  expect(visible({ mesh: { kind: "structure" }, bounds: bounds(minimum) })).toBe(false);
+  expect(visible({ mesh: { kind: "skyline" }, bounds: bounds(minimum + 1) })).toBe(true);
+  expect(visible({ mesh: { kind: "road" }, bounds: bounds(road) })).toBe(false);
+  expect(visible({ mesh: { kind: "road" }, bounds: bounds(road + 1) })).toBe(true);
+});
+
+test("located chunks reuse the installed mesh kind for reflection eligibility", () => {
+  const camera: StreetStreamView = { eye: [0, 0, 4], yaw: 0, pitch: -0.5, fov: 30, aspect: 1 };
+  const bounds: Bounds = [10, -1, 2, 12, 1, 4];
+  const world = Object.setPrototypeOf({ origin: [0, 0, 0] }, StreetWorld.prototype) as StreetWorld;
+  const mesh = {
+    id: "caster",
+    kind: "structure",
+    origin: [0, 0, 0],
+    bounds,
+    vertices: new Float32Array(12),
+    indices: new Uint16Array([0, 1, 2]),
+  } as Chunk["mesh"];
+  const chunk = world.locate(mesh);
+  expect(chunk.visibilityKind).toBe(mesh.kind);
+  const visible = streetWaterReflectionCandidate(camera, 0);
+  expect(visible(chunk)).toBe(visible({ mesh, bounds }));
+});

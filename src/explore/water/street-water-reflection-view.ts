@@ -50,14 +50,18 @@ export function streetWaterExpandedOccluder(
 export function streetWaterReflectionCandidate(camera: StreetStreamView, plane: number) {
   const inView = streetFrustum(camera, settings.casterFrustumScale);
   const reflected: Bounds = [0, 0, 0, 0, 0, 0];
-  return ({ mesh, bounds }: { mesh: Pick<StreetChunk, "kind">; bounds: Bounds }) => {
-    if (
-      !(bounds[5] > plane + settings.casterPlaneClearanceMeters) ||
-      (mesh.kind !== "structure" &&
-        mesh.kind !== "skyline" &&
-        !(mesh.kind === "road" && bounds[5] > plane + settings.elevatedRoadMeters))
-    )
-      return false;
+  const clearance = plane + settings.casterPlaneClearanceMeters;
+  const roadHeight = plane + settings.elevatedRoadMeters;
+  return (chunk: {
+    mesh: Pick<StreetChunk, "kind">;
+    bounds: Bounds;
+    visibilityKind?: StreetChunk["kind"];
+  }) => {
+    // Streaming jobs have only a mesh kind. Located chunks already carry it.
+    const kind = chunk.visibilityKind ?? chunk.mesh.kind;
+    if (kind !== "structure" && kind !== "skyline" && kind !== "road") return false;
+    const { bounds } = chunk;
+    if (!(bounds[5] > clearance) || (kind === "road" && !(bounds[5] > roadHeight))) return false;
     reflected[0] = bounds[0];
     reflected[1] = bounds[1];
     reflected[2] = 2 * plane - bounds[5];
