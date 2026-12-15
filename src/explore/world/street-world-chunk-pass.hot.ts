@@ -37,7 +37,7 @@ import {
   terrainNormalPrefix,
   terrainTexturePrefix,
 } from "../terrain/street-terrain-material";
-import { roadTintPrefix } from "../materials/street-road-material";
+import { resolveStreetRoad } from "./street-world-road-layers.hot";
 import { streetDistance, type StreetStreamView } from "../streaming/street-priority";
 import { closeMaterialPrefix } from "../streaming/street-capacity";
 import { nativeCanopyAtlasPrefix } from "../foliage/street-canopy-atlas";
@@ -983,73 +983,11 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
         }
         if (span.road && chunk.mesh.road && !span.overlay) {
           const road = span.road;
-          const layers = road.textures
-            .slice(road.vertexOnly ? 0 : 1)
-            .map((id) => this.closeTextures.get(id) ?? this.textures.get(id));
-          const mask = road.vertexOnly ? undefined : this.textures.get(road.textures[0]);
-          const heights = road.height?.textures.map((id) => (id ? this.textures.get(id) : null));
-          const authoredInputs = Boolean(
-            chunk.mesh.terrainColors && (road.vertexOnly || mask) && heights?.every(Boolean),
-          );
-          const authoredLocal = Boolean(road.localVertexColor && authoredInputs);
-          const tint = road.tint,
-            tintTexture = tint && this.textures.get(tint.texture);
-          const authoredTint = Boolean(tint?.vertexScale && tintTexture && authoredInputs);
-          const projected = road.useProjectedColor && !authoredLocal && !authoredTint;
-          const atlas =
-            projected && span.fallback ? this.groundTextures.get(span.fallback) : undefined;
-          const height =
-            (road.localVertexColor && !authoredLocal) ||
-            (road.height?.optional && !heights?.every(Boolean))
-              ? undefined
-              : road.height;
-          if (
-            layers.every((layer) => layer) &&
-            (road.vertexOnly || mask || atlas) &&
-            (!projected || atlas) &&
-            (!tint || tint.surfaceAlpha || tintTexture) &&
-            (!height || height.textures.every((id, i) => !id || heights?.[i]))
-          ) {
+          const selected = this.roadLayers
+            ? this.roadLayers.resolve(chunk.mesh, span, road)
+            : resolveStreetRoad(this, chunk.mesh, span, road);
+          if (selected) {
             flush();
-            const references = [
-              this.roadColorLuminance.get(layers[0]!) ?? -1,
-              this.roadColorLuminance.get(layers[1]!) ?? -1,
-              this.roadColorLuminance.get(layers[2]!) ?? -1,
-              this.roadColorLuminance.get(layers[3]!) ?? -1,
-            ] as const;
-            const packedHeight = [0, 1, 2, 3].map((i) =>
-              Number(Boolean(heights?.[i] && this.compressedRoadHeights.has(heights[i]!))),
-            );
-            const detail = road.detail;
-            const detailMaps = detail?.textures.map((id) => this.terrainTextures.get(id));
-            const hasDetail = Boolean(
-              (!road.localVertexColor || authoredLocal) &&
-              detailMaps?.every((map) => map !== undefined),
-            );
-            const normals = height && road.normals;
-            const normalMaps =
-              normals && normals.textures.map((id) => this.terrainTextures.get(id));
-            const hasNormals = Boolean(
-              this.terrainDetailSupported &&
-              normalMaps &&
-              normalMaps.every(Boolean) &&
-              chunk.mesh.terrainTangents,
-            );
-            const parallax = authoredLocal && road.parallax;
-            const control =
-              parallax &&
-              chunk.mesh.normals &&
-              chunk.mesh.terrainSecondaryTangents &&
-              chunk.mesh.decalOpacity &&
-              this.textures.get(parallax.texture);
-            const tintMode =
-              tintTexture && tint?.vertexAmount && (!tint.vertexScale || authoredTint)
-                ? authoredTint
-                  ? 3
-                  : 2
-                : tintTexture && !tint?.surfaceAlpha
-                  ? 1
-                  : undefined;
             if (
               previewChunk?.drawLayeredRoad(
                 chunk.mesh,
@@ -1057,28 +995,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
                 span.count,
                 Boolean(span.singleSided),
                 nativeSurface,
-                {
-                  material: road,
-                  colors: layers as StreetTextureHandle[],
-                  mask: mask || undefined,
-                  atlas: atlas || undefined,
-                  heights: height ? heights : undefined,
-                  references,
-                  packedHeight: [
-                    packedHeight[0],
-                    packedHeight[1],
-                    packedHeight[2],
-                    packedHeight[3],
-                  ],
-                  heightMode: height ? (height.authored ? 2 : 1) : 0,
-                  localColor: authoredLocal,
-                  details: hasDetail ? (detailMaps as StreetTextureHandle[]) : undefined,
-                  normals: hasNormals ? (normalMaps as StreetTextureHandle[]) : undefined,
-                  tint: tintMode ? tintTexture || undefined : undefined,
-                  tintMode,
-                  tintClamp: tint?.texture.startsWith(roadTintPrefix),
-                  control: control || undefined,
-                },
+                selected.inputs,
               )
             ) {
               if (trackNativeDetail) nativeDetailIndices += span.count;
@@ -1088,6 +1005,27 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
               continue;
             }
             if (!drawLegacyOpaque) continue;
+            const {
+              layers,
+              mask,
+              heights,
+              authoredLocal,
+              tint,
+              tintTexture,
+              authoredTint,
+              atlas,
+              height,
+              references,
+              packedHeight,
+              detail,
+              detailMaps,
+              hasDetail,
+              normals,
+              normalMaps,
+              hasNormals,
+              parallax,
+              control,
+            } = selected;
             useDetailNormal();
             if (mask) {
               legacyGl?.activeTexture(legacyGl.TEXTURE2);

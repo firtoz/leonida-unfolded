@@ -52,8 +52,12 @@ class ObjectColors extends StreetMaterialMap<string, StreetTextureHandle | null>
 
 export class StreetObjectSpans {
   private readonly bindings = new Map<string, ColorBinding>();
-  readonly base: Map<string, StreetTextureHandle | null> = new ObjectColors(this.bindings);
-  readonly close: Map<string, StreetTextureHandle | null> = new ObjectColors(this.bindings);
+  readonly base: StreetMaterialMap<string, StreetTextureHandle | null> = new ObjectColors(
+    this.bindings,
+  );
+  readonly close: StreetMaterialMap<string, StreetTextureHandle | null> = new ObjectColors(
+    this.bindings,
+  );
   private readonly plans = new WeakMap<GpuGeometry, StaticSpanPlan>();
 
   // Only watch keys with a resolved color. Eviction releases their entries.

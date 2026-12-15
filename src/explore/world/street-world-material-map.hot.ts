@@ -2,8 +2,10 @@
 // table must never make old resolved draws look current again.
 export class StreetMaterialMap<Key, Value> extends Map<Key, Value> {
   revision = 0;
+  onChange?: (key?: Key) => void;
 
-  protected changed(_key: Key) {
+  protected changed(key: Key) {
+    this.onChange?.(key);
     this.revision++;
   }
 
@@ -19,7 +21,10 @@ export class StreetMaterialMap<Key, Value> extends Map<Key, Value> {
   }
 
   override clear() {
-    if (this.size) this.revision++;
+    if (this.size) {
+      this.revision++;
+      this.onChange?.();
+    }
     super.clear();
   }
 }

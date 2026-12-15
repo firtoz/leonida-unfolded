@@ -21,6 +21,7 @@ import {
 type Layers<T> = readonly [T, T, T, T];
 export type StreetWebgpuRoadInputs = {
   material: RoadLayers;
+  handles?: readonly (StreetTextureHandle | undefined)[];
   colors: readonly StreetTextureHandle[];
   heights?: readonly (StreetTextureHandle | null | undefined)[];
   mask?: StreetTextureHandle;

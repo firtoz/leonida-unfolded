@@ -261,7 +261,7 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
       control,
     } = inputs;
     if (!this.pass || !this.roadPipelines.has(surface) || colors.length !== 4) return false;
-    const handles = [
+    const handles = (inputs.handles ??= [
       mask,
       colors[0],
       colors[1],
@@ -276,7 +276,7 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
       normals?.[2],
       normals?.[3],
       control ?? tint,
-    ];
+    ]);
     const bound = this.layeredViews(handles, details, false, false, {
       firstMip: this.textureFirstMip(mesh),
       slots: fourLayerColorSlots,
