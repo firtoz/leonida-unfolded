@@ -622,3 +622,41 @@ test("a submitted terrain rebuild retires unmatched old runs and preserves the h
   expect([...state.terrainTableBatches]).toEqual([previous, current]);
   expect(state.terrainTableRebuilt).toBe(false);
 });
+
+test("cache reservations survive cancellation until scoped GPU work finishes", async () => {
+  const { admission, enqueue } = fixture();
+  const current = enqueue("pending", {}, 64);
+  const next = enqueue("waiting", {}, 32);
+  expect(admission.reservedBytes).toBe(96);
+  expect(admission.unallocatedBytes).toBe(96);
+  admission.cancel(next.key);
+  expect(admission.reservedBytes).toBe(64);
+  admission.allocate();
+  admission.cancel(current.key);
+  expect(admission.unallocatedBytes).toBe(0);
+  expect(admission.reservedBytes).toBe(64);
+  await settle();
+  expect(admission.reservedBytes).toBe(0);
+
+  const key = {};
+  expect(
+    admission.enqueue({
+      key,
+      bytes: 80,
+      residentBytes: 48,
+      allocate: () => ({ destroy: () => {} }) as GPUTexture,
+      upload: () => "prepared",
+      publish: () => {},
+    }),
+  ).toBeTrue();
+  admission.allocate();
+  await settle();
+  expect(admission.reservedBytes).toBe(48);
+  admission.upload(() => true);
+  expect(admission.reservedBytes).toBe(48);
+  await settle();
+  expect(admission.reservedBytes).toBe(0);
+  enqueue("closed");
+  admission.dispose();
+  expect(admission.reservedBytes).toBe(0);
+});

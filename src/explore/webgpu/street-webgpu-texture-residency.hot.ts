@@ -1,3 +1,4 @@
+import { streetWebgpuFixedTextureBudget } from "./street-webgpu-cache-budget";
 import { texturesInUseOrder } from "./street-webgpu-pressure";
 import { encodeStreetTextureMips } from "./street-webgpu-mip-pass.hot";
 import { streetRendererTrace } from "../inspection/street-pipeline-trace";
@@ -265,7 +266,7 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
     }
     if (
       canopy &&
-      Number.isFinite(this.residency.textureBytes) &&
+      streetWebgpuFixedTextureBudget(this.residency) &&
       this.canopyAtlasTextureBytes + bytes > streetWebgpuCanopyResidency.textureBudgetBytes
     ) {
       const needed =
@@ -377,7 +378,7 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
       return resident;
     const needed = this.textureBytes + bytes - limit;
     if (needed > 0) {
-      if (bytes > limit) return resident;
+      if (bytes > (this.residency.sharedBytes ?? limit)) return resident;
       this.reclaimTextureBytes = Math.max(this.reclaimTextureBytes, needed);
       if (foreground)
         this.reclaimForegroundTextureBytes = Math.max(this.reclaimForegroundTextureBytes, needed);
@@ -443,6 +444,7 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
       const accepted = this.textureAdmission.enqueue({
         key: handle,
         bytes: uploadBytes,
+        residentBytes: bytes,
         valid:
           recipe || resident
             ? () =>

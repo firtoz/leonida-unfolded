@@ -48,7 +48,11 @@ export class ResidencyPressure {
   // foreground demand borrow from the other cache. Never lower the learned
   // target here, since this is a cache miss rather than a failed allocation.
   rebalance(view: StreetWebgpuPreview) {
-    if (!Number.isFinite(this.limit) || this.recovery) return false;
+    if (
+      (!Number.isFinite(this.limit) && view.residency?.sharedBytes === undefined) ||
+      this.recovery
+    )
+      return false;
     if (view.reclaimForegroundTextureBytes) {
       const freed = this.releaseMeshes(view, view.reclaimForegroundTextureBytes);
       this.reclaimed += freed;

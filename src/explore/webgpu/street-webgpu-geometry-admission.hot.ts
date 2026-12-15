@@ -15,6 +15,10 @@ export class GeometryAdmission {
   private tickets = new Map<StreetChunk, Ticket>();
   private blocked = new Map<StreetChunk, number>();
   private lastFrame = 0;
+  reservedBytes(mesh: StreetChunk) {
+    return this.tickets.get(mesh)?.bytes ?? 0;
+  }
+
   get deferredCount() {
     return this.blocked.size;
   }

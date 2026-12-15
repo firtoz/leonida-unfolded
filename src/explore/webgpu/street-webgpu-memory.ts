@@ -57,6 +57,7 @@ export type MemorySample = {
   failures: number;
   reclaimed: number;
   limit: number;
+  target?: number;
   paused: boolean;
 };
 export type MemoryListener = (sample: MemorySample) => void;

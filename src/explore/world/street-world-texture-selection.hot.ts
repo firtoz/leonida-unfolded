@@ -1,3 +1,4 @@
+import { streetWebgpuFixedTextureBudget } from "../webgpu/street-webgpu-cache-budget";
 import { streetTextureOrder, streetTexturePriority } from "./street-texture-priority.hot";
 import { StreetMaterialMap } from "./street-world-material-map.hot";
 import { streetImposterBandGeometry } from "../foliage/street-imposter-constants";
@@ -662,7 +663,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     const nativeMixedFoliageGroups = new Map<string, ProjectedInputs>();
     const nativeCanopyScores = nativeSurfaceSources && new Map<string, number>();
     const rankPackedCanopy =
-      this.webgpuPreview && Number.isFinite(this.webgpuPreview.residency.textureBytes);
+      this.webgpuPreview && streetWebgpuFixedTextureBudget(this.webgpuPreview.residency);
     const compactMaterialSides = new Map<string, number>();
     const recordFacade = (
       groups: typeof nativeLayeredFacades,

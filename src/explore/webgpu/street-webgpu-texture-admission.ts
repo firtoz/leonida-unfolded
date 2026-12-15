@@ -6,6 +6,7 @@ import {
 type Ticket<K extends object, R> = {
   key: K;
   bytes: number;
+  residentBytes?: number;
   valid?: () => boolean;
   allocate: () => GPUTexture;
   upload: (texture: GPUTexture) => R;
@@ -20,6 +21,21 @@ type Batch<K extends object, R> = {
 
 // No GPU object enters the resident maps before both scoped operations complete.
 export class StreetWebgpuTextureAdmission<K extends object, R> {
+  private reserved = 0;
+  get unallocatedBytes() {
+    let bytes = 0;
+    for (const ticket of this.waiting) bytes += ticket.residentBytes ?? ticket.bytes;
+    for (const batch of this.batches) {
+      if (batch.phase !== "recovering" && batch.phase !== "retry") continue;
+      for (const ticket of batch.tickets) bytes += ticket.residentBytes ?? ticket.bytes;
+    }
+    return bytes;
+  }
+
+  get reservedBytes() {
+    return this.reserved;
+  }
+
   private readonly reservations = new Map<K, Ticket<K, R>>();
   private readonly waiting: Ticket<K, R>[] = [];
   private readonly batches: Batch<K, R>[] = [];
@@ -51,6 +67,7 @@ export class StreetWebgpuTextureAdmission<K extends object, R> {
       outstanding >= texturesPerBatch * concurrentBatches
     )
       return false;
+    this.reserved += ticket.residentBytes ?? ticket.bytes;
     this.reservations.set(ticket.key, ticket);
     this.waiting.push(ticket);
     return true;
@@ -61,7 +78,10 @@ export class StreetWebgpuTextureAdmission<K extends object, R> {
     if (!ticket) return;
     this.reservations.delete(key);
     const waiting = this.waiting.indexOf(ticket);
-    if (waiting >= 0) this.waiting.splice(waiting, 1);
+    if (waiting >= 0) {
+      this.waiting.splice(waiting, 1);
+      this.reserved -= ticket.residentBytes ?? ticket.bytes;
+    }
   }
 
   allocate() {
@@ -124,6 +144,7 @@ export class StreetWebgpuTextureAdmission<K extends object, R> {
     for (const batch of this.batches) this.discard(batch);
     this.batches.length = this.waiting.length = 0;
     this.reservations.clear();
+    this.reserved = 0;
   }
 
   private allocateBatch(batch: Batch<K, R>) {
@@ -202,6 +223,7 @@ export class StreetWebgpuTextureAdmission<K extends object, R> {
         if (!ticket.valid || ticket.valid()) return true;
         this.reservations.delete(ticket.key);
       }
+      this.reserved -= ticket.residentBytes ?? ticket.bytes;
       batch.candidates.get(ticket)?.destroy();
       batch.candidates.delete(ticket);
       return false;
@@ -221,7 +243,10 @@ export class StreetWebgpuTextureAdmission<K extends object, R> {
   }
 
   private finish(batch: Batch<K, R>) {
-    for (const ticket of batch.tickets) this.reservations.delete(ticket.key);
+    for (const ticket of batch.tickets) {
+      this.reserved -= ticket.residentBytes ?? ticket.bytes;
+      this.reservations.delete(ticket.key);
+    }
     this.batches.splice(this.batches.indexOf(batch), 1);
     this.wake();
   }

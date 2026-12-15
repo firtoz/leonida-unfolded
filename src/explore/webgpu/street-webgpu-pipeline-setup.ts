@@ -52,7 +52,6 @@ import {
   streetWebgpuDepthCompare,
   streetWebgpuDepthFormat,
   streetWebgpuSkylineDepthOffset,
-  streetWebgpuResidency,
   type StreetWebgpuResidency,
   streetWebgpuFrameGpuFloats,
   streetWebgpuInstancePaletteLayout,
@@ -1740,7 +1739,7 @@ ${bindings
       contactShadows,
       foliageRays,
       portalPipeline,
-      streetWebgpuResidency[residency],
+      residency,
       onError,
       plantLevelPipeline,
     ] as const;

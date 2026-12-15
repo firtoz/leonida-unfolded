@@ -1,3 +1,4 @@
+import { streetWebgpuFixedTextureBudget } from "./street-webgpu-cache-budget";
 import { rendererReview } from "../inspection/street-renderer-review";
 import type { StreetWaterHeightCoverage } from "../water/street-inland-water";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
@@ -200,10 +201,10 @@ export const streetWebgpuTextureSources: StreetWebgpuTextureSourcesMethods &
     this.coarsePropKeys = coarseProps;
     for (const [handle, entry] of this.textures) {
       if (!this.needsCoarsePromotion(entry) || entry.frame === this.frame) continue;
-      // Keep a recently drawn coarse prop in the default uncapped profile
+      // Keep a recently drawn coarse prop in the shared or uncapped cache
       // while its finer texture is still pending.
       if (
-        !Number.isFinite(this.residency.textureBytes) &&
+        !streetWebgpuFixedTextureBudget(this.residency) &&
         entry.objectFrame !== undefined &&
         this.frame - entry.objectFrame <= streetWebgpuCoarseProps.recentDrawRetentionFrames
       )
@@ -260,7 +261,7 @@ export const streetWebgpuTextureSources: StreetWebgpuTextureSourcesMethods &
     if (!input || !rejected || rejected.sourceKey !== sourceKey) return true;
     const limit = streetWebgpuCanopyResidency.sourceBudgetBytes;
     if (rejected.bytes > limit) return false;
-    if (!Number.isFinite(this.residency.textureBytes)) return true;
+    if (!streetWebgpuFixedTextureBudget(this.residency)) return true;
     let available = limit - this.canopyAtlasSourceBytes;
     if (available >= rejected.bytes) return true;
     for (const [other, source] of this.textureSources) {
@@ -549,7 +550,7 @@ export const streetWebgpuTextureSources: StreetWebgpuTextureSourcesMethods &
     this.forgetTextureSource(handle);
     const room = () =>
       this.textureSourceBytes + sourceBytes <= streetWebgpuTextureSourceBudgetBytes;
-    const reuseResidentSources = reload && !Number.isFinite(this.residency.textureBytes);
+    const reuseResidentSources = reload && !streetWebgpuFixedTextureBudget(this.residency);
     if (canopy) {
       this.rejectedCanopySources.delete(handle);
       for (const [oldest, source] of this.textureSources) {

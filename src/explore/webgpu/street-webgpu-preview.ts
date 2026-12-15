@@ -3,7 +3,7 @@ import type { StreetOpaqueSelection } from "./street-webgpu-opaque-selection.hot
 import type { StreetCanopyCulling } from "./street-webgpu-canopy-culling.hot";
 import type { StreetPlantSelection } from "./street-webgpu-plant-levels.hot";
 import type { StreetSceneBundles, StreetScenePass } from "./street-webgpu-scene-bundles.hot";
-import type { MemoryListener } from "./street-webgpu-memory";
+import { exploreMemory, type MemoryListener } from "./street-webgpu-memory";
 import { GeometryAdmission } from "./street-webgpu-geometry-admission.hot";
 import { ResidencyPressure } from "./street-webgpu-pressure";
 import { installRendererMethods } from "../renderer-methods";
@@ -70,7 +70,6 @@ import type { StreetCloudAssets } from "../environment/street-cloud-assets";
 import type { StreetLighting } from "../lighting/street-lighting";
 import type { StreetChunk, StreetRoomMaterial } from "../assets/street-mesh";
 import {
-  streetWebgpuResidency,
   type StreetWebgpuResidency,
   streetWebgpuFrameFloats,
   streetTerrainNoise,
@@ -96,6 +95,11 @@ import {
   type StreetWebgpuTextureResidencyHotMethods,
   streetWebgpuTextureResidencyHot,
 } from "./street-webgpu-texture-residency.hot";
+import {
+  streetWebgpuCacheLimits,
+  streetWebgpuFixedTextureBudget,
+  type StreetWebgpuCacheLimits,
+} from "./street-webgpu-cache-budget";
 import { type StreetWebgpuFrameHotMethods, streetWebgpuFrameHot } from "./street-webgpu-frame.hot";
 import {
   type StreetWebgpuWaterPassHotMethods,
@@ -162,6 +166,7 @@ export type { OrderedMeshSurface } from "./street-webgpu-pipeline-types";
 export type { PropVertexMode } from "./street-webgpu-pipeline-types";
 export type { StreetFocusCutoutDraw } from "./street-webgpu-pipeline-types";
 export class StreetWebgpuPreview {
+  readonly residency: StreetWebgpuCacheLimits;
   orderedSurfacePipelines?: ReadonlyMap<
     OrderedMeshSurface,
     NonNullable<StreetWebgpuPreview["terrainCellBatchPipeline"]>
@@ -528,11 +533,12 @@ export class StreetWebgpuPreview {
     readonly contactShadows: StreetWebgpuContactShadows,
     readonly foliageRays: StreetWebgpuFoliageRays | undefined,
     readonly portalPipeline: (base: GPURenderPipeline) => GPURenderPipeline,
-    readonly residency: (typeof streetWebgpuResidency)[StreetWebgpuResidency],
+    setting: StreetWebgpuResidency,
     readonly onError: (message: string) => void,
     readonly plantLevelPipeline?: GPUComputePipeline,
   ) {
-    if (!Number.isFinite(residency.geometryBytes)) this.geometrySequence = 0;
+    this.residency = streetWebgpuCacheLimits(setting, this, exploreMemory(device));
+    if (setting === "uncapped" || typeof setting !== "string") this.geometrySequence = 0;
     this.geometryAdmission = new GeometryAdmission(
       device,
       (bytes) => this.pressure.recover(this, bytes),
@@ -541,7 +547,7 @@ export class StreetWebgpuPreview {
     );
     this.interiorClips = new StreetWebgpuInteriorClips(device);
     // Finite presets retain their existing synchronous admission accounting.
-    if (!Number.isFinite(residency.textureBytes)) {
+    if (setting === "uncapped" || typeof setting !== "string") {
       this.textureSequence = 0;
       this.textureAdmission = new StreetWebgpuTextureAdmission(
         device,
@@ -697,7 +703,7 @@ export class StreetWebgpuPreview {
   get canRetainTerrainLayers() {
     return (
       this.acceptsStreamingSources &&
-      this.uncappedTextureBudget &&
+      this.flexibleTextureBudget &&
       !this.pressure.recovery &&
       !this.reclaimTextureBytes
     );
@@ -721,18 +727,18 @@ export class StreetWebgpuPreview {
       return allocation;
   }
 
-  private get uncappedTextureBudget() {
+  private get flexibleTextureBudget() {
     // After an allocation failure, stay within the learned working set.
-    return !Number.isFinite(this.residency.textureBytes) && !Number.isFinite(this.pressure.limit);
+    return !streetWebgpuFixedTextureBudget(this.residency) && !Number.isFinite(this.pressure.limit);
   }
 
   get recoverAllNearbyPlantMaps() {
-    return this.authoredTreeNormals && this.uncappedTextureBudget;
+    return this.authoredTreeNormals && this.flexibleTextureBudget;
   }
 
   get canRecoverVisiblePlantColor() {
     // The new limit is unknown while an allocation failure is being handled.
-    return !this.pressure.recovery && this.uncappedTextureBudget;
+    return !this.pressure.recovery && this.flexibleTextureBudget;
   }
 
   get usesFoliageCoverage() {

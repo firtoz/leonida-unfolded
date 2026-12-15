@@ -829,6 +829,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
           failures: this.pressure.failures,
           reclaimed: this.pressure.reclaimed,
           limit: this.pressure.limit,
+          target: this.residency?.sharedBytes,
           paused: !!this.pressure.recovery,
         });
     }

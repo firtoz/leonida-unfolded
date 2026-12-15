@@ -51,6 +51,7 @@ import {
   streetWebgpuUnifiedTerrain as unifiedTerrain,
   streetWebgpuVertexLayout,
 } from "./street-webgpu-constants";
+import { streetWebgpuCompanionBytes } from "./street-webgpu-cache-budget";
 import { type PendingTerrain, surfacesByKind } from "./street-webgpu-pipeline-types";
 import type {
   PendingTerrainEntry,
@@ -698,23 +699,23 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       }
       if (allocatedBytes - releasedBytes > textureHeadroom)
         return retryPrefix("Material table exceeds the renderer texture budget");
+      const geometryLimit =
+        this.residency.geometryBytes -
+        streetWebgpuCompanionBytes(this.residency, allocatedBytes - releasedBytes);
       const uploadLimit =
         includeBase && !this.geometryUploadBytes
           ? terrainTable.maxGeometryBuildBytes
           : streetWebgpuGeometryUploadBytesPerFrame;
       if (this.geometryUploadBytes + plan.geometryBytes > uploadLimit)
         return retryPrefix("Material table exceeds the frame geometry upload budget");
-      if (
-        this.geometryBytes - releasedGeometryBytes + plan.geometryBytes >
-        this.residency.geometryBytes
-      )
+      if (this.geometryBytes - releasedGeometryBytes + plan.geometryBytes > geometryLimit)
         return retryPrefix("Material table exceeds the resident geometry budget");
       const spareBytes = Math.min(terrainStreaming.spareIndexBytes, plan.sizes.indices);
       if (
         plan.sizes.indices + spareBytes <= limits.maxBufferSize &&
         this.geometryUploadBytes + plan.geometryBytes + spareBytes <= uploadLimit &&
         this.geometryBytes - releasedGeometryBytes + plan.geometryBytes + spareBytes <=
-          this.residency.geometryBytes
+          geometryLimit
       ) {
         plan.sizes.indices += spareBytes;
         plan.geometryBytes += spareBytes;
@@ -1108,6 +1109,9 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       plan.roadRows.size *
         (streetWebgpuLayeredMaterialFloats + unifiedTerrain.tableSlotWords) *
         Float32Array.BYTES_PER_ELEMENT;
+    const geometryLimit =
+      this.residency.geometryBytes -
+      streetWebgpuCompanionBytes(this.residency, plan.textureBytes - (previous?.textureBytes ?? 0));
     const maxBuffer = this.device.limits.maxBufferSize;
     if (
       Math.max(plan.vertexBytes, plan.indexBytes, plan.materialBytes) > maxBuffer ||
@@ -1116,8 +1120,7 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       ) ||
       this.textureBytes - (previous?.textureBytes ?? 0) + plan.textureBytes >
         this.residentTextureLimit() ||
-      this.geometryBytes - (previous?.geometryBytes ?? 0) + baseGeometryBytes >
-        this.residency.geometryBytes
+      this.geometryBytes - (previous?.geometryBytes ?? 0) + baseGeometryBytes > geometryLimit
     )
       return;
     // Leave bounded space for newly resident cells without rebuilding existing array layers.
@@ -1140,13 +1143,14 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       (originCount + extraAtlasFloats) * Float32Array.BYTES_PER_ELEMENT <=
         this.device.limits.maxStorageBufferBindingSize &&
       this.geometryBytes - (previous?.geometryBytes ?? 0) + baseGeometryBytes + extraGeometry <=
-        this.residency.geometryBytes;
+        geometryLimit;
     const geometryBytes = baseGeometryBytes + (reserveGeometry ? extraGeometry : 0);
     let textureBytes = plan.textureBytes;
     let remainingTextureReserve = Math.min(
       terrainStreaming.spareTextureBytes,
       this.residentTextureLimit() -
         (this.textureBytes - (previous?.textureBytes ?? 0)) -
+        streetWebgpuCompanionBytes(this.residency, geometryBytes - (previous?.geometryBytes ?? 0)) -
         textureBytes,
     );
     const layers = plan.arrays.map((array) => {

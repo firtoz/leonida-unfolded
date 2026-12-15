@@ -219,11 +219,20 @@ export const streetWebgpuResidency = {
   high: { geometryBytes: 320 * 1024 * 1024, textureBytes: 640 * 1024 * 1024 },
   uncapped: { geometryBytes: Infinity, textureBytes: Infinity },
 } as const;
-export type StreetWebgpuResidency = keyof typeof streetWebgpuResidency;
-export const streetWebgpuDefaultResidency: StreetWebgpuResidency = "uncapped";
-export function isStreetWebgpuResidency(value: string | null): value is StreetWebgpuResidency {
+export type StreetWebgpuResidencyPreset = keyof typeof streetWebgpuResidency;
+export type StreetWebgpuResidency = StreetWebgpuResidencyPreset | { limitMiB: number };
+export const streetWebgpuDefaultResidency: StreetWebgpuResidencyPreset = "uncapped";
+export function isStreetWebgpuResidency(
+  value: string | null,
+): value is StreetWebgpuResidencyPreset {
   return value !== null && Object.hasOwn(streetWebgpuResidency, value);
 }
+const minimumCache = streetWebgpuResidency.standard;
+export const streetWebgpuMemory = {
+  bytesPerMiB: 1024 * 1024,
+  miBPerGiB: 1024,
+  minimumBytes: minimumCache.geometryBytes + minimumCache.textureBytes,
+} as const;
 export const streetWebgpuGeometryUploadBytesPerFrame = 16 * 1024 * 1024;
 export const streetWebgpuPlacedDecalGeometryHeadroomBytes = 8 * 1024 * 1024;
 export const streetWebgpuMaxFramesInFlight = 2;

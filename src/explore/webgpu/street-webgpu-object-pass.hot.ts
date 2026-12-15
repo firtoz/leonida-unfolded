@@ -1,3 +1,4 @@
+import { streetWebgpuFixedTextureBudget } from "./street-webgpu-cache-budget";
 import type { StreetCanopyTiles } from "../world/street-world-visibility.hot";
 import { StreetCanopyCulling } from "./street-webgpu-canopy-culling.hot";
 import type { StreetScenePass } from "./street-webgpu-scene-bundles.hot";
@@ -1454,7 +1455,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     if (!detail && !this.useTextureInput(texture)) {
       // The packed card has a visible draw, but its atlas may be outside the
       // planned set. In uncapped mode, recover it through the existing queue.
-      if (mesh.packedSlodCenter && !Number.isFinite(this.residency.textureBytes))
+      if (mesh.packedSlodCenter && !streetWebgpuFixedTextureBudget(this.residency))
         this.missingVisibleColorInputs.add(texture);
       return false;
     }

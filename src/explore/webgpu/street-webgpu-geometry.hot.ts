@@ -62,7 +62,7 @@ export interface StreetWebgpuGeometryHotMethods {
   bindInteriorClip(pass: StreetScenePass, index: number): void;
   atlasIndex(mesh: StreetChunk): number;
   setPlacedDecalSources(sources: ReadonlySet<string>): void;
-  geometryRoom(bytes: number, placedDecal?: boolean): boolean;
+  geometryRoom(bytes: number, placedDecal?: boolean, pendingMesh?: StreetChunk): boolean;
   accountGeometryUpload(geometry: GpuGeometry, bytes: number, placedDecal?: boolean): void;
   mesh(mesh: StreetChunk, allowMissingUv: boolean, placedDecal?: boolean): GpuGeometry | undefined;
   uploadMeshGeometry(
@@ -238,16 +238,22 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     this.placedDecalSources = sources;
   },
 
-  geometryRoom(bytes: number, placedDecal = false) {
+  geometryRoom(bytes: number, placedDecal = false, pendingMesh?: StreetChunk) {
     const reserved =
       !placedDecal && this.placedDecalSources.size
         ? Math.max(0, streetWebgpuPlacedDecalGeometryHeadroomBytes - this.placedDecalGeometryBytes)
         : 0;
     if (this.pressure?.recovery) return false;
+    // A scoped mesh allocation already occupies its place in the shared target.
+    const adopting =
+      this.residency.sharedBytes !== undefined && pendingMesh
+        ? (this.geometryAdmission?.reservedBytes(pendingMesh) ?? 0)
+        : 0;
+    const allowed = this.residency.geometryBytes + Math.min(bytes, adopting);
     const limit =
       this.pressure && Number.isFinite(this.pressure.limit)
-        ? Math.min(this.residency.geometryBytes, this.pressure.limit - this.textureBytes)
-        : this.residency.geometryBytes;
+        ? Math.min(allowed, this.pressure.limit - this.textureBytes)
+        : allowed;
     const needed = this.geometryBytes + bytes + reserved - limit;
     if (needed > 0) {
       this.reclaimGeometryBytes = Math.max(this.reclaimGeometryBytes, needed);
@@ -299,8 +305,8 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     const vertexCount = mesh.vertices.length / 4;
     const vertexBytes = vertexCount * streetWebgpuVertexLayout.strideBytes;
     const bytes = vertexBytes + Math.ceil(mesh.indices.byteLength / 4) * 4;
-    if (bytes > this.residency.geometryBytes) return;
-    if (!this.geometryRoom(bytes, placedDecal)) return;
+    if (bytes > (this.residency.sharedBytes ?? this.residency.geometryBytes)) return;
+    if (!this.geometryRoom(bytes, placedDecal, mesh)) return;
     const endMesh = streetRendererTrace?.("Pack and upload mesh", mesh.id);
     const { device } = this;
     const request: MeshRequest | undefined = this.geometryAdmission
