@@ -467,3 +467,80 @@ test("cutouts fall back on pool refusal and remain direct on replacement geometr
     expect(paint(1 << 1).draws).toEqual(direct.slice(0, 1));
   }
 });
+
+test("complete object replay keeps partial views, cutout coverage and replacement colors exact", () => {
+  const groups: Span[][] = [
+    [{ texture: "a" }, { texture: "a" }, { texture: "a" }],
+    [
+      { texture: "a", cutout: true },
+      { texture: "a", cutout: true },
+    ],
+    [{ texture: "a" }, { texture: "b" }, { texture: "a" }, { texture: "b" }],
+    [{ texture: "a" }, { texture: "not-loaded" }, { texture: "b" }],
+  ];
+  const enabled = rendererReview.staticSpanCache;
+  try {
+    for (const inputs of groups) {
+      const original = scene(inputs);
+      const reused = scene(inputs);
+      for (const fixture of [original, reused]) {
+        delete fixture.mesh.replaces;
+        fixture.install("a");
+        fixture.install("b");
+      }
+      for (const mask of [0, 0, 0, 1, 0, 2, 0, 1 << (inputs.length - 1), 0, 0]) {
+        rendererReview.staticSpanCache = false;
+        const expected = original.paint(mask);
+        rendererReview.staticSpanCache = true;
+        const actual = reused.paint(mask);
+        expect(actual).toEqual({ ...expected, selections: actual.selections });
+        expect(reused.focus).toEqual(original.focus);
+        if (mask === 2)
+          for (const fixture of [original, reused]) {
+            fixture.install("a", "promoted", fixture.world.closeTextures);
+            fixture.install("not-loaded");
+          }
+      }
+    }
+  } finally {
+    rendererReview.staticSpanCache = enabled;
+  }
+});
+
+test("replay resumes at an unresolved middle span without losing or repeating its neighbors", () => {
+  const inputs = [
+    { texture: "a" },
+    { texture: "b", cutout: true },
+    { texture: "missing" },
+    { texture: "c" },
+    { texture: "c" },
+    { texture: "b", cutout: true },
+  ];
+  const original = scene(inputs);
+  const replay = scene(inputs);
+  for (const fixture of [original, replay]) {
+    delete fixture.mesh.replaces;
+    fixture.install("a");
+    fixture.install("b");
+    fixture.install("c");
+  }
+  const enabled = rendererReview.staticSpanCache;
+  try {
+    for (const phase of ["missing", "arrived", "evicted"]) {
+      for (const fixture of [original, replay]) {
+        if (phase === "arrived") fixture.install("missing");
+        if (phase === "evicted") fixture.world.textures.delete("b");
+      }
+      for (const mask of [0, 0, 1, 2, 4, 8, 16, 32, 0b111000, 0b111111, 0, 0]) {
+        rendererReview.staticSpanCache = false;
+        const expected = original.paint(mask);
+        rendererReview.staticSpanCache = true;
+        const seen = replay.paint(mask);
+        expect(seen).toEqual({ ...expected, selections: seen.selections });
+        expect(replay.focus).toEqual(original.focus);
+      }
+    }
+  } finally {
+    rendererReview.staticSpanCache = enabled;
+  }
+});

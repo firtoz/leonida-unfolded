@@ -167,7 +167,7 @@ function groupOpaqueRuns(runs: StaticSpanPlan["runs"], chunk: Chunk, cutout: boo
   return blocks;
 }
 
-export function currentOpaqueBlock(
+function currentOpaqueBlock(
   plan: StaticSpanPlan,
   first: number,
   normalRevision: number,
@@ -185,6 +185,61 @@ export function currentOpaqueBlock(
     index = run.lastSpan + 1;
   }
   return block;
+}
+
+type ReplayFrame = {
+  inView: (bounds: Bounds, horizon?: number) => boolean;
+  textured: number;
+};
+
+// Reuse the painter's cursor for a frame. A failed touch leaves the current
+// span to the regular path and never replays an already submitted draw.
+export class StreetObjectReplay {
+  indexCount = 0;
+
+  constructor(private readonly frame: ReplayFrame) {}
+
+  submit(
+    world: StreetWorld,
+    preview: StreetWebgpuPreview,
+    plan: StaticSpanPlan,
+    chunk: Chunk,
+    first: number,
+    normals: number,
+    bounds: Chunk["spanBounds"],
+  ) {
+    const run = plan.runs[first];
+    if (!run || run.color?.current === false) return first;
+    const pass = preview.pass!;
+    const cutout = run.draw.cutout;
+    // The current-depth selector can skip static cutouts. Focus capture
+    // still needs each original span, even if its pixels are hidden.
+    if (pass.drawOpaqueBlock && (!cutout || (pass.selectsOpaque && !preview.recordFocusCutout))) {
+      const block = currentOpaqueBlock(plan, first, normals, chunk, cutout);
+      const select = Boolean((bounds || cutout) && block?.bounds && pass.selectsOpaque);
+      if (
+        block &&
+        (!bounds || select || visibleSpanTail(bounds, first, block.lastSpan, this.frame.inView)) &&
+        preview.submitOpaqueBlock(block, select)
+      ) {
+        this.frame.textured += block.textured;
+        this.indexCount = block.indexCount;
+        return block.lastSpan + 1;
+      }
+    }
+    if (
+      (bounds &&
+        run.lastSpan > first &&
+        !visibleSpanTail(bounds, first, run.lastSpan, this.frame.inView)) ||
+      (run.normalRevision !== normals &&
+        !currentSpanNormals(run, normals, chunk.mesh.appearance!.spans[first], world)) ||
+      !preview.submitResolvedOpaqueDraw(run.draw)
+    )
+      return first;
+    this.indexCount = run.draw.count;
+    if (run.draw.texture) this.frame.textured++;
+    return run.lastSpan + 1;
+  }
 }
 
 // An unrelated layer may have changed. Refresh the revision without resolving

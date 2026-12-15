@@ -46,7 +46,7 @@ import {
   supportsNativeSimpleDecal,
   supportsNativeLayeredExteriorDecal,
   currentSpanNormals,
-  currentOpaqueBlock,
+  StreetObjectReplay,
   visibleSpanTail,
   hiddenOpaqueSpans,
   ordinaryObjectSpan,
@@ -213,7 +213,16 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
     drawableCanopy,
     coveredOverviewCells,
   } = frameVariables;
-  return function paintChunk(this: StreetWorld, chunkVariables: PrepareStreetChunkPainterChunk) {
+  const replay = new StreetObjectReplay(frameVariables);
+  function paintChunk(
+    this: StreetWorld,
+    chunkVariables: PrepareStreetChunkPainterChunk,
+    spanPreview?: StreetWebgpuPreview,
+    spanPlan?: ReturnType<StreetWorld["staticSpans"]["lookup"]>,
+    normalRevision = 0,
+    resumeAt = -1,
+    drewPrefix = false,
+  ) {
     const {
       chunk,
       foliage,
@@ -299,7 +308,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
     const trackNativeDetail = Boolean(preview && detailedCell);
     let nativeDetailIndices = 0;
     let deferredOpaque = false;
-    let drawnOpaque = false,
+    let drawnOpaque = drewPrefix,
       drawnPlacedCanopy = false,
       missingCoverage = false,
       nativeSkylineDrawn = false,
@@ -534,39 +543,6 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
         ground && !fallback && !drawLegacyOpaque && chunk.mesh.kind === "terrain"
           ? previewChunk
           : undefined;
-      const spanPreview =
-        previewChunk &&
-        (chunk.mesh.kind === "structure" || chunk.mesh.kind === "prop") &&
-        !drawLegacyOpaque &&
-        !reflectionOnlyColor &&
-        !garageReflectionProof &&
-        !reflectionWholeHidden &&
-        !occludedSpans?.has(chunk) &&
-        !insideProxy &&
-        !interiorClip &&
-        !fallback &&
-        !drawNativeSkyline &&
-        !meshFoliage &&
-        !foliage &&
-        !chunk.mesh.instances &&
-        !chunk.mesh.interior &&
-        !chunk.mesh.roller &&
-        !chunk.mesh.vegetationLod &&
-        !chunk.mesh.packedSlodCenter &&
-        chunk.mesh.vegetation === undefined &&
-        !placedCanopy &&
-        !vegetationFade &&
-        !frameVariables.foliageLighting &&
-        previewChunk.staticSpanPass()
-          ? previewChunk
-          : undefined;
-      let spanPlan =
-        spanPreview && this.staticSpans.lookup(spanPreview, chunk.mesh, this.lightingMaterials);
-      const normalRevision =
-        spanPreview && chunk.mesh.terrainTangents
-          ? this.detailNormals.revision +
-            (this.lightingMaterials ? this.terrainTextures.revision : 0)
-          : 0;
       let firstCachedSpan = -1;
       let lastCachedSpan = -1;
       let indexRanges: { first: number; count: number }[] | undefined;
@@ -681,7 +657,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
           plantDraws = selectPlantLevels(chunk.mesh, eye, scale, allColorRanges, ready);
       }
       let nextLevel = 0;
-      for (let spanIndex = 0; spanIndex < spans.length; spanIndex++) {
+      for (let spanIndex = resumeAt < 0 ? 0 : resumeAt; spanIndex < spans.length; spanIndex++) {
         if (
           (residentLevels || plantDraws) &&
           levels &&
@@ -718,44 +694,24 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
           flush();
           continue;
         }
-        const cached = spanPlan?.runs[spanIndex];
-        if (
-          cached &&
-          !count &&
-          !hiddenSpans &&
-          !hiddenReflectionSpans &&
-          !reflectionWholeHidden &&
-          spanPreview?.pass?.drawOpaqueBlock &&
-          // Only the opt-in current-depth selector may skip static cutouts.
-          // Capture needs each original span even if its pixels are hidden.
-          (!cached.draw.cutout ||
-            (spanPreview.pass.selectsOpaque && !spanPreview.recordFocusCutout))
-        ) {
-          const block = currentOpaqueBlock(
+        const cached = spanIndex === resumeAt ? undefined : spanPlan?.runs[spanIndex];
+        if (cached && !count && !hiddenSpans && !hiddenReflectionSpans && !reflectionWholeHidden) {
+          const next = replay.submit(
+            this,
+            spanPreview!,
             spanPlan!,
+            chunk,
             spanIndex,
             normalRevision,
-            chunk,
-            cached.draw.cutout,
+            cullSpans ? chunk.spanBounds : undefined,
           );
-          const select = Boolean(
-            (cullSpans || cached.draw.cutout) && block?.bounds && spanPreview.pass.selectsOpaque,
-          );
-          if (
-            block &&
-            (!cullSpans ||
-              select ||
-              visibleSpanTail(chunk.spanBounds!, spanIndex, block.lastSpan, inView)) &&
-            spanPreview.submitOpaqueBlock(block, select)
-          ) {
-            spanIndex = block.lastSpan;
-            if (trackNativeDetail) nativeDetailIndices += block.indexCount;
+          if (next !== spanIndex) {
+            spanIndex = next - 1;
+            if (trackNativeDetail) nativeDetailIndices += replay.indexCount;
             drawnOpaque = true;
-            frameVariables.textured += block.textured;
             continue;
           }
-        }
-        if (
+        } else if (
           cached &&
           cached.color?.current !== false &&
           !(count && current === cached.draw.texture && first + count === span.first) &&
@@ -1885,5 +1841,69 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
         coveredOverviewCells.set(tile, (coveredOverviewCells.get(tile) ?? 0) | bit);
       }
     }
+  }
+
+  // Replay complete objects and visible prefixes before allocating the full
+  // painter. Unexpected or incomplete spans resume at the original index.
+  if (!preview || drawLegacyOpaque) return paintChunk;
+  return function paintVisibleChunk(this: StreetWorld, item: PrepareStreetChunkPainterChunk) {
+    const { chunk, gpu } = item;
+    const { mesh } = chunk;
+    if (
+      (mesh.kind !== "structure" && mesh.kind !== "prop") ||
+      mesh.instances ||
+      mesh.interior ||
+      mesh.roller ||
+      mesh.vegetationLod ||
+      mesh.packedSlodCenter ||
+      mesh.vegetation !== undefined ||
+      gpu.instanceMode ||
+      item.foliage ||
+      item.aggregate ||
+      item.read ||
+      item.write ||
+      item.lodFill ||
+      item.fallback ||
+      item.drawNativeSkyline ||
+      item.to > 0 ||
+      item.interiorClip ||
+      item.reflectionOnlyColor ||
+      item.garageReflectionProof ||
+      item.reflectionWholeHidden ||
+      occludedSpans?.has(chunk) ||
+      placedCanopyChildren.has(chunk) ||
+      frameVariables.foliageLighting ||
+      !preview.staticSpanPass()
+    )
+      return paintChunk.call(this, item);
+
+    const plan = this.staticSpans.lookup(preview, mesh, this.lightingMaterials);
+    const normals = mesh.terrainTangents
+      ? this.detailNormals.revision + (this.lightingMaterials ? this.terrainTextures.revision : 0)
+      : 0;
+    if (plan && !mesh.replaces && !item.skylineMesh && !preview.pass?.selectsOpaque) {
+      const length = mesh.appearance!.spans.length;
+      const bounds =
+        chunk.spanBounds &&
+        (length < 4 || (!chunk.visibilityCell?.contained && !inView.contains(chunk.bounds)))
+          ? chunk.spanBounds
+          : undefined;
+      let drawn = false;
+      for (let i = 0; i < length;) {
+        const box = bounds?.[i];
+        if (box && !inView(box, Infinity)) {
+          i++;
+          continue;
+        }
+        const next = replay.submit(this, preview, plan, chunk, i, normals, bounds);
+        if (next === i) return paintChunk.call(this, item, preview, plan, normals, i, drawn);
+        drawn = true;
+        i = next;
+      }
+      if (drawn) gpu.opaqueCoverageFrame = this.frame;
+      frameVariables.draws++;
+      return;
+    }
+    return paintChunk.call(this, item, preview, plan, normals);
   };
 }
