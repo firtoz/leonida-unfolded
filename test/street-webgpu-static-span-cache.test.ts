@@ -36,6 +36,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
   const spanBounds = spans.map((_, i): Bounds => [i, 0, 0, i + 1, 1, 1]);
   const chunk: Partial<Chunk> = {
     mesh,
+    staticObject: true,
     spanBounds,
     drawColorRoutes: Uint8Array.from(spans, () =>
       kind === "structure"
@@ -837,4 +838,32 @@ test("retained blocks follow their own normal maps during unrelated uploads", ()
   } finally {
     Object.assign(rendererReview, previous);
   }
+});
+
+test("static object eligibility follows the installed mesh even when its name is reused", () => {
+  const world = new StreetWorld(
+    null,
+    [0, 0, 0],
+    () => {},
+    () => {},
+  );
+  const locate = (change: Partial<StreetChunk>) =>
+    world.locate({
+      id: "object",
+      kind: "structure",
+      origin: [0, 0, 0],
+      bounds: [0, 0, 0, 1, 1, 1],
+      vertices: new Float32Array(12),
+      indices: new Uint16Array([0, 1, 2]),
+      ...change,
+    });
+  const first = locate({});
+  expect(first.staticObject).toBeTrue();
+  expect(locate({ kind: "prop" }).staticObject).toBeTrue();
+  expect(locate({ kind: "road" }).staticObject).toBeFalse();
+  expect(locate({ instances: { poses: new Float32Array(8) } }).staticObject).toBeFalse();
+  expect(locate({ vegetation: 0 }).staticObject).toBeFalse();
+  expect(locate({ vegetationLod: { key: "oak", count: 1, level: 2 } }).staticObject).toBeFalse();
+  expect(locate({ packedSlodCenter: [0, 0, 0] }).staticObject).toBeFalse();
+  expect(first.staticObject).toBeTrue();
 });

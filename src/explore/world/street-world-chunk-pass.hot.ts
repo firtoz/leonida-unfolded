@@ -1856,13 +1856,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
     const { chunk, gpu } = item;
     const { mesh } = chunk;
     if (
-      (mesh.kind !== "structure" && mesh.kind !== "prop") ||
-      mesh.instances ||
-      mesh.interior ||
-      mesh.roller ||
-      mesh.vegetationLod ||
-      mesh.packedSlodCenter ||
-      mesh.vegetation !== undefined ||
+      !chunk.staticObject ||
       gpu.instanceMode ||
       item.foliage ||
       item.aggregate ||

@@ -241,6 +241,15 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       rigidProp: Boolean(rigidProp),
       prefabTarget: rigidProp ? prefabTargetName(mesh.id, mesh.modelName) : undefined,
       nativeFoliage: nativeMeshFoliage(mesh),
+      // Check immutable span eligibility here. The painter still verifies
+      // clipping, lighting, the active pass and material residency each frame.
+      staticObject:
+        (ordinaryStructure || (mesh.kind === "prop" && !instances)) &&
+        !mesh.interior &&
+        !mesh.roller &&
+        !mesh.vegetationLod &&
+        !mesh.packedSlodCenter &&
+        mesh.vegetation === undefined,
       placedFoliageName: placedFoliage ? mesh.modelName : undefined,
       // Explicit vegetation radii can shrink as well as grow. Other models
       // can only extend their authored horizon with a higher detail setting.

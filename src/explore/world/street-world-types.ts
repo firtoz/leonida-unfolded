@@ -86,6 +86,7 @@ export type Chunk = {
   rigidProp: boolean;
   prefabTarget?: string;
   nativeFoliage: boolean;
+  staticObject: boolean;
   placedFoliageName?: string;
   visibilityPlacement?: ReturnType<typeof visibilityPlacement>;
   terrainLayers?: { terrain: TerrainLayers; bounds?: Bounds }[];
