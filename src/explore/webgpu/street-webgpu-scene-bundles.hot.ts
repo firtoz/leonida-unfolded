@@ -1,4 +1,9 @@
-import { streetWebgpuDepthFormat, streetWebgpuSceneBundle } from "./street-webgpu-constants";
+import type { StreetOpaqueSelection } from "./street-webgpu-opaque-selection.hot";
+import {
+  streetWebgpuDepthFormat,
+  streetWebgpuOpaqueSelection,
+  streetWebgpuSceneBundle,
+} from "./street-webgpu-constants";
 
 import type { StreetOpaqueBlock } from "./street-webgpu-resources";
 
@@ -20,7 +25,8 @@ export interface StreetScenePass {
     firstInstance?: number,
   ): void;
   drawIndexedIndirect?(buffer: GPUBuffer, offset: number): void;
-  drawOpaqueBlock?(block: StreetOpaqueBlock): void;
+  readonly selectsOpaque?: boolean;
+  drawOpaqueBlock?(block: StreetOpaqueBlock, requireSelection?: boolean): boolean | void;
   draw(count: number): void;
   end(): void;
 }
@@ -55,10 +61,10 @@ class SceneDraw {
       this.format === draw.format &&
       this.block === draw.block &&
       this.indirect === draw.indirect &&
-      (this.block ||
-        (this.indirect
-          ? this.offset === draw.offset
-          : this.count === draw.count &&
+      (this.indirect
+        ? this.offset === draw.offset
+        : this.block ||
+          (this.count === draw.count &&
             this.instanceCount === draw.instanceCount &&
             this.firstIndex === draw.firstIndex &&
             this.baseVertex === draw.baseVertex &&
@@ -124,7 +130,12 @@ class SceneDraw {
           if (prior.pipeline !== draw.pipeline) pass.setPipeline(draw.pipeline);
           if (prior.group !== draw.group) pass.setBindGroup(1, draw.group);
         }
-        pass.drawIndexed(draw.count, 1, draw.first);
+        if (this.indirect)
+          pass.drawIndexedIndirect(
+            this.indirect,
+            this.offset + i * streetWebgpuOpaqueSelection.commandBytes,
+          );
+        else pass.drawIndexed(draw.count, 1, draw.first);
       }
       return;
     }
@@ -193,7 +204,14 @@ export class StreetSceneBundles implements StreetScenePass {
     this.descriptor = { colorFormats: [format], depthStencilFormat: streetWebgpuDepthFormat };
   }
 
-  begin(pass: GPURenderPassEncoder) {
+  private selection?: StreetOpaqueSelection;
+
+  get selectsOpaque() {
+    return Boolean(this.selection);
+  }
+
+  begin(pass: GPURenderPassEncoder, selection?: StreetOpaqueSelection) {
+    this.selection = selection;
     this.pass = pass;
     this.frame++;
     this.reference = 0;
@@ -254,13 +272,28 @@ export class StreetSceneBundles implements StreetScenePass {
     this.record(state);
   }
 
-  drawOpaqueBlock(block: StreetOpaqueBlock) {
+  drawOpaqueBlock(block: StreetOpaqueBlock, requireSelection = false) {
     // The caller establishes the bindings left by the final draw. Collapse
     // the comparison and cache lookup to one operation for this immutable run.
     const state = this.state;
-    state.indirect = undefined;
+    const selection = this.selection;
+    const first = selection?.count === 0;
+    const offset = selection?.reserve(block);
+    if (requireSelection && offset === undefined) return false;
+    if (offset !== undefined && first) {
+      // Commit all earlier draws, reduce exactly this frame's depth, and
+      // carry logical bindings into a fresh native pass (including stencil).
+      this.finishBatch();
+      this.pass!.end();
+      this.pass = selection!.resume();
+      this.previous = undefined;
+      if (this.reference) this.pass.setStencilReference(this.reference);
+    }
+    state.indirect = offset !== undefined ? selection!.commands : undefined;
+    state.offset = offset ?? 0;
     state.block = block;
     this.record(state);
+    return true;
   }
 
   private record(state: SceneDraw) {
@@ -342,6 +375,8 @@ export class StreetSceneBundles implements StreetScenePass {
   end() {
     this.finishBatch();
     this.pass!.end();
+    this.selection?.finish();
+    this.selection = undefined;
     this.pass = undefined;
     this.previous = undefined;
     this.priorIndices = undefined;

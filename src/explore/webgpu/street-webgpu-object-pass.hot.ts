@@ -147,7 +147,7 @@ export interface StreetWebgpuObjectPassHotMethods {
   beginResolvedOpaqueDrawCapture(mesh: StreetChunk): boolean;
   finishResolvedOpaqueDrawCapture(): ResolvedOpaqueDraw | undefined;
   touchResolvedOpaqueDraw(draw: ResolvedOpaqueDraw): boolean;
-  submitOpaqueBlock(block: StreetOpaqueBlock): boolean;
+  submitOpaqueBlock(block: StreetOpaqueBlock, requireSelection?: boolean): boolean;
   submitResolvedOpaqueDraw(draw: ResolvedOpaqueDraw): boolean;
   draw(
     mesh: StreetChunk,
@@ -622,7 +622,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     return true;
   },
 
-  submitOpaqueBlock(block: StreetOpaqueBlock) {
+  submitOpaqueBlock(block: StreetOpaqueBlock, requireSelection = false) {
     const pass = this.pass;
     if (!pass?.drawOpaqueBlock) return false;
     const draws = block.draws;
@@ -633,7 +633,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     this.bindDrawGeometry(pass, last.pipeline, last.geometry);
     if (block.tangents) this.bindAuxiliaryVertexBuffer(pass, 1, block.tangents);
     this.bindDrawSurface(pass, last.group, surfacesByKind.object.reference);
-    pass.drawOpaqueBlock(block);
+    if (pass.drawOpaqueBlock(block, requireSelection) === false) return false;
     if (this.sceneDraws) this.sceneDraws.meshes += draws.length;
     this.ready = true;
     return true;

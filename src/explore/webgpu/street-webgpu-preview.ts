@@ -1,3 +1,4 @@
+import type { StreetOpaqueSelection } from "./street-webgpu-opaque-selection.hot";
 import type { StreetCanopyCulling } from "./street-webgpu-canopy-culling.hot";
 import type { StreetSceneBundles, StreetScenePass } from "./street-webgpu-scene-bundles.hot";
 import type { MemoryListener } from "./street-webgpu-memory";
@@ -395,6 +396,8 @@ export class StreetWebgpuPreview {
   encoder?: GPUCommandEncoder;
   mipEncoder?: GPUCommandEncoder;
   sceneBundles?: StreetSceneBundles;
+  opaqueSelection?: StreetOpaqueSelection;
+  requestedOpaqueSelection = false;
   pass?: StreetScenePass;
   pipeline?: GPURenderPipeline;
   boundGeometry?: GpuGeometry;
@@ -831,6 +834,7 @@ export class StreetWebgpuPreview {
     this.meshMap?.dispose();
     this.compactMip.releaseSubmitted();
     this.geometryAdmission.dispose();
+    this.opaqueSelection?.dispose();
     this.canopyCulling?.dispose();
     this.shadows?.selection?.dispose();
     this.vertexPacker.dispose();

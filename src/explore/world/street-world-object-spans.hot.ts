@@ -91,7 +91,7 @@ export class StreetObjectSpans {
 
 // A material or geometry replacement changes the identity of the block.
 // Gaps, cutouts and independently ordered passes terminate it.
-function groupOpaqueRuns(runs: StaticSpanPlan["runs"]) {
+function groupOpaqueRuns(runs: StaticSpanPlan["runs"], chunk: Chunk) {
   const blocks: NonNullable<StaticSpanPlan["blocks"]> = [];
   for (let i = 0; i < runs.length;) {
     const head = runs[i];
@@ -104,6 +104,14 @@ function groupOpaqueRuns(runs: StaticSpanPlan["runs"]) {
     const next = runs[i];
     if (!next || next.draw.cutout) continue;
     const draws = [head.draw];
+    // Texture bounds enclose each plain indexed span. Use the entire chunk
+    // if the draw merged multiple consecutive spans or a bound is missing.
+    const bound = (at: number, run: StaticSpanRun) =>
+      run.lastSpan === at ? (chunk.spanBounds?.[at] ?? chunk.bounds) : chunk.bounds;
+    const bounds =
+      chunk.bounds && !chunk.mesh.replaces && !chunk.mesh.placementLod && !chunk.mesh.aggregate
+        ? [bound(first, head)]
+        : undefined;
     let indexCount = head.draw.count;
     let textured = Number(Boolean(head.draw.texture));
     let tangents = head.draw.tangents;
@@ -111,18 +119,24 @@ function groupOpaqueRuns(runs: StaticSpanPlan["runs"]) {
       const run = runs[i];
       if (!run || run.draw.cutout) break;
       draws.push(run.draw);
+      bounds?.push(bound(i, run));
       indexCount += run.draw.count;
       if (run.draw.texture) textured++;
       tangents ??= run.draw.tangents;
       i = run.lastSpan + 1;
     }
-    blocks[first] = { draws, tangents, indexCount, textured, lastSpan: i - 1 };
+    blocks[first] = { draws, bounds, tangents, indexCount, textured, lastSpan: i - 1 };
   }
   return blocks;
 }
 
-export function currentOpaqueBlock(plan: StaticSpanPlan, first: number, normalRevision: number) {
-  const block = (plan.blocks ??= groupOpaqueRuns(plan.runs))[first];
+export function currentOpaqueBlock(
+  plan: StaticSpanPlan,
+  first: number,
+  normalRevision: number,
+  chunk: Chunk,
+) {
+  const block = (plan.blocks ??= groupOpaqueRuns(plan.runs, chunk))[first];
   if (!block) return;
   for (let index = first; index <= block.lastSpan;) {
     const run = plan.runs[index]!;

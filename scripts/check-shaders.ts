@@ -15,6 +15,7 @@ import {
   StreetWebgpuOcclusion,
   StreetWebgpuSolidDepth,
 } from "../src/explore/webgpu/street-webgpu-occlusion";
+import { createOpaqueSelectionPipeline } from "../src/explore/webgpu/street-webgpu-opaque-selection";
 import { TemporalResources } from "../src/explore/webgpu/street-webgpu-temporal";
 import {
   streetWebgpuBindless,
@@ -135,6 +136,7 @@ for (const { bindless, review } of [
 new StreetWebgpuAntialiasingPass(device, "bgra8unorm");
 new TemporalResources(device, standIn(), standIn());
 new StreetWebgpuOcclusion(device);
+await createOpaqueSelectionPipeline(device);
 new StreetWebgpuSolidDepth(device, standIn());
 new StreetWebgpuMeshMap(device, canvas, standIn(), standIn());
 await createTextureFeedbackPipeline(device);

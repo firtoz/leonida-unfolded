@@ -202,6 +202,7 @@ export type ResolvedOpaqueDraw = {
 };
 // Immutable submission state. Per-frame residency is still checked before replay.
 export type StreetOpaqueBlock = {
+  bounds?: readonly import("../../map/native-spatial").Bounds[];
   draws: readonly ResolvedOpaqueDraw[];
   tangents?: GPUBuffer;
   indexCount: number;

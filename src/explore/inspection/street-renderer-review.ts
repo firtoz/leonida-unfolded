@@ -51,6 +51,7 @@ export const rendererReview = {
   stableAsyncInstanceRanges,
   garageInstanceRanges,
   orderedMeshBatch: options.includes("orderedMeshBatch"),
+  opaqueSelection: options.includes("opaqueSelection"),
   staticSpanCache: !options.includes("noStaticSpanCache"),
   ambientOcclusion: options.includes("ambientOcclusion"),
   waterHeightCoverage: options.includes("waterHeightCoverage"),

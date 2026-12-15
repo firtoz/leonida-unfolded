@@ -693,11 +693,14 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
           !reflectionWholeHidden &&
           spanPreview?.pass?.drawOpaqueBlock
         ) {
-          const block = currentOpaqueBlock(spanPlan!, spanIndex, normalRevision);
+          const block = currentOpaqueBlock(spanPlan!, spanIndex, normalRevision, chunk);
+          const select = Boolean(cullSpans && block?.bounds && spanPreview.pass.selectsOpaque);
           if (
             block &&
-            (!cullSpans || visibleSpanTail(chunk.spanBounds!, spanIndex, block.lastSpan, inView)) &&
-            spanPreview.submitOpaqueBlock(block)
+            (!cullSpans ||
+              select ||
+              visibleSpanTail(chunk.spanBounds!, spanIndex, block.lastSpan, inView)) &&
+            spanPreview.submitOpaqueBlock(block, select)
           ) {
             spanIndex = block.lastSpan;
             if (trackNativeDetail) nativeDetailIndices += block.indexCount;

@@ -247,7 +247,7 @@ export function streetOpaqueOccluder(
 
 export class StreetWebgpuOcclusion {
   private readonly shader: GPUShaderModule;
-  private readonly pipeline: GPUComputePipeline;
+  readonly pipeline: GPUComputePipeline;
   private focusPipeline?: GPUComputePipeline;
   private pending = false;
   private nextSample = 0;

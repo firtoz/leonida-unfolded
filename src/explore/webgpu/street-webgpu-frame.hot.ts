@@ -1,4 +1,6 @@
 import { StreetSceneBundles, type StreetScenePass } from "./street-webgpu-scene-bundles.hot";
+import { createOpaqueSelectionPipeline } from "./street-webgpu-opaque-selection";
+import { StreetOpaqueSelection } from "./street-webgpu-opaque-selection.hot";
 import { streetMotionBindings } from "./street-webgpu-constants";
 import { exploreMemory, memorySampleIntervalMs } from "./street-webgpu-memory";
 import { submitStreetFrame } from "./street-webgpu-submit.hot";
@@ -35,6 +37,7 @@ import type { StreetChunk } from "../assets/street-mesh";
 import {
   streetWebgpuFoliageEdgePass,
   streetWebgpuDepthClear,
+  streetWebgpuOpaqueSelection,
   streetWebgpuDepthFormat,
   streetWebgpuMaxFramesInFlight,
   streetWebgpuFrameQuality,
@@ -281,7 +284,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
       uniform.set(lighting.solarTransmittance, streetWebgpuFrameSunTransmittanceWord);
       uniform[47] = camera.eye[2] + origin[2];
     }
-    uniform.set([width, height], 48);
+    uniform.set([width, height], streetWebgpuOpaqueSelection.viewportWord);
     this.foliageRayViewKey =
       this.foliageRayMaterialMode && stationary && sceneReady && lighting
         ? [
@@ -390,12 +393,13 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
       this.usesLocalShadowDetail,
     );
     this.waterFrame = { color, camera, lighting, shadowGroup };
+    const colorView = color.createView();
     const attachments: GPURenderPassDescriptor & { resourceTable?: StreetGpuResourceTable } = {
       label: "Scene · Opaque and decals",
       resourceTable: this.activeBindless?.textures.table,
       colorAttachments: [
         {
-          view: color.createView(),
+          view: colorView,
           clearValue: [0.11, 0.13, 0.17, 1],
           loadOp: "clear",
           storeOp: "store",
@@ -416,7 +420,28 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     if (sceneReady && !inspection && !this.activeBindless) {
       if (this.sceneBundles?.format !== color.format)
         this.sceneBundles = new StreetSceneBundles(device, color.format);
-      pass = this.sceneBundles.begin(scene);
+      if (rendererReview.opaqueSelection && !this.requestedOpaqueSelection) {
+        this.requestedOpaqueSelection = true;
+        void createOpaqueSelectionPipeline(device)
+          .then((pipeline) => {
+            if (this.disposed) return;
+            const reduction = (this.opaqueOcclusion ??= new StreetWebgpuOcclusion(device));
+            this.opaqueSelection = new StreetOpaqueSelection(
+              device,
+              this.camera,
+              reduction.pipeline,
+              pipeline,
+            );
+          })
+          .catch(() => {
+            /* Keep the ordinary retained draw path. */
+          });
+      }
+      const selection =
+        rendererReview.opaqueSelection && !camera.roll && !this.solidFrame
+          ? this.opaqueSelection?.begin(encoder, colorView, this.depth, this.depthView!)
+          : undefined;
+      pass = this.sceneBundles.begin(scene, selection);
     } else this.sceneBundles = undefined;
     pass.setBindGroup(0, this.cameraGroup!);
     if (shadowGroup) pass.setBindGroup(streetWebgpuShadowBindGroup, shadowGroup);

@@ -677,6 +677,24 @@ export const streetWebgpuContactMask = {
   uniformFloats: 20,
 } as const;
 
+export const streetWebgpuOpaqueSelection = {
+  records: 16 * 1024,
+  runs: 2048,
+  recordWords: 8,
+  runWords: 2,
+  first: 3,
+  high: 4,
+  count: 7,
+  commandBytes: 5 * Uint32Array.BYTES_PER_ELEMENT,
+  lanes: 16,
+  // Error in local bounds, the matrix transform and homogeneous division.
+  tolerance: 16 * 2 ** -23,
+  // Large or near-plane boxes are conservatively drawn.
+  maximumTilesPerDraw: 64,
+  screenPadding: 1,
+  viewportWord: 48,
+} as const;
+
 export const streetWebgpuOcclusion = {
   tilePixels: 24,
   lanesPerGroup: 8,

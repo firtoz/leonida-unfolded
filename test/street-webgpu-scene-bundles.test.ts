@@ -4,7 +4,11 @@ import {
   StreetSceneBundles,
   type StreetScenePass,
 } from "../src/explore/webgpu/street-webgpu-scene-bundles.hot";
-import { streetWebgpuSceneBundle } from "../src/explore/webgpu/street-webgpu-constants";
+import type { StreetOpaqueSelection } from "../src/explore/webgpu/street-webgpu-opaque-selection.hot";
+import {
+  streetWebgpuOpaqueSelection,
+  streetWebgpuSceneBundle,
+} from "../src/explore/webgpu/street-webgpu-constants";
 
 // Track the effective state of each draw. Executing a bundle resets the native
 // pass's bindings, but does not reset its stencil reference.
@@ -297,4 +301,78 @@ test("opaque block replay uses the first material and leaves the final bindings 
   expect(run(paint(initial)).executed).toBe(4);
   expect(run(paint(next)).executed).toBe(0);
   expect(run(paint(next)).executed).toBe(4);
+});
+
+test("opaque selection splits once, preserves stencil and bindings and keeps rejected runs direct", () => {
+  const bundles = new StreetSceneBundles(
+    {
+      createRenderBundleEncoder: () => new Trace(),
+    } as unknown as GPUDevice,
+    "bgra8unorm",
+  );
+  const block = {
+    draws: [
+      { pipeline: alternate.pipeline, group: alternate.group, first: 3, count: 6 },
+      { pipeline: ordinary.pipeline, group: ordinary.group, first: 12, count: 9 },
+    ],
+  } as StreetOpaqueBlock;
+  const commands = resources("selection").buffer;
+  const stride = streetWebgpuOpaqueSelection.commandBytes;
+  for (const start of [0, 0, 4, 4]) {
+    const before = new Trace();
+    const after = new Trace();
+    let splits = 0,
+      finished = 0;
+    const selection = {
+      count: 0,
+      commands,
+      reserve(run: StreetOpaqueBlock) {
+        if (run !== block) return;
+        return (start + this.count++ * 2) * stride;
+      },
+      resume() {
+        expect(before.ended).toBeTrue();
+        splits++;
+        return after;
+      },
+      finish() {
+        expect(after.ended).toBeTrue();
+        finished++;
+      },
+    };
+    const pass = bundles.begin(
+      before as unknown as GPURenderPassEncoder,
+      selection as unknown as StreetOpaqueSelection,
+    );
+    const expected = new Trace();
+    for (const current of [pass, expected]) {
+      bind(current);
+      current.setBindGroup(1, ordinary.group);
+      current.setStencilReference(17);
+      current.drawIndexed(3);
+    }
+    expect(pass.selectsOpaque).toBeTrue();
+    expect(pass.drawOpaqueBlock({ ...block }, true)).toBeFalse();
+    expect(before.ended).toBeFalse();
+    for (let i = 0; i < streetWebgpuSceneBundle.minimumDraws; i++) {
+      expect(pass.drawOpaqueBlock(block, true)).toBeTrue();
+      for (let j = 0; j < block.draws.length; j++) {
+        const draw = block.draws[j];
+        expected.setPipeline(draw.pipeline);
+        expected.setBindGroup(1, draw.group);
+        expected.drawIndexedIndirect(commands, (start + 2 * i + j) * stride);
+      }
+    }
+    pass.setStencilReference(9);
+    expected.setStencilReference(9);
+    expect(pass.drawOpaqueBlock({ ...block })).toBeTrue();
+    expected.drawOpaqueBlock(block);
+    pass.drawIndexed(15);
+    expected.drawIndexed(15);
+    pass.end();
+    expect(splits).toBe(1);
+    expect(finished).toBe(1);
+    expect([...before.draws, ...after.draws]).toEqual(expected.draws);
+    expect(pass.selectsOpaque).toBeFalse();
+  }
 });
