@@ -57,6 +57,8 @@ export type NativeTextureReload = {
 
 export type Chunk = {
   mesh: StreetChunk;
+  visibilityKind: StreetChunk["kind"];
+  interior?: StreetChunk["interior"];
   bounds: Bounds;
   tiles?: InstanceTile[];
   visibilityTiles?: Float64Array;

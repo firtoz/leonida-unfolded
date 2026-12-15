@@ -365,13 +365,12 @@ export function selectStreetVisibility(
   const chunks = skipped ? candidates() : allChunks;
   for (const collection of [chunks, navigation.values()])
     for (const chunk of collection) {
-      const { mesh } = chunk;
-      const { kind } = mesh;
+      const { visibilityKind: kind, bounds, interior } = chunk;
       if (kind === "collision") continue;
       const { rangeScale } = chunk;
       const foliage = rangeScale === "vegetation" || rangeScale === "foliage";
       const scaled = foliage || (rangeScale === "mesh" && fixedMeshScale > 1);
-      const distance = bands && scaled ? streetDistance(chunk.bounds, camera.eye) : undefined;
+      const distance = bands && scaled ? streetDistance(bounds, camera.eye) : undefined;
       const scale = !scaled
         ? 1
         : distance !== undefined
@@ -380,24 +379,29 @@ export function selectStreetVisibility(
             ? fixedFoliageScale
             : fixedMeshScale;
       const horizon = chunk.horizon * (rangeScale === "vegetation" ? scale : Math.max(1, scale));
-      const scene = mesh.interior?.scene;
+      const scene = interior?.scene;
       if (scene && !interiorCamera.has(scene.id))
         interiorCamera.set(
           scene.id,
           trackInteriorCamera(scene, worldCamera.eye, priorInteriorCamera.get(scene.id)),
         );
       const cell = horizon === chunk.horizon ? chunk.visibilityCell : undefined;
-      const [left, bottom, , right, top] = chunk.bounds;
-      const radius = mesh.vegetation === undefined ? mesh.drawDistance : mesh.vegetation * scale;
       if (kind === "terrain") {
-        if (!terrainInView(chunk.bounds, mesh.overview)) continue;
+        if (!terrainInView(bounds, chunk.mesh.overview)) continue;
       } else if (cell && !cell.visible) continue;
       else if (cell?.contained) {
-        if (left > x + horizon || right < x - horizon || bottom > y + horizon || top < y - horizon)
+        if (
+          bounds[0] > x + horizon ||
+          bounds[3] < x - horizon ||
+          bounds[1] > y + horizon ||
+          bounds[4] < y - horizon
+        )
           continue;
-      } else if (!inView(chunk.bounds, horizon)) continue;
+      } else if (!inView(bounds, horizon)) continue;
+      const { mesh } = chunk;
       let aggregate = false;
       if (kind === "skyline") {
+        const [left, bottom, , right, top] = bounds;
         const link = mesh.placementLod;
         const name = mesh.modelName ?? "";
         if (mesh.drawDistance === aerialSkylineRadius && link?.distance) {
@@ -431,8 +435,8 @@ export function selectStreetVisibility(
             streetDistance(chunk.bounds, camera.eye) < streetHorizon ** 2),
         );
       }
-      if (mesh.interior) {
-        const { scene, rooms } = mesh.interior;
+      if (interior) {
+        const { scene, rooms } = interior;
         let selected = interiorRooms.get(scene.id);
         if (!selected) {
           const tracked = interiorCamera.get(scene.id);
@@ -479,6 +483,11 @@ export function selectStreetVisibility(
         if (clip) interiorClips.set(chunk, clip);
       }
       const { rigidProp } = chunk;
+      const radius = chunk.tiles
+        ? mesh.vegetation === undefined
+          ? mesh.drawDistance
+          : mesh.vegetation * scale
+        : undefined;
       if (
         canopyTiles &&
         (chunk.packedCanopy || chunk.parentCanopy) &&
@@ -507,16 +516,16 @@ export function selectStreetVisibility(
       }
       if (mesh.indexedTerrain && mesh.replaces) indexedDetailCells.add(mesh.replaces);
       else if (mesh.indexedTerrain || superseded(mesh)) fallbackTerrain.add(chunk);
-      if (mesh.kind === "terrain" && !mesh.indexedTerrain) terrainFallbackCandidates.push(chunk);
-      if (hasStencil && mesh.kind === "skyline" && terrainSectorLod.test(mesh.modelName ?? ""))
+      if (kind === "terrain" && !mesh.indexedTerrain) terrainFallbackCandidates.push(chunk);
+      if (hasStencil && kind === "skyline" && terrainSectorLod.test(mesh.modelName ?? ""))
         fallbackTerrain.add(chunk);
       if (aggregate) aggregateFallback.add(chunk);
-      chunk.drawDistance = distance ?? streetDistance(chunk.bounds, camera.eye);
+      chunk.drawDistance = distance ?? streetDistance(bounds, camera.eye);
       chunk.visibilityPass = pass;
       visible.push(chunk);
 
-      if (interiorLodRooms && mesh.interior && kind === "structure") {
-        const { scene, rooms } = mesh.interior;
+      if (interiorLodRooms && interior && kind === "structure") {
+        const { scene, rooms } = interior;
         const detail = interiorLodRooms.get(scene.id);
         if (detail && rooms.includes(detail.room)) detail.children.push(chunk);
       }

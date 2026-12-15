@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Bounds } from "../src/map/native-spatial";
 import type { StreetChunk } from "../src/explore/assets/street-mesh";
-import { streetFrustum } from "../src/explore/streaming/street-priority";
+import { streetFrustum, streetTerrainFrustum } from "../src/explore/streaming/street-priority";
 import { StreetWorld } from "../src/explore/world/street-world";
 import type { InteriorScene } from "../src/explore/world/street-interior";
 
@@ -226,4 +226,44 @@ test("distance bands retain separate mesh, vegetation and fallback horizons", ()
   };
   expect(visible(0)).toEqual(["structure", "tree", "fallback"]);
   expect(visible(20)).toEqual(["structure", "tree", "detail", "fallback"]);
+});
+
+test("moving views match individual tests after changing a cell member's kind and range", () => {
+  const scene = world();
+  const objects = Array.from({ length: 128 }, (_, i) => {
+    const x = (i % 16) * 12 - 48;
+    const y = Math.floor(i / 16) * 12 - 48;
+    const bounds: Bounds = [x, y, 2, x + 8, y + 6, 12];
+    const object = mesh(String(i), bounds, i % 4 === 0 ? "foliage" : i % 3 ? "road" : "structure");
+    if (object.kind === "foliage") object.vegetation = 85;
+    else object.drawDistance = 72;
+    return object;
+  });
+  scene.install(null, objects);
+  Object.defineProperty(scene, "webgpuPreview", {
+    value: { meshLodScale: 1.35, foliageLodScale: 0.7, updateFoliageCoverage() {} },
+  });
+  for (let step = 0; step < 36; step++) {
+    if (step === 12 || step === 24) {
+      const kind = step === 12 ? "collision" : "terrain";
+      const changed = mesh("11", [28, 0, 5, 34, 3, 11], kind);
+      scene.install(null, [changed]);
+      objects[11] = changed;
+    }
+    const view = {
+      ...camera,
+      eye: [step - 10, 0, 10] as const,
+      yaw: ((step % 12) * Math.PI) / 6,
+      pitch: 0.2 * Math.sin(step),
+    };
+    const inView = streetFrustum(view);
+    const terrain = streetTerrainFrustum({ ...view, flightTerrain: scene.flightTerrain });
+    const expected = objects.filter(({ kind, bounds }) => {
+      if (kind === "collision") return false;
+      if (kind === "terrain") return terrain(bounds);
+      return inView(bounds, kind === "foliage" ? 85 * 0.7 : kind === "road" ? 72 : 72 * 1.35);
+    });
+    const plan = scene.visibleChunks(view, inView, true, true);
+    expect(plan.visible.map(({ mesh }) => mesh.id)).toEqual(expected.map(({ id }) => id));
+  }
 });

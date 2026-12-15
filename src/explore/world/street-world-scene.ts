@@ -227,6 +227,11 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
         (ordinaryStructure && mesh.modelName?.startsWith("veg_")));
     return {
       mesh,
+      // Candidate tests touch every installed kind, including meshes with
+      // otherwise unrelated material or geometry layouts.
+      visibilityKind: mesh.kind,
+      interior: mesh.interior,
+      visibilityCell: undefined,
       bounds: local(bounds),
       rigidProp: Boolean(rigidProp),
       nativeFoliage: nativeMeshFoliage(mesh),
