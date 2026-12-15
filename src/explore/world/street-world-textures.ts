@@ -142,6 +142,17 @@ export interface StreetWorldTexturesMethods {
   ): void;
 }
 
+// Arrivals can invalidate demand before the next plan is due. Stop
+// resubmitting the missing input from the old plan in the meantime.
+function terrainTextureMissing(world: StreetWorld, id: string) {
+  world.terrainMissing.add(id);
+  world.terrainWanted.delete(id);
+  world.layeredMaterialWanted.delete(id);
+  if (world.foregroundTerrainTextures.includes(id))
+    world.foregroundTerrainTextures = world.foregroundTerrainTextures.filter((key) => key !== id);
+  world.textureSelectionDirty = true;
+}
+
 export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWorld> = {
   refreshTextures() {
     if (this.occlusionReview) this.occlusionRevision++;
@@ -651,11 +662,8 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
     if (id.startsWith(streetWaterHeightCoveragePrefix)) {
       if (!this.terrainPending.delete(id)) return;
       const preview = this.webgpuPreview;
-      if (!waterCoverage || !preview?.acceptsStreamingSources) {
-        this.terrainMissing.add(id);
-        this.textureSelectionDirty = true;
-        return;
-      }
+      if (!waterCoverage || !preview?.acceptsStreamingSources)
+        return terrainTextureMissing(this, id);
       const texture: StreetTextureHandle = { webgl: null },
         size = waterCoverage.bytes.byteLength;
       this.terrainTextures.set(id, texture);
@@ -682,11 +690,8 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
       const texture: StreetTextureHandle = {
         webgl: legacy && cube && format !== undefined ? gl.createTexture() : null,
       };
-      if (!cube || (legacy && (!texture.webgl || format === undefined))) {
-        this.terrainMissing.add(id);
-        this.textureSelectionDirty = true;
-        return;
-      }
+      if (!cube || (legacy && (!texture.webgl || format === undefined)))
+        return terrainTextureMissing(this, id);
       const size = cube.levels.reduce((total, level) => total + level.blocks.byteLength, 0);
       if (legacy) {
         gl.activeTexture(gl.TEXTURE0 + streetRoomCubeUnit);
@@ -828,11 +833,7 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
         this.trimTerrainTextures();
         return;
       }
-      if (!image) {
-        this.terrainMissing.add(id);
-        this.textureSelectionDirty = true;
-        return;
-      }
+      if (!image) return terrainTextureMissing(this, id);
       if (id.startsWith(terrainWeightPrefix)) {
         const pixels = image.width * image.height;
         if (this.loading && pixels !== (this.terrainWeightSizes.get(id) ?? largestTerrainWeight))
