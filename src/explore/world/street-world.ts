@@ -50,6 +50,7 @@ import type {
   PackedTileCell,
   VisibilityCell,
 } from "./street-world-types";
+import { StreetInstalledMaterials } from "./street-world-installed-materials.hot";
 import { StreetObjectSpans } from "./street-world-object-spans.hot";
 import { StreetMaterialMap } from "./street-world-material-map.hot";
 import { StreetTerrainTextures } from "./street-world-terrain-layers.hot";
@@ -112,6 +113,7 @@ export class StreetWorld {
   flightTerrain = false;
   distantCanopy = false;
   readonly chunks = new Map<string, Chunk>();
+  readonly installedMaterials?: StreetInstalledMaterials;
   readonly staticSpans = new StreetObjectSpans();
   readonly navigation = new Map<string, Chunk>();
   readonly cache = new Map<Chunk, Resident>();
@@ -406,6 +408,7 @@ export class StreetWorld {
     readonly requestFrame?: () => void,
     readonly reportTerrainPageOrder?: (pages: readonly string[]) => void,
   ) {
+    if (webgpuPreview) this.installedMaterials = new StreetInstalledMaterials();
     webgpuPreview?.setTextureReloadRecipe((handle) => {
       const recipe = this.nativeTextureRecipes.get(handle);
       return recipe?.kind === "color" && !recipe.ground ? recipe : undefined;

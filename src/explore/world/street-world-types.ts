@@ -89,6 +89,7 @@ export type Chunk = {
   lod?: ReturnType<typeof streetLodVariant>;
   lodParent?: string;
   drawOrder: number;
+  textureRank: number;
   drawRank: number;
   drawDistance: number;
 };

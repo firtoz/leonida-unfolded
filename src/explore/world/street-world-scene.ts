@@ -16,6 +16,7 @@ import { supportsNativeSimpleDecal } from "./street-world-object-spans.hot";
 import { samePackedFoliage } from "../foliage/street-packed-foliage-mesh";
 import { type StreetWorld } from "./street-world";
 import { meshHorizon } from "./street-world-render-inputs.hot";
+import { streetChunkOwner } from "./street-world-installed-materials.hot";
 import { visibilityPlacement } from "./street-world-placement";
 
 export interface StreetWorldSceneMethods {
@@ -230,6 +231,7 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       fallbackAtlasKeys,
       lodClone: mesh.modelName && /_lod_cln$/i.test(mesh.modelName) ? true : undefined,
       drawOrder: 0,
+      textureRank: 0,
       drawRank: 0,
       drawDistance: 0,
       spanBounds,
@@ -315,6 +317,7 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       const chunk = this.locate(mesh);
       this.addVisibilityCell(chunk);
       this.chunks.set(mesh.id, chunk);
+      this.installedMaterials?.install(chunk, previous);
       this.chunkRevision++;
       this.webgpuPreview?.updateFoliageCoverage(mesh, chunk.bounds);
       const priorMotion = this.rollerMotion.get(mesh.id);
@@ -348,13 +351,13 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       this.pendingBoxes.clear();
     }
     const keep = new Set(wanted);
-    for (const [key, chunk] of this.chunks) {
-      const owner = chunk.mesh.interior
-        ? "interior"
-        : chunk.mesh.vegetation !== undefined
-          ? "vegetation"
-          : "region";
-      if (owner !== lane || (keep.has(key) && !chunk.mesh.foregroundPreview)) continue;
+    const owned = this.installedMaterials?.byOwner[lane];
+    for (const [key, chunk] of owned ?? this.chunks) {
+      if (
+        (!owned && streetChunkOwner(chunk) !== lane) ||
+        (keep.has(key) && !chunk.mesh.foregroundPreview)
+      )
+        continue;
       const alternate = key.endsWith(":lod") ? key.slice(0, -4) : `${key}:lod`;
       if (
         lane === "region" &&
@@ -371,6 +374,7 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       }
       this.collision.delete(chunk);
       this.removeVisibilityCell(chunk);
+      this.installedMaterials?.remove(chunk);
       this.chunks.delete(key);
       this.chunkRevision++;
       this.webgpuPreview?.removeFoliageCoverage(key);

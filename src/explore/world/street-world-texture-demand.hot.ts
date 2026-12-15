@@ -269,37 +269,26 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
 
   retireDepartedTextures() {
     // Keep offscreen materials for meshes still owned by the current regions.
-    const referenced = new Set([
-      ...this.materialPlan!.wanted,
-      ...this.groundPlan!.wanted,
-      ...this.nativeReloadWanted,
-    ]);
-    for (const { mesh } of this.chunks.values())
-      for (const { texture, fallback, decalLayers, road, terrain } of mesh.appearance?.spans ??
-        []) {
-        if (texture) referenced.add(texture);
-        if (this.sectorTerrainDetail && terrain?.sectorPage) referenced.add(terrain.sectorPage);
-        if (terrain?.sectorBlendPage) referenced.add(terrain.sectorBlendPage);
-        if (fallback) referenced.add(fallback);
-        for (const id of decalLayers ?? []) if (id) referenced.add(id);
-        if (!road) continue;
-        for (const id of road.textures) referenced.add(id);
-        for (const id of road.height?.textures ?? []) if (id) referenced.add(id);
-        if (road.tint) referenced.add(road.tint.texture);
-        if (road.parallax) referenced.add(road.parallax.texture);
-      }
+    const installed = this.installedMaterials;
+    if (!installed) return;
+    const sectorDetail = this.sectorTerrainDetail;
+    const referenced = (id: string) =>
+      installed.has(id, sectorDetail) ||
+      this.materialPlan!.wanted.has(id) ||
+      this.groundPlan!.wanted.has(id) ||
+      this.nativeReloadWanted.has(id);
     for (const [textures, pending] of [
       [this.textures, this.pending],
       [this.groundTextures, this.groundPending],
     ] as const) {
       for (const [id, texture] of textures) {
         // Preserve failed lookups until the user refreshes textures.
-        if (!texture || referenced.has(id)) continue;
+        if (!texture || referenced(id)) continue;
         this.deleteMaterialTexture(texture);
         textures.delete(id);
       }
       for (const id of pending)
-        if (!referenced.has(id)) {
+        if (!referenced(id)) {
           pending.delete(id);
           this.materialMipUpgrades.delete(id);
           this.foregroundRoadPending.delete(id);

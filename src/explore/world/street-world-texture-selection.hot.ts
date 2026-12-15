@@ -489,19 +489,15 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     };
     const distance = ([left, bottom, , right, top]: Bounds) =>
       Math.max(0, left - x, x - right) ** 2 + Math.max(0, bottom - y, y - top) ** 2;
-    const ordered = visible
-      .map((chunk) => ({
-        chunk,
-        skyline: Number(chunk.mesh.kind === "skyline"),
-        range: Math.fround(chunkFocus(chunk)),
-      }))
-      .sort(
-        (a, b) =>
-          a.skyline - b.skyline ||
-          a.range - b.range ||
-          compareKeys(a.chunk.mesh.id, b.chunk.mesh.id),
-      )
-      .map(({ chunk }) => chunk);
+    // Keep the draw order intact. Only the ranking changes with this view.
+    const ordered = visible.slice();
+    for (const chunk of ordered) chunk.textureRank = Math.fround(chunkFocus(chunk));
+    ordered.sort(
+      (a, b) =>
+        Number(a.mesh.kind === "skyline") - Number(b.mesh.kind === "skyline") ||
+        a.textureRank - b.textureRank ||
+        compareKeys(a.mesh.id, b.mesh.id),
+    );
     this.canopyWanted = new Set(textureOrder(sampledCanopies));
     for (const { mesh, textureDemand } of ordered) {
       if (mesh.vegetation === undefined) continue;
@@ -509,7 +505,8 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     }
     // Fill the visible queue first, then retain the textures for resident
     // packed groups so a quick turn can use their atlases immediately.
-    for (const chunk of this.chunks.values()) {
+    const packedGroups = this.installedMaterials?.packedGroups(this.chunks);
+    for (const chunk of packedGroups ?? this.chunks.values()) {
       const { mesh, textureDemand } = chunk;
       if (!mesh.packedSlodCenter) continue;
       const hidden = garageHidden?.(chunk);
