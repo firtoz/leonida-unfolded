@@ -22,7 +22,13 @@ Open **Sidebar → Customize** to show starting points, coordinate entry, tile i
 
 Enable **Road names** in **Layers** to label roads as you zoom in and show the nearest named road while exploring. This layer uses your local `data.rpf` and displays the available English names.
 
-Explore defaults to **Auto**, which uses WebGPU with a hardware adapter that supports BC texture compression and uses WebGL on other browsers. The renderer menu in the Explore toolbar shows which renderer is in use and remembers your selection. If Explore shows **WebGPU stopped**, choose **Switch to WebGL** to resume at the same view.
+Explore defaults to **Auto**. On supported game views, Auto first tries a WebGPU render worker on hardware with BC texture compression. It can retry WebGPU on the main thread or fall back to WebGL. The toolbar shows the active renderer. The renderer menu remembers your selection. If Explore shows **WebGPU stopped**, choose **Switch to WebGL** to resume at the same view.
+
+### Set a WebGPU memory target
+
+Open **Sidebar → Advanced graphics → WebGPU memory budget**. Choose **Custom target** to enter a limit in GiB, or **Reserve for other apps** to enter your GPU’s total memory and the amount to leave available. On an 8 GiB GPU, setting aside 1 GiB gives Explore a 7 GiB target. Choose **Apply** to restart Explore at the current view.
+
+Turn on **Show GPU memory** to compare the target with the viewer’s estimated usage. Explore shares the space between meshes and textures after accounting for other tracked resources. Temporary allocations and driver overhead can use additional memory. The browser cannot guarantee how much GPU memory stays free for other apps.
 
 If a supported version fails, open an issue with the game version, viewer version, browser version, reproduction steps, and sanitized error. If you have a different lawfully obtained version, you can request compatibility. Leave game files, keys and download links out of reports.
 
