@@ -7,6 +7,8 @@ import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview
 import type { GpuDiffuse, StreetOpaqueBlock } from "../src/explore/webgpu/street-webgpu-resources";
 import { StreetWorld } from "../src/explore/world/street-world";
 import { prepareStreetChunkPainter } from "../src/explore/world/street-world-chunk-pass.hot";
+import type { Chunk, Resident } from "../src/explore/world/street-world-types";
+import type { Bounds } from "../src/map/native-spatial";
 
 type Span = Partial<NonNullable<StreetChunk["appearance"]>["spans"][number]>;
 const handle = (): StreetTextureHandle => ({ webgl: null });
@@ -30,16 +32,17 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
     bounds: [0, 0, 0, 1, 1, 1],
     appearance: { spans },
   } as StreetChunk;
-  const chunk = {
+  const spanBounds = spans.map((_, i): Bounds => [i, 0, 0, i + 1, 1, 1]);
+  const chunk: Partial<Chunk> = {
     mesh,
-    spanBounds: spans.map((_, i) => [i, 0, 0, i + 1, 1, 1]),
-    drawColorRoutes: spans.map(() =>
+    spanBounds,
+    drawColorRoutes: Uint8Array.from(spans, () =>
       kind === "structure"
         ? streetDrawColorRoute.preferredRefinement
         : streetDrawColorRoute.refined,
     ),
   };
-  const gpu = { count: spans.length * 3, opaqueCoverageFrame: 0 };
+  const gpu: Partial<Resident> = { count: spans.length * 3, opaqueCoverageFrame: 0 };
   const geometry = { frame: 0, tangents: {} };
   const draws: [number, number, string][] = [];
   const focus: number[] = [];
@@ -117,19 +120,28 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
     preview.sceneDraws = { meshes: 0 };
     preview.ready = false;
     blocks.length = draws.length = focus.length = selections = 0;
-    const frame = {
+    type Frame = Parameters<typeof prepareStreetChunkPainter>[0];
+    const frame: Pick<
+      Frame,
+      | "preview"
+      | "placedCanopyChildren"
+      | "coveredOverviewCells"
+      | "eye"
+      | "textured"
+      | "draws"
+      | "detailDraws"
+      | "inView"
+    > = {
       preview,
-      placedCanopyChildren: new Set(),
-      coveredOverviewCells: new Map(),
+      placedCanopyChildren: new Set<Chunk>(),
+      coveredOverviewCells: new Map<string, number>(),
       eye: origin,
       textured: 0,
       draws: 0,
       detailDraws: 0,
-      inView: Object.assign(([i]: number[]) => !(hiddenMask & (1 << i)), { contains: () => false }),
+      inView: Object.assign(([i]: Bounds) => !(hiddenMask & (1 << i)), { contains: () => false }),
     };
-    const draw = prepareStreetChunkPainter(
-      frame as Parameters<typeof prepareStreetChunkPainter>[0],
-    );
+    const draw = prepareStreetChunkPainter(frame as Frame);
     draw.call(world, { chunk, gpu } as Parameters<typeof draw>[0]);
     expect(frame.draws).toBe(1);
     expect(preview.sceneDraws.meshes).toBe(draws.length);
@@ -142,7 +154,19 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
       ready: gpu.opaqueCoverageFrame === world.frame,
     };
   }
-  return { world, mesh, preview, paint, upload, install, geometry, focus, blocks };
+  return {
+    world,
+    mesh,
+    chunk,
+    spanBounds,
+    preview,
+    paint,
+    upload,
+    install,
+    geometry,
+    focus,
+    blocks,
+  };
 }
 
 test("moving across a merged run keeps draw order, culling, focus and detail coverage", () => {
@@ -375,4 +399,71 @@ test("adjacent opaque runs replay together until a visibility or material bounda
   preview.pass.drawOpaqueBlock = undefined;
   expect(paint().draws).toEqual(updated.draws);
   expect(blocks).toHaveLength(0);
+});
+
+test("selected cutouts retain draw order, material changes and direct focus coverage", () => {
+  const { mesh, chunk, spanBounds, paint, install, blocks, focus, preview } = scene([
+    { texture: "grate", cutout: true },
+    { texture: "wire", cutout: true, singleSided: true },
+    { texture: "brick" },
+    { texture: "stone" },
+    { texture: "grass", cutout: true },
+  ]);
+  delete mesh.replaces;
+  Object.assign(chunk, { bounds: [0, 0, 0, 5, 1, 1] });
+  for (const name of ["grate", "wire", "brick", "stone", "grass"]) install(name);
+  const capture = preview.recordFocusCutout;
+  delete preview.recordFocusCutout;
+  const direct = paint().draws;
+  expect(paint().draws).toEqual(direct);
+  expect(blocks.map((b) => b.draws.map((d) => d.first))).toEqual([[6, 9]]);
+  const submit = preview.pass.drawOpaqueBlock;
+  preview.pass.selectsOpaque = true;
+  preview.pass.drawOpaqueBlock = (block: StreetOpaqueBlock, required: boolean) => {
+    if (block.draws[0].cutout) expect(required).toBe(true);
+    return submit(block);
+  };
+  expect(paint().draws).toEqual(direct);
+  expect(blocks.map((b) => b.draws.map((d) => d.first))).toEqual([[0, 3], [6, 9], [12]]);
+  const first = blocks[0];
+  expect(first.bounds).toEqual(spanBounds.slice(0, 2));
+  expect(paint().draws).toEqual(direct);
+  expect(blocks[0]).toBe(first);
+  preview.recordFocusCutout = capture;
+  expect(paint().draws).toEqual(direct);
+  expect(focus).toEqual([0, 3, 12]);
+  expect(blocks.map((b) => b.draws.map((d) => d.first))).toEqual([[6, 9]]);
+  delete preview.recordFocusCutout;
+  install("wire", "updated");
+  const after = paint().draws;
+  expect(after[1]).toEqual([3, 3, "updated"]);
+  expect(paint().draws).toEqual(after);
+  expect(blocks[0]).not.toBe(first);
+  preview.pass.selectsOpaque = false;
+  expect(paint().draws).toEqual(after);
+  expect(blocks.map((b) => b.draws.map((d) => d.first))).toEqual([[6, 9]]);
+});
+
+test("cutouts fall back on pool refusal and remain direct on replacement geometry", () => {
+  for (const replacement of [true, false]) {
+    const { mesh, chunk, paint, install, blocks, preview } = scene([
+      { texture: "a", cutout: true },
+      { texture: "b", cutout: true },
+    ]);
+    if (!replacement) delete mesh.replaces;
+    Object.assign(chunk, { bounds: [0, 0, 0, 2, 1, 1] });
+    install("a");
+    install("b");
+    delete preview.recordFocusCutout;
+    const direct = paint().draws;
+    preview.pass.selectsOpaque = true;
+    preview.pass.drawOpaqueBlock = (block: StreetOpaqueBlock, required: boolean) => {
+      expect(required).toBe(true);
+      blocks.push(block);
+      return false;
+    };
+    expect(paint().draws).toEqual(direct);
+    expect(blocks).toHaveLength(replacement ? 0 : 1);
+    expect(paint(1 << 1).draws).toEqual(direct.slice(0, 1));
+  }
 });

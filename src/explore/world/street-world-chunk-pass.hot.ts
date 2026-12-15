@@ -609,7 +609,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
               draw.normalHandle === expectedNormal
             ) {
               spanPlan ??= this.staticSpans.create(draw, this.lightingMaterials);
-              spanPlan.blocks = undefined;
+              spanPlan.blocks = spanPlan.cutouts = undefined;
               const key = spans[firstCachedSpan].texture;
               spanPlan.runs[firstCachedSpan] = {
                 draw,
@@ -619,7 +619,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
                 normalRevision,
               };
             } else if (spanPlan) {
-              spanPlan.blocks = undefined;
+              spanPlan.blocks = spanPlan.cutouts = undefined;
               spanPlan.runs[firstCachedSpan] = undefined;
             }
           }
@@ -725,10 +725,22 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
           !hiddenSpans &&
           !hiddenReflectionSpans &&
           !reflectionWholeHidden &&
-          spanPreview?.pass?.drawOpaqueBlock
+          spanPreview?.pass?.drawOpaqueBlock &&
+          // Only the opt-in current-depth selector may skip static cutouts.
+          // Capture needs each original span even if its pixels are hidden.
+          (!cached.draw.cutout ||
+            (spanPreview.pass.selectsOpaque && !spanPreview.recordFocusCutout))
         ) {
-          const block = currentOpaqueBlock(spanPlan!, spanIndex, normalRevision, chunk);
-          const select = Boolean(cullSpans && block?.bounds && spanPreview.pass.selectsOpaque);
+          const block = currentOpaqueBlock(
+            spanPlan!,
+            spanIndex,
+            normalRevision,
+            chunk,
+            cached.draw.cutout,
+          );
+          const select = Boolean(
+            (cullSpans || cached.draw.cutout) && block?.bounds && spanPreview.pass.selectsOpaque,
+          );
           if (
             block &&
             (!cullSpans ||

@@ -24,6 +24,7 @@ type StaticSpanRun = {
 type StaticSpanPlan = {
   runs: (StaticSpanRun | undefined)[];
   blocks?: (StreetOpaqueBlock | undefined)[];
+  cutouts?: (StreetOpaqueBlock | undefined)[];
   qualityRevision: number;
   firstMip: number;
   lightingMaterials: boolean;
@@ -125,35 +126,35 @@ export class StreetObjectSpans {
   }
 }
 
-// A material or geometry replacement changes the identity of the block.
-// Gaps, cutouts and independently ordered passes terminate it.
-function groupOpaqueRuns(runs: StaticSpanPlan["runs"], chunk: Chunk) {
+// Keep opaque and cutout commands in their original order. A gap or
+// transition between them always starts a new block.
+function groupOpaqueRuns(runs: StaticSpanPlan["runs"], chunk: Chunk, cutout: boolean) {
   const blocks: NonNullable<StaticSpanPlan["blocks"]> = [];
+  const selectable =
+    chunk.bounds && !chunk.mesh.replaces && !chunk.mesh.placementLod && !chunk.mesh.aggregate;
+  if (cutout && !selectable) return blocks;
   for (let i = 0; i < runs.length;) {
     const head = runs[i];
-    if (!head || head.draw.cutout) {
+    if (!head || Boolean(head.draw.cutout) !== cutout) {
       i++;
       continue;
     }
     const first = i;
     i = head.lastSpan + 1;
     const next = runs[i];
-    if (!next || next.draw.cutout) continue;
+    if (!cutout && (!next || next.draw.cutout)) continue;
     const draws = [head.draw];
     // Texture bounds enclose each plain indexed span. Use the entire chunk
     // if the draw merged multiple consecutive spans or a bound is missing.
     const bound = (at: number, run: StaticSpanRun) =>
       run.lastSpan === at ? (chunk.spanBounds?.[at] ?? chunk.bounds) : chunk.bounds;
-    const bounds =
-      chunk.bounds && !chunk.mesh.replaces && !chunk.mesh.placementLod && !chunk.mesh.aggregate
-        ? [bound(first, head)]
-        : undefined;
+    const bounds = selectable ? [bound(first, head)] : undefined;
     let indexCount = head.draw.count;
     let textured = Number(Boolean(head.draw.texture));
     let tangents = head.draw.tangents;
     while (i < runs.length) {
       const run = runs[i];
-      if (!run || run.draw.cutout) break;
+      if (!run || Boolean(run.draw.cutout) !== cutout) break;
       draws.push(run.draw);
       bounds?.push(bound(i, run));
       indexCount += run.draw.count;
@@ -171,8 +172,12 @@ export function currentOpaqueBlock(
   first: number,
   normalRevision: number,
   chunk: Chunk,
+  cutout: boolean,
 ) {
-  const block = (plan.blocks ??= groupOpaqueRuns(plan.runs, chunk))[first];
+  const blocks = cutout
+    ? (plan.cutouts ??= groupOpaqueRuns(plan.runs, chunk, true))
+    : (plan.blocks ??= groupOpaqueRuns(plan.runs, chunk, false));
+  const block = blocks[first];
   if (!block) return;
   for (let index = first; index <= block.lastSpan;) {
     const run = plan.runs[index]!;
