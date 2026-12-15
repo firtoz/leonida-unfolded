@@ -48,6 +48,18 @@ class Trace {
       start,
     ]);
   }
+  drawIndexedIndirect(buffer: GPUBuffer, offset: number) {
+    this.draws.push([
+      this.reference,
+      this.pipeline,
+      this.groups.slice(),
+      this.vertices.slice(),
+      this.indices,
+      this.format,
+      buffer,
+      offset,
+    ]);
+  }
   draw(count: number) {
     this.draws.push([
       this.reference,
@@ -222,4 +234,34 @@ test("a mesh can reappear with distinct bindings later in a pass", () => {
   expect(run(paint(5)).executed).toBe(5 * minimumDraws);
   expect(run(paint(2)).executed).toBe(2 * minimumDraws);
   expect(run(paint(5)).executed).toBe(2 * minimumDraws);
+});
+
+test("indirect replay retains the argument address across updates and resets on direct draws", () => {
+  const run = setup();
+  const commands = resources("commands").buffer;
+  const replacement = resources("commands").buffer;
+  const { minimumDraws } = streetWebgpuSceneBundle;
+  function paint(buffer: GPUBuffer | undefined, offset: number) {
+    return (pass: StreetScenePass) => {
+      bind(pass);
+      pass.setStencilReference(4);
+      if (buffer) pass.drawIndexedIndirect!(buffer, offset);
+      else pass.drawIndexed(0);
+      for (let index = 1; index < minimumDraws; index++) pass.drawIndexed(3, 2, index, 0, 1);
+      pass.setStencilReference(32);
+      pass.drawIndexedIndirect!(ordinary.buffer, 0);
+      pass.end();
+    };
+  }
+  expect(run(paint(commands, 0))).toEqual({ built: 0, executed: 0 });
+  expect(run(paint(commands, 0))).toEqual({ built: 1, executed: minimumDraws });
+  commands.label = "updated";
+  expect(run(paint(commands, 0))).toEqual({ built: 1, executed: minimumDraws });
+  expect(run(paint(replacement, 0)).executed).toBe(0);
+  expect(run(paint(replacement, 0)).executed).toBe(minimumDraws);
+  expect(run(paint(replacement, 20)).executed).toBe(0);
+  expect(run(paint(replacement, 20)).executed).toBe(minimumDraws);
+  expect(run(paint(undefined, 0)).executed).toBe(0);
+  expect(run(paint(undefined, 0)).executed).toBe(minimumDraws);
+  expect(run(paint(commands, 0)).executed).toBe(0);
 });

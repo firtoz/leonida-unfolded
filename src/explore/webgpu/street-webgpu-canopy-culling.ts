@@ -17,7 +17,7 @@ struct Batch {
   indexCount: u32,
   horizon: f32,
   radius: f32,
-  padding: u32,
+  command: u32,
 }
 struct DrawIndexed {
   indexCount: u32,
@@ -89,7 +89,7 @@ fn compact(@builtin(workgroup_id) id: vec3u, @builtin(local_invocation_index) la
     workgroupBarrier();
   }
   if (lane == 0u) {
-    draws[id.x] = DrawIndexed(batch.indexCount, emitted, batch.firstIndex, 0, batch.destination);
+    draws[batch.command] = DrawIndexed(batch.indexCount, emitted, batch.firstIndex, 0, batch.destination);
   }
 }`;
 

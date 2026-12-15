@@ -7,6 +7,7 @@ type ResidentTiles = {
   data: Float64Array;
   start: number;
   group: GPUBindGroup;
+  preferred: number;
   offset: number;
 };
 
@@ -30,6 +31,8 @@ export class StreetCanopyCulling {
   private retired = false;
   private full = false;
   private active = 0;
+  private readonly used = new Uint8Array(layout.maxBatches);
+  private next = 0;
   private instances = 0;
   private frame?: StreetCanopyTiles["view"];
 
@@ -111,7 +114,7 @@ export class StreetCanopyCulling {
           { binding: 1, resource: { buffer: poses } },
         ],
       });
-      entry = { data, group, start: this.tileCount, offset: 0 };
+      entry = { data, group, start: this.tileCount, preferred: -1, offset: 0 };
       this.residents.set(geometry, entry);
       for (let i = 0; i < data.length; i += tile.stride) {
         const out = this.tileCount++ * layout.tile.words;
@@ -134,7 +137,20 @@ export class StreetCanopyCulling {
     this.indices[start + batch.indexCount] = count;
     this.batches[start + batch.horizon] = tiles.horizon;
     this.batches[start + batch.radius] = tiles.radius;
-    entry.offset = this.active++ * layout.commandBytes;
+    // The compact input and pose destinations follow submission order, but
+    // a stable indirect address lets bundles survive nearby changes. If a
+    // geometry reappears or draws twice, reserve a distinct free address.
+    let slot = entry.preferred;
+    if (slot < 0 || this.used[slot]) {
+      while (this.used[this.next]) this.next = (this.next + 1) % layout.maxBatches;
+      slot = this.next;
+      if (entry.preferred < 0) entry.preferred = slot;
+      this.next = (slot + 1) % layout.maxBatches;
+    }
+    this.used[slot] = 1;
+    this.indices[start + batch.command] = slot;
+    entry.offset = slot * layout.commandBytes;
+    this.active++;
     this.instances += instances;
     return entry;
   }
@@ -170,12 +186,13 @@ export class StreetCanopyCulling {
       pass.end();
       this.frame = undefined;
       this.active = this.instances = 0;
+      this.used.fill(0);
     }
     // Repack only after the last use of the old offsets, and only if
     // geometry evictions actually left gaps. Full pools fall back to ranges.
     if (this.full && this.retired) {
       this.residents = new WeakMap();
-      this.tileCount = this.uploaded = 0;
+      this.next = this.tileCount = this.uploaded = 0;
       this.full = this.retired = false;
     }
   }

@@ -17,7 +17,6 @@ export interface StreetScenePass {
     baseVertex?: number,
     firstInstance?: number,
   ): void;
-  // Only the native moving pass accepts GPU-selected instance counts.
   drawIndexedIndirect?(buffer: GPUBuffer, offset: number): void;
   draw(count: number): void;
   end(): void;
@@ -37,6 +36,8 @@ class SceneDraw {
   vertex3?: GPUBuffer;
   indices?: GPUBuffer;
   format?: GPUIndexFormat;
+  indirect?: GPUBuffer;
+  offset = 0;
   count = 0;
   instanceCount = 1;
   firstIndex = 0;
@@ -48,11 +49,14 @@ class SceneDraw {
       this.pipeline === draw.pipeline &&
       this.indices === draw.indices &&
       this.format === draw.format &&
-      this.count === draw.count &&
-      this.instanceCount === draw.instanceCount &&
-      this.firstIndex === draw.firstIndex &&
-      this.baseVertex === draw.baseVertex &&
-      this.firstInstance === draw.firstInstance &&
+      this.indirect === draw.indirect &&
+      (this.indirect
+        ? this.offset === draw.offset
+        : this.count === draw.count &&
+          this.instanceCount === draw.instanceCount &&
+          this.firstIndex === draw.firstIndex &&
+          this.baseVertex === draw.baseVertex &&
+          this.firstInstance === draw.firstInstance) &&
       this.camera === draw.camera &&
       this.material === draw.material &&
       this.layers === draw.layers &&
@@ -68,6 +72,8 @@ class SceneDraw {
     this.pipeline = draw.pipeline;
     this.indices = draw.indices;
     this.format = draw.format;
+    this.indirect = draw.indirect;
+    this.offset = draw.offset;
     this.count = draw.count;
     this.instanceCount = draw.instanceCount;
     this.firstIndex = draw.firstIndex;
@@ -99,6 +105,7 @@ class SceneDraw {
 
   encode(pass: GPURenderBundleEncoder | GPURenderPassEncoder, previous?: SceneDraw) {
     this.bind(pass, previous);
+    if (this.indirect) return pass.drawIndexedIndirect(this.indirect, this.offset);
     pass.drawIndexed(
       this.count,
       this.instanceCount,
@@ -204,11 +211,25 @@ export class StreetSceneBundles implements StreetScenePass {
 
   drawIndexed(count: number, instanceCount = 1, firstIndex = 0, baseVertex = 0, firstInstance = 0) {
     const state = this.state;
+    state.indirect = undefined;
     state.count = count;
     state.instanceCount = instanceCount;
     state.firstIndex = firstIndex;
     state.baseVertex = baseVertex;
     state.firstInstance = firstInstance;
+    this.record(state);
+  }
+
+  drawIndexedIndirect(buffer: GPUBuffer, offset: number) {
+    // A bundle retains the address. Compute updates its arguments before
+    // every execution, including frames in which visibility falls to zero.
+    const state = this.state;
+    state.indirect = buffer;
+    state.offset = offset;
+    this.record(state);
+  }
+
+  private record(state: SceneDraw) {
     const indices = state.indices!;
     if (this.priorIndices !== indices || !this.current) {
       // Rejoin a previously recorded run after an insertion or removal.

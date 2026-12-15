@@ -114,7 +114,7 @@ test("indirect destinations follow draw order and unchanged tile bounds stay res
     expect(integers[layout.tile.count]).toBe(3);
     expect(integers[layout.tile.words + layout.tile.first]).toBe(3);
     const second = tiles(view(), first.data);
-    expect(add(second, b)!.offset).toBe(0);
+    expect(add(second, b)!.offset).toBe(layout.commandBytes);
     expect(add(second, a)!.group).toBe(group);
     encode();
     encode();
@@ -124,6 +124,8 @@ test("indirect destinations follow draw order and unchanged tile bounds stay res
     const batches = new Uint32Array(writes[4].values.buffer);
     expect([...batches.slice(0, 5)]).toEqual([2, 2, 0, 7, 6]);
     expect([...batches.slice(layout.batch.words, layout.batch.words + 5)]).toEqual([0, 2, 4, 7, 6]);
+    expect(batches[layout.batch.command]).toBe(1);
+    expect(batches[layout.batch.words + layout.batch.command]).toBe(0);
     expect(writes[4].values[layout.batch.horizon]).toBe(80);
     expect(writes[4].values[layout.batch.radius]).toBe(50);
     gpu.cull.forget(a);
@@ -162,7 +164,10 @@ test("the pool falls back without overwriting pending draws and reclaims retired
     expect(dispatches).toEqual([1, 1]);
     expect(writes[5].offset).toBe(0);
     expect(writes[5].values).toHaveLength(2 * layout.tile.words);
-    for (let i = 0; i < layout.maxBatches; i++) add(batch, b);
+    const offsets = new Set<number>();
+    for (let i = 0; i < layout.maxBatches; i++) offsets.add(add(batch, b)!.offset);
+    expect(offsets.size).toBe(layout.maxBatches);
+    expect(Math.max(...offsets)).toBe((layout.maxBatches - 1) * layout.commandBytes);
     expect(add(batch, b)).toBeUndefined();
     encode();
     expect(dispatches.at(-1)).toBe(layout.maxBatches);

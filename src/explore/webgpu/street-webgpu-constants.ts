@@ -597,6 +597,7 @@ export const streetWebgpuCanopyCulling = {
     indexCount: 4,
     horizon: 5,
     radius: 6,
+    command: 7,
   },
 } as const;
 

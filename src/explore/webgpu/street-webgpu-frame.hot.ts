@@ -68,7 +68,6 @@ export interface StreetWebgpuFrameHotMethods {
       width: number;
       height: number;
     },
-    indirectCanopies?: boolean,
   ): void;
   resumeWritableScene(label: string): void;
   finishScenePass(pass: StreetScenePass): void;
@@ -115,7 +114,6 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
       width: number;
       height: number;
     },
-    indirectCanopies = false,
   ) {
     const [x, y, z] = camera.eye;
     this.solidFrame =
@@ -414,9 +412,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     };
     const scene = encoder.beginRenderPass(attachments);
     let pass: StreetScenePass = scene;
-    // The moving canopy pass writes its indirect arguments each frame.
-    // Keep settled views on the existing exact-match bundle path.
-    if (sceneReady && !indirectCanopies && !inspection && !this.activeBindless) {
+    if (sceneReady && !inspection && !this.activeBindless) {
       if (this.sceneBundles?.format !== color.format)
         this.sceneBundles = new StreetSceneBundles(device, color.format);
       pass = this.sceneBundles.begin(scene);

@@ -1057,7 +1057,6 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         validGarageDepth?.nearShadows?.receiverRevision === this.chunkRevision
         ? validGarageDepth.nearShadows.proof
         : undefined,
-      Boolean(visibility.canopyTiles?.size),
     );
     if (gl && rendererReview.opaque) beginOpaque(gl);
     // Draw distances are stable within the visibility plan. Bridge residency
