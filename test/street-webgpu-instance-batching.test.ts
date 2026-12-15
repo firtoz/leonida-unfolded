@@ -276,5 +276,19 @@ test("resident pose copies keep source order, overlap, stride and the shared fra
     assert.equal(copies.length, 2);
     assert.equal(select().revision, 2);
     assert.equal(copies.length, 4);
+    gpu.frame++;
+    ranges[0].first = 3;
+    const previous = { ...rendererReview };
+    try {
+      rendererReview.active = rendererReview.opaqueSelection = true;
+      rendererReview.onlyOpaqueSelection = false;
+      assert.equal(select(), undefined);
+      assert.equal(copies.length, 4);
+      rendererReview.onlyOpaqueSelection = true;
+      assert.equal(select().revision, 3);
+      assert.equal(copies.length, 6);
+    } finally {
+      Object.assign(rendererReview, previous);
+    }
   }
 });

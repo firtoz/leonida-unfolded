@@ -225,6 +225,28 @@ test("whole object culling and streaming priority require retained solid coverag
   ).toBe(false);
 });
 
+test("opaque selection alone retains GPU instances through the worker review options", () => {
+  const module = new URL("../src/explore/inspection/street-renderer-review.ts", import.meta.url);
+  for (const [option, active, opaque, only] of [
+    ["", false, false, false],
+    ["opaqueSelection", true, true, true],
+    ["opaqueSelection,garageInstanceRanges", true, true, false],
+    ["instanceRangeBatch,opaqueSelection", true, true, false],
+    ["spanDepthOcclusion", true, false, false],
+  ] as const) {
+    const result = Bun.spawnSync([
+      process.execPath,
+      "-e",
+      `globalThis.location = new URL("http://localhost/?rendererReview=${option}");
+       const { rendererReview } = await import(${JSON.stringify(module.pathname)});
+       const flags = structuredClone(rendererReview);
+       console.log(JSON.stringify([flags.active, flags.opaqueSelection, flags.onlyOpaqueSelection]));`,
+    ]);
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.toString())).toEqual([active, opaque, only]);
+  }
+});
+
 test("streaming priority collects solid support without enabling camera culling", () => {
   const reviewPath = new URL("../src/explore/inspection/street-renderer-review.ts", import.meta.url)
     .pathname;
@@ -247,7 +269,7 @@ test("streaming priority collects solid support without enabling camera culling"
 
   const previous = { ...rendererReview };
   const state = {
-    solidFrame: undefined as { draws: unknown[]; eye: number[] } | undefined,
+    solidFrame: undefined as { draws: unknown[]; eye: StreetStreamView["eye"] } | undefined,
     foliageEdgeDraws: [],
     missingTextureInputs: new Set(),
     missingVisibleColorInputs: new Set(),

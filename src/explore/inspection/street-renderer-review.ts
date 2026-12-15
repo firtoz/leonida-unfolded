@@ -3,6 +3,7 @@ const options =
     ? []
     : (new URLSearchParams(location.search).get("rendererReview") ?? "").split(",");
 
+const opaqueSelection = options.includes("opaqueSelection");
 const occlusionStreamPriority = options.includes("occlusionStreamPriority");
 const explicitSolidDepthStreaming = options.includes("solidDepthStreaming");
 const instanceRangeBatch = options.includes("instanceRangeBatch");
@@ -54,7 +55,11 @@ export const rendererReview = {
   stableAsyncInstanceRanges,
   garageInstanceRanges,
   orderedMeshBatch: options.includes("orderedMeshBatch"),
-  opaqueSelection: options.includes("opaqueSelection"),
+  opaqueSelection,
+  // Opaque selection only consumes static draws. Keep the usual GPU pose
+  // and canopy paths unless another review option needs the reference path.
+  onlyOpaqueSelection:
+    opaqueSelection && options.every((option) => !option || option === "opaqueSelection"),
   staticSpanCache: !options.includes("noStaticSpanCache"),
   ambientOcclusion: options.includes("ambientOcclusion"),
   waterHeightCoverage: options.includes("waterHeightCoverage"),

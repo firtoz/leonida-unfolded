@@ -560,7 +560,7 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     // shared with shadow, focus and reflection passes.
     const source =
       this.initialSceneReady &&
-      !rendererReview.active &&
+      (!rendererReview.active || rendererReview.onlyOpaqueSelection) &&
       !this.inspection?.active &&
       !this.meshDebugDraws &&
       geometry.poseSource === poses &&
