@@ -1319,9 +1319,10 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         if (depthHidden) verifiedHidden?.add(chunk);
         continue;
       }
+      const kind = chunk.mesh.kind;
       if (
         collectingTerrain &&
-        (chunk.mesh.kind !== "terrain" ||
+        (kind !== "terrain" ||
           fallbackTerrain.has(chunk) ||
           chunk.mesh.overview ||
           interiorClips?.has(chunk))
@@ -1329,7 +1330,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         finishTerrainCellBatch();
         collectingTerrain = false;
       }
-      const skylineMesh = chunk.mesh.kind === "skyline";
+      const skylineMesh = kind === "skyline";
       const lodFill = skylineMesh && readyParents.has(chunk);
       const aggregate = skylineMesh && aggregateFallback.has(chunk);
       const parents = chunk.lodParent && fallbackParents.get(chunk.lodParent);
@@ -1517,8 +1518,8 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         interiorLodClip = visibility.interiorLodExteriorClips?.get(chunk);
         if (!interiorLodClip) continue;
       }
-      const ground = chunk.mesh.kind === "terrain";
-      const foliage = chunk.mesh.kind === "foliage";
+      const ground = kind === "terrain";
+      const foliage = kind === "foliage";
       const fallback = fallbackTerrain.has(chunk);
       if ((fallback || chunk.mesh.overview) && !stencil) continue;
       let gpu = this.cache.get(chunk);
@@ -1564,7 +1565,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       const reflectionOnlyColor =
         preview &&
         needsReflectionPreparation?.(chunk) &&
-        chunk.mesh.kind === "structure" &&
+        kind === "structure" &&
         !chunk.mesh.interior &&
         !chunk.mesh.instances &&
         !chunk.mesh.roller &&
@@ -1589,10 +1590,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         fills.push({ gpu, chunk, first: 0, count: gpu.count, texture: null });
         continue;
       }
-      if (
-        chunk.mesh.kind === "water" &&
-        !chunk.mesh.appearance?.spans.some((span) => span.overlay)
-      ) {
+      if (kind === "water" && !chunk.mesh.appearance?.spans.some((span) => span.overlay)) {
         queueWater(chunk, gpu, 0, gpu.count, ranges);
         draws++;
         continue;
@@ -1656,7 +1654,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         }
       }
       const surface =
-        foliage || chunk.mesh.kind === "navigation"
+        foliage || kind === "navigation"
           ? 0
           : lodFill
             ? objectReceiver
@@ -1664,7 +1662,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
               ? aggregateReceiver
               : ground || fallback
                 ? terrainReceiver
-                : chunk.mesh.kind === "road"
+                : kind === "road"
                   ? groundReceiver
                   : objectReceiver;
       const coverage = skylineCoverage.get(chunk),
@@ -1714,7 +1712,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
           legacyGl?.stencilOp(legacyGl.KEEP, legacyGl.KEEP, legacyGl.REPLACE);
         } else legacyGl?.disable(legacyGl.STENCIL_TEST);
       }
-      const offsetSkyline = chunk.mesh.kind === "skyline" && !lodFill;
+      const offsetSkyline = skylineMesh && !lodFill;
       if (offsetSkyline !== skyline) {
         skyline = offsetSkyline;
         if (skyline) {
@@ -1763,7 +1761,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         drawBatch = gpu.instanceMode;
         legacyGl?.uniform1i(instanced, drawBatch);
       }
-      if (chunk.mesh.kind === "navigation") {
+      if (kind === "navigation") {
         if (preview) {
           if (preview.draw(chunk.mesh, 0, gpu.count, null, false, false, "navigation"))
             navigationDraws++;
