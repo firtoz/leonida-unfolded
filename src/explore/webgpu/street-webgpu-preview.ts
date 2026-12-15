@@ -8,7 +8,10 @@ import { StreetWebgpuPipelineTimer } from "./street-webgpu-pipeline-timer";
 import type { TerrainTableMaterial, TerrainTableTexture } from "./street-webgpu-terrain-table.hot";
 import type { StreetWebgpuTerrainInputs } from "./street-webgpu-terrain";
 import type { StreetSceneDraws } from "../inspection/street-draw-chart";
-import type { StreetTerrainRoadRow } from "./street-webgpu-terrain-batch.hot";
+import type {
+  StreetTerrainIndexRange,
+  StreetTerrainRoadRow,
+} from "./street-webgpu-terrain-batch.hot";
 import { StreetFrameInspector } from "../inspection/street-frame-inspector";
 import { StreetFrameInspectorTextureReader } from "../inspection/street-frame-inspector-texture";
 import { StreetWebgpuMeshMap } from "./street-webgpu-mesh-map";
@@ -185,16 +188,21 @@ export class StreetWebgpuPreview {
   overviewBatch?: {
     frame: number;
     origin: readonly [number, number, number];
-    blocks: Map<StreetChunk, { base: number; row: number }>;
+    blocks: Map<StreetChunk, { base: number; row: number; first?: number; mask?: number }>;
     vertices: GPUBuffer;
     tileIds: GPUBuffer;
     indices: GPUBuffer;
-    indexScratch?: Uint32Array<ArrayBuffer>;
+    indexCount: number;
     coverage: GPUBuffer;
+    coverageData: ArrayBuffer;
     group: GPUBindGroup;
     vertexCount: number;
     geometryBytes: number;
-    draw?: { meshes: readonly StreetChunk[]; masks: readonly number[]; count: number };
+    draw?: {
+      meshes: readonly StreetChunk[];
+      masks: readonly number[];
+      ranges: readonly StreetTerrainIndexRange[];
+    };
   };
   readonly terrainTableBatches = new Set<ResidentTerrainTable>();
   terrainTableRebuilt = false;
@@ -402,6 +410,7 @@ export class StreetWebgpuPreview {
         inputs: StreetWebgpuTerrainInputs;
         sources: { handle: StreetTextureHandle; diffuse: GpuDiffuse }[];
         control?: GpuDiffuse;
+        checkedFrame: number;
       };
       group: GPUBindGroup;
     }[]

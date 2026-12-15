@@ -30,10 +30,10 @@ test("terrain runs find every reusable block once and keep retirement order", ()
     ({
       frame: 4,
       inputs,
-      blocks: inputs.map((input) => ({ input })),
+      byVertices: new Map(inputs.map((input) => [input.vertices, new Map()])),
       origin: [...origin],
       surfaceSampler: sampler,
-    }) as ResidentTerrainTable;
+    }) as unknown as ResidentTerrainTable;
   const a = makeTable(first, second, first);
   const b = makeTable(second, first);
   const c = makeTable(first);
@@ -71,7 +71,13 @@ test("terrain at the table copy threshold still submits every layer in order", (
   globalThis.GPUBufferUsage = { COPY_SRC: 1 } as typeof GPUBufferUsage;
   try {
     const submitted: number[] = [];
-    const vertex = { usage: GPUBufferUsage.COPY_SRC };
+    let sourceChecks = 0;
+    const vertex = {
+      get usage() {
+        sourceChecks++;
+        return GPUBufferUsage.COPY_SRC;
+      },
+    };
     const state = {
       terrainTableTextureBytes: layout.textureCopyThresholdBytes,
       terrainTableBatches: new Set(),
@@ -98,6 +104,7 @@ test("terrain at the table copy threshold still submits every layer in order", (
     streetWebgpuTerrainPassesHot.drawPartialTerrainCellBatch.call(state, draws, true);
     assert.deepEqual(submitted, [0, 3, 6]);
     assert.equal(state.terrainTableBatches.size, 0);
+    assert.equal(sourceChecks, 0);
   } finally {
     if (original) globalThis.GPUBufferUsage = original;
     else Reflect.deleteProperty(globalThis, "GPUBufferUsage");
@@ -125,12 +132,12 @@ test("terrain table updates preserve primitive order and separate material rows"
   const plan = planTerrainTable([first, second], tableLimits);
   assert.ok(plan);
   const output = new Uint32Array(6);
-  assert.equal(updateTerrainTableIndices(output, plan.blocks, [second, first]), 6);
+  assert.equal(updateTerrainTableIndices(output, plan, [second, first]), 6);
   assert.deepEqual([...output], [3, 4, 5, 0, 2, 1]);
-  assert.equal(updateTerrainTableIndices(output, plan.blocks, [second]), 3);
-  assert.equal(updateTerrainTableIndices(output, plan.blocks, [{ ...first, first: 6 }]), undefined);
+  assert.equal(updateTerrainTableIndices(output, plan, [second]), 3);
+  assert.equal(updateTerrainTableIndices(output, plan, [{ ...first, first: 6 }]), undefined);
   assert.equal(
-    updateTerrainTableIndices(output, plan.blocks, [{ ...first, material: material() }]),
+    updateTerrainTableIndices(output, plan, [{ ...first, material: material() }]),
     undefined,
   );
 });
@@ -140,7 +147,14 @@ test("resident texture banks retain layer addresses for reordered subsets", () =
   const b = { texture: {} as GPUTexture, mip: 0 };
   const resident = { texture: {} as GPUTexture, sources: [b, a], bytes: 8 };
   const words = new Uint32Array(streetWebgpuLayeredMaterialFloats);
-  const input = { material: { words, textures: [a] } } as TerrainTableInput;
+  const input: TerrainTableInput = {
+    mesh: {} as TerrainTableInput["mesh"],
+    first: 0,
+    count: 3,
+    vertices: {} as GPUBuffer,
+    material: { words, textures: [a] },
+    projected: false,
+  };
   const plan = planTerrainTable([], tableLimits);
   assert.ok(plan);
   plan.banks.push({ width: 1, height: 1, mips: 1, format: "rgba8unorm", textures: [a], bytes: 4 });
@@ -175,9 +189,11 @@ test("mixed culling modes keep separate metadata blocks for the same material", 
   assert.equal(plan.blocks.length, 2);
   assert.equal(plan.blocks[0].row, plan.blocks[1].row);
   const output = new Uint32Array(6);
-  assert.equal(updateTerrainTableIndices(output, plan.blocks, [first, second]), 6);
+  assert.equal(updateTerrainTableIndices(output, plan, [first, second]), 6);
   assert.deepEqual([...output], [0, 1, 2, 5, 4, 3]);
-  assert.equal(updateTerrainTableIndices(output, plan.blocks.slice(0, 1), [second]), undefined);
+  const single = planTerrainTable([first], tableLimits);
+  assert.ok(single);
+  assert.equal(updateTerrainTableIndices(output, single, [second]), undefined);
 });
 
 test("road and terrain rows retain shader modes and sampler flags in one table", () => {

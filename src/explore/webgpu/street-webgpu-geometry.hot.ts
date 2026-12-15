@@ -327,7 +327,10 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
       request?.indices ??
       device.createBuffer({
         size: indexBytes,
-        usage: GPUBufferUsage.INDEX | (writeIndices ? GPUBufferUsage.COPY_DST : 0),
+        usage:
+          GPUBufferUsage.INDEX |
+          (writeIndices ? GPUBufferUsage.COPY_DST : 0) |
+          (mesh.kind === "terrain" ? GPUBufferUsage.COPY_SRC : 0),
         mappedAtCreation: !writeIndices,
       });
     if (request?.indices && indexData.byteLength !== indexBytes) {

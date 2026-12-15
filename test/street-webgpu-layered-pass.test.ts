@@ -5,16 +5,24 @@ import type { StreetWebgpuTerrainInputs } from "../src/explore/webgpu/street-web
 import type { StreetTextureHandle } from "../src/explore/materials/street-texture-handle";
 import type { StreetChunk } from "../src/explore/assets/street-mesh";
 
+const material: StreetWebgpuTerrainInputs["material"] = {
+  textures: [],
+  primary: [1, 1, 0, 0],
+  heightGain: [1, 1, 1, 1],
+  heightBias: [0, 0, 0, 0],
+  powers: [1, 1, 1, 1],
+};
+
 test("layered terrain reuses resident groups until a source, mip or inspection changes", () => {
   const colors = Array.from({ length: 4 }, () => ({ webgl: null }));
   const normal = { webgl: null };
-  const inputs = {
-    material: {},
+  const inputs: StreetWebgpuTerrainInputs = {
+    material,
     colors,
     normals: [normal],
     maskClamp: true,
     vertexTint: false,
-  } as StreetWebgpuTerrainInputs;
+  };
   const textures = new Map<StreetTextureHandle, { surfaceFrame: number }>(
     colors.map((key) => [key, { surfaceFrame: 0 }]),
   );
@@ -24,6 +32,7 @@ test("layered terrain reuses resident groups until a source, mip or inspection c
   let touches = 0;
   let promote: StreetTextureHandle | undefined;
   const groups: object[] = [];
+  let checks = 0;
   const preview = {
     ...streetWebgpuLayeredPassHot,
     pass: {},
@@ -32,7 +41,13 @@ test("layered terrain reuses resident groups until a source, mip or inspection c
     inspection: { active: false },
     terrainPipelines: new Set(["terrain"]),
     textureFirstMip: () => mip,
-    textures,
+    textures: {
+      has: (handle: StreetTextureHandle) => textures.has(handle),
+      get(handle: StreetTextureHandle) {
+        checks++;
+        return textures.get(handle);
+      },
+    },
     layeredMaterials,
     useTextureInput: (handle?: StreetTextureHandle) => !handle || textures.has(handle),
     textureForDraw(handle: StreetTextureHandle) {
@@ -67,6 +82,7 @@ test("layered terrain reuses resident groups until a source, mip or inspection c
   assert.equal(preparations, 2);
   textures.set(normal, { surfaceFrame: 0 });
   assert.ok(draw());
+  checks = 0;
   preview.frame++;
   assert.ok(draw());
   assert.equal(preparations, 3);
@@ -76,9 +92,11 @@ test("layered terrain reuses resident groups until a source, mip or inspection c
 
   assert.ok(draw());
   assert.equal(touches, 5);
+  assert.equal(checks, 0);
   textures.delete(colors[3]);
   preview.textureInputChangeFrame = preview.frame;
   assert.equal(draw(), false);
+  assert.ok(checks > 0);
   assert.equal(touches, 5);
   textures.set(colors[3], { surfaceFrame: 0 });
   assert.ok(draw());
@@ -98,14 +116,26 @@ test("terrain controls follow the surface layers and an arriving normal refreshe
   const control = { webgl: null };
   const normal = { webgl: null };
   const colors = Array.from({ length: 4 }, () => ({ webgl: null }));
-  const inputs = {
-    material: { surfaceNormal: {}, parallax: {} },
+  const inputs: StreetWebgpuTerrainInputs = {
+    material: {
+      ...material,
+      surfaceNormal: {
+        texture: "normal",
+        uv: 1,
+        repeat: true,
+        inset: false,
+        usePrimary: false,
+        transform: [1, 1, 0, 0],
+        strengths: [1, 1, 1, 1],
+      },
+      parallax: { control: "control", center: [0, 0, 0, 0], depthScale: [1, 1, 1, 1] },
+    },
     colors,
     surfaceNormal: normal,
     parallaxControl: control,
     maskClamp: false,
     vertexTint: false,
-  } as StreetWebgpuTerrainInputs;
+  };
   const image = () => ({ texture: { createView: () => ({}) }, view: {}, surfaceFrame: 0 });
   const textures = new Map<StreetTextureHandle, ReturnType<typeof image>>(
     [...colors, control].map((key) => [key, image()]),

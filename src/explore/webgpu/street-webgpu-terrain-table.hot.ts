@@ -77,25 +77,27 @@ function terrainRangeExtent({ mesh, first, count }: TerrainTableInput) {
   return extent;
 }
 
+export function sameTerrainTableInput(a: TerrainTableInput, b: TerrainTableInput) {
+  return (
+    a.mesh === b.mesh &&
+    a.first === b.first &&
+    a.count === b.count &&
+    a.vertices === b.vertices &&
+    a.road === b.road &&
+    a.material === b.material &&
+    a.projected === b.projected &&
+    Boolean(a.singleSided) === Boolean(b.singleSided)
+  );
+}
+
 export function terrainTableMatches(
   previous: readonly TerrainTableInput[],
   next: readonly TerrainTableInput[],
+  prefix = false,
 ) {
   return (
-    previous.length === next.length &&
-    previous.every((a, i) => {
-      const b = next[i];
-      return (
-        a.mesh === b.mesh &&
-        a.first === b.first &&
-        a.count === b.count &&
-        a.vertices === b.vertices &&
-        a.road === b.road &&
-        a.material === b.material &&
-        a.projected === b.projected &&
-        Boolean(a.singleSided) === Boolean(b.singleSided)
-      );
-    })
+    (prefix ? previous.length <= next.length : previous.length === next.length) &&
+    previous.every((a, i) => sameTerrainTableInput(a, next[i]))
   );
 }
 
@@ -107,6 +109,10 @@ function materialTextureAt(material: TerrainTableMaterial, slot: number) {
 
 function sameTerrainTableTexture(a: TerrainTableTexture, b: TerrainTableTexture) {
   return a.texture === b.texture && a.mip === b.mip && (a.layer ?? 0) === (b.layer ?? 0);
+}
+
+function terrainBlockKey(row: number, projected: boolean, singleSided?: boolean) {
+  return row * 4 + Number(projected) * 2 + Number(Boolean(singleSided));
 }
 
 export function planTerrainTable(
@@ -198,7 +204,7 @@ export function planTerrainTable(
     }
     let materialBlocks = byVertices.get(input.vertices);
     if (!materialBlocks) byVertices.set(input.vertices, (materialBlocks = new Map()));
-    const key = row * 4 + Number(input.projected) * 2 + Number(Boolean(input.singleSided));
+    const key = terrainBlockKey(row, input.projected, input.singleSided);
     let block = materialBlocks.get(key);
     if (!block) {
       block = { input, row, atlas, low: Infinity, high: -1, offset: 0 };
@@ -238,6 +244,8 @@ export function planTerrainTable(
   return {
     banks,
     blocks,
+    byVertices,
+    materials,
     draws,
     origins,
     table,
@@ -250,6 +258,7 @@ export function planTerrainTable(
 
 export type TerrainTablePlan = NonNullable<ReturnType<typeof planTerrainTable>>;
 export type TerrainTableAllocation = ReturnType<typeof uploadTerrainTable>;
+type TerrainTableIndex = Pick<TerrainTablePlan, "materials" | "byVertices">;
 type ResidentTextureBank = { texture: GPUTexture; sources: TerrainTableTexture[]; bytes: number };
 
 export function reuseTerrainTableBanks(
@@ -398,39 +407,56 @@ export function uploadTerrainTable(
     origins,
     textures,
     banks,
-    blocks: plan.blocks,
+    byVertices: plan.byVertices,
+    materials: plan.materials,
   };
+}
+
+// Keep the plan's two lookups with the immutable vertex allocation. They
+// distinguish projection and culling variants that share a material row.
+export function residentTerrainTableBlock(
+  table: TerrainTableIndex,
+  vertices: GPUBuffer,
+  material: TerrainTableMaterial,
+  projected: boolean,
+  singleSided?: boolean,
+) {
+  const row = table.materials.get(material);
+  if (row === undefined) return;
+  return table.byVertices.get(vertices)?.get(terrainBlockKey(row, projected, singleSided));
 }
 
 // Repack just the selected indices if their original vertices and material rows
 // are already resident. The order of primitives is the order of the current draws.
 export function updateTerrainTableIndices(
   output: Uint32Array,
-  blocks: readonly TerrainTableBlock[],
+  table: TerrainTableIndex,
   inputs: readonly TerrainTableInput[],
+  start = 0,
+  end = inputs.length,
 ) {
   const selected: TerrainTableBlock[] = [];
   let next = 0;
-  for (const input of inputs) {
+  for (let i = start; i < end; i++) {
+    const input = inputs[i];
     if (next + input.count > output.length) return;
-    const block = blocks.find(
-      ({ input: source }) =>
-        source.mesh === input.mesh &&
-        source.vertices === input.vertices &&
-        source.road === input.road &&
-        source.material === input.material &&
-        source.projected === input.projected &&
-        Boolean(source.singleSided) === Boolean(input.singleSided),
+    const block = residentTerrainTableBlock(
+      table,
+      input.vertices,
+      input.material,
+      input.projected,
+      input.singleSided,
     );
-    if (!block) return;
+    if (!block || block.input.mesh !== input.mesh || block.input.road !== input.road) return;
     const { low, high } = terrainRangeExtent(input);
     if (low < block.low || high > block.high) return;
     selected.push(block);
     next += input.count;
   }
   next = 0;
-  for (const [at, input] of inputs.entries()) {
-    const block = selected[at];
+  for (let at = start; at < end; at++) {
+    const input = inputs[at];
+    const block = selected[at - start];
     for (let i = input.first; i < input.first + input.count; i++) {
       const index = input.mesh.indices[i];
       output[next++] = block.offset + index - block.low;

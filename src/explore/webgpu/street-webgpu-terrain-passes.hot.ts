@@ -1,11 +1,12 @@
 import {
   planTerrainTable,
+  residentTerrainTableBlock,
   reuseTerrainTableBanks,
+  sameTerrainTableInput,
   terrainTableMatches,
   uploadTerrainTable,
   updateTerrainTableIndices,
   type TerrainTableInput,
-  type TerrainTableMaterial,
 } from "./street-webgpu-terrain-table.hot";
 import {
   copyTerrainArrayLayer,
@@ -16,12 +17,21 @@ import {
   planTerrainCellBatch,
   planSeabedGeometryBatch,
   residentTerrainBlock,
+  sameTerrainCellInput,
   terrainBatchMatches,
+  terrainCellIndexCount,
   uploadTerrainCellBatch,
   type StreetTerrainBatchInput,
   type StreetTerrainCellBatch,
   type StreetTerrainIndexRange,
 } from "./street-webgpu-terrain-batch.hot";
+import {
+  sameTerrainIndexRange,
+  terrainIndexPatch,
+  terrainIndexScratch,
+  terrainRangeCount,
+  writeTerrainIndexPatch,
+} from "./street-webgpu-terrain-indices.hot";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import type { StreetChunk } from "../assets/street-mesh";
 import {
@@ -73,10 +83,10 @@ export class TerrainTableRuns {
       for (const batch of terrainTableBatches) {
         if (batch.frame === frame || !batch.origin.every((value, i) => value === worldOrigin[i]))
           continue;
-        for (const { input } of batch.blocks) {
-          const matches = this.byVertices.get(input.vertices);
-          if (!matches) this.byVertices.set(input.vertices, [batch]);
-          else if (matches[matches.length - 1] !== batch) matches.push(batch);
+        for (const vertices of batch.byVertices.keys()) {
+          const matches = this.byVertices.get(vertices);
+          if (!matches) this.byVertices.set(vertices, [batch]);
+          else matches.push(batch);
         }
       }
     }
@@ -109,6 +119,39 @@ export class TerrainTableRuns {
         return batch;
     }
   }
+}
+
+function drawResidentOverview(
+  preview: StreetWebgpuPreview,
+  batch: NonNullable<StreetWebgpuPreview["overviewBatch"]>,
+) {
+  const pass = preview.pass!;
+  const setup = preview.overviewBatchPipeline!;
+  const { meshes, ranges } = batch.draw!;
+  batch.frame = preview.frame;
+  preview.bindInteriorClip(pass, 0);
+  if (setup.pipeline !== preview.pipeline) pass.setPipeline((preview.pipeline = setup.pipeline));
+  pass.setVertexBuffer(0, batch.vertices);
+  preview.bindAuxiliaryVertexBuffer(pass, 1, batch.tileIds);
+  pass.setIndexBuffer(batch.indices, "uint32");
+  preview.boundGeometry = undefined;
+  preview.bindDrawSurface(pass, preview.fallback.group, surfacesByKind.overview.reference);
+  pass.setBindGroup(overviewBatch.coverageGroup, batch.group);
+  preview.roadGroup = undefined;
+  for (const { first, count } of ranges) {
+    preview.inspection?.describe(
+      { kind: "terrain", id: `overview batch · ${meshes.length} tiles` },
+      "overview fill",
+      [],
+    );
+    pass.drawIndexed(count, 1, first);
+    preview.inspection?.endDraw();
+    if (preview.sceneDraws) preview.sceneDraws.terrain++;
+  }
+  if (preview.terrainDebugDraws)
+    for (const mesh of meshes) preview.terrainDebugDraws.encoding.add(mesh);
+  preview.ready = true;
+  return true;
 }
 
 export interface StreetWebgpuTerrainPassesHotMethods {
@@ -399,10 +442,42 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       return report("Sector-page material needs a separate draw");
     if (!allowBuild && !this.terrainTableBatches.size)
       return report("No resident table during movement or loading");
+    // This method runs again at each unbatched draw. When new tables are
+    // paused, rule out a miss before walking the entire remaining suffix.
+    const blocked = !allowBuild
+      ? "Rebuild paused during movement or loading"
+      : this.terrainTableTextureBytes >= terrainTable.textureCopyThresholdBytes
+        ? "Terrain table copy budget in use"
+        : this.textureUploadBytes
+          ? "Table build deferred while scene textures upload"
+          : undefined;
+    const surfaceSampler =
+      first.kind === "layered" ? first.bindings.surfaceSampler : this.roadSurfaceSampler;
+    const firstVertices = first.kind === "layered" ? first.geometry.vertices : first.vertices;
+    const reusable = runs.candidates(firstVertices, surfaceSampler);
+    if (blocked) {
+      if (!reusable.length) return report(blocked);
+      // A new first row cannot match the identity of any resident material.
+      const row =
+        first.kind === "layered"
+          ? first.bindings.tableRows?.get(first.material.texture)
+          : this.projectedRoadTableRows.get(first.road!)?.get(first.texture)?.get(first.mip);
+      if (
+        !row ||
+        !reusable.some((entry) =>
+          residentTerrainTableBlock(
+            entry,
+            firstVertices,
+            row,
+            first.atlasIndex !== 0,
+            first.singleSided,
+          ),
+        )
+      )
+        return report(blocked);
+    }
     const compatible: (PreparedLayeredTerrain | PendingTerrainDraw)[] = [];
     const detailIndex = streetWebgpuRoadDetailArrayBinding - 1;
-    let boundSurfaceSampler: GPUSampler | undefined;
-    let hasProjectedRoad = false;
     for (let i = start; i < draws.length; i++) {
       const input = draws[i];
       if (input.kind === "fallback") break;
@@ -418,10 +493,9 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
           if (
             !vertices ||
             !(vertices.usage & GPUBufferUsage.COPY_SRC) ||
-            (boundSurfaceSampler && boundSurfaceSampler !== this.roadSurfaceSampler)
+            surfaceSampler !== this.roadSurfaceSampler
           )
             break;
-          hasProjectedRoad = true;
         }
       } else {
         const next = input.bindings;
@@ -431,25 +505,17 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
           input.count % 3 ||
           !(input.geometry.road!.usage & GPUBufferUsage.COPY_SRC) ||
           !(input.geometry.vertices.usage & GPUBufferUsage.COPY_SRC) ||
-          (hasProjectedRoad && next.surfaceSampler !== this.roadSurfaceSampler) ||
-          (boundSurfaceSampler && next.surfaceSampler !== boundSurfaceSampler) ||
+          next.surfaceSampler !== surfaceSampler ||
           (nextDetail !== this.emptyDetailArray && !this.terrainTableDetailSources.has(nextDetail))
         )
           break;
-        boundSurfaceSampler ??= next.surfaceSampler;
       }
       compatible.push(input);
     }
-    const surfaceSampler = boundSurfaceSampler ?? this.roadSurfaceSampler;
     if (compatible.length < 2 || (includeBase && compatible.length !== draws.length - start))
       return report("No contiguous compatible terrain run");
     const inputs: TerrainTableInput[] = [];
     const inputEnds: number[] = [];
-    const materialRows: {
-      bindings: LayeredTerrainBindings;
-      texture: GPUTexture;
-      row: TerrainTableMaterial;
-    }[] = [];
     for (const draw of compatible) {
       if (draw.kind === "batch") {
         let rows = this.ordinaryTerrainTableRows;
@@ -502,11 +568,19 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       const texture = draw.material.texture;
       let row = draw.bindings.tableRows?.get(texture);
       if (!row) {
-        row = materialRows.find(
-          (entry) =>
-            entry.texture === texture &&
-            this.sameLayeredTerrainBindings(entry.bindings, draw.bindings),
-        )?.row;
+        // Equivalent bindings share a row. Only a cold binding needs to
+        // search this run, so warm runs need no temporary material list.
+        for (let i = 0; i < inputEnds.length; i++) {
+          const previous = compatible[i];
+          if (
+            previous.kind === "layered" &&
+            previous.material.texture === texture &&
+            this.sameLayeredTerrainBindings(previous.bindings, draw.bindings)
+          ) {
+            row = inputs[inputEnds[i] - 1].material;
+            break;
+          }
+        }
         if (!row) {
           const textures = draw.bindings.views.map((view, i) =>
             i === detailIndex ? { texture, mip: 0 } : this.terrainTableSources.get(view),
@@ -538,8 +612,6 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
         }
         (draw.bindings.tableRows ??= new WeakMap()).set(texture, row);
       }
-      if (!materialRows.some((entry) => entry.row === row))
-        materialRows.push({ bindings: draw.bindings, texture, row });
       inputs.push({
         mesh: draw.mesh,
         first: draw.first,
@@ -554,7 +626,6 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
     }
     // Each run keeps its own index buffer until submission. Queue writes to an
     // earlier run's buffer would be visible to both draws in this command buffer.
-    const reusable = runs.candidates(inputs[0].vertices, surfaceSampler);
     let batch =
       reusable.find((entry) => terrainTableMatches(entry.inputs, inputs)) ??
       reusable.find((entry) => this.updateTerrainTableDraw(entry, inputs));
@@ -565,11 +636,7 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       for (const entry of reusable) {
         if (entry.inputs.length >= inputs.length) continue;
         const drawCount = inputEnds.indexOf(entry.inputs.length) + 1;
-        if (
-          drawCount <= prefixLength ||
-          !terrainTableMatches(entry.inputs, inputs.slice(0, entry.inputs.length))
-        )
-          continue;
+        if (drawCount <= prefixLength || !terrainTableMatches(entry.inputs, inputs, true)) continue;
         batch = entry;
         prefixLength = drawCount;
       }
@@ -582,13 +649,7 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       return this.drawTerrainTableRun(draws.slice(0, start + length), start, runs);
     };
     if (!batch) {
-      if (!allowBuild) return report("Rebuild paused during movement or loading");
-      // Material arrays duplicate resident textures. Leave room for new
-      // scene textures by drawing further runs with their original bindings.
-      if (this.terrainTableTextureBytes >= terrainTable.textureCopyThresholdBytes)
-        return report("Terrain table copy budget in use");
-      if (this.textureUploadBytes)
-        return report("Table build deferred while scene textures upload");
+      if (blocked) return report(blocked);
       // An obsolete allocation for this same run can be replaced without
       // disturbing any of the draws that already referenced a table.
       const replace = runs.replacement(inputs[0], surfaceSampler);
@@ -773,20 +834,28 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
   },
 
   updateTerrainTableDraw(batch: ResidentTerrainTable, inputs: readonly TerrainTableInput[]) {
-    const words = inputs.reduce((sum, input) => sum + input.count, 0);
-    const bytes = words * Uint32Array.BYTES_PER_ELEMENT;
-    if (
-      bytes > batch.indices.size ||
-      this.geometryUploadBytes + bytes > streetWebgpuGeometryUploadBytesPerFrame
-    )
-      return;
-    batch.indexScratch ??= new Uint32Array(batch.indices.size / Uint32Array.BYTES_PER_ELEMENT);
-    const count = updateTerrainTableIndices(batch.indexScratch, batch.blocks, inputs);
-    if (count === undefined) return;
-    this.device.queue.writeBuffer(batch.indices, 0, batch.indexScratch, 0, count);
-    this.geometryUploadBytes += bytes;
+    const indexCount = inputs.reduce((sum, input) => sum + input.count, 0);
+    const word = Uint32Array.BYTES_PER_ELEMENT;
+    if (indexCount * word > batch.indices.size || batch.frame === this.frame) return;
+    const patch = terrainIndexPatch(
+      batch.inputs,
+      batch.indexCount,
+      inputs,
+      indexCount,
+      sameTerrainTableInput,
+      terrainRangeCount,
+    );
+    if (patch.count) {
+      const bytes = patch.count * word;
+      if (this.geometryUploadBytes + bytes > streetWebgpuGeometryUploadBytesPerFrame) return;
+      const scratch = terrainIndexScratch(batch, patch.count);
+      const count = updateTerrainTableIndices(scratch, batch, inputs, patch.start, patch.end);
+      if (count === undefined) return;
+      this.device.queue.writeBuffer(batch.indices, patch.offset * word, scratch, 0, count);
+      this.geometryUploadBytes += bytes;
+    }
     batch.inputs = inputs;
-    batch.indexCount = count;
+    batch.indexCount = indexCount;
     batch.indexRevision++;
     return true;
   },
@@ -891,24 +960,32 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
     inputs: readonly StreetTerrainBatchInput[],
   ) {
     if (!batch.indexInputsDirty && terrainBatchMatches(batch.inputs, inputs)) return batch;
-    const remap: { base: number; input: StreetTerrainBatchInput }[] = [];
-    let indexCount = 0;
-    for (const input of inputs) {
-      const block = residentTerrainBlock(batch.vertexBlocks, input);
-      if (!block) return;
-      remap.push({ base: block.offset - block.first, input });
-      for (const range of input.ranges) indexCount += range.count;
+    const word = Uint32Array.BYTES_PER_ELEMENT;
+    const indexCount = inputs.reduce((sum, input) => sum + terrainCellIndexCount(input), 0);
+    if (indexCount * word > batch.indices.size || batch.lastFrame === this.frame) return;
+    const patch = terrainIndexPatch(
+      batch.indexInputsDirty ? undefined : batch.inputs,
+      batch.indexCount,
+      inputs,
+      indexCount,
+      sameTerrainCellInput,
+      terrainCellIndexCount,
+    );
+    if (patch.count) {
+      const bytes = patch.count * word;
+      if (this.geometryUploadBytes + bytes > streetWebgpuGeometryUploadBytesPerFrame) return;
+      const remap: { base: number; input: StreetTerrainBatchInput }[] = [];
+      for (let i = patch.start; i < patch.end; i++) {
+        const input = inputs[i];
+        const block = residentTerrainBlock(batch.vertexBlocks, input);
+        if (!block) return;
+        remap.push({ base: block.offset - block.first, input });
+      }
+      const scratch = terrainIndexScratch(batch, patch.count);
+      packTerrainBatchIndices(scratch, remap);
+      this.device.queue.writeBuffer(batch.indices, patch.offset * word, scratch, 0, patch.count);
+      this.geometryUploadBytes += bytes;
     }
-    const bytes = indexCount * Uint32Array.BYTES_PER_ELEMENT;
-    if (
-      bytes > batch.indices.size ||
-      this.geometryUploadBytes + bytes > streetWebgpuGeometryUploadBytesPerFrame
-    )
-      return;
-    batch.indexScratch ??= new Uint32Array(batch.indices.size / Uint32Array.BYTES_PER_ELEMENT);
-    packTerrainBatchIndices(batch.indexScratch, remap);
-    this.device.queue.writeBuffer(batch.indices, 0, batch.indexScratch, 0, indexCount);
-    this.geometryUploadBytes += bytes;
     batch.inputs = inputs;
     batch.indexCount = indexCount;
     batch.indexRevision++;
@@ -1015,6 +1092,7 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       const updated = this.updateTerrainCellBatchIndices(previous, inputs);
       if (updated) return updated;
     }
+    if (previous?.lastFrame === this.frame) return;
     if (!allowBuild || this.textureUploadBytes || this.geometryUploadBytes) return;
     const plan = planTerrainCellBatch(inputs);
     if (!plan) return;
@@ -1239,27 +1317,32 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
     slot: "terrainIndices" | "fillIndices",
   ) {
     const previous = geometry[slot];
-    if (
-      previous &&
-      previous.ranges.length === ranges.length &&
-      ranges.every(
-        ({ first, count }, i) =>
-          first === previous.ranges[i].first && count === previous.ranges[i].count,
-      )
-    ) {
-      previous.frame = this.frame;
-      return previous.buffer;
+    const indexBytes = mesh.indices.BYTES_PER_ELEMENT;
+    const word = Uint32Array.BYTES_PER_ELEMENT;
+    const bytes = Math.ceil((count * indexBytes) / word) * word;
+    const reuse = previous && previous.buffer.size >= bytes ? previous : undefined;
+    const patch = terrainIndexPatch(
+      reuse?.ranges,
+      reuse?.count ?? 0,
+      ranges,
+      count,
+      sameTerrainIndexRange,
+      terrainRangeCount,
+      word / indexBytes,
+    );
+    // A prefix can share the current buffer, even after a longer draw in
+    // this frame. Keep the full range list so it can serve both selections.
+    if (reuse && !patch.count) {
+      reuse.frame = this.frame;
+      return reuse.buffer;
     }
-    // A submitted range can keep using the original index buffer. Avoid
-    // rewriting packed indices once another draw in this frame uses them.
     const fill = slot === "fillIndices";
     if (previous?.frame === this.frame || (fill && !this.terrainBatchesMayBuild)) return;
-    const indexBytes = mesh.indices.BYTES_PER_ELEMENT;
-    const bytes = Math.ceil((count * indexBytes) / 4) * 4;
-    const uploadBytes = this.geometryUploadBytes + bytes;
+    const patchBytes = Math.ceil((patch.count * indexBytes) / word) * word;
+    const uploadBytes = this.geometryUploadBytes + patchBytes;
     if (fill && uploadBytes > streetWebgpuGeometryUploadBytesPerFrame) return;
-    let buffer = previous?.buffer;
-    if (!buffer || buffer.size < bytes) {
+    let buffer = reuse?.buffer;
+    if (!buffer) {
       // This buffer is optional. Do not evict scene geometry to make room.
       if (
         this.geometryBytes + bytes > this.residency.geometryBytes ||
@@ -1277,22 +1360,16 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
         this.geometryBytes -= previous.buffer.size;
       }
     } else if (fill) this.geometryUploadBytes = uploadBytes;
-    const indices = new Uint8Array(bytes);
-    let offset = 0;
-    for (const range of ranges) {
-      const size = range.count * indexBytes;
-      indices.set(
-        new Uint8Array(
-          mesh.indices.buffer,
-          mesh.indices.byteOffset + range.first * indexBytes,
-          size,
-        ),
-        offset,
-      );
-      offset += size;
-    }
-    this.device.queue.writeBuffer(buffer, 0, indices);
-    geometry[slot] = { buffer, ranges, frame: this.frame };
+    writeTerrainIndexPatch(
+      this.device,
+      () => (this.mipEncoder ??= this.device.createCommandEncoder({ label: "Explore uploads" })),
+      buffer,
+      geometry.indices,
+      mesh.indices,
+      ranges,
+      patch,
+    );
+    geometry[slot] = { buffer, ranges, count, frame: this.frame };
     return buffer;
   },
 
@@ -1412,18 +1489,43 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
     const vertexCountOf = (mesh: StreetChunk) => mesh.vertices.length / 4;
     let batch = this.overviewBatch;
     if (batch?.frame === this.frame) return false;
-    const indices = meshes.reduce((sum, mesh) => sum + mesh.indices.length, 0);
-    const indexSize = indices * indexBytes;
-    let missing = meshes.filter((mesh) => !batch?.blocks.has(mesh));
-    const fits =
+    const previous = batch?.draw;
+    const sameOrigin = batch?.origin.every((value, axis) => value === this.worldOrigin[axis]);
+    const sameSelection =
+      sameOrigin &&
+      previous?.meshes.length === meshes.length &&
+      meshes.every((mesh, i) => mesh === previous.meshes[i]);
+    if (batch && sameSelection && masks.every((mask, i) => mask === previous.masks[i]))
+      return drawResidentOverview(this, batch);
+    const rowBytes = overviewBatch.coverageStrideBytes;
+    let missing: StreetChunk[] = [];
+    const gaps: StreetChunk[] = [];
+    if (batch && sameOrigin && !sameSelection) {
+      for (const mesh of meshes) {
+        const block = batch.blocks.get(mesh);
+        if (!block) missing.push(mesh);
+        if (block?.first === undefined) gaps.push(mesh);
+      }
+    }
+    const resident =
       batch &&
-      batch.origin.every((value, axis) => value === this.worldOrigin[axis]) &&
+      sameOrigin &&
       batch.vertexCount + missing.reduce((sum, mesh) => sum + vertexCountOf(mesh), 0) <=
         batch.vertices.size / stride &&
-      (batch.blocks.size + missing.length) * overviewBatch.coverageStrideBytes <=
-        batch.coverage.size &&
-      indexSize <= batch.indices.size;
-    if (!fits) missing = [...meshes];
+      (batch.blocks.size + missing.length) * rowBytes <= batch.coverage.size
+        ? batch
+        : undefined;
+    // If a dense tile exhausts index space first, drop inactive index spans.
+    // Keep the vertex blocks and masks even if their sources were evicted.
+    const gapBytes = gaps.reduce((sum, mesh) => sum + mesh.indices.length * indexBytes, 0);
+    const repack = !resident || resident.indexCount * indexBytes + gapBytes > resident.indices.size;
+    const indexTiles = repack ? meshes : gaps;
+    const indexSize = repack
+      ? meshes.reduce((sum, mesh) => sum + mesh.indices.length * indexBytes, 0)
+      : gapBytes;
+    const retained = resident && indexSize <= resident.indices.size ? resident : undefined;
+    if (!retained) missing = [...meshes];
+    if (indexTiles.length > 1 && new Set(indexTiles).size !== indexTiles.length) return false;
     const sources: { mesh: StreetChunk; vertices: GPUBuffer; count: number }[] = [];
     for (const mesh of missing) {
       const vertices = this.mesh(mesh, true)?.vertices;
@@ -1436,24 +1538,33 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
         return false;
       sources.push({ mesh, vertices, count });
     }
-    const stableSelection =
-      fits &&
-      batch?.draw?.meshes.length === meshes.length &&
-      meshes.every((mesh, i) => mesh === batch!.draw!.meshes[i]);
-    const stableCoverage =
-      stableSelection && masks.every((mask, i) => mask === batch!.draw!.masks[i]);
+    // A tile keeps a stable coverage row, including while it leaves the
+    // selection. Delay the edits until the upload and allocation checks pass.
+    const changed: { mesh: StreetChunk; row: number; origin: readonly number[]; mask: number }[] =
+      [];
+    let nextRow = retained?.blocks.size ?? 0;
+    let firstRow = nextRow;
+    let endRow = 0;
+    for (let i = 0; i < meshes.length; i++) {
+      const mesh = meshes[i];
+      const block = retained?.blocks.get(mesh);
+      const mask = masks[i];
+      if (block && block.mask === mask) continue;
+      const row = block?.row ?? nextRow++;
+      changed.push({ mesh, row, origin: mesh.origin, mask });
+      firstRow = Math.min(firstRow, row);
+      endRow = Math.max(endRow, row + 1);
+    }
+    const coverageBytes = Math.max(0, endRow - firstRow) * rowBytes;
     const uploaded =
       sources.reduce(
         (sum, source) => sum + source.count * (stride + overviewBatch.vertexStrideBytes),
         0,
       ) +
-      (stableSelection ? 0 : indexSize) +
-      (stableCoverage
-        ? 0
-        : (fits ? batch!.blocks.size + missing.length : meshes.length) *
-          overviewBatch.coverageStrideBytes);
+      indexSize +
+      coverageBytes;
     if (this.geometryUploadBytes + uploaded > streetWebgpuGeometryUploadBytesPerFrame) return false;
-    if (!fits) {
+    if (!retained) {
       const vertices = sources.reduce((sum, source) => sum + source.count, 0);
       const headroom =
         this.residency.geometryBytes - this.geometryBytes + (batch?.geometryBytes ?? 0);
@@ -1485,7 +1596,9 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
         vertices: create("vertices", GPUBufferUsage.VERTEX),
         tileIds: create("tileIds", GPUBufferUsage.VERTEX),
         indices: create("indices", GPUBufferUsage.INDEX),
+        indexCount: 0,
         coverage,
+        coverageData: new ArrayBuffer(sizes.coverage),
         group: this.device.createBindGroup({
           layout: setup.layout,
           entries: [{ binding: overviewBatch.coverageBinding, resource: { buffer: coverage } }],
@@ -1517,43 +1630,46 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
         tileIds,
       );
     }
-    if (!stableSelection) {
-      batch.indexScratch ??= new Uint32Array(batch.indices.size / indexBytes);
-      packOverviewTerrainIndices(batch.indexScratch, meshes, batch.blocks);
-      this.device.queue.writeBuffer(batch.indices, 0, batch.indexScratch, 0, indices);
+    if (indexTiles.length) {
+      if (repack && retained) {
+        batch.indexCount = 0;
+        for (const block of batch.blocks.values()) block.first = undefined;
+      }
+      const firstIndex = batch.indexCount;
+      for (const mesh of indexTiles) {
+        batch.blocks.get(mesh)!.first = batch.indexCount;
+        batch.indexCount += mesh.indices.length;
+      }
+      const indices = new Uint32Array(indexSize / indexBytes);
+      packOverviewTerrainIndices(indices, indexTiles, batch.blocks);
+      this.device.queue.writeBuffer(batch.indices, firstIndex * indexBytes, indices);
     }
-    if (!stableCoverage) {
-      const tiles = meshes.map((mesh, i) => ({
-        row: batch!.blocks.get(mesh)!.row,
-        origin: mesh.origin,
-        mask: masks[i],
-      }));
-      const data = packOverviewTerrainCoverage(tiles, batch.blocks.size, this.worldOrigin);
-      this.device.queue.writeBuffer(batch.coverage, 0, data);
+    if (changed.length) {
+      const data = packOverviewTerrainCoverage(
+        changed,
+        batch.blocks.size,
+        this.worldOrigin,
+        batch.coverageData,
+      );
+      const start = firstRow * rowBytes;
+      this.device.queue.writeBuffer(batch.coverage, start, data, start, coverageBytes);
+      for (const { mesh, mask } of changed) batch.blocks.get(mesh)!.mask = mask;
     }
-    if (!stableSelection || !stableCoverage) batch.draw = { meshes, masks, count: indices };
+    // Adjacent resident spans coalesce into one draw, while holes and
+    // reorderings preserve visible tile order.
+    if (sameSelection) previous.masks = masks;
+    else {
+      const ranges: StreetTerrainIndexRange[] = [];
+      for (const mesh of meshes) {
+        const first = batch.blocks.get(mesh)!.first!;
+        const last = ranges[ranges.length - 1];
+        if (last && last.first + last.count === first) last.count += mesh.indices.length;
+        else ranges.push({ first, count: mesh.indices.length });
+      }
+      batch.draw = { meshes, masks, ranges };
+    }
     this.geometryUploadBytes += uploaded;
-    batch.frame = this.frame;
-    this.bindInteriorClip(pass, 0);
-    if (setup.pipeline !== this.pipeline) pass.setPipeline((this.pipeline = setup.pipeline));
-    pass.setVertexBuffer(0, batch.vertices);
-    this.bindAuxiliaryVertexBuffer(pass, 1, batch.tileIds);
-    pass.setIndexBuffer(batch.indices, "uint32");
-    this.boundGeometry = undefined;
-    this.bindDrawSurface(pass, this.fallback.group, surfacesByKind.overview.reference);
-    pass.setBindGroup(overviewBatch.coverageGroup, batch.group);
-    this.roadGroup = undefined;
-    this.inspection?.describe(
-      { kind: "terrain", id: `overview batch · ${meshes.length} tiles` },
-      "overview fill",
-      [],
-    );
-    pass.drawIndexed(batch.draw!.count);
-    this.inspection?.endDraw();
-    if (this.sceneDraws) this.sceneDraws.terrain++;
-    for (const mesh of meshes) this.terrainDebugDraws?.encoding.add(mesh);
-    this.ready = true;
-    return true;
+    return drawResidentOverview(this, batch);
   },
 
   releaseOverviewBatch() {

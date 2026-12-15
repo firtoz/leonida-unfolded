@@ -1,4 +1,6 @@
 import type { StreetChunk } from "../assets/street-mesh";
+import { terrainIndexExtent } from "../terrain/street-terrain-index-bounds";
+import { sameTerrainIndexRange } from "./street-webgpu-terrain-indices.hot";
 import {
   streetWebgpuTerrainCellBatch as layout,
   streetWebgpuOverviewBatch as overviewBatch,
@@ -41,30 +43,35 @@ export function batchTextureFormat(format: GPUTextureFormat, compressed = false)
   );
 }
 
+export function sameTerrainCellInput(
+  item: StreetTerrainBatchInput,
+  other: StreetTerrainBatchInput,
+) {
+  return (
+    item.mesh === other.mesh &&
+    item.vertices === other.vertices &&
+    item.texture === other.texture &&
+    item.road === other.road &&
+    item.mip === other.mip &&
+    Boolean(item.atlasIndex) === Boolean(other.atlasIndex) &&
+    item.singleSided === other.singleSided &&
+    (item.ranges === other.ranges ||
+      (item.ranges.length === other.ranges.length &&
+        item.ranges.every((range, j) => sameTerrainIndexRange(range, other.ranges[j]))))
+  );
+}
+
 export function terrainBatchMatches(
   a: readonly StreetTerrainBatchInput[],
   b: readonly StreetTerrainBatchInput[],
 ) {
-  return (
-    a.length === b.length &&
-    a.every((item, i) => {
-      const other = b[i];
-      return (
-        item.mesh === other.mesh &&
-        item.vertices === other.vertices &&
-        item.texture === other.texture &&
-        item.road === other.road &&
-        item.mip === other.mip &&
-        Boolean(item.atlasIndex) === Boolean(other.atlasIndex) &&
-        item.singleSided === other.singleSided &&
-        item.ranges.length === other.ranges.length &&
-        item.ranges.every(
-          (range, j) =>
-            range.first === other.ranges[j].first && range.count === other.ranges[j].count,
-        )
-      );
-    })
-  );
+  return a.length === b.length && a.every((item, i) => sameTerrainCellInput(item, b[i]));
+}
+
+export function terrainCellIndexCount(input: StreetTerrainBatchInput) {
+  let count = 0;
+  for (const range of input.ranges) count += range.count;
+  return count;
 }
 
 export function planTerrainCellBatch(
@@ -191,15 +198,34 @@ export type StreetTerrainCellBatch = ReturnType<typeof uploadTerrainCellBatch>;
 export type TerrainVertexBlock = NonNullable<
   ReturnType<typeof planTerrainCellBatch>
 >["vertexBlocks"][number];
+
+// Admissions append to a batch's block list. Retiring road textures replaces
+// the list, so its lookup expires with it and cannot revive a retired layer.
+const residentBlocks = new WeakMap<
+  readonly TerrainVertexBlock[],
+  { indexed: number; byVertices: Map<GPUBuffer, TerrainVertexBlock[]> }
+>();
+
 export function residentTerrainBlock(
   blocks: readonly TerrainVertexBlock[],
   input: StreetTerrainBatchInput,
 ) {
-  return blocks.find((block) => {
+  let lookup = residentBlocks.get(blocks);
+  if (!lookup) {
+    lookup = { indexed: 0, byVertices: new Map() };
+    residentBlocks.set(blocks, lookup);
+  }
+  while (lookup.indexed < blocks.length) {
+    const block = blocks[lookup.indexed++];
+    const vertices = block.input.vertices;
+    const bucket = lookup.byVertices.get(vertices);
+    if (bucket) bucket.push(block);
+    else lookup.byVertices.set(vertices, [block]);
+  }
+  return lookup.byVertices.get(input.vertices)?.find((block) => {
     const source = block.input;
     if (
       source.mesh !== input.mesh ||
-      source.vertices !== input.vertices ||
       source.texture !== input.texture ||
       source.mip !== input.mip ||
       source.road !== input.road ||
@@ -213,8 +239,13 @@ export function residentTerrainBlock(
     if (input.ranges === source.ranges) return true;
     const end = block.first + block.count;
     return input.ranges.every(({ first, count }) => {
+      const { indices, terrainIndexBounds } = input.mesh;
+      if (terrainIndexBounds) {
+        const { low, high } = terrainIndexExtent(indices, first, count, terrainIndexBounds);
+        return low >= block.first && high < end;
+      }
       for (let i = first; i < first + count; i++) {
-        const index = input.mesh.indices[i];
+        const index = indices[i];
         if (index < block.first || index >= end) return false;
       }
       return true;
@@ -249,8 +280,8 @@ export function packOverviewTerrainCoverage(
   tiles: readonly { row: number; origin: readonly number[]; mask: number }[],
   rowCount: number,
   worldOrigin: readonly number[],
+  data = new ArrayBuffer(rowCount * overviewBatch.coverageStrideBytes),
 ) {
-  const data = new ArrayBuffer(rowCount * overviewBatch.coverageStrideBytes);
   const floats = new Float32Array(data);
   const words = new Uint32Array(data);
   for (const { row, origin, mask } of tiles) {

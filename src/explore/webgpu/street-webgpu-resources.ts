@@ -147,7 +147,12 @@ export type GpuGeometry = {
   };
   tangents?: GPUBuffer;
   indices: GPUBuffer;
-  terrainIndices?: { buffer: GPUBuffer; ranges: readonly StreetTerrainIndexRange[]; frame: number };
+  terrainIndices?: {
+    buffer: GPUBuffer;
+    ranges: readonly StreetTerrainIndexRange[];
+    count: number;
+    frame: number;
+  };
   fillIndices?: GpuGeometry["terrainIndices"];
   indexFormat: GPUIndexFormat;
   bytes: number;

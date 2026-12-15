@@ -401,7 +401,10 @@ export class StreetWebgpuVertexPacker {
         {
           label: "Explore base indices",
           size: Math.ceil(request.mesh.indices.byteLength / wordBytes) * wordBytes,
-          usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+          usage:
+            GPUBufferUsage.INDEX |
+            GPUBufferUsage.COPY_DST |
+            (request.mesh.kind === "terrain" ? GPUBufferUsage.COPY_SRC : 0),
         },
       ]);
       if (!buffers) return null;

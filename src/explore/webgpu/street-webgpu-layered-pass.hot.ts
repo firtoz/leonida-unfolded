@@ -462,23 +462,24 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
     const previous = this.layeredMaterials.get(inputs.material)?.[firstMip];
     let group: GPUBindGroup | undefined;
     if (previous?.terrain?.inputs === inputs && !this.inspection?.active) {
-      const { sources, control } = previous.terrain;
+      const { sources, control, checkedFrame } = previous.terrain;
       const { parallaxControl } = inputs;
       group = previous.group;
-      if (parallaxControl && this.textures.get(parallaxControl) !== control) group = undefined;
-      // Check every input before touching residency. A missing layer can
-      // defer the whole draw, even when the other textures are available.
-      const unchanged = this.textureInputChangeFrame < this.frame;
-      let refresh = false;
-      for (const { handle, diffuse } of sources) {
-        if (unchanged && diffuse.surfaceFrame === this.frame) continue;
-        refresh = true;
-        if (this.textures.get(handle) !== diffuse) {
-          group = undefined;
-          break;
+      // Every eviction and replacement marks the texture input frame. A
+      // complete group checked since then can skip the preflight map lookups.
+      const stable = this.textureInputChangeFrame < checkedFrame;
+      if (!stable) {
+        // Verify all layers before refreshing any of them. Missing layers
+        // can defer the entire draw, even when others remain resident.
+        if (parallaxControl && this.textures.get(parallaxControl) !== control) group = undefined;
+        for (const { handle, diffuse } of sources) {
+          if (this.textures.get(handle) !== diffuse) {
+            group = undefined;
+            break;
+          }
         }
       }
-      if (group && refresh)
+      if (group && (!stable || checkedFrame !== this.frame)) {
         for (const { handle, diffuse } of sources) {
           if (this.textureInputChangeFrame < this.frame && diffuse.surfaceFrame === this.frame)
             continue;
@@ -489,8 +490,10 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
           }
           diffuse.surfaceFrame = this.frame;
         }
-      if (group && parallaxControl && this.textureForDraw(parallaxControl) !== control)
-        group = undefined;
+        if (group && parallaxControl && this.textureForDraw(parallaxControl) !== control)
+          group = undefined;
+        if (group) previous.terrain.checkedFrame = this.frame;
+      }
     }
     group ??= this.prepareLayeredTerrain(mesh, inputs, firstMip);
     if (!group) return false;
@@ -699,7 +702,12 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
       }
       const control = parallaxControl && this.textures.get(parallaxControl);
       if (parallaxControl && !control) return group;
-      this.layeredMaterials.get(material)![firstMip].terrain = { inputs, sources, control };
+      this.layeredMaterials.get(material)![firstMip].terrain = {
+        inputs,
+        sources,
+        control,
+        checkedFrame: this.frame,
+      };
     }
     return group;
   },
