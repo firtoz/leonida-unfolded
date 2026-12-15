@@ -544,7 +544,8 @@ export const streetWorldShadowsHot: StreetWorldShadowsHotMethods & ThisType<Stre
           bounds,
         };
         remainingIndices -= span.count;
-        if (--remainingDraws <= 0) return;
+        // A smaller span may still fit a partial budget. No span can fit an empty one.
+        if (--remainingDraws <= 0 || remainingIndices === 0) return;
       }
     }
   },

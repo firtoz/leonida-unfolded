@@ -219,3 +219,58 @@ test("mirrored input plans retain stable distance order without caching live cut
   gpu.viewFrame--;
   expect(packets()).toEqual([]);
 });
+
+test("reflection stops at the index cap but keeps smaller spans and live cutouts eligible", () => {
+  const camera: StreetStreamView = { eye: [0, 0, 4], yaw: 0, pitch: -0.5, fov: 30, aspect: 1 };
+  const bounds: Bounds = [10, -1, 2, 12, 1, 4];
+  const limit = streetWaterReflection.maximumIndices;
+  const chunk = (id: string, distance: number, count: number, cutout = false) =>
+    ({
+      mesh: {
+        id,
+        kind: "structure",
+        appearance: { spans: [{ first: 0, count, texture: cutout ? "alpha" : null, cutout }] },
+      },
+      bounds,
+      drawDistance: distance,
+    }) as unknown as Chunk;
+  const base = chunk("base", 1, limit - 6);
+  const large = chunk("large", 2, 9);
+  const gate = chunk("gate", 3, 6, true);
+  const a = chunk("a", 4, 3);
+  const b = chunk("b", 5, 3);
+  const tail = chunk("tail", 6, 3);
+  const visible = [tail, b, gate, base, a, large];
+  const textures = new Map();
+  const visits: string[] = [];
+  const world = Object.setPrototypeOf(
+    {
+      frame: 1,
+      textures,
+      cache: {
+        get(c: Chunk) {
+          visits.push(c.mesh.id);
+          return { viewFrame: 1, instances: 0 };
+        },
+      },
+    },
+    StreetWorld.prototype,
+  ) as StreetWorld;
+  const packets = () => {
+    visits.length = 0;
+    return [...world.waterReflectionPackets(camera, 0, visible)].map((p) => p.mesh.id);
+  };
+  expect(packets()).toEqual(["base", "a", "b"]);
+  expect(visits).toEqual(["base", "large", "gate", "a", "b"]);
+  textures.set("alpha", { webgl: null });
+  expect(packets()).toEqual(["base", "gate"]);
+  expect(visits).toEqual(["base", "large", "gate"]);
+});
+
+test("empty and negative reflection ranges never claim a draw or extend the index budget", () => {
+  const spans = [0, -3].map((count) => ({ first: 0, count, texture: "unused" }));
+  const appearance = { uv: new Float32Array(), spans };
+  expect(streetWaterReflectionDrawable({ appearance })).toBe(false);
+  const chunk = { mesh: { appearance } } as unknown as Chunk;
+  expect(waterReflectionInputs(chunk)).toEqual([]);
+});

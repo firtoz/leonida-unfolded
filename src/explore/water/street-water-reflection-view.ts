@@ -11,7 +11,13 @@ import { streetWaterReflection as settings, streetWaterWave } from "./street-wat
 type ReflectionSpan = NonNullable<StreetChunk["appearance"]>["spans"][number];
 
 export function streetWaterReflectionSpan(span: ReflectionSpan, remainingIndices: number) {
-  return !span.overlay && !span.water && !span.terrain && span.count <= remainingIndices;
+  return (
+    !span.overlay &&
+    !span.water &&
+    !span.terrain &&
+    span.count > 0 &&
+    span.count <= remainingIndices
+  );
 }
 
 export function streetWaterReflectionDrawable(mesh: Pick<StreetChunk, "appearance" | "instances">) {
