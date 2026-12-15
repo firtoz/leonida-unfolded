@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import type { StreetChunk } from "../src/explore/assets/street-mesh";
-import { canopyAtlasPrefix } from "../src/explore/foliage/street-canopy-atlas";
+import {
+  canopyAtlasPrefix,
+  nativeCanopyAtlasPrefix,
+} from "../src/explore/foliage/street-canopy-atlas";
 import type { Chunk } from "../src/explore/world/street-world-types";
 import {
   streetFrameMeshes,
@@ -160,6 +163,27 @@ test("native foliage follows the installed geometry and all its material spans",
   expect(plant("leaves", { kind: "prop" }).nativeFoliage).toBeFalse();
   expect(plant("leaves", { packedSlodCenter: [0, 0, 0] }).nativeFoliage).toBeFalse();
   expect(plant(canopyAtlasPrefix + "leaves").nativeFoliage).toBeFalse();
+  const atlas = nativeCanopyAtlasPrefix + "leaves";
+  const instances = { affine: true as const, poses: new Float32Array(16) };
+  const appearance = {
+    uv: new Float32Array(6),
+    spans: [{ first: 0, count: 6, texture: atlas }],
+  };
+  const installed = plant(atlas, { instances, appearance });
+  expect(installed.nativeCanopyTexture).toBe(atlas);
+  expect(plant(atlas, { instances }).nativeCanopyTexture).toBeUndefined();
+  expect(plant(atlas, { appearance }).nativeCanopyTexture).toBeUndefined();
+  expect(plant(atlas, { instances, appearance, kind: "prop" }).nativeCanopyTexture).toBeUndefined();
+  expect(
+    plant(atlas, {
+      instances,
+      appearance: {
+        ...appearance,
+        spans: [{ first: 0, count: 6, texture: canopyAtlasPrefix + "leaves" }],
+      },
+    }).nativeCanopyTexture,
+  ).toBeUndefined();
+  expect(installed.nativeCanopyTexture).toBe(atlas);
   expect(detailed.nativeFoliage).toBeTrue();
 });
 

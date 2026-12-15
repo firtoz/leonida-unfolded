@@ -86,6 +86,7 @@ export type Chunk = {
   rigidProp: boolean;
   prefabTarget?: string;
   nativeFoliage: boolean;
+  nativeCanopyTexture?: string;
   staticObject: boolean;
   placedFoliageName?: string;
   visibilityPlacement?: ReturnType<typeof visibilityPlacement>;

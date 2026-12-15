@@ -242,6 +242,12 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       rigidProp: Boolean(rigidProp),
       prefabTarget: rigidProp ? prefabTargetName(mesh.id, mesh.modelName) : undefined,
       nativeFoliage: nativeMeshFoliage(mesh),
+      nativeCanopyTexture:
+        mesh.kind === "foliage" &&
+        instances?.affine &&
+        card?.texture?.startsWith(nativeCanopyAtlasPrefix)
+          ? card.texture
+          : undefined,
       // Check immutable span eligibility here. The painter still verifies
       // clipping, lighting, the active pass and material residency each frame.
       staticObject:

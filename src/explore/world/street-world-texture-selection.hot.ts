@@ -76,7 +76,6 @@ import { type StreetWorld } from "./street-world";
 import {
   textureOrder,
   dynamicTextureLimit,
-  meshHorizon,
   propLayerTextures,
   closeMaterialLimit,
 } from "./street-world-render-inputs.hot";
@@ -746,33 +745,29 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     // Keep the per-chunk scan independently optimizable from plan setup and
     // ranking. They share the same accumulators for this view.
     const collectChunkMaterials = (chunk: Chunk) => {
-      const { mesh, bounds, spanBounds, textureDemand } = chunk;
+      const { mesh, visibilityKind: kind, horizon, bounds, spanBounds, textureDemand } = chunk;
+      const atlas = chunk.nativeCanopyTexture;
       if (
         nativeCanopyScores &&
-        mesh.kind === "foliage" &&
-        mesh.instances?.affine &&
+        atlas &&
         (!mesh.packedSlodCenter || rankPackedCanopy) &&
-        mesh.appearance?.spans.length === 1 &&
-        onScreen(bounds, meshHorizon(mesh))
+        onScreen(bounds, horizon)
       ) {
-        const id = mesh.appearance.spans[0].texture;
-        if (id?.startsWith(nativeCanopyAtlasPrefix)) {
-          const score = materialScore(bounds, streetDistance(bounds, camera.eye), true);
-          nativeCanopyScores.set(id, Math.max(score, nativeCanopyScores.get(id) ?? 0));
-        }
+        const score = materialScore(bounds, streetDistance(bounds, camera.eye), true);
+        nativeCanopyScores.set(atlas, Math.max(score, nativeCanopyScores.get(atlas) ?? 0));
       }
       if (
         nearNativeMesh &&
+        textureDemand?.nativeMeshSpans?.length &&
         !mesh.roller &&
         !mesh.packedSlodCenter &&
-        (mesh.kind === "foliage" ||
-          (mesh.kind === "prop" && mesh.instances?.affine && !mesh.packedVegetationTint))
+        ((kind === "foliage" && chunk.nativeFoliage) ||
+          (kind === "prop" && mesh.instances?.affine && !mesh.packedVegetationTint))
       ) {
-        const horizon = meshHorizon(mesh);
         const selected =
-          mesh.kind === "prop"
+          kind === "prop"
             ? visibleAffine
-            : nearNativeMesh(bounds) && chunk.nativeFoliage
+            : nearNativeMesh(bounds)
               ? mesh.packedVegetationTint
                 ? visiblePackedGrass
                 : visibleFoliage
@@ -781,16 +776,14 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         let hasOpaque = false,
           hasCutout = false;
         if (selected && onScreen(bounds, horizon))
-          for (const index of textureDemand?.nativeMeshSpans ?? []) {
+          for (const index of textureDemand.nativeMeshSpans) {
             const span = mesh.appearance!.spans[index];
             const { texture } = span;
             const bump =
-              mesh.kind !== "foliage" || this.webgpuPreview?.authoredTreeNormals
-                ? span.bump
-                : undefined;
+              kind !== "foliage" || this.webgpuPreview?.authoredTreeNormals ? span.bump : undefined;
             if (!texture || this.textures.get(texture) === null) continue;
             const extent = spanBounds?.[index] ?? bounds;
-            if (!(mesh.kind === "foliage" ? nearNativeMesh(extent) : onScreen(extent, horizon)))
+            if (!(kind === "foliage" ? nearNativeMesh(extent) : onScreen(extent, horizon)))
               continue;
             const score = materialScore(extent, streetDistance(extent, camera.eye), true);
             const spec = bump && span.plantSurface?.spec;
@@ -829,10 +822,11 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       }
       if (
         nativeSurfaceSources &&
-        (mesh.kind === "terrain" || mesh.kind === "road") &&
+        textureDemand?.groundDecalSpans?.length &&
+        (kind === "terrain" || kind === "road") &&
         (roadNormalVisible(bounds) || onScreen(bounds, streetHorizon))
       ) {
-        for (const index of textureDemand?.groundDecalSpans ?? []) {
+        for (const index of textureDemand.groundDecalSpans) {
           const span = mesh.appearance!.spans[index];
           if (!span.texture) continue;
           const extent = spanBounds?.[index] ?? bounds,
@@ -871,14 +865,14 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
           }
         }
       }
-      if (mesh.kind === "skyline") {
+      if (kind === "skyline") {
         const selected =
           mesh.drawDistance === lowSkylineHorizon ? lowSkylineMaterials : skylineMaterials;
         for (const i of textureDemand?.skylineSpans ?? []) {
           const texture = mesh.appearance!.spans[i].texture!;
           if (this.textures.get(texture) === null) continue;
           const extent = spanBounds?.[i] ?? bounds;
-          if (!onScreen(extent, meshHorizon(mesh))) continue;
+          if (!onScreen(extent, horizon)) continue;
           const score = materialScore(extent, streetDistance(extent, camera.eye), true);
           selected.set(texture, Math.max(score, selected.get(texture) ?? 0));
           // A skyline drawable can be the only authored shell for a large
@@ -899,7 +893,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         }
         return;
       }
-      if (mesh.kind === "water") {
+      if (kind === "water") {
         if (!onScreen(bounds)) return;
         const range = streetDistance(bounds, camera.eye);
         if (waterCoverage)
@@ -923,8 +917,8 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         return;
       }
       const bridgeMaterials =
-        mesh.kind === "road" && this.webgpuPreview?.authoredBridgeMaterials === true;
-      if (mesh.kind === "terrain" || bridgeMaterials) {
+        kind === "road" && this.webgpuPreview?.authoredBridgeMaterials === true;
+      if (kind === "terrain" || bridgeMaterials) {
         for (const i of textureDemand?.groundMaterialSpans ?? []) {
           const {
             texture,
@@ -997,8 +991,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         }
         return;
       }
-      if (mesh.kind !== "structure" && mesh.kind !== "prop") return;
-      const horizon = meshHorizon(mesh);
+      if (kind !== "structure" && kind !== "prop") return;
       const objectRange = streetDistance(bounds, camera.eye),
         objectInFrame = onScreen(bounds, horizon);
       const objectScore = materialScore(bounds, objectRange, objectInFrame);
@@ -1026,13 +1019,9 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         }
         if (ids.size) recordFacade(nativeSignGroups, [...ids], bounds);
       }
+      if (!textureDemand?.objectSpans?.length) return;
       let propRange = Infinity;
-      if (
-        mesh.kind === "prop" &&
-        mesh.instances &&
-        !mesh.instances.affine &&
-        objectRange < 32 ** 2
-      ) {
+      if (kind === "prop" && mesh.instances && !mesh.instances.affine && objectRange < 32 ** 2) {
         const { poses } = mesh.instances;
         for (let at = 0; at < poses.length; at += streetRigidInstanceLayout.strideFloats) {
           const px = poses[at],
@@ -1054,7 +1043,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       const coarseProp =
         !propTextures &&
         objectInFrame &&
-        mesh.kind === "prop" &&
+        kind === "prop" &&
         mesh.instances &&
         !mesh.instances.affine &&
         objectRange >= 32 ** 2 &&
@@ -1063,7 +1052,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         nativeEarlySurfaceSources && (propTextures || coarseProp)
           ? new Map<string, { bump?: string; mask?: string }>()
           : undefined;
-      for (const index of textureDemand?.objectSpans ?? []) {
+      for (const index of textureDemand.objectSpans) {
         const span = spans![index];
         const {
           texture,
@@ -1096,7 +1085,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
           layeredMaterials.push({ ids, score: objectScore, focus: surfaceFocus });
         const closeFacade = Boolean(
           nativeEarlySurfaceSources &&
-          mesh.kind === "structure" &&
+          kind === "structure" &&
           !mesh.instances &&
           (extent ? roadNormalVisible(extent) : objectWithinRoadFrustum),
         );
@@ -1230,7 +1219,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
           }
           const score =
             (extent ? materialScore(extent, range, inFrame) + objectScore * 0.08 : objectScore) *
-            (mesh.kind === "prop" ? 0.45 : 1);
+            (kind === "prop" ? 0.45 : 1);
           propTextures?.add(texture);
           if (overlay) {
             if (inFrame) {
@@ -1256,7 +1245,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
                 !mesh.interior &&
                 supportsNativeSimpleDecal(span) &&
                 (closeFacade ||
-                  (mesh.kind === "prop" &&
+                  (kind === "prop" &&
                     !mesh.instances?.affine &&
                     (extent ? roadNormalVisible(extent) : objectWithinRoadFrustum)))
               )
@@ -1358,12 +1347,12 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
               );
             }
           }
-          if (mesh.kind === "structure" && inFrame && range < 32 ** 2) {
+          if (kind === "structure" && inFrame && range < 32 ** 2) {
             nearbyMaterials.set(texture, Math.min(range, nearbyMaterials.get(texture) ?? Infinity));
           }
-          if (inFrame && (mesh.kind === "structure" ? range < 32 ** 2 : propTextures !== undefined))
+          if (inFrame && (kind === "structure" ? range < 32 ** 2 : propTextures !== undefined))
             closeMaterials.set(texture, Math.max(score, closeMaterials.get(texture) ?? 0));
-          const visibleFacade = mesh.kind === "structure" && inFrame && range < 128 ** 2;
+          const visibleFacade = kind === "structure" && inFrame && range < 128 ** 2;
           if (visibleFacade)
             visibleFacades.set(texture, Math.max(score, visibleFacades.get(texture) ?? 0));
           if (
@@ -1388,7 +1377,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
             if (bump && this.lightingMaterials && mesh.terrainTangents) ids.push(bump);
             recordFacade(nativeDistantFacades, ids, extent ?? bounds);
           }
-          if (mesh.kind === "structure" && inFrame && extent && range >= 32 ** 2) {
+          if (kind === "structure" && inFrame && extent && range >= 32 ** 2) {
             const dx = extent[3] - extent[0],
               dy = extent[4] - extent[1],
               height = extent[5] - extent[2];
