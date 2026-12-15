@@ -7,6 +7,7 @@ import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview
 import type { GpuDiffuse, StreetOpaqueBlock } from "../src/explore/webgpu/street-webgpu-resources";
 import { StreetWorld } from "../src/explore/world/street-world";
 import { prepareStreetChunkPainter } from "../src/explore/world/street-world-chunk-pass.hot";
+import type { StreetFrameOverlay } from "../src/explore/world/street-world-frame-types";
 import type { Chunk, Resident } from "../src/explore/world/street-world-types";
 import type { Bounds } from "../src/map/native-spatial";
 
@@ -46,6 +47,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
   const geometry = { frame: 0, tangents: {} };
   const draws: [number, number, string][] = [];
   const focus: number[] = [];
+  const overlays: StreetFrameOverlay[] = [];
   let group = "";
   let selections = 0;
   const blocks: StreetOpaqueBlock[] = [];
@@ -124,11 +126,12 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
     preview.frame = ++world.frame;
     preview.sceneDraws = { meshes: 0 };
     preview.ready = false;
-    blocks.length = draws.length = focus.length = selections = 0;
+    overlays.length = blocks.length = draws.length = focus.length = selections = 0;
     type Frame = Parameters<typeof prepareStreetChunkPainter>[0];
     const frame: Pick<
       Frame,
       | "preview"
+      | "overlays"
       | "placedCanopyChildren"
       | "coveredOverviewCells"
       | "eye"
@@ -138,6 +141,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
       | "inView"
     > = {
       preview,
+      overlays,
       placedCanopyChildren: new Set<Chunk>(),
       coveredOverviewCells: new Map<string, number>(),
       eye: origin,
@@ -170,6 +174,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
     install,
     geometry,
     focus,
+    overlays,
     blocks,
   };
 }
@@ -666,4 +671,55 @@ test("full vertex palettes retain their own draw and follow color, normal and vi
     preview.evictTexture(base, preview.textures.get(base));
     expect(paint().draws).toBeEmpty();
   }
+});
+
+test("static replay keeps decals ordered without treating them as opaque coverage", () => {
+  const { mesh, world, paint, install, preview, chunk, overlays } = scene([
+    { texture: "wall" },
+    { texture: "label", overlay: true },
+    { texture: "label", overlay: true, vertexOpacity: true },
+    { texture: "stone" },
+  ]);
+  delete mesh.replaces;
+  chunk.drawColorRoutes!.fill(streetDrawColorRoute.base, 1, 3);
+  install("wall");
+  install("stone");
+  const label = install("label");
+  world.alphaTextures.add(label);
+  const assign = world.staticSpans.decal.bind(world.staticSpans);
+  let resolves = 0;
+  world.staticSpans.decal = (...args) => {
+    resolves++;
+    return assign(...args);
+  };
+  const initial = paint();
+  expect(initial.draws).toEqual([
+    [0, 3, "wall"],
+    [9, 3, "stone"],
+  ]);
+  expect(overlays.map((o) => o.first)).toEqual([3, 6]);
+  const first = overlays[0];
+  expect(resolves).toBe(2);
+  expect(paint()).toEqual({ ...initial, selections: 0 });
+  expect(resolves).toBe(2);
+  expect(overlays[0]).toBe(first);
+  expect(paint(9).ready).toBeFalse();
+  expect(overlays.map((o) => o.first)).toEqual([3, 6]);
+  paint(2);
+  expect(overlays.map((o) => o.first)).toEqual([6]);
+  preview.quality.decals = false;
+  paint();
+  expect(overlays).toBeEmpty();
+  preview.quality.decals = true;
+  const replacement = install("label", "new");
+  paint();
+  expect(overlays.map((o) => o.first)).toEqual([6]);
+  expect(overlays[0].texture).toBe(replacement);
+  world.alphaTextures.add(replacement);
+  paint();
+  expect(overlays.map((o) => o.first)).toEqual([3, 6]);
+  expect(overlays[0]).not.toBe(first);
+  world.textures.delete("label");
+  paint();
+  expect(overlays).toBeEmpty();
 });

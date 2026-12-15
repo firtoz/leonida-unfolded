@@ -113,6 +113,30 @@ export class StreetObjectSpans {
     return overlay;
   }
 
+  replayDecal(world: StreetWorld, chunk: Chunk, gpu: Resident, index: number) {
+    const span = chunk.mesh.appearance!.spans[index];
+    if (
+      !span.overlay ||
+      !span.texture ||
+      span.groundBlend ||
+      span.terrainLodDiffuse ||
+      span.terrain ||
+      span.water ||
+      span.vertexPalette ||
+      chunk.drawColorRoutes![index] !== streetDrawColorRoute.base
+    )
+      return;
+    const prior = this.overlays.get(span);
+    if (
+      prior &&
+      prior.gpu === gpu &&
+      prior.nativeMesh === chunk.mesh &&
+      prior.texture === world.textures.get(span.texture) &&
+      (span.vertexOpacity || world.alphaTextures.has(prior.texture))
+    )
+      return prior;
+  }
+
   // Only watch keys with a resolved color. Eviction releases their entries.
   private color(key: string) {
     let binding = this.bindings.get(key);

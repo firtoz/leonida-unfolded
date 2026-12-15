@@ -1903,7 +1903,18 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
           continue;
         }
         const next = replay.submit(this, preview, plan, chunk, i, normals, bounds);
-        if (next === i) return paintChunk.call(this, item, preview, plan, normals, i, drawn);
+        if (next === i) {
+          // Preserve overlay order without contributing to opaque coverage.
+          const decal =
+            !item.ground &&
+            !item.ranges &&
+            preview.decalsEnabled &&
+            this.staticSpans.replayDecal(this, chunk, gpu, i);
+          if (!decal) return paintChunk.call(this, item, preview, plan, normals, i, drawn);
+          overlays.push(decal);
+          i++;
+          continue;
+        }
         drawn = true;
         i = next;
       }
