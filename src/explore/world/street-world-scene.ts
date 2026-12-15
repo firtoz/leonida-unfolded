@@ -251,7 +251,7 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       // Check immutable span eligibility here. The painter still verifies
       // clipping, lighting, the active pass and material residency each frame.
       staticObject:
-        (ordinaryStructure || (mesh.kind === "prop" && !instances)) &&
+        (ordinaryStructure || (mesh.kind === "prop" && !instances?.affine)) &&
         !mesh.interior &&
         !mesh.roller &&
         !mesh.vegetationLod &&

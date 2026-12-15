@@ -607,6 +607,8 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     if (
       diffuse.retired ||
       normal?.retired ||
+      (draw.mesh.instances &&
+        (!geometry.poses || geometry.poseSource !== draw.mesh.instances.poses)) ||
       (draw.tangents && geometry.tangents !== draw.tangents) ||
       (geometry.frame !== this.frame && this.mesh(draw.mesh, false) !== geometry)
     )
@@ -652,9 +654,15 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     const pass = this.pass!;
     this.bindInteriorClip(pass, 0);
     this.bindDrawGeometry(pass, draw.pipeline, draw.geometry);
-    if (draw.tangents) this.bindAuxiliaryVertexBuffer(pass, 1, draw.tangents);
+    const instances = draw.mesh.instances;
+    if (instances) this.bindAuxiliaryVertexBuffer(pass, 1, draw.geometry.poses!);
+    if (draw.tangents) this.bindAuxiliaryVertexBuffer(pass, instances ? 2 : 1, draw.tangents);
     this.bindDrawSurface(pass, draw.group, surfacesByKind.object.reference);
-    pass.drawIndexed(draw.count, 1, draw.first);
+    pass.drawIndexed(
+      draw.count,
+      instances ? instances.poses.length / streetRigidInstanceLayout.strideFloats : 1,
+      draw.first,
+    );
     if (this.sceneDraws) this.sceneDraws.meshes++;
     if (draw.cutout && texture)
       this.recordFocusCutout?.(draw.mesh, {
@@ -1278,7 +1286,14 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     if (
       this.staticSpanCapture?.mesh === mesh &&
       surface === "object" &&
-      !mesh.instances &&
+      (!mesh.instances ||
+        (instances &&
+          !instances.affine &&
+          texture &&
+          !decals &&
+          !packedPoses &&
+          !prop?.plantLevel &&
+          !plant)) &&
       !skyline &&
       !road &&
       !terrain &&
@@ -1288,7 +1303,6 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       !usesTable &&
       !packedIndices &&
       !coverageWrite &&
-      !instances &&
       !packedTint &&
       !palette &&
       !maskedPalette &&

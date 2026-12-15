@@ -1407,6 +1407,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
           if (primary && (terrainDecal || span.vertexOpacity || this.alphaTextures.has(primary))) {
             if (
               spanPreview &&
+              !chunk.rigidProp &&
               !ground &&
               !road &&
               !ranges &&
@@ -1900,7 +1901,11 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
     }
     if (
       !chunk.staticObject ||
-      gpu.instanceMode ||
+      // Rigid groups can share a draw only when every placement remains
+      // visible. Partial coverage and compacted poses use the ordinary painter.
+      (chunk.rigidProp
+        ? gpu.instanceMode !== 1 || item.ranges || item.colorRanges
+        : gpu.instanceMode) ||
       item.foliage ||
       item.aggregate ||
       item.read ||
@@ -1949,6 +1954,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
         if (next === i) {
           // Preserve overlay order without contributing to opaque coverage.
           const decal =
+            !chunk.rigidProp &&
             !item.ground &&
             !item.ranges &&
             preview.decalsEnabled &&

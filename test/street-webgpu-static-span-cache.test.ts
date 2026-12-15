@@ -5,6 +5,7 @@ import { streetDrawColorRoute } from "../src/explore/materials/street-material-c
 import type { StreetTextureHandle } from "../src/explore/materials/street-texture-handle";
 import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
 import type { GpuDiffuse, StreetOpaqueBlock } from "../src/explore/webgpu/street-webgpu-resources";
+import { streetRigidInstanceLayout } from "../src/explore/world/street-instance-layout";
 import { StreetWorld } from "../src/explore/world/street-world";
 import { prepareStreetChunkPainter } from "../src/explore/world/street-world-chunk-pass.hot";
 import type { StreetFrameOverlay } from "../src/explore/world/street-world-frame-types";
@@ -45,7 +46,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
     ),
   };
   const gpu: Partial<Resident> = { count: spans.length * 3, opaqueCoverageFrame: 0 };
-  const geometry = { frame: 0, tangents: {} };
+  const geometry = { frame: 0, tangents: {} as GPUBuffer };
   const draws: [number, number, string][] = [];
   const focus: number[] = [];
   const overlays: StreetFrameOverlay[] = [];
@@ -74,6 +75,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
     geometry: new Map([[mesh, geometry]]),
     pipelines: new Map(),
     propPipelines: new Map(),
+    rigidDecalPipelines: new Map(),
     surfacePipeline() {
       selections++;
       return {};
@@ -99,7 +101,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
         for (const draw of block.draws) draws.push([draw.first, draw.count, String(draw.group)]);
       },
       drawIndexed(count: number, instances: number, first: number) {
-        expect(instances).toBe(1);
+        if (!mesh.instances) expect(instances).toBe(1);
         draws.push([first, count, group]);
       },
     },
@@ -123,7 +125,11 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
     upload(color, label);
     return color;
   }
-  function paint(hiddenMask = 0, onPainter?: (submitted: number) => void) {
+  function paint(
+    hiddenMask = 0,
+    onPainter?: (submitted: number) => void,
+    ranges?: { first: number; count: number }[],
+  ) {
     preview.frame = ++world.frame;
     preview.sceneDraws = { meshes: 0 };
     preview.ready = false;
@@ -158,7 +164,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
       inView: Object.assign(([i]: Bounds) => !(hiddenMask & (1 << i)), { contains: () => false }),
     };
     const draw = prepareStreetChunkPainter(frame as Frame);
-    draw.call(world, { chunk, gpu } as Parameters<typeof draw>[0]);
+    draw.call(world, { chunk, gpu, ranges, colorRanges: ranges } as Parameters<typeof draw>[0]);
     expect(frame.draws).toBe(1);
     expect(preview.sceneDraws.meshes).toBe(draws.length);
     expect(preview.ready).toBe(draws.length > 0);
@@ -174,6 +180,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
     world,
     mesh,
     chunk,
+    gpu,
     spanBounds,
     preview,
     paint,
@@ -313,7 +320,7 @@ test("normal fallback, generated detail and authored bump maps update in place",
   expect(authored.objectFrame).toBe(world.frame);
   world.terrainTextures.set("other", handle());
   expect(paint()).toEqual({ ...bump, selections: 0 });
-  geometry.tangents = {};
+  geometry.tangents = {} as GPUBuffer;
   expect(paint().selections).toBe(1);
   world.lightingMaterials = false;
   expect(paint()).toEqual(detail);
@@ -866,4 +873,75 @@ test("static object eligibility follows the installed mesh even when its name is
   expect(locate({ vegetationLod: { key: "oak", count: 1, level: 2 } }).staticObject).toBeFalse();
   expect(locate({ packedSlodCenter: [0, 0, 0] }).staticObject).toBeFalse();
   expect(first.staticObject).toBeTrue();
+});
+
+test("whole rigid groups reuse pose and normal bindings across range changes", () => {
+  const { mesh, chunk, preview, gpu, geometry, world, paint, install, focus, blocks } = scene(
+    [{ texture: "a" }, { texture: "b", cutout: true }, { texture: "c" }],
+    "prop",
+  );
+  mesh.replaces = undefined;
+  const poses = new Float32Array(5 * streetRigidInstanceLayout.strideFloats);
+  mesh.instances = { poses };
+  mesh.terrainTangents = new Int16Array(12);
+  mesh.vertices = new Float32Array(12);
+  mesh.indices = new Uint16Array([0, 1, 2]);
+  const located = world.locate(mesh);
+  expect(located.staticObject).toBeTrue();
+  expect(located.rigidProp).toBeTrue();
+  Object.assign(chunk, located);
+  Object.assign(gpu, { instanceMode: 1, instances: 5 });
+  const buffer = {} as GPUBuffer;
+  Object.assign(geometry, { poses: buffer, poseSource: poses });
+  const color = install("a");
+  install("b");
+  install("c");
+  const normal = install("normal");
+  world.detailNormals.set(color, normal);
+  const slots: [number, GPUBuffer][] = [];
+  const submissions: number[][] = [];
+  preview.bindAuxiliaryVertexBuffer = (_: unknown, slot: number, buffer: GPUBuffer) =>
+    slots.push([slot, buffer]);
+  const record = preview.pass.drawIndexed;
+  preview.pass.drawIndexed = (count: number, n: number, first: number, base = 0, start = 0) => {
+    record(count, n, first);
+    submissions.push([count, n, first, base, start]);
+  };
+  const submit = (ranges?: { first: number; count: number }[]) => {
+    slots.length = submissions.length = 0;
+    const result = paint(0, undefined, ranges);
+    expect(blocks).toHaveLength(0);
+    expect(result.ready).toBeTrue();
+    expect(focus).toEqual([3]);
+    for (const [slot, bound] of slots) expect(bound).toBe(slot === 1 ? buffer : geometry.tangents);
+    return { draws: submissions.slice(), bindings: slots.slice(), selections: result.selections };
+  };
+  const initial = submit();
+  expect(initial.selections).toBe(3);
+  expect(initial.draws).toEqual([
+    [3, 5, 0, 0, 0],
+    [3, 5, 3, 0, 0],
+    [3, 5, 6, 0, 0],
+  ]);
+  expect(initial.bindings.map(([slot]) => slot)).toEqual([1, 2, 1, 1]);
+  expect(initial.bindings[0][1]).toBe(buffer);
+  expect(initial.bindings[1][1]).toBe(geometry.tangents);
+  const replay = { ...initial, selections: 0 };
+  expect(submit()).toEqual(replay);
+  const partial = submit([{ first: 2, count: 2 }]);
+  expect(partial.selections).toBe(3);
+  expect(partial.draws).toEqual([
+    [3, 2, 0, 0, 2],
+    [3, 2, 3, 0, 2],
+    [3, 2, 6, 0, 2],
+  ]);
+  expect(submit()).toEqual(replay);
+  install("c", "replacement");
+  expect(submit().selections).toBe(1);
+  expect(submit()).toEqual(replay);
+  // Matching instance counts alone cannot validate a retained pose binding.
+  Object.assign(geometry, { poseSource: poses.slice() });
+  expect(submit().selections).toBe(3);
+  Object.assign(geometry, { poseSource: poses });
+  expect(submit()).toEqual(replay);
 });

@@ -305,7 +305,11 @@ export class StreetObjectReplay {
     const cutout = run.draw.cutout;
     // The current-depth selector can skip static cutouts. Focus capture
     // still needs each original span, even if its pixels are hidden.
-    if (pass.drawOpaqueBlock && (!cutout || (pass.selectsOpaque && !preview.recordFocusCutout))) {
+    if (
+      !chunk.rigidProp &&
+      pass.drawOpaqueBlock &&
+      (!cutout || (pass.selectsOpaque && !preview.recordFocusCutout))
+    ) {
       const blocks = cutout
         ? (plan.cutouts ??= groupOpaqueRuns(plan.runs, chunk, true))
         : (plan.blocks ??= groupOpaqueRuns(plan.runs, chunk, false));
