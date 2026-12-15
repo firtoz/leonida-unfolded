@@ -1888,7 +1888,14 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
     const normals = mesh.terrainTangents
       ? this.detailNormals.revision + (this.lightingMaterials ? this.terrainTextures.revision : 0)
       : 0;
-    if (plan && !mesh.replaces && !item.skylineMesh && !preview.pass?.selectsOpaque) {
+    // Selection alone uses the same replay reservations and direct fallback
+    // as the full painter. Keep combined review modes on the original path.
+    if (
+      plan &&
+      !mesh.replaces &&
+      !item.skylineMesh &&
+      (!preview.pass?.selectsOpaque || rendererReview.onlyOpaqueSelection)
+    ) {
       const length = mesh.appearance!.spans.length;
       const bounds =
         chunk.spanBounds &&

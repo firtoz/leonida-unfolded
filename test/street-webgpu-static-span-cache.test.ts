@@ -122,7 +122,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
     upload(color, label);
     return color;
   }
-  function paint(hiddenMask = 0) {
+  function paint(hiddenMask = 0, onPainter?: (submitted: number) => void) {
     preview.frame = ++world.frame;
     preview.sceneDraws = { meshes: 0 };
     preview.ready = false;
@@ -138,6 +138,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
       | "textured"
       | "draws"
       | "detailDraws"
+      | "vegetationDraws"
       | "inView"
     > = {
       preview,
@@ -148,6 +149,11 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
       textured: 0,
       draws: 0,
       detailDraws: 0,
+      // Only the full painter reads the initial vegetation counter.
+      get vegetationDraws() {
+        onPainter?.(draws.length);
+        return 0;
+      },
       inView: Object.assign(([i]: Bounds) => !(hiddenMask & (1 << i)), { contains: () => false }),
     };
     const draw = prepareStreetChunkPainter(frame as Frame);
@@ -722,4 +728,51 @@ test("static replay keeps decals ordered without treating them as opaque coverag
   world.textures.delete("label");
   paint();
   expect(overlays).toBeEmpty();
+});
+
+test("opaque selection replays ready prefixes before resuming at the first changed input", () => {
+  const { mesh, chunk, paint, install, preview, blocks, focus } = scene([
+    { texture: "a" },
+    { texture: "b" },
+    { texture: "grid", cutout: true },
+    { texture: "c" },
+    { texture: "d" },
+  ]);
+  delete mesh.replaces;
+  Object.assign(chunk, { bounds: [0, 0, 0, 5, 1, 1] });
+  for (const key of ["a", "b", "grid", "c", "d"]) install(key);
+  const capture = preview.recordFocusCutout;
+  delete preview.recordFocusCutout;
+  preview.pass.selectsOpaque = true;
+  const previous = { ...rendererReview };
+  const resumed: number[] = [];
+  const onPainter = (at: number) => resumed.push(at);
+  try {
+    rendererReview.active = rendererReview.opaqueSelection = true;
+    rendererReview.onlyOpaqueSelection = false;
+    const original = paint().draws;
+    expect(paint(0, onPainter).draws).toEqual(original);
+    expect(resumed.splice(0)).toEqual([0]);
+
+    rendererReview.onlyOpaqueSelection = true;
+    expect(paint(0, onPainter).draws).toEqual(original);
+    expect(resumed).toEqual([]);
+    expect(blocks.map((block) => block.draws.length)).toEqual([2, 1, 2]);
+    install("grid", "sharp");
+    const updated = paint(0, onPainter).draws;
+    expect(resumed.splice(0)).toEqual([2]);
+    expect(updated.map(([at]) => at)).toEqual([0, 3, 6, 9, 12]);
+    expect(updated[2]).toEqual([6, 3, "sharp"]);
+
+    preview.recordFocusCutout = capture;
+    expect(paint(0, onPainter).draws).toEqual(updated);
+    expect(focus).toEqual([6]);
+    expect(blocks.map((block) => block.draws.length)).toEqual([2, 2]);
+    delete preview.recordFocusCutout;
+    preview.pass.drawOpaqueBlock = () => false;
+    expect(paint(1 << 1, onPainter).draws).toEqual(updated.filter(([at]) => at !== 3));
+    expect(resumed).toEqual([]);
+  } finally {
+    Object.assign(rendererReview, previous);
+  }
 });
