@@ -361,7 +361,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
       );
       this.antialiasingFrame = { destination, mode };
     } else this.antialiasingPass?.releaseTarget();
-    device.queue.writeBuffer(this.camera, 0, uniform);
+    this.cameraUpdates.write(device.queue, this.camera, uniform);
     if (lighting && this.shadows) {
       this.drawingShadowGeometry = true;
       try {
@@ -751,6 +751,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
       this.device.queue,
       this.encoder,
       this.mipEncoder,
+      this.atlasUpdates,
       this.atlasOrigins,
       this.atlasData,
       this.atlasIndices.size,

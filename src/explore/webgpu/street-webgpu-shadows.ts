@@ -1,3 +1,4 @@
+import { StreetBufferUpdates } from "./street-webgpu-buffer-updates.hot";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import { trimStreetShadowInstanceRanges } from "../lighting/street-shadow-receivers";
 import type { StreetInstanceRange } from "../world/street-visible-instances";
@@ -493,6 +494,7 @@ export class StreetWebgpuShadows {
   private readonly restorationUniforms: ProjectionStorage[] = [{}, {}];
   private readonly pairedVegetation = new WeakMap<StreetChunk, WeakMap<StreetChunk, boolean>>();
   private readonly sampling: GPUBuffer;
+  private readonly samplingUpdates = new StreetBufferUpdates();
   private readonly values: Float32Array<ArrayBuffer>;
   private readonly projectionStride: number;
   private readonly comparison: GPUSampler;
@@ -1270,7 +1272,7 @@ export class StreetWebgpuShadows {
       values[offset] = 1;
       writeAxes(overhead.axes, offset + 4);
     }
-    this.device.queue.writeBuffer(this.sampling, 0, values);
+    this.samplingUpdates.write(this.device.queue, this.sampling, values);
     return (this.sampleGroup ??= this.device.createBindGroup({
       layout: this.samplingLayout,
       entries: [

@@ -1,3 +1,4 @@
+import { StreetBufferUpdates } from "./street-webgpu-buffer-updates.hot";
 import type { StreetOpaqueSelection } from "./street-webgpu-opaque-selection.hot";
 import type { StreetCanopyCulling } from "./street-webgpu-canopy-culling.hot";
 import type { StreetPlantSelection } from "./street-webgpu-plant-levels.hot";
@@ -431,6 +432,8 @@ export class StreetWebgpuPreview {
   diffuse?: GPUBindGroup;
   stencilReference?: number;
   bridgeCoverage?: ReadonlyMap<StreetChunk, number>;
+  readonly cameraUpdates = new StreetBufferUpdates();
+  readonly atlasUpdates = new StreetBufferUpdates();
   readonly frameUniform = new Float32Array(streetWebgpuFrameFloats);
   ready = false;
   disposed = false;

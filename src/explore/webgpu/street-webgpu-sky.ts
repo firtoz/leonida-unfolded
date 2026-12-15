@@ -1,3 +1,4 @@
+import { StreetBufferUpdates } from "./street-webgpu-buffer-updates.hot";
 import type { StreetScenePass } from "./street-webgpu-scene-bundles.hot";
 import { bakeEnvironmentBrdf } from "./street-webgpu-environment-brdf";
 import type { StreetCloudAssets } from "../environment/street-cloud-assets";
@@ -78,6 +79,8 @@ export class StreetWebgpuSky {
   private noiseSource?: Uint8Array<ArrayBuffer>;
   private readonly atmosphere: GPUBuffer;
   private readonly camera: GPUBuffer;
+  private readonly cameraUpdates = new StreetBufferUpdates();
+  private readonly cameraValues = new Float32Array(16);
   private readonly linear: GPUSampler;
   private readonly repeatVolume: GPUSampler;
   private readonly emptyVolume: GPUTextureView;
@@ -122,7 +125,7 @@ export class StreetWebgpuSky {
     });
     this.camera = device.createBuffer({
       label: "Explore sky camera",
-      size: 16 * Float32Array.BYTES_PER_ELEMENT,
+      size: this.cameraValues.byteLength,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
     });
     this.cloudShadowBuffer = device.createBuffer({
@@ -586,24 +589,19 @@ export class StreetWebgpuSky {
         ? Math.max(0, 1 - (motion.now - this.blendStarted) / blendMs)
         : 0;
     const scale = streetProjection(camera.fov);
-    this.device.queue.writeBuffer(
-      this.camera,
-      0,
-      new Float32Array([
-        Math.cos(camera.yaw),
-        Math.sin(camera.yaw),
-        Math.cos(camera.pitch),
-        Math.sin(camera.pitch),
-        camera.aspect / scale,
-        1 / scale,
-        Number(this.hdr),
-        this.previousAmount,
-        ...lighting.sunDirection,
-        0,
-        ...lighting.sunlight,
-        lighting.filmGain,
-      ]),
-    );
+    const values = this.cameraValues;
+    values[0] = Math.cos(camera.yaw);
+    values[1] = Math.sin(camera.yaw);
+    values[2] = Math.cos(camera.pitch);
+    values[3] = Math.sin(camera.pitch);
+    values[4] = camera.aspect / scale;
+    values[5] = 1 / scale;
+    values[6] = Number(this.hdr);
+    values[7] = this.previousAmount;
+    values.set(lighting.sunDirection, 8);
+    values.set(lighting.sunlight, 12);
+    values[15] = lighting.filmGain;
+    this.cameraUpdates.write(this.device.queue, this.camera, values);
   }
 
   copyIrradiance(encoder: GPUCommandEncoder, camera: GPUBuffer) {
