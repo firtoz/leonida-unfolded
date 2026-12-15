@@ -30,6 +30,14 @@ On hybrid Linux with NVIDIA PRIME, the launch prefix can be `prime-run`. For nat
 - Check the backing dimensions of the visible `.street-webgpu-preview` canvas separately. The controls can reduce its height. Record the observed dimensions for a smoke test. For reference timing require a **1920 × 1080 render target** on every sample. Use identical private instrumentation for both builds if needed.
 - `window.__exploreProbe.times` records [worker submission timestamps](../../../src/explore/webgpu/street-render.hot.worker.ts). A quick movement check may include streaming. Label it separately from settled measurements. The WebGL-oriented `bun run bench:fps` cannot validate worker FPS.
 
+## Check experimental bindless textures
+
+Use this procedure only for a requested bindless experiment. Keep ordinary benchmarks on the standard launch. Chromium's [Unsafe WebGPU Support](https://toji.dev/2026/10/06/webgpu-bindless.html) is a development feature. In a fresh, disposable instance, add `--enable-unsafe-webgpu` to the launch arguments before `about:blank`. Serve only the trusted local build, restrict network access to loopback and leave personal profiles and persistent browser flags untouched.
+
+1. Check the hardware adapter for [the viewer's table feature](../../../src/explore/webgpu/street-webgpu-constants.ts), `chromium-experimental-sampling-resource-table`. Record an unsupported adapter as such. A successful ordinary render can hide a fallback.
+2. Set `bindless=1` on the local bookmark. Require `checkWorker(label, state, true)` and **WebGPU · Render worker · Bindless**. In a private diagnostic build also verify the device feature and count draws that sample real table slots. Check for validation errors.
+3. For a paired comparison, use the same build and launch flags in both orders. Change only the bookmark to `bindless=0` for the control and require `checkWorker(label, state, false)`. Check matching views, including materials that stream in or change mip. Record experimental results separately.
+
 ## Compare matched movement
 
 1. Hold the bookmark, flight mode, lighting, quality, residency and bindless setting constant. The reference uses 16:00, 25% clouds, standard mesh and foliage detail, high textures and anti-aliasing, and uncapped residency. Record effective settings, including shadow resolution. Fresh profiles can report different memory and thread counts, changing [viewer budgets](../../../src/explore/streaming/street-capacity.ts), shadow targets and parallel terrain work. Compare the effective tiers across both orders. If they vary, use identical capacity inputs for private comparison builds, preserve the original readings and disclose the override. Leave browser privacy settings alone. Turn off profiling, tracing and captures during timing.

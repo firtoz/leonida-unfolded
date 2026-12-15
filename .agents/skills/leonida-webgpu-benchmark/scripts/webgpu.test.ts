@@ -39,6 +39,22 @@ test("a pasted renderer override cannot force main-thread timing", () => {
   expect(() => workerUrl("http://localhost/?view=bad")).toThrow();
 });
 
+test("a bindless comparison detects silent fallback on either side", () => {
+  expect(browserArgs(join(tmpdir(), "leonida-abc123"))).not.toContain("--enable-unsafe-webgpu");
+  const label = "WebGPU · Render worker";
+  for (const enabled of [true, false]) {
+    const url = new URL(
+      workerUrl("http://localhost/?view=1,2,3,4,5,60&bindless=" + Number(enabled)),
+    );
+    expect(streetLink(url.searchParams)?.bindless).toBe(enabled);
+    const requested = label + (enabled ? " · Bindless" : "");
+    const state = { started: 1, ready: true, presented: 1, last: 10, bindless: enabled };
+    checkWorker(requested, state, enabled);
+    expect(() => checkWorker(requested, state, !enabled)).toThrow();
+    expect(() => checkWorker(requested, { ...state, bindless: !enabled }, enabled)).toThrow();
+  }
+});
+
 test("the dedicated blank tab survives navigation and remains the only page", () => {
   const tab = { targetId: "only", type: "page", url: "about:blank" };
   const id = singlePage([tab]);
