@@ -776,3 +776,65 @@ test("opaque selection replays ready prefixes before resuming at the first chang
     Object.assign(rendererReview, previous);
   }
 });
+
+test("retained blocks follow their own normal maps during unrelated uploads", () => {
+  const previous = { ...rendererReview };
+  try {
+    for (const selected of [false, true]) {
+      rendererReview.active = selected;
+      rendererReview.opaqueSelection = selected;
+      rendererReview.onlyOpaqueSelection = selected;
+      for (const authored of [false, true]) {
+        const { world, mesh, chunk, paint, install, upload, preview, blocks } = scene(
+          [
+            { texture: "a" },
+            { texture: "wall", bump: "rough", bumpStrength: 1 },
+            { texture: "grid", cutout: true },
+            { texture: "b" },
+            { texture: "c" },
+          ],
+          "prop",
+        );
+        delete mesh.replaces;
+        Object.assign(chunk, { bounds: [0, 0, 0, 5, 1, 1] });
+        mesh.terrainTangents = new Int16Array(4);
+        world.lightingMaterials = true;
+        for (const key of ["a", "b", "c", "grid"]) install(key);
+        const wall = install("wall");
+        const request = (normal: StreetTextureHandle) => {
+          if (authored) world.terrainTextures.set("rough", normal);
+          else world.detailNormals.set(wall, normal);
+        };
+        const original = handle();
+        request(original);
+        upload(original, "rough");
+        delete preview.recordFocusCutout;
+        preview.pass.selectsOpaque = selected;
+        const draws = paint().draws;
+        expect(draws[1]).toEqual([3, 3, "wall+rough"]);
+        expect(paint().draws).toEqual(draws);
+        const saved = [...blocks];
+        expect(saved.map((block) => block.draws.length)).toEqual(selected ? [2, 1, 2] : [2, 2]);
+
+        world.terrainTextures.set("elsewhere", handle());
+        world.detailNormals.set(handle(), handle());
+        expect(paint().draws).toEqual(draws);
+        expect(blocks).toHaveLength(saved.length);
+        for (const [i, block] of blocks.entries()) expect(block).toBe(saved[i]);
+
+        const updated = handle();
+        request(updated);
+        expect(paint().draws[1]).toEqual([3, 3, "wall"]);
+        expect(preview.missingTextureInputs.has(updated)).toBeTrue();
+        expect(blocks).not.toContain(saved[0]);
+        upload(updated, "sharp");
+        expect(paint().draws[1]).toEqual([3, 3, "wall+sharp"]);
+        world.detailNormals.set(handle(), handle());
+        expect(paint().draws[1]).toEqual([3, 3, "wall+sharp"]);
+        expect(blocks[0].draws[1].normalHandle).toBe(updated);
+      }
+    }
+  } finally {
+    Object.assign(rendererReview, previous);
+  }
+});

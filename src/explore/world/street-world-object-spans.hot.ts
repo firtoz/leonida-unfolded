@@ -255,24 +255,27 @@ function groupOpaqueRuns(runs: StaticSpanPlan["runs"], chunk: Chunk, cutout: boo
   return blocks;
 }
 
-function currentOpaqueBlock(
+// A revision can change when unrelated normal maps arrive. Check the
+// actual handles only for blocks that pass the visibility test.
+function currentBlockMaterials(
+  world: StreetWorld,
   plan: StaticSpanPlan,
-  first: number,
-  normalRevision: number,
   chunk: Chunk,
-  cutout: boolean,
+  first: number,
+  last: number,
+  normalRevision: number,
 ) {
-  const blocks = cutout
-    ? (plan.cutouts ??= groupOpaqueRuns(plan.runs, chunk, true))
-    : (plan.blocks ??= groupOpaqueRuns(plan.runs, chunk, false));
-  const block = blocks[first];
-  if (!block) return;
-  for (let index = first; index <= block.lastSpan;) {
+  for (let index = first; index <= last;) {
     const run = plan.runs[index]!;
-    if (run.color?.current === false || run.normalRevision !== normalRevision) return;
+    if (
+      run.color?.current === false ||
+      (run.normalRevision !== normalRevision &&
+        !currentSpanNormals(run, normalRevision, chunk.mesh.appearance!.spans[index], world))
+    )
+      return false;
     index = run.lastSpan + 1;
   }
-  return block;
+  return true;
 }
 
 type ReplayFrame = {
@@ -303,11 +306,15 @@ export class StreetObjectReplay {
     // The current-depth selector can skip static cutouts. Focus capture
     // still needs each original span, even if its pixels are hidden.
     if (pass.drawOpaqueBlock && (!cutout || (pass.selectsOpaque && !preview.recordFocusCutout))) {
-      const block = currentOpaqueBlock(plan, first, normals, chunk, cutout);
+      const blocks = cutout
+        ? (plan.cutouts ??= groupOpaqueRuns(plan.runs, chunk, true))
+        : (plan.blocks ??= groupOpaqueRuns(plan.runs, chunk, false));
+      const block = blocks[first];
       const select = Boolean((bounds || cutout) && block?.bounds && pass.selectsOpaque);
       if (
         block &&
         (!bounds || select || visibleSpanTail(bounds, first, block.lastSpan, this.frame.inView)) &&
+        currentBlockMaterials(world, plan, chunk, first, block.lastSpan, normals) &&
         preview.submitOpaqueBlock(block, select)
       ) {
         this.frame.textured += block.textured;
