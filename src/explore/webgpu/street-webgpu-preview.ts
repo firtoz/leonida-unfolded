@@ -844,6 +844,7 @@ export class StreetWebgpuPreview {
     this.canopyCulling?.dispose();
     this.plantSelection?.dispose();
     this.shadows?.selection?.dispose();
+    this.shadows?.lipSelection?.dispose();
     this.vertexPacker.dispose();
     this.sky.releaseSkyFields();
     this.solidOcclusion?.target.dispose();

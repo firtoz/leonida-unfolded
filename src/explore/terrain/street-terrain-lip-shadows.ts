@@ -1,12 +1,18 @@
 import { traceExploreWorker } from "../inspection/street-worker-tracing";
 import type { StreetChunk } from "../assets/street-mesh";
-import { streetTerrainLipShadow as settings } from "../lighting/street-shadow-constants";
-import type { StreetTerrainLip, StreetTerrainLipGeometry } from "./street-terrain-lip-geometry";
+import {
+  streetTerrainLipShadow as settings,
+  streetTerrainLipSelection as layout,
+} from "../lighting/street-shadow-constants";
+import type {
+  StreetTerrainLipSource,
+  StreetTerrainLipGeometry,
+} from "./street-terrain-lip-geometry";
 
 type Point = readonly [number, number, number];
 
 export class StreetTerrainLipShadows {
-  private readonly geometry = new WeakMap<StreetChunk, StreetTerrainLip[]>();
+  private readonly geometry = new WeakMap<StreetChunk, StreetTerrainLipSource>();
   private worker?: Worker;
   private pending?: StreetChunk;
   private unavailable = false;
@@ -43,7 +49,7 @@ export class StreetTerrainLipShadows {
       "Terrain lips worker",
     );
     this.worker = worker;
-    worker.onmessage = ({ data }: MessageEvent<StreetTerrainLip[]>) => {
+    worker.onmessage = ({ data }: MessageEvent<StreetTerrainLipSource>) => {
       if (this.worker !== worker || !this.pending) return;
       this.geometry.set(this.pending, data);
       this.pending = undefined;
@@ -70,9 +76,13 @@ export class StreetTerrainLipShadows {
     this.pending = undefined;
   }
 
+  candidates(mesh: StreetChunk) {
+    return this.geometry.get(mesh)?.packed;
+  }
+
   *ranges(mesh: StreetChunk, eye: Point) {
-    const lips = this.geometry.get(mesh);
-    if (!lips) {
+    const offsets = this.geometry.get(mesh)?.offsets;
+    if (!offsets) {
       this.request(mesh);
       return;
     }
@@ -87,8 +97,10 @@ export class StreetTerrainLipShadows {
       return false;
     };
     let last: number | undefined;
-    for (const { first, wall } of lips) {
-      if (first === last || !near(first) || !near(wall)) continue;
+    const { edge } = layout;
+    for (let i = 0; i < offsets.length; i += edge.words) {
+      const first = offsets[i + edge.top];
+      if (first === last || !near(first) || !near(offsets[i + edge.wall])) continue;
       last = first;
       yield first;
     }

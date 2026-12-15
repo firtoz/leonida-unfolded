@@ -202,8 +202,21 @@ export const streetWorldShadowsHot: StreetWorldShadowsHotMethods & ThisType<Stre
         const dx = Math.max(bounds[0] - x, x - bounds[3], 0);
         const dy = Math.max(bounds[1] - y, y - bounds[4], 0);
         if (dx * dx + dy * dy > streetTerrainLipShadow.radiusMeters ** 2) continue;
-        for (const first of this.terrainLipShadows.ranges(mesh, native.eye))
-          casters.push({ mesh, first, count: 3, mask: null, range: 0 });
+        let pairs =
+          !mesh.instances &&
+          !preview.inspection?.active &&
+          preview.shadows?.selection &&
+          preview.geometry.has(mesh)
+            ? this.terrainLipShadows.candidates(mesh)
+            : undefined;
+        // The first accepted top is an exact witness for empty-map readiness.
+        // Dense cells compact the remaining candidates on the device.
+        for (const first of this.terrainLipShadows.ranges(mesh, native.eye)) {
+          const lipCommand = pairs && preview.shadows!.terrainLipDraw(pairs, native.eye, first);
+          casters.push({ mesh, first, count: 3, mask: null, range: 0, lipCommand });
+          if (lipCommand) break;
+          pairs = undefined;
+        }
       }
       preview.queueShadowCascade(
         { ...native.target, terrainLips: true },

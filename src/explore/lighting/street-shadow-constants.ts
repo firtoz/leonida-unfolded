@@ -73,6 +73,22 @@ export const streetTerrainLipShadow = {
   receiverOffsetMeters: 0.002,
 } as const;
 
+// One group classifies each dense terrain cell. Bound the immutable
+// top and wall candidate table to four MiB per renderer.
+export const streetTerrainLipSelection = {
+  lanes: 64,
+  minPairs: 64,
+  maxCellPairs: 8192,
+  maxPairs: 64 * 1024,
+  maxCells: 64,
+  relativeTolerance: 16 * 2 ** -23,
+  highBits: 0xfffff000,
+  edge: { words: 2, top: 0, wall: 1 },
+  pair: { words: 16, first: 0, indices: 1, top: 4, wall: 10 },
+  cell: { words: 8, eye: 0, eyeTail: 2, source: 4, count: 5, destination: 6, witness: 7 },
+  commandBytes: 5 * Uint32Array.BYTES_PER_ELEMENT,
+} as const;
+
 // Keep pivots near the cutoff in the draw so the f32 shader remains authoritative.
 export const streetWebgpuShadowRangePadding = {
   absoluteMeters: 0.01,

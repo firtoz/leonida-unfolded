@@ -5,6 +5,11 @@ import type { StreetInstanceRange } from "../world/street-visible-instances";
 import { coverPlantShadowInstances } from "./street-webgpu-shadow-coverage.hot";
 import { rendererReview } from "../inspection/street-renderer-review";
 import { shadowSelectionPipelines } from "./street-webgpu-shadow-selection";
+import { createTerrainLipPipeline } from "./street-webgpu-terrain-lips";
+import {
+  StreetTerrainLipSelection,
+  type TerrainLipCommand,
+} from "./street-webgpu-terrain-lips.hot";
 import {
   StreetShadowSelection,
   shadowSelectionCoverage,
@@ -430,6 +435,7 @@ export type StreetWebgpuShadowCaster = {
   canopy?: true;
   shadowFootprint?: number;
   selection?: ShadowSelectionSource;
+  lipCommand?: TerrainLipCommand;
   plantCommand?: import("./street-webgpu-plant-levels.hot").PlantLevelCommand;
 };
 type ResolvedShadowCaster = { geometry: ShadowGeometry; mask?: GPUBindGroup };
@@ -481,6 +487,8 @@ export class StreetWebgpuShadows {
   private detail?: DepthTarget;
   private overhead?: DepthTarget;
   private terrainLips?: DepthTarget;
+  private lipPipeline?: GPUComputePipeline | null;
+  lipSelection?: StreetTerrainLipSelection;
   private sampleGroup?: GPUBindGroup;
   private readonly pending = new Map<boolean | "detail" | "overhead" | "terrainLips", ShadowCast>();
   private readonly nearLayers: (NearShadowLayer | undefined)[] = [];
@@ -704,6 +712,26 @@ export class StreetWebgpuShadows {
     );
   }
 
+  terrainLipDraw(pairs: Uint32Array<ArrayBuffer>, eye: StreetStreamView["eye"], first: number) {
+    // Terrain lips are optional. Compile on the first qualifying cell and
+    // keep direct draws until the pipeline is ready or if compilation fails.
+    if (this.lipPipeline === undefined) {
+      this.lipPipeline = null;
+      void createTerrainLipPipeline(this.device).then(
+        (pipeline) => {
+          this.lipPipeline = pipeline;
+        },
+        () => {},
+      );
+    }
+    if (!this.lipPipeline) return;
+    return (this.lipSelection ??= new StreetTerrainLipSelection(this.device, this.lipPipeline)).add(
+      pairs,
+      eye,
+      first,
+    );
+  }
+
   queue(cast: ShadowCast) {
     if (cast.target.terrainLips && cast.casters.length === 0) {
       this.pending.delete("terrainLips");
@@ -836,6 +864,7 @@ export class StreetWebgpuShadows {
       unavailable();
     };
     this.selection?.beginFrame();
+    this.lipSelection?.encode(encoder);
     for (const { target, axes, casters, eye, residents } of this.pending.values()) {
       const near = !target.distant && !target.detail && !target.overhead && !target.terrainLips;
       if (near) this.scopedNearOmissions.delete(target.layer);
@@ -1149,7 +1178,7 @@ export class StreetWebgpuShadows {
       if (resolved.geometry !== geometry) {
         geometry = resolved.geometry;
         pass.setVertexBuffer(0, geometry.vertices);
-        pass.setIndexBuffer(geometry.indices, geometry.indexFormat);
+        if (!caster.lipCommand) pass.setIndexBuffer(geometry.indices, geometry.indexFormat);
       }
       if (geometry.poses) {
         const compacted = row >= 0 && caster.selection?.tiles;
@@ -1169,6 +1198,14 @@ export class StreetWebgpuShadows {
       if (resolved.mask && resolved.mask !== mask) {
         mask = resolved.mask;
         pass.setBindGroup(1, mask);
+      }
+      if (caster.lipCommand) {
+        const { indices, commands, offset } = caster.lipCommand;
+        pass.setIndexBuffer(indices, "uint32");
+        pass.drawIndexedIndirect(commands, offset);
+        geometry = undefined;
+        draws++;
+        continue;
       }
       if (caster.plantCommand) {
         const { commands, offset } = caster.plantCommand;

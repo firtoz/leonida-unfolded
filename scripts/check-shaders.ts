@@ -10,6 +10,7 @@ import { StreetWebgpuAntialiasingPass } from "../src/explore/webgpu/street-webgp
 import { createTextureFeedbackPipeline } from "../src/explore/webgpu/street-webgpu-texture-feedback";
 import { createOceanPipelines } from "../src/explore/webgpu/street-webgpu-ocean";
 import { createWaterSelectionPipeline } from "../src/explore/webgpu/street-webgpu-water-selection";
+import { createTerrainLipPipeline } from "../src/explore/webgpu/street-webgpu-terrain-lips";
 import { StreetWebgpuMeshMap } from "../src/explore/webgpu/street-webgpu-mesh-map";
 import {
   StreetWebgpuOcclusion,
@@ -142,6 +143,7 @@ new StreetWebgpuMeshMap(device, canvas, standIn(), standIn());
 await createTextureFeedbackPipeline(device);
 await createOceanPipelines(device);
 await createWaterSelectionPipeline(device);
+await createTerrainLipPipeline(device);
 void new StreetFrameInspectorTextureReader(device)["pipeline"](false, "bgra8unorm");
 
 if (process.argv.includes("--sites")) console.log([...sites].sort().join("\n"));

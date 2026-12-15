@@ -1,10 +1,17 @@
 import type { StreetChunk } from "../assets/street-mesh";
-import { streetTerrainLipShadow as settings } from "../lighting/street-shadow-constants";
+import {
+  streetTerrainLipShadow as settings,
+  streetTerrainLipSelection as layout,
+} from "../lighting/street-shadow-constants";
 
 type Point = readonly [number, number, number];
 type LipEdge = { first: number; height: number };
 
 export type StreetTerrainLip = { first: number; wall: number };
+export type StreetTerrainLipSource = {
+  offsets: Uint32Array<ArrayBuffer>;
+  packed?: Uint32Array<ArrayBuffer>;
+};
 export type StreetTerrainLipGeometry = Pick<StreetChunk, "indices" | "vertices"> & {
   spans: readonly {
     first: number;
@@ -75,4 +82,36 @@ export function findStreetTerrainLips(geometry: StreetTerrainLipGeometry): Stree
     }
   }
   return lips.sort((a, b) => a.first - b.first);
+}
+
+// Keep welding and edge adjacency on the geometry worker. The distance
+// test needs only XY for both triangles and the original top indices.
+export function terrainLipSource(geometry: StreetTerrainLipGeometry): StreetTerrainLipSource {
+  const lips = findStreetTerrainLips(geometry);
+  const { edge, pair } = layout;
+  // Transfer the sorted triangle offsets without cloning one object per wall.
+  const offsets = new Uint32Array(lips.length * edge.words);
+  for (let i = 0; i < lips.length; i++) {
+    offsets[i * edge.words + edge.top] = lips[i].first;
+    offsets[i * edge.words + edge.wall] = lips[i].wall;
+  }
+  if (lips.length < layout.minPairs || lips.length > layout.maxCellPairs) return { offsets };
+  const { indices, vertices } = geometry;
+  const packed = new Uint32Array(lips.length * pair.words);
+  const xy = new Float32Array(packed.buffer);
+  for (let i = 0; i < lips.length; i++) {
+    const { first, wall } = lips[i];
+    const base = i * pair.words;
+    packed[base + pair.first] = first;
+    for (let j = 0; j < 3; j++) {
+      const top = indices[first + j];
+      const side = indices[wall + j];
+      packed[base + pair.indices + j] = top;
+      for (let axis = 0; axis < 2; axis++) {
+        xy[base + pair.top + 2 * j + axis] = vertices[4 * top + axis];
+        xy[base + pair.wall + 2 * j + axis] = vertices[4 * side + axis];
+      }
+    }
+  }
+  return { offsets, packed };
 }
