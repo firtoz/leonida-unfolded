@@ -860,7 +860,7 @@ export class StreetWebgpuPreview {
     this.vertexPacker.dispose();
     this.sky.releaseSkyFields();
     this.solidOcclusion?.target.dispose();
-    this.blockUntile.releaseSubmitted();
+    this.blockUntile.dispose();
     this.bindless?.textures.dispose();
     this.motionField.dispose();
     this.noiseSource = undefined;

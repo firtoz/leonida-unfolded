@@ -312,7 +312,12 @@ export const streetWebgpuTextureSources: StreetWebgpuTextureSourcesMethods &
     if (this.disposed || (!compressed && !image)) return;
     const authoredMips = image?.baseLevelOnly || baseOnly ? [] : (image?.authoredMips ?? []);
     let levels =
-      compressed?.levels.map(({ width, height, blocks }) => ({ width, height, bytes: blocks })) ??
+      compressed?.levels.map(({ width, height, blocks, tileLayout }) => ({
+        width,
+        height,
+        bytes: blocks,
+        tileLayout,
+      })) ??
       [image!, ...authoredMips].map(({ width, height, rgba }) => ({ width, height, bytes: rgba }));
     const canopy = nativeCanopySource(sourceKey);
     if (

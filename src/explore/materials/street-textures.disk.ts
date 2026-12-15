@@ -4,6 +4,7 @@ import {
   opaqueMaterialBTexture,
   streetTextureAlphaCutout,
 } from "./street-material-constants";
+import { terrainBaseLayout } from "./street-color-block-layout";
 import type { Archive } from "../../archives/archive.disk";
 import { inflate, view } from "../../archives/archive";
 import { decodeBcpackBc1 } from "../../textures/bcpack";
@@ -59,6 +60,7 @@ import {
   readImposterBc7Mips,
   readPoolBc1,
   readPoolBc1BlockChain,
+  readPoolColorChain,
   readPoolBc1Chain,
   readPoolBc4Top,
   readPoolBc16,
@@ -382,18 +384,26 @@ export class StreetTextures {
       return supported & compressedMaterialFormats.bc1
         ? readCompressedWideWeights(pack, texture)
         : null;
-    const format = surface.format;
-    if (
-      ((format === 72 && (diffuse || normal)) || (format === 71 && normal)) &&
-      supported & compressedMaterialFormats.bc1
-    ) {
-      const chain = await readPoolBc1BlockChain(pack, texture, format);
-      return chain ? { format: "bc1", levels: chain.levels } : null;
-    }
-    if (surface.format !== (diffuse ? 99 : 98) || !(supported & compressedMaterialFormats.bc7))
-      return null;
-    const levels = await readPoolBc7Chain(pack, texture, diffuse ? 99 : 98);
-    return levels ? { format: "bc7", levels } : null;
+    const color = surface.format;
+    const bc7 = diffuse ? 99 : 98;
+    const codec =
+      (color === 72 && (diffuse || normal)) || (color === 71 && normal)
+        ? color
+        : color === bc7
+          ? bc7
+          : undefined;
+    if (!codec) return null;
+    const format = codec === bc7 ? "bc7" : "bc1";
+    if (!(supported & compressedMaterialFormats[format])) return null;
+    const tileLayout =
+      (height || normal || diffuse) && supported & compressedMaterialFormats.tiled
+        ? terrainBaseLayout(format, texture.tileMode === 0, texture.width, texture.height)
+        : undefined;
+    const chain = await readPoolColorChain(pack, texture, codec, { keepBaseTiles: !!tileLayout });
+    if (!chain) return null;
+    const levels: StreetBlockTexture["levels"] = chain.levels;
+    if (tileLayout) levels[0].tileLayout = tileLayout;
+    return { format, levels };
   }
 
   async compressedRoadHeight(id: string, supported: number): Promise<StreetBlockTexture | null> {

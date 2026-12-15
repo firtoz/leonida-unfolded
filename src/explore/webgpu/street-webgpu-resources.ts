@@ -274,6 +274,7 @@ export type GpuTextureSource = {
     width: number;
     height: number;
     bytes: Uint8Array<ArrayBuffer> | Uint8ClampedArray<ArrayBuffer>;
+    tileLayout?: StreetBlockTexture["tileLayout"];
   }[];
   blockSide: number;
   blockBytes: number;

@@ -1,7 +1,9 @@
-import { blockOffset } from "../../textures/texture";
+import { blockOffset, wideBc1Order } from "../../textures/texture";
+import { streetTerrainBlocks } from "./street-material-constants";
 
 export const streetColorBlockLayouts = {
   bc1Tile: { width: 32, height: 16, blockBytes: 8 },
+  bc1Page: { width: 128, height: 64, blockBytes: 8 },
   bc7Tile: { width: 16, height: 16, blockBytes: 16, mapped: false },
   bc7MappedTile: { width: 16, height: 16, blockBytes: 16, mapped: true },
   bc7LinearTile: { width: 16, height: 16, blockBytes: 16, mapped: false },
@@ -36,9 +38,27 @@ export const bc7Tile64KOffsets = Uint16Array.from({ length: 4096 }, (_, block) =
   return address * 16;
 });
 
+// Untile only a complete base level within the ordinary upload budget.
+// Keep padded and shared tail levels on the small linear upload path.
+export function terrainBaseLayout(
+  format: "bc1" | "bc7",
+  wide: boolean,
+  width: number,
+  height: number,
+) {
+  const name =
+    format === "bc1" ? (wide ? "bc1Page" : "bc1Tile") : wide ? "bc7Page" : "bc7LinearTile";
+  const tile = streetColorBlockLayouts[name];
+  const { side, minimumTileUploadBytes, maximumTileUploadBytes } = streetTerrainBlocks;
+  if (width % (tile.width * side) || height % (tile.height * side)) return;
+  const bytes = (width / side) * (height / side) * tile.blockBytes;
+  if (bytes >= minimumTileUploadBytes && bytes <= maximumTileUploadBytes) return name;
+}
+
 export function streetColorBlockOrder(layout: StreetColorBlockLayout) {
   const { width, height, blockBytes } = streetColorBlockLayouts[layout];
   return Uint32Array.from({ length: width * height }, (_, i) => {
+    if (layout === "bc1Page") return wideBc1Order(i);
     if (layout === "bc1Tile")
       return blockOffset(i % width, Math.floor(i / width), width, 8) / blockBytes;
     if (layout === "bc7LinearTile") return bc7LinearOrder[i];

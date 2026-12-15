@@ -56,7 +56,12 @@ export const streetSectorRelief = {
 } as const;
 export type StreetBlockTexture = {
   format: "bc1" | "bc7";
-  levels: { width: number; height: number; blocks: Uint8Array<ArrayBuffer> }[];
+  levels: {
+    width: number;
+    height: number;
+    blocks: Uint8Array<ArrayBuffer>;
+    tileLayout?: StreetColorBlockLayout;
+  }[];
   tileLayout?: StreetColorBlockLayout;
   expandRgbaMips?: true;
   alphaCutout?: boolean;

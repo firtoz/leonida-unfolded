@@ -283,7 +283,10 @@ test.each([
       });
       world.requestTerrainTexture(id);
       const compression = options.compression;
-      expect(compression).toBe(id === heightId ? bc7 : compressedMaterialFormats.bc1 | bc7);
+      expect(compression).toBe(
+        (id === heightId ? bc7 : compressedMaterialFormats.bc1 | bc7) |
+          compressedMaterialFormats.tiled,
+      );
       const query = { ...request, id, compression };
       const first = await loader.read({ ...query, ...options });
       expect(first.event.image).toBeNull();

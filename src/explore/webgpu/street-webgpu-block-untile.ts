@@ -236,6 +236,12 @@ export class StreetWebgpuBlockUntile {
     pass.end();
   }
 
+  dispose() {
+    this.releaseSubmitted();
+    for (const table of this.tables.values()) table.destroy();
+    this.tables.clear();
+  }
+
   releaseSubmitted() {
     for (const buffer of this.transient) buffer.destroy();
     this.transient.length = 0;

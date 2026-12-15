@@ -38,6 +38,7 @@ export const rendererReview = {
   canopyRankedResidency: options.includes("canopyRankedResidency"),
   roadTrilinear: options.includes("roadTrilinear"),
   terrainBlockUpload: !options.includes("noTerrainBlockUpload"),
+  terrainUntile: !options.includes("noTerrainUntile"),
   layeredTerrainTable: !options.includes("noLayeredTerrainTable"),
   terrainIndexScatter: !options.includes("noTerrainIndexScatter"),
   terrainFillBatch: !options.includes("noTerrainFillBatch"),

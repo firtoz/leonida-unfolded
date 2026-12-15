@@ -374,7 +374,9 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
     const stagingBytes = compactFactor > 1 && !source.expandRgbaMips ? base.bytes.byteLength : 0;
     const untileBytes = source.tileLayout
       ? streetBlockUntileTransientBytes(levels, source.tileLayout)
-      : 0;
+      : base.tileLayout
+        ? streetBlockUntileTransientBytes([base], base.tileLayout)
+        : 0;
     const uploadBytes =
       bytes + stagingBytes + untileBytes + (source.expandRgbaMips ? source.sourceBytes : 0);
     if (
@@ -608,14 +610,19 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
         this.encodeTextureMips(texture, mipLevelCount, layer, encoder);
         return;
       }
-      if (tileLayout) {
+      // A terrain pool can have one complete tiled base followed by
+      // linear mips. Slicing off that base drops the tile tag with it.
+      const base = levels[0];
+      const layout = tileLayout ?? base.tileLayout;
+      if (layout) {
         const encoder = (this.mipEncoder ??= this.device.createCommandEncoder({
           label: "Explore mip uploads",
         }));
-        this.blockUntile.encode(encoder, texture, levels, tileLayout, layer);
-        return;
+        this.blockUntile.encode(encoder, texture, tileLayout ? levels : [base], layout, layer);
+        if (tileLayout) return;
       }
       for (const [mipLevel, level] of levels.entries()) {
+        if (mipLevel === 0 && layout) continue;
         const columns = Math.ceil(level.width / blockSide),
           rows = Math.ceil(level.height / blockSide);
         const rowBytes = columns * blockBytes,

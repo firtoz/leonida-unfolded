@@ -38,6 +38,7 @@ import {
   roadWeightPrefix,
 } from "./street-road-material";
 import { StreetTextures } from "./street-textures.disk";
+import { terrainBaseLayout } from "./street-color-block-layout";
 import { streetTerrainBlocks } from "./street-material-constants";
 import { halfStreetColor, hasCutoutAlpha } from "./street-texture-decode-memory";
 import { isStreetTexturePack } from "./street-texture-pack-path";
@@ -91,6 +92,15 @@ function terrainUploadChain(
     return false;
   let { width, height } = base;
   for (const level of levels) {
+    if (level.tileLayout) {
+      const wide = level.tileLayout === "bc1Page" || level.tileLayout === "bc7Page";
+      if (
+        level !== base ||
+        !(supported & compressedMaterialFormats.tiled) ||
+        terrainBaseLayout(format, wide, width, height) !== level.tileLayout
+      )
+        return false;
+    }
     if (
       level.width !== width ||
       level.height !== height ||
@@ -432,7 +442,14 @@ export class StreetMaterialLoader {
       cached = false;
     try {
       if (directBlocks && terrainBlocks) {
-        const saved = await this.cache?.get("blocks", terrainBlockKey);
+        // Prefer the existing linear cache. A tiled base is stored under a
+        // separate key so earlier readers can never treat it as row-major.
+        const tiledKey = `terrain-layer-tiles-v${streetTextureCacheVersions.terrainLayerTiles}:${id}`;
+        const saved =
+          (await this.cache?.get("blocks", terrainBlockKey)) ??
+          (compression & compressedMaterialFormats.tiled
+            ? await this.cache?.get("blocks", tiledKey)
+            : undefined);
         if (terrainUploadChain(id, compression, saved)) {
           compressed = saved;
           cached = true;
@@ -444,7 +461,7 @@ export class StreetMaterialLoader {
             compressed = blocks;
             this.cache?.put(
               "blocks",
-              terrainBlockKey,
+              blocks.levels[0].tileLayout ? tiledKey : terrainBlockKey,
               compressed,
               compressed.levels.reduce((bytes, mip) => bytes + mip.blocks.byteLength, 0),
             );

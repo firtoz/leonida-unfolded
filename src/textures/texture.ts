@@ -64,6 +64,11 @@ export function blockOffset(x: number, y: number, columns: number, elementSize: 
   );
 }
 
+const wideBitOrder = [0, 7, 1, 2, 8, 9, 3, 10, 4, 11, 5, 12, 6];
+export function wideBc1Order(block: number) {
+  return wideBitOrder.reduce((offset, bit, i) => offset | (((block >> bit) & 1) << i), 0);
+}
+
 export function linearBc16(bytes: Uint8Array, width: number, height: number) {
   const columns = width / 4,
     rows = height / 4,

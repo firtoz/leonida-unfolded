@@ -1,3 +1,4 @@
+import { rendererReview } from "../inspection/street-renderer-review";
 import type { StreetWebgpuQualityOptions } from "../webgpu/street-webgpu-quality";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import { streetWebgpuStaticLayerRetentionMeters } from "../webgpu/street-webgpu-constants";
@@ -13,6 +14,7 @@ import {
   detailAtlasSlicePrefix,
   dynamicTerrainPrefix,
   isTerrainBlockChain,
+  isTerrainSurfaceChain,
   materialMaskChainPrefix,
   materialMaskPrefix,
   roomGlassTexturePrefix,
@@ -450,8 +452,13 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
         id.startsWith(roomGlassTexturePrefix)
       )
         return bc7;
-      if (native && id.startsWith(terrainHeightPrefix)) return bc7;
-      if (native && isTerrainBlockChain(id)) return bc1 | bc7;
+      if (native && (id.startsWith(terrainHeightPrefix) || isTerrainBlockChain(id))) {
+        const height = id.startsWith(terrainHeightPrefix);
+        const untile =
+          rendererReview.terrainUntile &&
+          (height || (rendererReview.terrainBlockUpload && isTerrainSurfaceChain(id)));
+        return (height ? bc7 : bc1 | bc7) | (untile ? tiled : 0);
+      }
       const formats = this.terrainColorBlockFormats(id);
       if (formats) return (formats.bc1 ? bc1 : 0) | (formats.bc7 ? bc7 : 0);
       return;

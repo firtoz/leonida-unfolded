@@ -1,17 +1,22 @@
 import { bcpackBc7MaximumBytes, decodeBcpackBc1, decodeBcpackBc7 } from "./bcpack";
 import { decodeBcpackColor } from "./bcpack-color";
-import { bc1, blockOffset, textureChunkSize, type Image, type Pack, type Texture } from "./texture";
+import {
+  bc1,
+  blockOffset,
+  textureChunkSize,
+  wideBc1Order,
+  type Image,
+  type Pack,
+  type Texture,
+} from "./texture";
 import { readTextureChunk } from "./texture-pack.disk";
 
 const page = 4096;
 const blockBytes = 8;
 export const imposterAtlasPackPath = "data/ttdb/props/octa_imposters.ttpf";
 export const detailAtlasPackPath = "data/ttdb/graphics/ttdb_graphics.ttpf";
-const wideBitOrder = [0, 7, 1, 2, 8, 9, 3, 10, 4, 11, 5, 12, 6];
 const wideTileOffsets = Uint16Array.from({ length: 8192 }, (_, block) => {
-  return (
-    blockBytes * wideBitOrder.reduce((offset, bit, i) => offset | (((block >> bit) & 1) << i), 0)
-  );
+  return blockBytes * wideBc1Order(block);
 });
 
 export function wideBc1Offset(x: number, y: number, pitch: number) {
@@ -202,37 +207,30 @@ export async function readPoolBc1Chain(pack: Pack, texture: Texture) {
   return levels.length === texture.surface.mipLevels ? levels : null;
 }
 
-export async function readPoolBc1BlockChain(
+function linearPoolBc1(level: NonNullable<Awaited<ReturnType<typeof readPoolMip>>>) {
+  const { width, height } = level;
+  const { raw, columns, x, y, wide } = level;
+  const across = Math.ceil(width / 4),
+    rows = Math.ceil(height / 4),
+    pitch = Math.ceil(columns / 128);
+  const blocks = new Uint8Array(across * rows * blockBytes);
+  for (let row = 0; row < rows; row++)
+    for (let col = 0; col < across; col++) {
+      const at = wide
+        ? wideBc1Offset(x + col, y + row, pitch)
+        : blockOffset(x + col, y + row, columns, blockBytes);
+      blocks.set(raw.subarray(at, at + blockBytes), (row * across + col) * blockBytes);
+    }
+  return { width, height, blocks };
+}
+
+export function readPoolBc1BlockChain(
   pack: Pack,
   texture: Texture,
   format: 71 | 72 = 72,
   decodeTail = false,
 ) {
-  if (texture.surface?.format !== format) return null;
-  const levels = [];
-  let tail: Image | undefined;
-  let { width, height } = texture;
-  for await (const level of readPoolMips(pack, texture, Math.max(width, height), 1)) {
-    if (level.width !== width || level.height !== height) return null;
-    const { raw, columns, x, y, wide } = level;
-    const across = Math.ceil(width / 4),
-      rows = Math.ceil(height / 4),
-      pitch = Math.ceil(columns / 128);
-    const blocks = new Uint8Array(across * rows * blockBytes);
-    for (let row = 0; row < rows; row++)
-      for (let col = 0; col < across; col++) {
-        const at = wide
-          ? wideBc1Offset(x + col, y + row, pitch)
-          : blockOffset(x + col, y + row, columns, blockBytes);
-        blocks.set(raw.subarray(at, at + blockBytes), (row * across + col) * blockBytes);
-      }
-    levels.push({ width, height, blocks });
-    if (decodeTail && levels.length === texture.surface.mipLevels)
-      tail = decodePoolBc1(level, true);
-    width = Math.max(1, width >> 1);
-    height = Math.max(1, height >> 1);
-  }
-  return levels.length && levels.length === texture.surface.mipLevels ? { levels, tail } : null;
+  return readPoolColorChain(pack, texture, format, { decodeTail });
 }
 
 export async function readImposterBc1Mips(
@@ -319,13 +317,35 @@ export async function readPoolBc7Chain(
   allowPartial = false,
   maximumSide = Math.max(texture.width, texture.height),
 ) {
+  const chain = await readPoolColorChain(pack, texture, format, { allowPartial, maximumSide });
+  return chain?.levels ?? null;
+}
+
+export async function readPoolColorChain(
+  pack: Pack,
+  texture: Texture,
+  format: 71 | 72 | 98 | 99,
+  {
+    allowPartial = false,
+    maximumSide = Math.max(texture.width, texture.height),
+    decodeTail = false,
+    keepBaseTiles = false,
+  }: {
+    allowPartial?: boolean;
+    maximumSide?: number;
+    decodeTail?: boolean;
+    keepBaseTiles?: boolean;
+  },
+) {
   if (
     texture.surface?.format !== format ||
     texture.surface.dimension !== 1 ||
     texture.surface.depth !== 1
   )
     return null;
+  const codec = format === 71 || format === 72 ? 1 : 7;
   const levels = [];
+  let tail: Image | undefined;
   let width = texture.width,
     height = texture.height;
   // Decode just the resident suffix. Keep the original address calculation
@@ -336,7 +356,7 @@ export async function readPoolBc7Chain(
     height = Math.max(1, height >> 1);
     omitted++;
   }
-  for await (const level of readPoolMips(pack, texture, maximumSide, 7)) {
+  for await (const level of readPoolMips(pack, texture, maximumSide, codec)) {
     if (level.width !== width || level.height !== height) {
       if (!allowPartial) return null;
       // A missing row must not shift the original scale of later mips.
@@ -344,12 +364,21 @@ export async function readPoolBc7Chain(
       width = level.width;
       height = level.height;
     }
-    levels.push(linearPoolBc16(level));
+    if (keepBaseTiles && !levels.length) {
+      const { raw, x, y } = level;
+      // Only complete pages with no shared mip tail can be copied as-is.
+      // A pooled read may be cached, so give the transfer its own buffer.
+      const bytes = Math.ceil(width / 4) * Math.ceil(height / 4) * (codec === 1 ? blockBytes : 16);
+      if (x || y || omitted || raw.byteLength !== bytes) return null;
+      levels.push({ width, height, blocks: raw.slice() });
+    } else levels.push(codec === 1 ? linearPoolBc1(level) : linearPoolBc16(level));
+    if (decodeTail && codec === 1 && levels.length === texture.surface.mipLevels)
+      tail = decodePoolBc1(level, true);
     width = Math.max(1, width >> 1);
     height = Math.max(1, height >> 1);
   }
   return levels.length && (allowPartial || omitted + levels.length === texture.surface.mipLevels)
-    ? levels
+    ? { levels, tail }
     : null;
 }
 
