@@ -1,3 +1,4 @@
+import { streetTexturePriority } from "./street-texture-priority.hot";
 import { streetImposterBandGeometry } from "../foliage/street-imposter-constants";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import {
@@ -475,42 +476,16 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         if (span.plantSurface) promote(sampledCutoutNormals, span.plantSurface.spec, rank);
       }
     }
-    // A moving view ranks each tile once. Retain the projection cache for
-    // shared chunk and material extents and for stationary replans.
-    const cellFocus = streetFocusPriority(camera, streetScreenProjector(camera, true));
-    const tileFocus = nativeRenderer && deferEdgeSamples ? cellFocus : focus;
-    // A packed cell encloses each tile in space and on screen. Its distance
-    // and center offset are lower bounds in the wider preload frustum too.
-    // Boxes crossing the near plane receive no offset penalty. Always reproject
-    // cells since incoming tiles can expand their bounds with the camera still.
-    for (const cell of this.packedTileCells.values()) {
-      cell.minimumPriority = inView(cell.bounds, Infinity) ? cellFocus(cell.bounds) : Infinity;
-    }
+    const rankChunk = streetTexturePriority(
+      this,
+      camera,
+      inView,
+      focus,
+      nativeRenderer && deferEdgeSamples,
+    );
     const chunkFocus = (chunk: Chunk) => {
       if (occluded?.has(chunk)) return Infinity;
-      const sampled = sampledChunks.get(chunk);
-      if (sampled !== undefined) return sampled;
-      let score = Infinity;
-      const tiles = chunk.tiles;
-      if (!tiles?.length) return focus(chunk.bounds);
-      const cells = chunk.packedTileCells;
-      // Start with the previous winner, but always score it in the current view.
-      const previous = cells && chunk.focusTile;
-      if (previous && inView(previous.bounds, chunk.horizon)) score = tileFocus(previous.bounds);
-      for (let i = 0; i < tiles.length; i++) {
-        if (cells && cells[i].minimumPriority >= score) continue;
-        if (tiles[i] === previous) continue;
-        const { bounds } = tiles[i];
-        // Distance is a lower bound on the focus score.
-        const distance = streetDistance(bounds, eye);
-        if (distance >= score || !inView(bounds, chunk.horizon)) continue;
-        const candidate = tileFocus(bounds, distance);
-        if (candidate < score) {
-          score = candidate;
-          if (cells) chunk.focusTile = tiles[i];
-        }
-      }
-      return Number.isFinite(score) ? score : focus(chunk.bounds);
+      return sampledChunks.get(chunk) ?? rankChunk(chunk);
     };
     const distance = ([left, bottom, , right, top]: Bounds) =>
       Math.max(0, left - x, x - right) ** 2 + Math.max(0, bottom - y, y - top) ** 2;
@@ -797,13 +772,16 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
           nativeCanopyScores.set(id, Math.max(score, nativeCanopyScores.get(id) ?? 0));
         }
       }
-      if (nearNativeMesh && !mesh.roller) {
+      if (
+        nearNativeMesh &&
+        !mesh.roller &&
+        !mesh.packedSlodCenter &&
+        (mesh.kind === "foliage" ||
+          (mesh.kind === "prop" && mesh.instances?.affine && !mesh.packedVegetationTint))
+      ) {
         const horizon = meshHorizon(mesh);
         const selected =
-          mesh.kind === "prop" &&
-          mesh.instances?.affine &&
-          !mesh.packedSlodCenter &&
-          !mesh.packedVegetationTint
+          mesh.kind === "prop"
             ? visibleAffine
             : nearNativeMesh(bounds) && nativeMeshFoliage(mesh)
               ? mesh.packedVegetationTint

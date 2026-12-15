@@ -712,6 +712,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
       this.antialiasingPass!.paint(this.encoder, antialiasing.destination, antialiasing.mode);
       this.antialiasingFrame = undefined;
     }
+    const collectTextureFeedback = this.textureFeedback?.encode(this.encoder);
     this.inspection?.resolveProbe(this.encoder);
     if (streetGpuTrace && this.device.features.has("timestamp-query"))
       this.pipelineTimer ??= new StreetWebgpuPipelineTimer(this.device);
@@ -731,6 +732,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     this.workerFrameListener?.(performance.timeOrigin + performance.now());
     endSubmit?.();
     gpuSample?.collect();
+    collectTextureFeedback?.();
     for (const texture of this.retiredTerrainTextures ?? []) texture.destroy();
     this.retiredTerrainTextures = undefined;
     if (this.terrainCellBatch?.invalid) this.releaseTerrainCellBatch();

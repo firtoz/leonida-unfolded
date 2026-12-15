@@ -21,6 +21,7 @@ import {
   StreetWebgpuTextureAdmission,
   StreetWebgpuTextureRecoveryLeases,
 } from "./street-webgpu-texture-admission";
+import type { StreetWebgpuTextureFeedback } from "./street-webgpu-texture-feedback.hot";
 import { StreetWebgpuBlockUntile } from "./street-webgpu-block-untile";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import { StreetWebgpuAntialiasingPass } from "./street-webgpu-antialiasing";
@@ -256,6 +257,7 @@ export class StreetWebgpuPreview {
   readonly textures = new Map<NativeTextureInput, GpuDiffuse>();
   // A later source or eviction may invalidate a touch earlier in this frame.
   textureInputChangeFrame = 0;
+  textureFeedback?: StreetWebgpuTextureFeedback;
   readonly textureAdmission?: StreetWebgpuTextureAdmission<NativeTextureInput, GpuDiffuse>;
   readonly textureRecoveryLeases = new StreetWebgpuTextureRecoveryLeases<
     StreetTextureHandle,
@@ -801,6 +803,7 @@ export class StreetWebgpuPreview {
     this.instancePreparation?.dispose();
     this.textureReloadRecipe = undefined;
     this.geometryEvictionListener = undefined;
+    this.textureFeedback?.dispose();
     this.textureAdmission?.dispose();
     this.textureRecoveryLeases.clear();
     this.waterFrame = undefined;

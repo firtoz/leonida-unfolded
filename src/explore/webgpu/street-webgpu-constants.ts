@@ -244,6 +244,25 @@ export const streetWebgpuInstancePreparation = {
   maximumSpeedMetersPerSecond: 4,
   maximumTurnRadiansPerSecond: Math.PI / 3,
 } as const;
+// One dense canopy group per workgroup. Keep immutable tile uploads incremental
+// and one delayed priority mask per 32 tiles. The packed coordinates are
+// outward-rounded metres in signed 16-bit range.
+export const streetWebgpuTextureFeedback = {
+  minimumCells: 64,
+  minimumGroupTiles: 48,
+  minimumPlanTiles: 2048,
+  maximumGroups: 1024,
+  maximumTiles: 128 * 1024,
+  uploadTiles: 16 * 1024,
+  // Skip compact groups when the winner radius exceeds two thirds of
+  // the farthest corner distance. Keep headroom for modest rotations.
+  maximumPriorityFraction: (2 / 3) ** 2,
+  radiusScale: 1.1,
+  workgroupSize: 32,
+  coordinateBits: 16,
+  maskBits: 32,
+  vectorWords: 4,
+} as const;
 export const streetWebgpuTextureReturnHeadroomBytes = 4 * 1024 * 1024;
 export const streetWebgpuTextureReturnReclaimBytes = 2 * 1024 * 1024;
 export const streetWebgpuNearRoadDecalMaskGroups = 2;
