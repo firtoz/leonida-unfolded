@@ -106,12 +106,22 @@ export const workerProbe = String.raw`
 (() => {
   const files = ${JSON.stringify(renderWorkerFiles)};
   const state = window.__exploreProbe = { started: 0, ready: false, presented: 0, times: [] };
+  let render;
+  window.__releaseExploreWorker = (expectedOrigin) => {
+    if (location.origin !== expectedOrigin || state.started !== 1 || !render) {
+      throw Error("Expected the single render worker on the test origin");
+    }
+    render.terminate();
+    render = undefined;
+    state.ready = false;
+  };
   window.Worker = class extends Worker {
     constructor(url, options) {
       super(url, options);
       const path = new URL(url, location.href).pathname;
       if (!files.some(file => path.endsWith(file))) return;
       state.started++;
+      render = this;
       const fail = message => { state.error = message || "Explore render worker failed"; };
       this.addEventListener("error", e => fail(e.message));
       this.addEventListener("message", ({data}) => {

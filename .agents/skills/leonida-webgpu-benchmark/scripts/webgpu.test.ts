@@ -49,6 +49,10 @@ test("the dedicated blank tab survives navigation and remains the only page", ()
 });
 
 class ProbeWorker extends EventTarget {
+  stopped = false;
+  terminate() {
+    this.stopped = true;
+  }
   send(data: object) {
     this.dispatchEvent(new MessageEvent("message", { data }));
   }
@@ -61,10 +65,12 @@ for (const url of [
   test(`only a presenting render worker qualifies for timing at ${url}`, () => {
     const page = {} as {
       Worker: new (url: string) => ProbeWorker;
+      __releaseExploreWorker: (origin: string) => void;
       __exploreProbe: Parameters<typeof checkWorker>[1] & { times: number[] };
     };
     new Function("window", "Worker", "location", workerProbe)(page, ProbeWorker, {
       href: "http://localhost/",
+      origin: "http://localhost",
     });
     const state = page.__exploreProbe;
     const ready = { kind: "ready", usesBindless: false };
@@ -73,6 +79,8 @@ for (const url of [
     loader.send(ready);
     loader.send(frame);
     expect(state.times).toHaveLength(0);
+    const release = () => page.__releaseExploreWorker("http://localhost");
+    expect(release).toThrow();
     const worker = new page.Worker(url);
     const verify = () => checkWorker("WebGPU · Render worker", state, false);
     worker.send(ready);
@@ -82,8 +90,18 @@ for (const url of [
     expect(state.times).toEqual([10]);
     expect(() => checkWorker("WebGPU", state)).toThrow();
     expect(() => checkWorker("WebGPU · Render worker", state, true)).toThrow();
+    expect(() => page.__releaseExploreWorker("http://localhost:8800")).toThrow();
+    expect(worker.stopped).toBeFalse();
     worker.send({ kind: "error", message: "device lost" });
     expect(verify).toThrow();
+    release();
+    expect(worker.stopped).toBeTrue();
+    expect(loader.stopped).toBeFalse();
+    expect(state.ready).toBeFalse();
+    expect(release).toThrow();
+    const next = new page.Worker(url);
+    expect(release).toThrow();
+    expect(next.stopped).toBeFalse();
   });
 }
 
