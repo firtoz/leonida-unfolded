@@ -73,6 +73,7 @@ import {
 } from "./street-world-occlusion.hot";
 import { type StreetWorldTexturesMethods, streetWorldTextures } from "./street-world-textures";
 import {
+  type SettledTextureRequests,
   type StreetWorldTextureDemandHotMethods,
   streetWorldTextureDemandHot,
 } from "./street-world-texture-demand.hot";
@@ -139,7 +140,7 @@ export class StreetWorld {
   visibleReloadNext = false;
   visibleReloadSequence = 0;
   readonly closeTextures = this.staticSpans.close;
-  readonly canopyTextures = new Map<string, StreetTextureHandle | null>();
+  readonly canopyTextures = new StreetMaterialMap<string, StreetTextureHandle | null>();
   readonly canopyPending = new Set<string>();
   canopyWanted = new Set<string>();
   closeWanted = new Set<string>();
@@ -172,6 +173,7 @@ export class StreetWorld {
   layeredMaterialWanted = new Set<string>();
   groundPlan?: TexturePlan;
   materialPlan?: TexturePlan;
+  settledTextureRequests?: SettledTextureRequests;
   centerTerrainPending?: string;
   terrainPageSchedulingActive = false;
   lastTerrainPageOrder?: readonly string[];
@@ -377,6 +379,7 @@ export class StreetWorld {
   setTerrainScheduler(enabled: boolean) {
     if (enabled === this.scheduleTerrainPages) return;
     this.scheduleTerrainPages = enabled;
+    this.settledTextureRequests = undefined;
     if (!enabled) {
       this.terrainPageSchedulingActive = false;
       this.terrainPageOrderCamera = undefined;

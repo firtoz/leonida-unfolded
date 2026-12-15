@@ -37,6 +37,35 @@ import {
   groundTextureLimit,
 } from "./street-world-render-inputs.hot";
 
+// Each selection replaces the request plans and target sets. Installed
+// bindings use revisions so deletion plus replacement at the same size
+// also invalidates a completed pass.
+export type SettledTextureRequests = {
+  materials: TexturePlan;
+  ground: TexturePlan;
+  terrain: Set<string>;
+  canopy: Set<string>;
+  targets: Map<string, number>;
+  materialRevision: number;
+  closeRevision: number;
+  groundRevision: number;
+  terrainRevision: number;
+  canopyRevision: number;
+};
+
+function idleTextureRequests(world: StreetWorld) {
+  return (
+    !world.loading &&
+    !world.textureSelectionDirty &&
+    !world.pending.size &&
+    !world.groundPending.size &&
+    !world.terrainPending.size &&
+    !world.canopyPending.size &&
+    !streetRendererTrace &&
+    world.usesNativeRenderer
+  );
+}
+
 export interface StreetWorldTextureDemandHotMethods {
   requestNativeTextureReloads(): number | undefined;
   retireDepartedTextures(): void;
@@ -799,9 +828,42 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
   },
 
   requestPlannedTextures() {
+    const settled = this.settledTextureRequests;
+    if (
+      settled &&
+      settled.materials === this.materialPlan &&
+      settled.ground === this.groundPlan &&
+      settled.terrain === this.terrainWanted &&
+      settled.canopy === this.canopyWanted &&
+      settled.targets === this.materialMipTargets &&
+      settled.materialRevision === this.textures.revision &&
+      settled.closeRevision === this.closeTextures.revision &&
+      settled.groundRevision === this.groundTextures.revision &&
+      settled.terrainRevision === this.terrainTextures.revision &&
+      settled.canopyRevision === this.canopyTextures.revision &&
+      idleTextureRequests(this)
+    )
+      return;
     if (this.groundPlan) this.requestTextureSet(true, this.groundPlan);
     this.requestTerrainTextures();
     if (this.materialPlan) this.requestTextureSet(false, this.materialPlan);
     this.requestCanopyTextures();
+    // Only a full pass with no outstanding reads is reusable. Native
+    // residency and refinement run independently after this call.
+    this.settledTextureRequests =
+      this.materialPlan && this.groundPlan && idleTextureRequests(this)
+        ? {
+            materials: this.materialPlan,
+            ground: this.groundPlan,
+            terrain: this.terrainWanted,
+            canopy: this.canopyWanted,
+            targets: this.materialMipTargets,
+            materialRevision: this.textures.revision,
+            closeRevision: this.closeTextures.revision,
+            groundRevision: this.groundTextures.revision,
+            terrainRevision: this.terrainTextures.revision,
+            canopyRevision: this.canopyTextures.revision,
+          }
+        : undefined;
   },
 };
