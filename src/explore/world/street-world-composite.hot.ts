@@ -601,6 +601,8 @@ export function finishStreetWorldFrame(
     redraw?.();
   }
   preview?.captureFocusCutouts();
+  const stockDepth = !garageShell && !cameraSolidOcclusion && !rendererReview.solidDepthStreaming;
+  const reclaimFrame = preview?.objectTextureReclaimFrame;
   const sampleOcclusion =
     !moving &&
     (!validOcclusion || ((needsSpanProof || needsStreamingProof) && !settling && !uploads));
@@ -686,7 +688,11 @@ export function finishStreetWorldFrame(
         redraw();
         return;
       }
-      if (this.visibilityPlan !== visibility) return;
+      if (
+        this.visibilityPlan !== visibility ||
+        (stockDepth && leaseRenderer.objectTextureReclaimFrame !== reclaimFrame)
+      )
+        return;
       const lease =
         tiles.solid &&
         draws?.length &&
@@ -846,6 +852,12 @@ export function finishStreetWorldFrame(
       );
   }
   const nativeUploadPending = preview?.present();
+  // Urgent reclamation can remove a surface that supplied opaque depth.
+  // Revisit the affected camera and streaming decisions on the next draw.
+  if (stockDepth && preview?.objectTextureReclaimFrame !== reclaimFrame) {
+    this.opaqueOcclusion = undefined;
+    if (!this.solidStreamPlan) this.invalidateStreamingDepth();
+  }
   if (this.meshDebugEnabled)
     this.meshDebugFrame = { plan: visibility, occluded: verifiedHidden ?? occluded };
   const nativeColor = Boolean(preview);

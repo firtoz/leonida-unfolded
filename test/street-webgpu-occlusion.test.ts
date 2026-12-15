@@ -13,6 +13,7 @@ import {
   type StreetDepthTiles,
   type StreetSolidDepthDraw,
 } from "../src/explore/webgpu/street-webgpu-occlusion";
+import { StreetWebgpuTextureRecoveryLeases } from "../src/explore/webgpu/street-webgpu-texture-admission";
 import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
 import {
   streetFrustum,
@@ -824,9 +825,49 @@ test("consecutive solid ranges reuse the owner lookup and check each buffer iden
   expect(lookups).toBe(2);
 });
 
+type Reclaim = { current: boolean; staged: boolean; late: boolean };
+
+function retireColor(preview: Partial<StreetWebgpuPreview>, { current, staged }: Reclaim) {
+  const handle = { webgl: null };
+  const frame = preview.frame! - Number(!current);
+  const bytes = 4096;
+  const entry = {
+    texture: { destroy() {} },
+    frame,
+    objectFrame: frame,
+    sourceKey: "wall",
+    bytes,
+  };
+  const textures = new Map([[handle, entry]]);
+  Object.assign(preview, {
+    textures,
+    textureBytes: bytes,
+    textureSources: staged ? new Map(textures) : new Map(),
+    ordinaryTextureDraws: new Set([handle]),
+    textureRecoveryLeases: new StreetWebgpuTextureRecoveryLeases(),
+    textureReloadRecipe: () => ({}),
+    surfaceSourceKeys: new Set(),
+    residentEarlyTextures: new Set(),
+    detailArrays: new Map(),
+    terrainTableBatches: new Set(),
+    reclaimTextureBytes: bytes,
+    reclaimForegroundTextureBytes: bytes,
+    reclaimReloadedTextureBytes: 0,
+    reclaimRankedCanopyAtlases: () => 0,
+    compactMeshSource: () => false,
+    evictTexture: StreetWebgpuPreview.prototype.evictTexture,
+  });
+  const reclaimed = StreetWebgpuPreview.prototype.reclaimTextureSpace.call(
+    preview as StreetWebgpuPreview,
+  );
+  expect(reclaimed).toBeTrue();
+  expect(textures.size).toBe(0);
+  return reclaimed;
+}
+
 // Run the actual delayed readback, then stop the next frame at the texture
 // plan. Objects on the right are covered, while the centre tiles are empty.
-function delayedVisibility(view: StreetStreamView) {
+function delayedVisibility(view: StreetStreamView, latest = view, reclaim?: Reclaim) {
   const width = tile * 8;
   const values = Float32Array.from({ length: 64 }, (_, index) => (index % 8 >= 5 ? 0.96 : 1));
   const tiles = { width, height: width, columns: 8, values };
@@ -844,17 +885,27 @@ function delayedVisibility(view: StreetStreamView) {
   const reports: (StreetDepthTiles | undefined)[] = [];
   world.reportDepth = (depth) => reports.push(depth?.tiles);
   world.streamDepthCamera = camera;
+  world.focusView = latest;
+  world.requestNativeTextureReloads = () => undefined;
+  let pending: (() => void) | undefined;
   const preview: Partial<StreetWebgpuPreview> = {
+    frame: 1,
     setBridgeCoverage() {},
     flushOrderedMeshBatch() {},
     captureFocusCutouts() {},
     sampleOpaqueOcclusion(receive) {
-      receive(tiles);
+      if (reclaim?.late) pending = () => receive(tiles);
+      else receive(tiles);
     },
-    drawSky() {
-      throw new Error("sampled depth");
+    drawSky() {},
+    drawFoliageEdges() {},
+    drawContactShadows: () => false,
+    present() {
+      return reclaim && retireColor(preview, reclaim);
     },
+    takeShadowRetry: () => false,
   };
+  Object.assign(preview, { waterPackets: { prepare: () => [] } });
   Object.assign(world, { webgpuPreview: preview });
   type Frame = Parameters<typeof finishStreetWorldFrame>[0];
   const frame: Partial<Frame> = {
@@ -864,14 +915,21 @@ function delayedVisibility(view: StreetStreamView) {
     occlusionMaterials: world.reflectionMaterials,
     visible: visibility.visible,
     fills: [],
+    overlays: [],
+    water: [],
+    waterOverlays: [],
     finishTerrainCellBatch() {},
     useInteriorClip() {},
     cullBackFaces() {},
     useFoliageLighting() {},
     redraw() {},
   };
-  expect(() => finishStreetWorldFrame.call(world, frame as Frame)).toThrow("sampled depth");
-  const prepare = () => {
+  finishStreetWorldFrame.call(world, frame as Frame);
+  pending?.();
+  const accepted = !reclaim?.current;
+  expect(Boolean(world.opaqueOcclusion)).toBe(accepted);
+  const prepare = (next = view) => {
+    world.update(0, 0, false, next);
     const planned: Chunk[] = [];
     world.prepareTextures = (visible) => {
       planned.push(...visible);
@@ -879,7 +937,7 @@ function delayedVisibility(view: StreetStreamView) {
     };
     expect(() =>
       world.paint(
-        view,
+        next,
         [width, width],
         false,
         undefined,
@@ -894,7 +952,12 @@ function delayedVisibility(view: StreetStreamView) {
     ).toThrow("planned textures");
     return planned;
   };
-  return { hidden: world.opaqueOcclusion!.hidden, prepare, reports, visible: visibility.visible };
+  return {
+    hidden: world.opaqueOcclusion?.hidden ?? new Set<Chunk>(),
+    prepare,
+    reports,
+    visible: visibility.visible,
+  };
 }
 
 test("current depth selection keeps delayed camera data advisory", () => {
@@ -923,5 +986,21 @@ test("current depth selection keeps delayed camera data advisory", () => {
     expect(rolled.prepare()).toEqual(rolled.visible);
   } finally {
     Object.assign(rendererReview, previous);
+  }
+});
+
+test("urgent retirement of a submitted color revokes pending and cached depth", () => {
+  for (const late of [false, true]) {
+    for (const staged of [false, true]) {
+      const current = delayedVisibility(camera, camera, { current: true, staged, late });
+      expect(current.reports).toHaveLength(late ? 1 : 2);
+      expect(current.reports.at(-1)).toBeUndefined();
+      expect(current.prepare()).toEqual(current.visible);
+
+      const cold = delayedVisibility(camera, camera, { current: false, staged, late });
+      expect(cold.reports).toHaveLength(1);
+      expect(cold.reports[0]?.values).toHaveLength(64);
+      expect(cold.prepare()).toEqual([]);
+    }
   }
 });

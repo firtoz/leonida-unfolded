@@ -803,6 +803,7 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
         replaced += entry.bytes;
         this.evictTexture(handle, entry);
       }
+      if (replaced) this.objectTextureReclaimFrame = this.frame;
       reclaimed += replaced;
     }
     return reclaimed > 0;

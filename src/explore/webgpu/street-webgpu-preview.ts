@@ -382,6 +382,8 @@ export class StreetWebgpuPreview {
   reclaimTextureBytes = 0;
   reclaimReloadedTextureBytes = 0;
   reclaimForegroundTextureBytes = 0;
+  // An urgent replacement retired a color used in this submitted frame.
+  objectTextureReclaimFrame?: number;
   pendingPriorityTextures = new Set<NativeTextureInput>();
   readonly missingTextureInputs = new Set<StreetTextureHandle>();
   readonly missingVisibleColorInputs = new Set<StreetTextureHandle>();
