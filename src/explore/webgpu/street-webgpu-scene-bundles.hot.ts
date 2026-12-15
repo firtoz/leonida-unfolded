@@ -17,6 +17,8 @@ export interface StreetScenePass {
     baseVertex?: number,
     firstInstance?: number,
   ): void;
+  // Only the native moving pass accepts GPU-selected instance counts.
+  drawIndexedIndirect?(buffer: GPUBuffer, offset: number): void;
   draw(count: number): void;
   end(): void;
 }

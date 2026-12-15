@@ -1,3 +1,4 @@
+import type { StreetCanopyCulling } from "./street-webgpu-canopy-culling.hot";
 import type { StreetSceneBundles, StreetScenePass } from "./street-webgpu-scene-bundles.hot";
 import type { MemoryListener } from "./street-webgpu-memory";
 import { GeometryAdmission } from "./street-webgpu-geometry-admission.hot";
@@ -223,6 +224,7 @@ export class StreetWebgpuPreview {
   reclaimCanopyAtlasBytes = 0;
   readonly canopyAtlasReclaims = new Map<NativeTextureInput, { key: string; bytes: number }>();
   skyMotion?: StreetWebgpuSkyMotion;
+  canopyCulling?: StreetCanopyCulling;
   canopyBandIndices?: GPUBuffer;
   canopyRemapScratch = new Uint32Array(0);
   instancePreparation?: StreetVisibleInstances<GpuGeometry>;
@@ -473,7 +475,9 @@ export class StreetWebgpuPreview {
     readonly emptyDetailArray: GPUTextureView,
     readonly canopyPipeline: GPURenderPipeline,
     readonly canopyLayout: GPUBindGroupLayout,
-    readonly canopyRemap: { layout: GPUBindGroupLayout; pipeline: GPURenderPipeline } | undefined,
+    readonly canopyRemap:
+      | { layout: GPUBindGroupLayout; pipeline: GPURenderPipeline; cull?: GPUComputePipeline }
+      | undefined,
     readonly shadows: StreetWebgpuShadows | undefined,
     readonly supportsLocalShadowDetail: boolean,
     readonly supportsOverheadOcclusion: boolean,
@@ -806,6 +810,7 @@ export class StreetWebgpuPreview {
     this.meshMap?.dispose();
     this.compactMip.releaseSubmitted();
     this.geometryAdmission.dispose();
+    this.canopyCulling?.dispose();
     this.vertexPacker.dispose();
     this.solidOcclusion?.target.dispose();
     this.blockUntile.releaseSubmitted();

@@ -1,6 +1,7 @@
 import { motionFieldLayout, StreetWebgpuMotionField } from "./street-webgpu-motion-field";
 import { ExploreMemory } from "./street-webgpu-memory";
 import { rendererReview } from "../inspection/street-renderer-review";
+import { createCanopyCullingPipeline } from "./street-webgpu-canopy-culling";
 import { StreetWebgpuVertexPacker } from "./street-webgpu-vertex-packing";
 import { StreetWebgpuBlockUntile } from "./street-webgpu-block-untile";
 import {
@@ -44,6 +45,7 @@ import { streetSkylineDepthBias } from "../world/street-stencil-constants";
 import { streetDecalDepthBias } from "../materials/street-material-constants";
 import {
   streetWebgpuBindless,
+  streetWebgpuCanopyCulling,
   streetWebgpuDecalVertexLayout,
   streetWebgpuDepthBiasUnits,
   streetWebgpuDepthCompare,
@@ -141,6 +143,11 @@ export async function prepareStreetWebgpu(
   const bindlessFeature = streetWebgpuBindless.feature as GPUFeatureName;
   const useBindless = enableBindless && adapter.features.has(bindlessFeature);
   const requiredFeatures: GPUFeatureName[] = ["texture-compression-bc", "depth32float-stencil8"];
+  const cullCanopies =
+    !useBindless &&
+    !rendererReview.active &&
+    adapter.features.has(streetWebgpuCanopyCulling.feature);
+  if (cullCanopies) requiredFeatures.push(streetWebgpuCanopyCulling.feature);
   if (useBindless) requiredFeatures.push(bindlessFeature);
   if (adapter.features.has("timestamp-query")) requiredFeatures.push("timestamp-query");
   const otherTerrainTextures =
@@ -309,7 +316,7 @@ export async function prepareStreetWebgpu(
     const vertexStorageBuffers =
       device.limits.maxStorageBuffersInVertexStage ?? device.limits.maxStorageBuffersPerShaderStage;
     const canopyRemapLayout =
-      rendererReview.canopyInstanceRemap && vertexStorageBuffers > 0
+      (cullCanopies || rendererReview.canopyInstanceRemap) && vertexStorageBuffers > 0
         ? device.createBindGroupLayout({
             entries: [
               canopyParamsBinding,
@@ -1444,6 +1451,7 @@ ${bindings
       waterReflection,
       canopyPipeline,
       canopyRemapPipeline,
+      canopyCullPipeline,
       contactShadows,
       foliageRays,
       compactMip,
@@ -1523,6 +1531,12 @@ ${bindings
         ? scene.track(
             "trees",
             compileSurface(canopyDescriptor(true)).catch(() => undefined),
+          )
+        : undefined,
+      canopyRemapLayout && cullCanopies
+        ? scene.track(
+            "trees",
+            createCanopyCullingPipeline(device).catch(() => undefined),
           )
         : undefined,
       scene.track("contact shadows", StreetWebgpuContactShadows.create(device, format)),
@@ -1702,8 +1716,10 @@ ${bindings
       texture.createView({ dimension: "2d-array" }),
       canopyPipeline,
       canopyLayout,
-      canopyRemapLayout && canopyRemapPipeline
-        ? { layout: canopyRemapLayout, pipeline: canopyRemapPipeline }
+      canopyRemapLayout &&
+      canopyRemapPipeline &&
+      (canopyCullPipeline || rendererReview.canopyInstanceRemap)
+        ? { layout: canopyRemapLayout, pipeline: canopyRemapPipeline, cull: canopyCullPipeline }
         : undefined,
       shadows,
       supportsLocalShadowDetail,

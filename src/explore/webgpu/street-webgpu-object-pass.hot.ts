@@ -1,3 +1,5 @@
+import type { StreetCanopyTiles } from "../world/street-world-visibility.hot";
+import { StreetCanopyCulling } from "./street-webgpu-canopy-culling.hot";
 import type { StreetScenePass } from "./street-webgpu-scene-bundles.hot";
 import {
   batchTextureFormat,
@@ -198,6 +200,7 @@ export interface StreetWebgpuObjectPassHotMethods {
     cropEnd: number,
     trimEligible?: boolean,
     detailed?: boolean,
+    tiles?: StreetCanopyTiles,
   ): boolean;
   drawExteriorDecal(
     mesh: StreetChunk,
@@ -1394,6 +1397,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     cropEnd: number,
     trimEligible = false,
     detailed = false,
+    tiles?: StreetCanopyTiles,
   ) {
     if (this.pendingOrderedMeshes?.length) this.flushOrderedMeshBatch();
     const pass = this.pass,
@@ -1489,11 +1493,28 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       if (parameters.values) parameters.values.set(values);
       else parameters.values = values.slice();
     }
+    const indirect =
+      tiles &&
+      this.canopyRemap?.cull &&
+      pass.drawIndexedIndirect &&
+      !this.portalIndex &&
+      !this.inspection?.active &&
+      !this.meshDebugDraws
+        ? (this.canopyCulling ??= new StreetCanopyCulling(this.device, this.canopyRemap.cull)).add(
+            tiles,
+            geometry,
+            parameters.buffer,
+            this.canopyRemap.layout,
+            first,
+            count,
+          )
+        : undefined;
+    if (tiles && (!indirect || this.recordFocusCutout)) ranges = tiles.ranges();
     const remap =
-      mesh.packedSlodCenter && this.canopyRemap
+      mesh.packedSlodCenter && rendererReview.canopyInstanceRemap && this.canopyRemap
         ? this.packCanopyRemap(geometry, parameters.buffer, ranges)
         : undefined;
-    const basePipeline = remap ? this.canopyRemap!.pipeline : this.canopyPipeline;
+    const basePipeline = indirect || remap ? this.canopyRemap!.pipeline : this.canopyPipeline;
     const pipeline = this.portalIndex ? this.portalPipeline(basePipeline) : basePipeline;
     if (this.pipeline !== pipeline) {
       pass.setPipeline(pipeline);
@@ -1510,13 +1531,17 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       this.boundGeometry = geometry;
     }
     const packedPoses =
-      !remap && (rendererReview.instanceRangeBatch || this.usesAsyncInstancePreparation)
+      !indirect &&
+      !remap &&
+      (rendererReview.instanceRangeBatch || this.usesAsyncInstancePreparation)
         ? this.packVisiblePoses(geometry, poses, streetAffineInstanceLayout.strideFloats, ranges)
         : undefined;
     this.bindAuxiliaryVertexBuffer(
       pass,
       1,
-      remap?.buffer ?? packedPoses?.buffer ?? geometry.poses!,
+      indirect
+        ? this.canopyCulling!.visible
+        : (remap?.buffer ?? packedPoses?.buffer ?? geometry.poses!),
     );
     this.bindAuxiliaryVertexBuffer(pass, 2, bands?.shape ?? geometry.tangents!);
     const color = this.colorMipMaterial(material, this.textureFirstMip(mesh), true);
@@ -1524,7 +1549,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       pass.setBindGroup(1, color.group);
       this.diffuse = color.group;
     }
-    pass.setBindGroup(2, remap?.group ?? parameters.group);
+    pass.setBindGroup(2, indirect?.group ?? remap?.group ?? parameters.group);
     this.roadGroup = undefined;
     material.objectFrame = this.frame;
     const indexCount = bands ? canopyExtent.bands * canopyBand.indicesPerBand : count;
@@ -1537,8 +1562,9 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
         packedPoses?.ranges,
       );
     const compact = remap ?? packedPoses;
-    if (this.sceneDraws) this.sceneDraws.foliage += compact ? 1 : (ranges?.length ?? 1);
-    if (compact) pass.drawIndexed(indexCount, compact.count, first);
+    if (this.sceneDraws) this.sceneDraws.foliage += indirect || compact ? 1 : (ranges?.length ?? 1);
+    if (indirect) pass.drawIndexedIndirect!(this.canopyCulling!.commands, indirect.offset);
+    else if (compact) pass.drawIndexed(indexCount, compact.count, first);
     else if (ranges)
       for (const range of ranges) pass.drawIndexed(indexCount, range.count, first, 0, range.first);
     else

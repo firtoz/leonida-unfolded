@@ -96,6 +96,7 @@ type StreetVisibilityInputs = {
   pass: number;
   cells: Map<string, VisibilityCell> | undefined;
   packedTileCells: ReadonlyMap<string, PackedTileCell>;
+  cullCanopies?: boolean;
   fallbackCount: number;
   allChunks: Iterable<Chunk>;
   navigation: ReadonlyMap<string, Chunk>;
@@ -106,6 +107,61 @@ type StreetVisibilityInputs = {
   attachedFamilies: () => ReturnType<typeof buildAttachedLodFamilies>;
 };
 
+type CanopyView = { frustum: ReturnType<typeof streetFrustum>; x: number; y: number };
+
+// Texture planning and streaming only need to know whether a batch contributes.
+// Try the previous visible tile first. Its visibility is always tested anew.
+function hasVisibleTile(chunk: Chunk, view: CanopyView, horizon: number, radius: number) {
+  const card = chunk.packedCanopy!;
+  const data = chunk.visibilityTiles!;
+  const { stride } = streetTileVisibilityLayout;
+  const { frustum, x, y } = view;
+  let at = card.witness;
+  for (let i = 0; i < data.length; i += stride) {
+    if (
+      frustum.visibleTile(data, horizon, at) &&
+      vegetationDistance(x, y, data[at], data[at + 1], data[at + 3], data[at + 4]) <= radius
+    ) {
+      card.witness = at;
+      return true;
+    }
+    at += stride;
+    if (at === data.length) at = 0;
+  }
+  return false;
+}
+
+export class StreetCanopyTiles {
+  private selected?: InstanceRange[];
+  readonly data: Float64Array;
+  readonly instances: number;
+
+  constructor(
+    private readonly chunk: Chunk,
+    readonly view: CanopyView,
+    readonly horizon: number,
+    readonly radius: number,
+  ) {
+    this.data = chunk.visibilityTiles!;
+    this.instances = chunk.packedCanopy!.instances;
+  }
+
+  // A close detail query, focus sample or exhausted pool may still need
+  // the CPU ranges for this exact camera. No GPU readback is necessary.
+  ranges() {
+    const { frustum, x, y } = this.view;
+    return (this.selected ??= selectTileRanges(
+      this.chunk,
+      frustum,
+      x,
+      y,
+      this.horizon,
+      this.radius,
+      false,
+    ));
+  }
+}
+
 function selectTileRanges(
   chunk: Chunk,
   view: ReturnType<typeof streetFrustum>,
@@ -113,6 +169,7 @@ function selectTileRanges(
   y: number,
   horizon: number,
   radius: number | undefined,
+  useCells: boolean,
 ) {
   const full = chunk.fullTileRange;
   if (full) {
@@ -127,7 +184,7 @@ function selectTileRanges(
   const ranges: InstanceRange[] = [];
   let prior: InstanceRange | undefined;
   const cutoff = Math.min(horizon, radius ?? Infinity);
-  const tileCells = chunk.packedTileCells;
+  const tileCells = useCells ? chunk.packedTileCells : undefined;
   const data = chunk.visibilityTiles!;
   const { stride, first: tileFirst, count: tileCount } = streetTileVisibilityLayout;
   for (let i = 0, offset = 0; offset < data.length; i++, offset += stride) {
@@ -171,6 +228,7 @@ export function selectStreetVisibility(
     pass,
     cells,
     packedTileCells,
+    cullCanopies,
     fallbackCount,
     allChunks,
     navigation,
@@ -203,19 +261,23 @@ export function selectStreetVisibility(
   const terrainInView = streetTerrainFrustum({ ...camera, flightTerrain: flightTerrain });
   const instanceRanges = new Map<Chunk, InstanceRange[]>();
   const packedInView = streetFrustum(camera, 1, camera.farPlane);
-  for (const cell of packedTileCells.values()) {
-    cell.visible = packedInView(cell.bounds, Infinity);
-    if (!cell.visible) continue;
-    const b = cell.bounds;
-    // A completely enclosed cell can bypass per-tile frustum tests
-    // when the batch also reaches its farthest corner in the XY plane.
-    cell.coveredRadius = packedInView.contains(b)
-      ? Math.hypot(
-          Math.max(Math.abs(b[0] - x), Math.abs(b[3] - x)),
-          Math.max(Math.abs(b[1] - y), Math.abs(b[4] - y)),
-        )
-      : Infinity;
-  }
+  const canopyTiles = cullCanopies ? new Map<Chunk, StreetCanopyTiles>() : undefined;
+  const canopyView = { frustum: packedInView, x, y };
+  // Only the CPU range builder uses the packed-cell shortcuts.
+  if (!canopyTiles)
+    for (const cell of packedTileCells.values()) {
+      cell.visible = packedInView(cell.bounds, Infinity);
+      if (!cell.visible) continue;
+      const b = cell.bounds;
+      // A completely enclosed cell can bypass per-tile frustum tests
+      // when the batch also reaches its farthest corner in the XY plane.
+      cell.coveredRadius = packedInView.contains(b)
+        ? Math.hypot(
+            Math.max(Math.abs(b[0] - x), Math.abs(b[3] - x)),
+            Math.max(Math.abs(b[1] - y), Math.abs(b[4] - y)),
+          )
+        : Infinity;
+    }
   const interiorRooms = new Map<string, ReturnType<typeof visibleInteriorRooms>>();
   const interiorCamera = new Map<string, InteriorCamera>();
   let interiorLodRooms:
@@ -349,7 +411,13 @@ export function selectStreetVisibility(
         if (clip) interiorClips.set(chunk, clip);
       }
       const { rigidProp } = chunk;
-      if (chunk.tiles && (!rigidProp || (!cell?.contained && !inView.contains(chunk.bounds)))) {
+      if (canopyTiles && chunk.packedCanopy && !mesh.placementLod && radius !== undefined) {
+        if (!hasVisibleTile(chunk, canopyView, horizon, radius)) continue;
+        canopyTiles.set(chunk, new StreetCanopyTiles(chunk, canopyView, horizon, radius));
+      } else if (
+        chunk.tiles &&
+        (!rigidProp || (!cell?.contained && !inView.contains(chunk.bounds)))
+      ) {
         const tileInView = mesh.packedSlodCenter ? packedInView : inView;
         // Rigid props only use tile bounds to discard offscreen instances.
         const ranges = selectTileRanges(
@@ -359,6 +427,7 @@ export function selectStreetVisibility(
           y,
           rigidProp ? Infinity : horizon,
           rigidProp ? undefined : radius,
+          !canopyTiles,
         );
         if (!ranges.length && !rigidProp) continue;
         instanceRanges.set(chunk, ranges);
@@ -738,6 +807,7 @@ export function selectStreetVisibility(
     fallbackTerrain,
     aggregateFallback,
     instanceRanges,
+    canopyTiles,
     replacements,
     bridgeFallbacks,
     bridgeParents,

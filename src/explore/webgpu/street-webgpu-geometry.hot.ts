@@ -343,6 +343,7 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
       vertices,
       indices,
       indexFormat: mesh.indices instanceof Uint16Array ? "uint16" : "uint32",
+      canopyStorage: Boolean(mesh.packedSlodCenter && this.canopyRemap),
       bytes: 0,
       frame: this.frame,
       mutableVertices,
@@ -628,7 +629,7 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
       this.device.queue.writeBuffer(buffer, 0, data);
       return buffer;
     };
-    if (pendingPoses) geometry.poses = upload(pendingPoses, Boolean(this.canopyRemap));
+    if (pendingPoses) geometry.poses = upload(pendingPoses, geometry.canopyStorage);
     if (pendingTangents) geometry.tangents = upload(pendingTangents);
     if (pendingTint) geometry.packedVegetationTint = upload(pendingTint);
     this.accountGeometryUpload(geometry, bytes, placedDecal);
@@ -950,6 +951,7 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
   deleteGeometry(mesh: StreetChunk) {
     const geometry = this.geometry.get(mesh);
     if (!geometry) return;
+    this.canopyCulling?.forget(geometry);
     this.vertexPacker.cancelBaseBatch(geometry.vertices);
     geometry.vertices.destroy();
     geometry.indices.destroy();

@@ -86,6 +86,7 @@ export interface StreetWorldFrameHotMethods {
     camera: StreetStreamView,
     inView: ReturnType<typeof streetFrustum>,
     hasStencil: boolean,
+    moving?: boolean,
   ): VisibilityPlan;
   paint(
     camera: StreetStreamView,
@@ -122,7 +123,16 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
     camera: StreetStreamView,
     inView: ReturnType<typeof streetFrustum>,
     hasStencil: boolean,
+    moving = false,
   ): VisibilityPlan {
+    const preview = this.webgpuPreview;
+    const cullCanopies = Boolean(
+      moving &&
+      preview?.canopyRemap?.cull &&
+      !preview.inspection?.active &&
+      !preview.meshDebugDraws &&
+      !preview.activeBindless,
+    );
     const preciseBridgeCoverage = hasStencil && this.webgpuPreview?.preciseBridgeCoverage === true;
     const prior = this.visibilityPlan,
       {
@@ -134,6 +144,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       } = camera;
     if (
       prior &&
+      Boolean(prior.canopyTiles) === cullCanopies &&
       prior.preciseBridgeCoverage === preciseBridgeCoverage &&
       prior.flightTerrain === this.flightTerrain &&
       prior.camera.yaw === yaw &&
@@ -158,6 +169,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         pass: ++this.visibilityPass,
         cells: this.visibilityCells,
         packedTileCells: this.packedTileCells,
+        cullCanopies,
         fallbackCount: this.visibilityFallback.size,
         allChunks: this.chunks.values(),
         navigation: this.navigation,
@@ -277,7 +289,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       this.rollerOutsideView(camera)
         ? streetGarageDepthOwners.flatMap((id) => this.chunks.get(id) ?? [])
         : undefined;
-    const visibility = this.visibleChunks(camera, inView, hasStencil);
+    const visibility = this.visibleChunks(camera, inView, hasStencil, moving);
     if (rendererReview.staticSpanCache && this.staticSpanView !== visibility) {
       this.staticSpanView = visibility;
       this.staticSpanRuns = new WeakMap();
@@ -1045,6 +1057,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         validGarageDepth?.nearShadows?.receiverRevision === this.chunkRevision
         ? validGarageDepth.nearShadows.proof
         : undefined,
+      Boolean(visibility.canopyTiles?.size),
     );
     if (gl && rendererReview.opaque) beginOpaque(gl);
     // Draw distances are stable within the visibility plan. Bridge residency
@@ -1596,6 +1609,49 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       // Foliage occludes by depth. Building receivers keep priority over district proxies.
       const interiorClip = interiorLodClip ?? visibility.interiorClips.get(chunk);
       useInteriorClip(interiorClip);
+      const card = chunk.packedCanopy;
+      const tiles = card && visibility.canopyTiles?.get(chunk);
+      if (tiles) {
+        const atlas = this.canopyTextures.get(card.texture);
+        if (
+          preview &&
+          atlas &&
+          !drawLegacyOpaque &&
+          !ranges &&
+          !fallback &&
+          !interiorClip &&
+          !skylineCoverage.has(chunk) &&
+          !validGarageDepth &&
+          !pendingSolidProof &&
+          !occludedSpans?.has(chunk)
+        ) {
+          const detailed =
+            preview.hasDetailedCanopyInput(atlas) &&
+            hasVisibleCanopyDetail(chunk, undefined) &&
+            hasVisibleCanopyDetail(chunk, tiles.ranges());
+          if (
+            preview.drawCanopy(
+              chunk.mesh,
+              card.first,
+              card.count,
+              atlas,
+              undefined,
+              undefined,
+              0,
+              0,
+              false,
+              detailed,
+              tiles,
+            )
+          )
+            gpu.opaqueCoverageFrame = this.frame;
+          draws++;
+          textured++;
+          vegetationDraws++;
+          continue;
+        }
+        ranges ??= tiles.ranges();
+      }
       if (ground && preview) {
         // A successful base draw already covered this fallback in the detail pass.
         if (fallback && gpu.distantTerrainFrame === this.frame) continue;

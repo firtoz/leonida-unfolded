@@ -10,7 +10,7 @@ import { emptyBounds, extendBounds, type Bounds } from "../../map/native-spatial
 import { dynamicTerrainPrefix } from "../terrain/street-terrain-material";
 import { streetFrustum } from "../streaming/street-priority";
 import { authoredLodParent, streetLodVariant, streetPropLodVariant } from "./street-lod";
-import { canopyAtlasPrefix } from "../foliage/street-canopy-atlas";
+import { canopyAtlasPrefix, nativeCanopyAtlasPrefix } from "../foliage/street-canopy-atlas";
 import type { Chunk } from "./street-world-types";
 import { supportsNativeSimpleDecal } from "./street-world-object-spans.hot";
 import { samePackedFoliage } from "../foliage/street-packed-foliage-mesh";
@@ -152,6 +152,42 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
         fullTileRange = { bounds, ranges: [{ first, count: next - first }] };
       }
     }
+    // Only independent, single-atlas batches can skip the per-span painter.
+    // LOD transitions and special material passes need exact CPU ranges.
+    const card = spans?.length === 1 ? spans[0] : undefined;
+    const packedCanopy =
+      fullTileRange &&
+      mesh.packedSlodCenter &&
+      instances?.affine &&
+      fullTileRange.ranges[0].first === 0 &&
+      fullTileRange.ranges[0].count ===
+        instances.poses.length / streetAffineInstanceLayout.strideFloats &&
+      mesh.kind === "foliage" &&
+      mesh.vegetation !== undefined &&
+      mesh.vegetationFadeStart === undefined &&
+      !mesh.vegetationLod &&
+      !mesh.placementLod &&
+      !mesh.cropCanopy &&
+      !mesh.packedPlantFade &&
+      !mesh.overview &&
+      !mesh.aggregate &&
+      !mesh.plantLevels &&
+      !mesh.interior &&
+      !mesh.replaces &&
+      card?.texture?.startsWith(nativeCanopyAtlasPrefix) &&
+      card.count > 0 &&
+      card.cutout &&
+      Object.keys(card).every(
+        (key) => key === "first" || key === "count" || key === "texture" || key === "cutout",
+      )
+        ? {
+            texture: card.texture,
+            first: card.first,
+            count: card.count,
+            instances: fullTileRange.ranges[0].count,
+            witness: 0,
+          }
+        : undefined;
     const foliage =
       mesh.kind === "foliage" ||
       mesh.vegetation !== undefined ||
@@ -184,6 +220,7 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       focusTile: undefined,
       visibilityTiles,
       fullTileRange,
+      packedCanopy,
       textureBounds,
       sectorPageBounds,
       terrainLayers,

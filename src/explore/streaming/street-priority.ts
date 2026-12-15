@@ -98,6 +98,7 @@ export function streetFrustum(
   };
   const visible = (bounds: Bounds, horizon = streetHorizon) => visibleTile(bounds, horizon, 0);
   return Object.assign(visible, {
+    planes,
     visibleTile,
     contains(bounds: Bounds) {
       for (let i = 0; i < planes.length; i++) {

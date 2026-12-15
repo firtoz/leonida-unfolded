@@ -1,3 +1,4 @@
+import type { StreetCanopyTiles } from "./street-world-visibility.hot";
 import type { StreetTextureDemand } from "../streaming/street-texture-demand";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import type { InstanceTile, StreetChunk } from "../assets/street-mesh";
@@ -60,6 +61,13 @@ export type Chunk = {
   tiles?: InstanceTile[];
   visibilityTiles?: Float64Array;
   packedTileCells?: PackedTileCell[];
+  packedCanopy?: {
+    texture: string;
+    first: number;
+    count: number;
+    instances: number;
+    witness: number;
+  };
   focusTile?: InstanceTile;
   sectorPageBounds?: [string, Bounds][];
   fullTileRange?: { bounds: Bounds; ranges: InstanceRange[] };
@@ -113,6 +121,7 @@ export type VisibilityPlan = {
   indoorFoliage?: IndoorFoliageRoom;
   aggregateFallback: Set<Chunk>;
   instanceRanges: Map<Chunk, InstanceRange[]>;
+  canopyTiles?: Map<Chunk, StreetCanopyTiles>;
   replacements: Map<Chunk, Chunk[]>;
   bridgeFallbacks: Map<Chunk, Chunk>;
   bridgeParents: Set<Chunk>;

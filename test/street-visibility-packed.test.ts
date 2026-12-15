@@ -5,6 +5,7 @@ import { streetFocusPriority, streetFrustum } from "../src/explore/streaming/str
 import { streetAffineInstanceLayout } from "../src/explore/world/street-instance-layout";
 import { StreetWorld } from "../src/explore/world/street-world";
 import { vegetationDistance } from "../src/explore/foliage/street-vegetation";
+import { nativeCanopyAtlasPrefix } from "../src/explore/foliage/street-canopy-atlas";
 
 function packed(id: string, offset: number): StreetChunk {
   const tiles = Array.from({ length: 97 }, (_, i) => {
@@ -214,4 +215,111 @@ test("packed tiles preserve gaps, depth boundaries and fallback child order", ()
     ["b", "a"],
   ]);
   expect(inspect(128)).toEqual([[{ first: 0, count: 1 }], undefined]);
+});
+
+function canopy(id: string, offset = 0) {
+  const mesh = packed(id, offset);
+  mesh.indices = new Uint16Array([0, 1, 2, 0, 2, 3]);
+  mesh.appearance = {
+    uv: new Float32Array(8),
+    spans: [
+      { first: 0, count: mesh.indices.length, texture: nativeCanopyAtlasPrefix + id, cutout: true },
+    ],
+  };
+  return mesh;
+}
+
+test("moving canopy batches preserve admission and reconstruct the settled ranges on demand", () => {
+  const world = new StreetWorld(
+    null,
+    [17, 21, 0],
+    () => {},
+    () => {},
+  );
+  world.install(null, [canopy("east", 47), canopy("west", -31)]);
+  const preview = { canopyRemap: { cull: {} }, foliageLodScale: 1 };
+  Object.defineProperty(world, "webgpuPreview", { value: preview });
+  let deferred = 0,
+    rejected = 0;
+  for (let i = 0; i < 42; i++) {
+    preview.foliageLodScale = [0.7, 1, 1.35][i % 3];
+    const camera = {
+      eye: [Math.sin(i * 0.08) * 860, Math.cos(i * 0.17) * 590, 5] as const,
+      yaw: i * 0.35,
+      pitch: Math.sin(i * 0.21) * 0.4,
+      aspect: 1.7,
+      fov: 62,
+      farPlane: 80 + i * 7,
+    };
+    const view = streetFrustum(camera);
+    const moving = world.visibleChunks(camera, view, true, true);
+    expect(world.visibleChunks(camera, view, true, true)).toBe(moving);
+    const stopped = world.visibleChunks(camera, view, true);
+    expect(stopped.canopyTiles).toBeUndefined();
+    expect(moving.visible).toEqual(stopped.visible);
+    for (const chunk of world.chunks.values()) {
+      const batch = moving.canopyTiles!.get(chunk);
+      expect(moving.instanceRanges.has(chunk)).toBeFalse();
+      if (!stopped.visible.includes(chunk)) {
+        expect(batch).toBeUndefined();
+        rejected++;
+        continue;
+      }
+      expect(batch!.ranges()).toEqual(stopped.instanceRanges.get(chunk)!);
+      expect(batch!.ranges()).toBe(batch!.ranges());
+      deferred++;
+    }
+  }
+  expect(deferred).toBeGreaterThan(20);
+  expect(rejected).toBeGreaterThan(0);
+});
+
+test("only independent contiguous atlas cards can defer CPU ranges", () => {
+  const world = new StreetWorld(
+    null,
+    [0, 0, 0],
+    () => {},
+    () => {},
+  );
+  const fade = canopy("fade"),
+    gap = canopy("gap"),
+    layer = canopy("layer"),
+    lod = canopy("lod"),
+    foreign = canopy("other");
+  fade.vegetationFadeStart = 120;
+  gap.instances!.tiles![4].first++;
+  layer.appearance!.spans[0].overlay = true;
+  lod.vegetationLod = { key: "lod", count: 194, level: 1, fallback: true };
+  foreign.appearance!.spans[0].texture = "ordinary";
+  world.install(null, [canopy("valid"), fade, gap, layer, lod, foreign]);
+  const preview = {
+    canopyRemap: { cull: undefined as object | undefined },
+    inspection: { active: false },
+    activeBindless: false,
+    foliageLodScale: 1,
+  };
+  Object.defineProperty(world, "webgpuPreview", { value: preview });
+  const camera = { eye: [0, 0, 4] as const, yaw: 0, pitch: 0, aspect: 1.6 };
+  const moving = () => world.visibleChunks(camera, streetFrustum(camera), true, true);
+  const baseline = moving();
+  expect(baseline.canopyTiles).toBeUndefined();
+  const valid = world.chunks.get("valid")!;
+  preview.canopyRemap.cull = {};
+  const accelerated = moving();
+  expect([...accelerated.canopyTiles!.keys()]).toEqual([valid]);
+  for (const chunk of world.chunks.values()) {
+    if (chunk !== valid)
+      expect(accelerated.instanceRanges.get(chunk)).toEqual(baseline.instanceRanges.get(chunk));
+  }
+  preview.inspection.active = true;
+  expect(moving().instanceRanges.get(valid)).toEqual(baseline.instanceRanges.get(valid));
+  preview.inspection.active = false;
+  expect(moving().canopyTiles!.has(valid)).toBeTrue();
+  preview.activeBindless = true;
+  expect(moving().canopyTiles).toBeUndefined();
+  preview.activeBindless = false;
+  world.installBridgeLods([
+    ["valid", { map: 12, ordinal: 1, level: 1, children: 2, distance: 75 }],
+  ]);
+  expect(moving().instanceRanges.get(valid)).toEqual(baseline.instanceRanges.get(valid));
 });

@@ -13,7 +13,10 @@ import {
   StreetWebgpuSolidDepth,
 } from "../src/explore/webgpu/street-webgpu-occlusion";
 import { TemporalResources } from "../src/explore/webgpu/street-webgpu-temporal";
-import { streetWebgpuBindless } from "../src/explore/webgpu/street-webgpu-constants";
+import {
+  streetWebgpuBindless,
+  streetWebgpuCanopyCulling,
+} from "../src/explore/webgpu/street-webgpu-constants";
 import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
 
 const modules = new Map<string, string>();
@@ -73,6 +76,7 @@ const device = standIn({
     "texture-compression-bc",
     "depth32float-stencil8",
     streetWebgpuBindless.feature,
+    streetWebgpuCanopyCulling.feature,
   ]),
   lost: new Promise(() => {}),
   popErrorScope: async () => null,

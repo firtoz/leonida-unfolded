@@ -575,6 +575,31 @@ export const streetWebgpuSkylineAtlas = {
   textureBudgetBytes: 20 * 1024 * 1024,
 } as const;
 
+// Fixed pools bound the extra storage to 4 MiB each for tile records and
+// remapped poses, plus batch descriptors and indexed indirect arguments.
+export const streetWebgpuCanopyCulling = {
+  feature: "indirect-first-instance",
+  maxTiles: 128 * 1024,
+  maxInstances: 1024 * 1024,
+  maxBatches: 1024,
+  lanes: 64,
+  planes: 6,
+  // Eight f32 units of relative roundoff cover the plane dot product and input conversion.
+  relativeTolerance: 8 * 2 ** -23,
+  commandBytes: 5 * Uint32Array.BYTES_PER_ELEMENT,
+  tile: { words: 8, first: 3, high: 4, count: 7 },
+  batch: {
+    words: 8,
+    tileStart: 0,
+    tiles: 1,
+    destination: 2,
+    firstIndex: 3,
+    indexCount: 4,
+    horizon: 5,
+    radius: 6,
+  },
+} as const;
+
 export const streetWebgpuCanopyResidency = {
   atlasGroups: 32,
   visibleAtlasHeadroomBytes: 12 * 1024 * 1024,

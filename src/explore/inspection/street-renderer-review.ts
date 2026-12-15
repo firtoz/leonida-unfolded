@@ -12,6 +12,8 @@ const settledInstancePacking =
   !instanceRangeBatch && !garageInstanceRanges && !options.includes("noAsyncInstanceRanges");
 
 export const rendererReview = {
+  // The worker URL does not contain the page's review options.
+  active: options.some(Boolean),
   opaque: options.includes("opaque"),
   shadows: options.includes("shadows"),
   lod: options.includes("lod"),
