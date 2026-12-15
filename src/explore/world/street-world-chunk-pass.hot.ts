@@ -47,6 +47,7 @@ import {
   supportsNativeLayeredExteriorDecal,
   currentSpanNormals,
   StreetObjectReplay,
+  stableObjectColor,
   visibleSpanTail,
   hiddenOpaqueSpans,
   ordinaryObjectSpan,
@@ -572,35 +573,17 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
             firstCachedSpan >= 0 &&
             spanPreview?.beginResolvedOpaqueDrawCapture(chunk.mesh);
           drawRange(first, count);
-          if (capture) {
-            const draw = spanPreview!.finishResolvedOpaqueDrawCapture();
-            const expectedNormal =
-              currentBump ??
-              (current && chunk.mesh.terrainTangents ? this.detailNormals.get(current) : undefined);
-            // The capture tracks the requested normal even while using a diffuse fallback.
-            if (
-              draw &&
-              draw.first === first &&
-              draw.count === count &&
-              draw.normalHandle === expectedNormal
-            ) {
-              spanPlan ??= this.staticSpans.create(draw, this.lightingMaterials);
-              spanPlan.blocks = spanPlan.cutouts = undefined;
-              const key = spans[firstCachedSpan].texture;
-              spanPlan.runs[firstCachedSpan] = {
-                draw,
-                lastSpan: lastCachedSpan,
-                color: key ? this.staticSpans.color(key) : undefined,
-                authoredBump: currentBump,
-                normalRevision,
-              };
-            } else if (spanPlan?.runs[firstCachedSpan]) {
-              // A missing upload may remain pending across many frames.
-              // Only drop shared blocks if this span had a draw to remove.
-              spanPlan.blocks = spanPlan.cutouts = undefined;
-              spanPlan.runs[firstCachedSpan] = undefined;
-            }
-          }
+          if (capture)
+            spanPlan = this.staticSpans.finish(
+              this,
+              spanPreview!,
+              spanPlan,
+              firstCachedSpan,
+              lastCachedSpan,
+              count,
+              currentBump,
+              normalRevision,
+            );
         } else if (
           current &&
           compactGround?.drawTerrainRanges(chunk.mesh, indexRanges, current, singleSided, projected)
@@ -1688,6 +1671,23 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
           }
           const nativePalette =
             span.surfacePalette === true && !palette && !backBlend && !alternate && !bias;
+          // A full vertex palette is part of the immutable material group.
+          // Masked, instanced and layered palettes have additional dependencies.
+          const capture =
+            nativePalette &&
+            spanPreview &&
+            !span.fallback &&
+            !span.terrainLodDiffuse &&
+            !span.room &&
+            !span.terrain &&
+            !span.road &&
+            !span.staticLayers &&
+            !span.propLayers &&
+            !span.instancePalette &&
+            !span.pairedSignBacking &&
+            !span.plantSurface &&
+            stableObjectColor(colorRoute, baseColor, refinedColor, primary) &&
+            spanPreview.beginResolvedOpaqueDrawCapture(chunk.mesh);
           draw(
             span.first,
             span.count,
@@ -1701,6 +1701,17 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
             nativePalette,
             nativePalette,
           );
+          if (capture)
+            spanPlan = this.staticSpans.finish(
+              this,
+              spanPreview!,
+              spanPlan,
+              spanIndex,
+              spanIndex,
+              span.count,
+              bump,
+              normalRevision,
+            );
           if (bias) legacyGl?.disable(legacyGl.POLYGON_OFFSET_FILL);
           if (palette) legacyGl?.uniform2f(propState, 0, 0);
           if (paletteMaskScale !== undefined)
@@ -1773,13 +1784,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
             !span.pairedSignBacking &&
             !vehiclePaintNormal &&
             grassCoverageGain === undefined &&
-            (colorRoute === streetDrawColorRoute.base ||
-              colorRoute === streetDrawColorRoute.refined ||
-              colorRoute === streetDrawColorRoute.preferredRefinement) &&
-            (!baseColor ||
-              !refinedColor ||
-              colorRoute !== streetDrawColorRoute.preferredRefinement ||
-              primary === refinedColor);
+            stableObjectColor(colorRoute, baseColor, refinedColor, primary);
           // Cache only runs with one dependency pair. Two unrelated keys
           // can transiently resolve to the same handles while streaming.
           if (

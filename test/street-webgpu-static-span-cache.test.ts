@@ -76,8 +76,13 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
       return {};
     },
     fallback: { group: "fallback" },
-    propGroup(material: GpuDiffuse, normal?: GpuDiffuse) {
-      return normal ? material.group + "+" + normal.group : material.group;
+    propGroup(
+      material: GpuDiffuse,
+      normal: GpuDiffuse | undefined,
+      inputs: { fullPalette?: boolean },
+    ) {
+      const group = normal ? material.group + "+" + normal.group : material.group;
+      return inputs.fullPalette ? group + "+palette" : group;
     },
     bindInteriorClip() {},
     bindDrawGeometry() {},
@@ -622,5 +627,43 @@ test("held diffuse draws keep requesting absent normals until the input changes"
     expect(paint().draws).toEqual(initial.draws);
     expect(preview.missingTextureInputs.has(normal)).toBeTrue();
     expect(paint().selections).toBe(0);
+  }
+});
+
+test("full vertex palettes retain their own draw and follow color, normal and visibility changes", () => {
+  for (const kind of ["prop", "structure"] as const) {
+    const { world, paint, install, preview, upload, mesh, blocks } = scene(
+      [{ texture: "a" }, { texture: "a", surfacePalette: true, bump: "rough" }, { texture: "a" }],
+      kind,
+    );
+    delete mesh.replaces;
+    mesh.terrainColors = new Uint8Array(4);
+    mesh.terrainTangents = new Int16Array(4);
+    world.lightingMaterials = true;
+    const base = install("a");
+    const first = paint();
+    expect(first.draws).toEqual([
+      [0, 3, "a"],
+      [3, 3, "a+palette"],
+      [6, 3, "a"],
+    ]);
+    expect(paint()).toEqual({ ...first, selections: 0 });
+    expect(blocks[0]?.draws.length).toBe(3);
+    const normal = handle();
+    world.terrainTextures.set("rough", normal);
+    expect(paint().draws).toEqual(first.draws);
+    expect(preview.missingTextureInputs.has(normal)).toBeTrue();
+    upload(normal, "rough");
+    expect(paint().draws[1]).toEqual([3, 3, "a+rough+palette"]);
+    expect(paint().selections).toBe(0);
+    expect(paint(2).draws).toEqual([first.draws[0], first.draws[2]]);
+    install("a", "close", world.closeTextures);
+    expect(paint().draws[1]).toEqual([3, 3, "close+rough+palette"]);
+    expect(paint().selections).toBe(0);
+    world.closeTextures.clear();
+    world.terrainTextures.delete("rough");
+    expect(paint().draws).toEqual(first.draws);
+    preview.evictTexture(base, preview.textures.get(base));
+    expect(paint().draws).toBeEmpty();
   }
 });

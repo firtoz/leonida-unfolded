@@ -1,3 +1,4 @@
+import { streetDrawColorRoute } from "../materials/street-material-constants";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import type {
   GpuGeometry,
@@ -29,6 +30,25 @@ type StaticSpanPlan = {
   firstMip: number;
   lightingMaterials: boolean;
 };
+
+// A preferred refinement still waiting for a GPU input may replace its
+// base within the same world texture revision.
+export function stableObjectColor(
+  colorRoute: number,
+  baseColor: StreetTextureHandle | null | undefined,
+  refinedColor: StreetTextureHandle | null | undefined,
+  primary: StreetTextureHandle | null,
+) {
+  return (
+    (colorRoute === streetDrawColorRoute.base ||
+      colorRoute === streetDrawColorRoute.refined ||
+      colorRoute === streetDrawColorRoute.preferredRefinement) &&
+    (!baseColor ||
+      !refinedColor ||
+      colorRoute !== streetDrawColorRoute.preferredRefinement ||
+      primary === refinedColor)
+  );
+}
 
 // Both resolutions share a key. A late close texture must invalidate a draw
 // that previously saw only the base texture, even if the base never changes.
@@ -94,7 +114,7 @@ export class StreetObjectSpans {
   }
 
   // Only watch keys with a resolved color. Eviction releases their entries.
-  color(key: string) {
+  private color(key: string) {
     let binding = this.bindings.get(key);
     if (!binding) this.bindings.set(key, (binding = { current: true }));
     return binding;
@@ -114,7 +134,51 @@ export class StreetObjectSpans {
       return plan;
   }
 
-  create(draw: ResolvedOpaqueDraw, lightingMaterials: boolean) {
+  finish(
+    world: StreetWorld,
+    preview: StreetWebgpuPreview,
+    plan: StaticSpanPlan | undefined,
+    first: number,
+    last: number,
+    count: number,
+    authoredBump: StreetTextureHandle | undefined,
+    normalRevision: number,
+  ) {
+    const draw = preview.finishResolvedOpaqueDrawCapture();
+    if (draw) {
+      const { mesh, texture } = draw;
+      const span = mesh.appearance!.spans[first];
+      const expectedNormal =
+        authoredBump ??
+        (texture && mesh.terrainTangents ? world.detailNormals.get(texture) : undefined);
+      // The capture tracks the requested normal even while using a diffuse fallback.
+      if (
+        draw.first === span.first &&
+        draw.count === count &&
+        draw.normalHandle === expectedNormal
+      ) {
+        plan ??= this.create(draw, world.lightingMaterials);
+        plan.blocks = plan.cutouts = undefined;
+        plan.runs[first] = {
+          draw,
+          lastSpan: last,
+          color: span.texture ? this.color(span.texture) : undefined,
+          authoredBump,
+          normalRevision,
+        };
+        return plan;
+      }
+    }
+    // A missing upload may remain pending across many frames.
+    // Only drop shared blocks if this span had a draw to remove.
+    if (plan?.runs[first]) {
+      plan.blocks = plan.cutouts = undefined;
+      plan.runs[first] = undefined;
+    }
+    return plan;
+  }
+
+  private create(draw: ResolvedOpaqueDraw, lightingMaterials: boolean) {
     const plan: StaticSpanPlan = {
       runs: [],
       qualityRevision: draw.qualityRevision,

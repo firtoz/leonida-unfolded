@@ -1293,7 +1293,6 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       !palette &&
       !maskedPalette &&
       !prop?.ranges?.length &&
-      !prop?.fullPalette &&
       !prop?.foliageLighting &&
       !prop?.vegetationFade &&
       prop?.grassCoverageGain === undefined &&
