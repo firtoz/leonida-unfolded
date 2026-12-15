@@ -145,7 +145,6 @@ export async function prepareStreetWebgpu(
   const useBindless = enableBindless && adapter.features.has(bindlessFeature);
   const requiredFeatures: GPUFeatureName[] = ["texture-compression-bc", "depth32float-stencil8"];
   const cullCanopies =
-    !useBindless &&
     (!rendererReview.active || rendererReview.onlyOpaqueSelection) &&
     adapter.features.has(streetWebgpuCanopyCulling.feature);
   if (cullCanopies) requiredFeatures.push(streetWebgpuCanopyCulling.feature);

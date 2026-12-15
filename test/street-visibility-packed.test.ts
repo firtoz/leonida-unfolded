@@ -319,7 +319,10 @@ test("only independent contiguous atlas cards can defer CPU ranges", () => {
   preview.inspection.active = false;
   expect(moving().canopyTiles!.has(valid)).toBeTrue();
   preview.activeBindless = true;
-  expect(moving().canopyTiles).toBeUndefined();
+  expect(moving().canopyTiles!.has(valid)).toBeTrue();
+  preview.canopyRemap.cull = undefined;
+  expect(moving().instanceRanges.get(valid)).toEqual(baseline.instanceRanges.get(valid));
+  preview.canopyRemap.cull = {};
   preview.activeBindless = false;
   world.installBridgeLods([
     ["valid", { map: 12, ordinal: 1, level: 1, children: 2, distance: 75 }],

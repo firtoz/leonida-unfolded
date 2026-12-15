@@ -128,8 +128,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       moving &&
       preview?.canopyRemap?.cull &&
       !preview.inspection?.active &&
-      !preview.meshDebugDraws &&
-      !preview.activeBindless,
+      !preview.meshDebugDraws,
     );
     const preciseBridgeCoverage = hasStencil && this.webgpuPreview?.preciseBridgeCoverage === true;
     const prior = this.visibilityPlan,
