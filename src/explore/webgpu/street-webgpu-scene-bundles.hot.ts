@@ -135,7 +135,7 @@ class SceneDraw {
             this.indirect,
             this.offset + i * streetWebgpuOpaqueSelection.commandBytes,
           );
-        else pass.drawIndexed(draw.count, 1, draw.first);
+        else pass.drawIndexed(draw.count, 1, draw.first, 0, draw.tableSlot);
       }
       return;
     }

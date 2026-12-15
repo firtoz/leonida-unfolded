@@ -577,7 +577,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     return (
       rendererReview.staticSpanCache &&
       !rendererReview.orderedMeshBatch &&
-      !this.activeBindless &&
+      (!this.activeBindless || this.waterFrame?.shadowGroup) &&
       !this.portalIndex &&
       !this.solidFrame &&
       !this.inspection?.active &&
@@ -606,6 +606,9 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     const { geometry, diffuse, normal, texture, normalHandle } = draw;
     if (
       diffuse.retired ||
+      // Eviction retires a texture before its slot can be reassigned.
+      // A different shadow binding needs a new table draw as well.
+      (draw.tableSlot !== undefined && draw.group !== this.waterFrame?.shadowGroup) ||
       normal?.retired ||
       (draw.mesh.instances &&
         (!geometry.poses || geometry.poseSource !== draw.mesh.instances.poses)) ||
@@ -662,6 +665,8 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       draw.count,
       instances ? instances.poses.length / streetRigidInstanceLayout.strideFloats : 1,
       draw.first,
+      0,
+      draw.tableSlot,
     );
     if (this.sceneDraws) this.sceneDraws.meshes++;
     if (draw.cutout && texture)
@@ -1300,7 +1305,6 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       !surfaceLayer &&
       !alternate &&
       !projected &&
-      !usesTable &&
       !packedIndices &&
       !coverageWrite &&
       !packedTint &&
@@ -1314,7 +1318,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       foliagePass === streetWebgpuFoliageEdgePass.cutout &&
       (!normal || (prop?.normal && geometry.tangents)) &&
       group &&
-      pipeline === base &&
+      (usesTable || pipeline === base) &&
       (texture ? sourceMaterial === primary : sourceMaterial === this.fallback)
     ) {
       this.staticSpanCapture.draw = {
@@ -1326,6 +1330,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
         group,
         texture,
         diffuse: sourceMaterial,
+        tableSlot: slot,
         normalHandle: prop?.normal ?? this.staticSpanCapture.missingNormal,
         normal,
         tangents: tangents ? geometry.tangents : undefined,

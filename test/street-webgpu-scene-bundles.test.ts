@@ -80,7 +80,7 @@ class Trace {
     for (const d of block.draws) {
       this.setPipeline(d.pipeline);
       this.setBindGroup(1, d.group);
-      this.drawIndexed(d.count, 1, d.first);
+      this.drawIndexed(d.count, 1, d.first, 0, d.tableSlot);
     }
   }
   finish() {
@@ -283,10 +283,11 @@ test("indirect replay retains the argument address across updates and resets on 
 function opaqueBlock(
   [first, count]: [number, number],
   [next, length]: [number, number],
+  tableSlot?: number,
 ): StreetOpaqueBlock {
   type Draw = StreetOpaqueBlock["draws"][number];
-  const draws: readonly Pick<Draw, "pipeline" | "group" | "first" | "count">[] = [
-    { pipeline: alternate.pipeline, group: alternate.group, first, count },
+  const draws: readonly Pick<Draw, "pipeline" | "group" | "first" | "count" | "tableSlot">[] = [
+    { pipeline: alternate.pipeline, group: alternate.group, first, count, tableSlot },
     { pipeline: ordinary.pipeline, group: ordinary.group, first: next, count: length },
   ];
   return { draws: draws as readonly Draw[], indexCount: count + length, textured: 2, lastSpan: 1 };
@@ -309,6 +310,9 @@ test("opaque block replay uses the first material and leaves the final bindings 
   expect(run(paint(initial)).executed).toBe(4);
   expect(run(paint(next)).executed).toBe(0);
   expect(run(paint(next)).executed).toBe(4);
+  const sampled = opaqueBlock([9, 3], [3, 6], 17);
+  expect(run(paint(sampled)).executed).toBe(0);
+  expect(run(paint(sampled)).executed).toBe(4);
 });
 
 test("opaque selection splits once, preserves stencil and bindings and keeps rejected runs direct", () => {

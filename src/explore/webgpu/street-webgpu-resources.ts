@@ -196,6 +196,8 @@ export type ResolvedOpaqueDraw = {
   group: GPUBindGroup;
   texture: StreetTextureHandle | null;
   diffuse: GpuDiffuse;
+  // Resource table draws carry the texture slot in firstInstance.
+  tableSlot?: number;
   // The requested handle may precede the resident texture on a diffuse fallback.
   normalHandle?: StreetTextureHandle;
   normal?: GpuDiffuse;

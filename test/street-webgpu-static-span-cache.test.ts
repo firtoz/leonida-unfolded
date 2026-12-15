@@ -50,6 +50,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
   const draws: [number, number, string][] = [];
   const focus: number[] = [];
   const overlays: StreetFrameOverlay[] = [];
+  const slots: number[] = [];
   let group = "";
   let selections = 0;
   const blocks: StreetOpaqueBlock[] = [];
@@ -100,7 +101,8 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
         blocks.push(block);
         for (const draw of block.draws) draws.push([draw.first, draw.count, String(draw.group)]);
       },
-      drawIndexed(count: number, instances: number, first: number) {
+      drawIndexed(count: number, instances: number, first: number, _base = 0, start = 0) {
+        slots.push(start);
         if (!mesh.instances) expect(instances).toBe(1);
         draws.push([first, count, group]);
       },
@@ -133,7 +135,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
     preview.frame = ++world.frame;
     preview.sceneDraws = { meshes: 0 };
     preview.ready = false;
-    overlays.length = blocks.length = draws.length = focus.length = selections = 0;
+    slots.length = overlays.length = blocks.length = draws.length = focus.length = selections = 0;
     type Frame = Parameters<typeof prepareStreetChunkPainter>[0];
     const frame: Pick<
       Frame,
@@ -190,6 +192,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
     focus,
     overlays,
     blocks,
+    slots,
   };
 }
 
@@ -944,4 +947,49 @@ test("whole rigid groups reuse pose and normal bindings across range changes", (
   expect(submit().selections).toBe(3);
   Object.assign(geometry, { poseSource: poses });
   expect(submit()).toEqual(replay);
+});
+
+test("a table span follows shadow changes and texture replacement before reusing a slot", () => {
+  const { preview, paint, install, upload, slots } = scene([{ texture: "roof" }]);
+  const roof = install("roof");
+  const indexes = new WeakMap<GPUTexture, number>();
+  let next = 10;
+  preview.bindless = {
+    pipelines: [{}, {}],
+    textures: {
+      slot(texture: GPUTexture) {
+        const known = indexes.get(texture);
+        if (known !== undefined) return known;
+        const index = next++;
+        indexes.set(texture, index);
+        return index;
+      },
+      retire(texture: GPUTexture) {
+        return indexes.delete(texture);
+      },
+    },
+  };
+  preview.waterFrame = { shadowGroup: "shadow" };
+  expect(paint().draws).toEqual([[0, 3, "shadow"]]);
+  expect(slots).toEqual([10]);
+  expect(paint().selections).toBe(0);
+  expect(slots).toEqual([10]);
+  preview.waterFrame.shadowGroup = "updated";
+  const changed = paint();
+  expect(changed.selections).toBe(1);
+  expect(changed.draws).toEqual([[0, 3, "updated"]]);
+  expect(slots).toEqual([10]);
+  preview.evictTexture(roof, preview.textures.get(roof));
+  upload(roof, "promoted");
+  expect(paint().selections).toBe(1);
+  expect(slots).toEqual([11]);
+  expect(paint().selections).toBe(0);
+  expect(slots).toEqual([11]);
+  preview.evictTexture(roof, preview.textures.get(roof));
+  preview.bindless.textures.slot = () => undefined;
+  upload(roof, "ordinary");
+  expect(paint().draws).toEqual([[0, 3, "ordinary"]]);
+  expect(slots).toEqual([0]);
+  expect(paint().selections).toBe(0);
+  expect(slots).toEqual([0]);
 });
