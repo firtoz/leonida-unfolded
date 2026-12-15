@@ -70,7 +70,6 @@ import {
   shadowCaster,
   distantShadowCaster,
   propLayerTextures,
-  nativeMeshFoliage,
 } from "./street-world-render-inputs.hot";
 import { distantTerrainMeters, drawDistantTerrainCell } from "./street-world-terrain-lod.hot";
 import { prepareStreetChunkPainter } from "./street-world-chunk-pass.hot";
@@ -1811,7 +1810,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         !this.loading &&
         gpu.instances &&
         chunk.tiles &&
-        nativeMeshFoliage(chunk.mesh) &&
+        chunk.nativeFoliage &&
         !chunk.mesh.interior &&
         !chunk.mesh.vegetationLod &&
         !placedCanopyChildren.has(chunk) &&

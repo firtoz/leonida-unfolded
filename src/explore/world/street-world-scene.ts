@@ -15,7 +15,7 @@ import type { Chunk } from "./street-world-types";
 import { supportsNativeSimpleDecal } from "./street-world-object-spans.hot";
 import { samePackedFoliage } from "../foliage/street-packed-foliage-mesh";
 import { type StreetWorld } from "./street-world";
-import { meshHorizon } from "./street-world-render-inputs.hot";
+import { meshHorizon, nativeMeshFoliage } from "./street-world-render-inputs.hot";
 import { streetChunkOwner } from "./street-world-installed-materials.hot";
 import { visibilityPlacement } from "./street-world-placement";
 
@@ -229,6 +229,7 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       mesh,
       bounds: local(bounds),
       rigidProp: Boolean(rigidProp),
+      nativeFoliage: nativeMeshFoliage(mesh),
       placedFoliageName: placedFoliage ? mesh.modelName : undefined,
       // Explicit vegetation radii can shrink as well as grow. Other models
       // can only extend their authored horizon with a higher detail setting.

@@ -76,7 +76,6 @@ import {
   textureOrder,
   dynamicTextureLimit,
   meshHorizon,
-  nativeMeshFoliage,
   propLayerTextures,
   closeMaterialLimit,
 } from "./street-world-render-inputs.hot";
@@ -780,7 +779,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         const selected =
           mesh.kind === "prop"
             ? visibleAffine
-            : nearNativeMesh(bounds) && nativeMeshFoliage(mesh)
+            : nearNativeMesh(bounds) && chunk.nativeFoliage
               ? mesh.packedVegetationTint
                 ? visiblePackedGrass
                 : visibleFoliage

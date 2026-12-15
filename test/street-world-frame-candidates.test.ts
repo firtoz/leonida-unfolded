@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import type { StreetChunk } from "../src/explore/assets/street-mesh";
+import { canopyAtlasPrefix } from "../src/explore/foliage/street-canopy-atlas";
 import type { Chunk } from "../src/explore/world/street-world-types";
 import {
   streetFrameMeshes,
@@ -113,4 +115,39 @@ test("the native painter reuses a held skyline plan before texture admission", (
   plan.drawOrder.selected = [member("other", 1)];
   expect(paint).toThrow("texture admission");
   expect(hits).toBe(1);
+});
+
+test("native foliage follows the installed geometry and all its material spans", () => {
+  const world = new StreetWorld(
+    null,
+    [0, 0, 0],
+    () => {},
+    () => {},
+  );
+  function plant(last: string, overrides: Partial<StreetChunk> = {}) {
+    return world.locate({
+      id: "tree",
+      kind: "foliage",
+      origin: [0, 0, 0],
+      bounds: [0, 0, 0, 1, 1, 1],
+      vertices: new Float32Array(12),
+      indices: new Uint16Array([0, 1, 2, 0, 2, 1]),
+      appearance: {
+        uv: new Float32Array(6),
+        spans: [
+          { first: 0, count: 3, texture: "bark" },
+          { first: 3, count: 3, texture: last },
+        ],
+      },
+      ...overrides,
+    });
+  }
+  const detailed = plant("leaves");
+  expect(detailed.nativeFoliage).toBeTrue();
+  expect(plant("leaves", { appearance: undefined }).nativeFoliage).toBeTrue();
+  expect(plant("leaves", { cropCanopy: true }).nativeFoliage).toBeFalse();
+  expect(plant("leaves", { kind: "prop" }).nativeFoliage).toBeFalse();
+  expect(plant("leaves", { packedSlodCenter: [0, 0, 0] }).nativeFoliage).toBeFalse();
+  expect(plant(canopyAtlasPrefix + "leaves").nativeFoliage).toBeFalse();
+  expect(detailed.nativeFoliage).toBeTrue();
 });

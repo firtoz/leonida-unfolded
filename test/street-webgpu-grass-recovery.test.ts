@@ -4,9 +4,13 @@ import { streetDrawColorRoute } from "../src/explore/materials/street-material-c
 import { streetWebgpuMeshRecovery } from "../src/explore/webgpu/street-webgpu-constants";
 import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
 import { streetAffineInstanceLayout } from "../src/explore/world/street-instance-layout";
+import type { Chunk, Resident } from "../src/explore/world/street-world-types";
 import { StreetWorld } from "../src/explore/world/street-world";
 import { prepareStreetChunkPainter } from "../src/explore/world/street-world-chunk-pass.hot";
-import { hasNearbyFoliagePlacement } from "../src/explore/world/street-world-render-inputs.hot";
+import {
+  hasNearbyFoliagePlacement,
+  nativeMeshFoliage,
+} from "../src/explore/world/street-world-render-inputs.hot";
 
 const radius = streetWebgpuMeshRecovery.foliageRetryMeters;
 const eye = [40, -15, 8] as const;
@@ -93,12 +97,14 @@ function paint({
       },
     });
   }
-  const chunk = {
+  const chunk: Partial<Chunk> = {
     mesh,
+    nativeFoliage: nativeMeshFoliage(mesh),
     drawDistance: 0,
-    drawColorRoutes: [streetDrawColorRoute.base, streetDrawColorRoute.base],
+    drawColorRoutes: new Uint8Array(2).fill(streetDrawColorRoute.base),
   };
-  const draw = prepareStreetChunkPainter({
+  type Frame = Parameters<typeof prepareStreetChunkPainter>[0];
+  const frame: Partial<Frame> = {
     preview,
     placedCanopyChildren: new Set(),
     eye: [eye[0] + advance, eye[1], eye[2]],
@@ -106,13 +112,16 @@ function paint({
     draws: 0,
     textured: 0,
     vegetationDraws: 0,
-  } as Parameters<typeof prepareStreetChunkPainter>[0]);
-  draw.call(world, {
-    chunk,
+  };
+  const draw = prepareStreetChunkPainter(frame as Frame);
+  type Item = Parameters<typeof draw>[0];
+  const item: Partial<Item> = {
+    chunk: chunk as Chunk,
     foliage: true,
-    gpu: { instanceMode: 1 },
+    gpu: { instanceMode: 1 } as Resident,
     colorRanges: omitMiddle ? outer : undefined,
-  } as Parameters<typeof draw>[0]);
+  };
+  draw.call(world, item as Item);
   expect(preview.requestedTextureInputs.has(detail)).toBe(!available && !omitMiddle);
   expect(preview.requestedTextureInputs.has(base)).toBe(!available);
   const retries: string[] = [];

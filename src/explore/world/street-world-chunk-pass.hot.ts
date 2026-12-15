@@ -62,7 +62,6 @@ import type { StreetCanopyTiles } from "./street-world-visibility.hot";
 import type { CanopyDetailSelection } from "./street-canopy-detail.hot";
 import {
   chunkSize,
-  nativeMeshFoliage,
   hasNearbyFoliagePlacement,
   overviewCellsPerSide,
 } from "./street-world-render-inputs.hot";
@@ -283,7 +282,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
       (ground || road || chunk.mesh.kind === "structure" || chunk.mesh.kind === "prop")
         ? previewOpaque
         : undefined;
-    const meshFoliage = previewOpaque && nativeMeshFoliage(chunk.mesh);
+    const meshFoliage = previewOpaque && chunk.nativeFoliage;
     const nativeCanopy =
       previewOpaque &&
       foliage &&

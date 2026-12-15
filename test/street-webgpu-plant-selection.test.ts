@@ -10,6 +10,7 @@ import { streetAffineInstanceLayout } from "../src/explore/world/street-instance
 import { StreetWorld } from "../src/explore/world/street-world";
 import { prepareStreetChunkPainter } from "../src/explore/world/street-world-chunk-pass.hot";
 import { residentPlantDraws } from "../src/explore/world/street-world-plant-selection.hot";
+import { nativeMeshFoliage } from "../src/explore/world/street-world-render-inputs.hot";
 import type { Chunk, Resident } from "../src/explore/world/street-world-types";
 
 const stride = streetAffineInstanceLayout.strideFloats;
@@ -321,6 +322,7 @@ test("the color painter forwards only emitted level runs and preserves packed fa
     };
     const chunk = {
       mesh,
+      nativeFoliage: nativeMeshFoliage(mesh),
       drawDistance: 0,
       drawColorRoutes: new Uint8Array(3).fill(streetDrawColorRoute.refined),
     };

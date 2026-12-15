@@ -82,6 +82,7 @@ export type Chunk = {
   horizon: number;
   rangeScale?: "vegetation" | "foliage" | "mesh";
   rigidProp: boolean;
+  nativeFoliage: boolean;
   placedFoliageName?: string;
   visibilityPlacement?: ReturnType<typeof visibilityPlacement>;
   terrainLayers?: { terrain: TerrainLayers; bounds?: Bounds }[];
