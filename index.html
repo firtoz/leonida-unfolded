@@ -460,21 +460,62 @@
               </div>
               <details id="street-webgpu-quality" hidden>
                 <summary>Advanced graphics</summary>
-                <label>
-                  <span>WebGPU memory budget</span>
-                  <select
-                    id="street-webgpu-residency"
-                    aria-describedby="street-webgpu-residency-note"
-                  >
-                    <option value="standard">Standard</option>
-                    <option value="extended">Extended</option>
-                    <option value="high">High</option>
-                    <option value="uncapped">Uncapped</option>
-                  </select>
-                </label>
-                <small id="street-webgpu-residency-note"
-                  >Changes restart Explore at the current view.</small
-                >
+                <div id="street-memory-controls">
+                  <label>
+                    <span>WebGPU memory budget</span>
+                    <select
+                      id="street-webgpu-residency"
+                      aria-describedby="street-webgpu-residency-note"
+                    >
+                      <option value="standard">Standard</option>
+                      <option value="extended">Extended</option>
+                      <option value="high">High</option>
+                      <option value="uncapped">Uncapped</option>
+                      <option value="limit">Custom target</option>
+                      <option value="reserve">Reserve for other apps</option>
+                    </select>
+                  </label>
+                  <div id="street-memory-custom" hidden>
+                    <label>
+                      <span>Explore target (GiB)</span>
+                      <input
+                        id="street-memory-limit"
+                        type="number"
+                        step="any"
+                        inputmode="decimal"
+                      />
+                    </label>
+                    <label>
+                      <span>Total GPU memory (GiB)</span>
+                      <input
+                        id="street-memory-total"
+                        type="number"
+                        step="any"
+                        inputmode="decimal"
+                      />
+                    </label>
+                    <label>
+                      <span>Set aside (GiB)</span>
+                      <input
+                        id="street-memory-reserve"
+                        type="number"
+                        step="any"
+                        inputmode="decimal"
+                      />
+                    </label>
+                    <output
+                      id="street-memory-result"
+                      for="street-memory-limit street-memory-total street-memory-reserve"
+                      aria-live="polite"
+                    ></output>
+                    <div>
+                      <button id="street-memory-apply" type="button">Apply</button>
+                      <button id="street-memory-cancel" type="button">Cancel</button>
+                    </div>
+                  </div>
+                  <small id="street-webgpu-residency-note"></small>
+                </div>
+
                 <label>
                   <span>Full selected quality within (m)</span>
                   <input

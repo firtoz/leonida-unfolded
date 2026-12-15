@@ -2,6 +2,7 @@ import { createStreetConditionControls } from "./explore/view/street-condition-c
 import { solarDirection } from "./explore/lighting/street-lighting";
 import { streetLink, pastedStreetLink, formatStreetLink } from "./explore/view/street-link";
 import type { MemorySample } from "./explore/webgpu/street-webgpu-memory";
+import { createStreetMemoryControls } from "./explore/view/street-memory-controls";
 import { createStreetQualityControls } from "./explore/view/street-quality-controls";
 import { createStreetStartup } from "./explore/view/street-startup";
 import {
@@ -24,11 +25,9 @@ import type { StreetWebgpuPreview } from "./explore/webgpu/street-webgpu-preview
 import { mountStreetFrameInspector } from "./explore/inspection/app-frame-inspector";
 import {
   isStreetRendererPreference,
-  isStreetWebgpuResidency,
   streetAutoRendererValue,
   streetWebglRendererValue,
   streetWebgpuBindless,
-  streetWebgpuDefaultResidency,
   streetWebgpuRendererParameter,
   streetWebgpuWorkerParameter,
   streetWebgpuWorkerRendererValue,
@@ -174,14 +173,14 @@ readyGeometryToggle.onchange = () => {
 };
 const terrainSchedulerToggle = input("street-terrain-scheduler");
 const terrainBakeWorkers = get<HTMLSelectElement>("street-terrain-bake-workers");
-const streetResidencySelect = get<HTMLSelectElement>("street-webgpu-residency");
-const savedResidency = exploreSetting(
-  streetWebgpuResidencyParameter,
-  streetWebgpuResidencyStorageKey,
+const streetMemory = createStreetMemoryControls(
+  get,
+  exploreSetting(streetWebgpuResidencyParameter, streetWebgpuResidencyStorageKey),
+  (value) => {
+    saveExploreSetting(streetWebgpuResidencyParameter, streetWebgpuResidencyStorageKey, value);
+    restartStreetRenderer();
+  },
 );
-streetResidencySelect.value = isStreetWebgpuResidency(savedResidency)
-  ? savedResidency
-  : streetWebgpuDefaultResidency;
 const automaticTerrainScheduling = supportsSharedTerrainWork(navigator, crossOriginIsolated);
 const terrainStreamingSettings = () => ({
   schedulerEnabled: terrainSchedulerToggle.checked,
@@ -241,15 +240,6 @@ terrainSchedulerToggle.onchange = terrainBakeWorkers.onchange = () => {
     enabled: helperEnabled,
   } satisfies Request);
 };
-streetResidencySelect.onchange = () => {
-  saveExploreSetting(
-    streetWebgpuResidencyParameter,
-    streetWebgpuResidencyStorageKey,
-    streetResidencySelect.value,
-  );
-  restartStreetRenderer();
-};
-
 let pausedLocation: ReturnType<StreetView["destination"]> | null = null;
 let streetRoadTimer = 0,
   streetRoadCandidate: string | undefined,
@@ -3226,10 +3216,7 @@ async function openStreetWebgpuPreview(
     inputCanvas.after(canvas);
     let workerView: StreetRenderClientView | undefined;
     try {
-      const requested = streetResidencySelect.value;
-      const residency = isStreetWebgpuResidency(requested)
-        ? requested
-        : streetWebgpuDefaultResidency;
+      const residency = streetMemory.read();
       const { view, capabilities } = await mountStreetRenderWorker(
         inputCanvas,
         canvas,
@@ -3290,10 +3277,7 @@ async function openStreetWebgpuPreview(
       return;
     }
     if (!current()) return;
-    const requestedResidency = streetResidencySelect.value;
-    const residency = isStreetWebgpuResidency(requestedResidency)
-      ? requestedResidency
-      : streetWebgpuDefaultResidency;
+    const residency = streetMemory.read();
     supportedBindless = adapter.features.has(streetWebgpuBindless.feature as GPUFeatureName);
     const requestedBindless = supportedBindless && streetBindlessPreference();
     const startPreview = async (selectedAdapter: GPUAdapter, bindless: boolean) => {
@@ -3424,7 +3408,7 @@ streetBindlessCheckbox.onchange = () => {
   restartStreetRenderer();
 };
 streetQuality.onChange((event) => {
-  if (event.target === streetResidencySelect || !street || !streetDialog.open) return;
+  if (streetMemory.contains(event.target) || !street || !streetDialog.open) return;
   const next = streetQuality.read();
   streetQuality.save(next);
   streetQuality.showDistance(next);
@@ -3686,6 +3670,7 @@ function displayStreetMemory(m: MemorySample) {
   const mib = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1);
   memoryPanel.textContent = [
     `GPU estimate · ${mib(m.total)} MiB · peak ${mib(m.peak)}`,
+    ...(m.target === undefined ? [] : [`Explore target ${mib(m.target)} MiB`]),
     `Buffers ${mib(m.buffers)} · Textures ${mib(m.textures)}`,
     `Render targets ${mib(m.targets)}`,
     `Of total · Meshes ${mib(m.geometry)} · Materials ${mib(m.materials)}`,

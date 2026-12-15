@@ -1707,6 +1707,24 @@ progress {
 #street-webgpu-quality small {
   color: var(--muted);
 }
+#street-memory-custom input {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 0.35rem;
+  background: #30213d;
+  color: var(--ink);
+  padding: 0.4rem 0.55rem;
+}
+#street-memory-result {
+  display: block;
+  margin-block: 0.5rem;
+}
+#street-memory-custom > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-bottom: 0.5rem;
+}
 #street-sidebar h3 {
   margin: 0;
   font-size: 0.94rem;
