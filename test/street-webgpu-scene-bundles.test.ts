@@ -395,3 +395,27 @@ test("a non-indexed sky draw uses its own pipeline immediately after a retained 
   expect(run(paint).executed).toBe(0);
   expect(run(paint).executed).toBe(3);
 });
+
+test("a recorded command can change between direct, indirect and opaque blocks", () => {
+  const run = setup();
+  const commands = resources("arguments").buffer;
+  const block = opaqueBlock([3, 9], [12, 3]);
+  const direct = (pass: StreetScenePass) => pass.drawIndexed(6, 2, 3, -1, 4);
+  const indirect = (pass: StreetScenePass) => pass.drawIndexedIndirect!(commands, 0);
+  const group = (pass: StreetScenePass) => pass.drawOpaqueBlock!(block);
+  for (const submit of [direct, indirect, group, direct, group, indirect, direct]) {
+    const paint = (pass: StreetScenePass) => {
+      bind(pass);
+      pass.setBindGroup(1, ordinary.group);
+      pass.setStencilReference(4);
+      pass.drawIndexed(3);
+      submit(pass);
+      pass.drawIndexed(6);
+      pass.end();
+    };
+    const length = submit === group ? 4 : 3;
+    expect(run(paint).executed).toBe(0);
+    expect(run(paint).executed).toBe(length);
+    expect(run(paint).executed).toBe(length);
+  }
+});
