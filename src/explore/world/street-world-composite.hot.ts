@@ -699,11 +699,15 @@ export function finishStreetWorldFrame(
         (!rendererReview.occlusionStreamPriority || this.streamShadowAxes !== undefined)
           ? solid
           : undefined;
-      this.reportOccludingDepth(
-        camera,
-        { ...tiles, solid: streamSolid },
-        streamSolid ? lease : undefined,
-      );
+      // The streaming projector has no roll axis. Drop a previous hint
+      // instead of testing rolled depth against unrolled screen bounds.
+      if (rendererReview.onlyOpaqueSelection && camera.roll) this.invalidateStreamingDepth();
+      else
+        this.reportOccludingDepth(
+          camera,
+          { ...tiles, solid: streamSolid },
+          streamSolid ? lease : undefined,
+        );
       if (validStockOcclusion && needsStreamingProof && !needsSpanProof) {
         // A streaming-only readback should not replace an existing camera
         // proof, including when the solid sampler was temporarily busy.
@@ -720,22 +724,26 @@ export function finishStreetWorldFrame(
           : undefined;
       const solidOwners = solidProof?.owners;
       const hidden = new Set<Chunk>();
-      const occludes = rendererReview.solidDepthOcclusion
-        ? streetConfirmedObjectOccluder(camera, tiles, solid)
-        : streetOpaqueOccluder(camera, { ...tiles, solid: undefined });
-      const lodParticipants = rendererReview.solidDepthOcclusion
-        ? streetOcclusionLodParticipants(visibility)
-        : undefined;
-      for (const chunk of visibility.visible) {
-        const { kind } = chunk.mesh;
-        if (
-          (kind === "structure" || kind === "prop" || kind === "foliage" || kind === "skyline") &&
-          (!rendererReview.solidDepthOcclusion || streetHasStaticOcclusionBounds(chunk.mesh)) &&
-          !lodParticipants?.has(chunk) &&
-          !solidOwners?.has(chunk.mesh.id) &&
-          occludes?.(chunk.bounds)
-        )
-          hidden.add(chunk);
+      // A delayed snapshot cannot prove that every supporting draw is
+      // still resident. Keep the sample for streaming and focus only.
+      if (!rendererReview.onlyOpaqueSelection) {
+        const occludes = rendererReview.solidDepthOcclusion
+          ? streetConfirmedObjectOccluder(camera, tiles, solid)
+          : streetOpaqueOccluder(camera, { ...tiles, solid: undefined });
+        const lodParticipants = rendererReview.solidDepthOcclusion
+          ? streetOcclusionLodParticipants(visibility)
+          : undefined;
+        for (const chunk of visibility.visible) {
+          const { kind } = chunk.mesh;
+          if (
+            (kind === "structure" || kind === "prop" || kind === "foliage" || kind === "skyline") &&
+            (!rendererReview.solidDepthOcclusion || streetHasStaticOcclusionBounds(chunk.mesh)) &&
+            !lodParticipants?.has(chunk) &&
+            !solidOwners?.has(chunk.mesh.id) &&
+            occludes?.(chunk.bounds)
+          )
+            hidden.add(chunk);
+        }
       }
       if (hidden.size < streetWebgpuOcclusion.minimumHiddenChunks) {
         if (settling || uploads) return;

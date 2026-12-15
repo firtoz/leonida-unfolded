@@ -464,7 +464,11 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       rendererReview.solidDepthOcclusion && validStockOcclusion && pendingSolidProof
         ? priorOcclusion.hidden
         : undefined;
-    const occluded = validStockOcclusion && !pendingHidden ? priorOcclusion.hidden : undefined;
+    // Current depth needs all candidates, including draws hidden on an earlier frame.
+    const occluded =
+      validStockOcclusion && !pendingHidden && !rendererReview.onlyOpaqueSelection
+        ? priorOcclusion.hidden
+        : undefined;
     const confirmSolidDepth = pendingSolidProof && trackStreetSolidDepth(pendingSolidProof.draws);
     const activeGarageProof = validGarageDepth ?? (moving ? validGarageMotion : undefined);
     const confirmGarageDepth = activeGarageProof && trackStreetSolidDepth(activeGarageProof.draws);

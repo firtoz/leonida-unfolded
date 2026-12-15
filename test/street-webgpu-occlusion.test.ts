@@ -15,11 +15,14 @@ import {
 } from "../src/explore/webgpu/street-webgpu-occlusion";
 import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
 import {
+  streetFrustum,
   streetScreenProjector,
   type StreetStreamView,
 } from "../src/explore/streaming/street-priority";
 import type { Bounds } from "../src/map/native-spatial";
 import { rendererReview } from "../src/explore/inspection/street-renderer-review";
+import { finishStreetWorldFrame } from "../src/explore/world/street-world-composite.hot";
+import type { Chunk } from "../src/explore/world/street-world-types";
 import { StreetWorld } from "../src/explore/world/street-world";
 import { StreetView } from "../src/explore/view/street-view";
 import { streetLighting } from "../src/explore/lighting/street-lighting";
@@ -819,4 +822,106 @@ test("consecutive solid ranges reuse the owner lookup and check each buffer iden
     false,
   );
   expect(lookups).toBe(2);
+});
+
+// Run the actual delayed readback, then stop the next frame at the texture
+// plan. Objects on the right are covered, while the centre tiles are empty.
+function delayedVisibility(view: StreetStreamView) {
+  const width = tile * 8;
+  const values = Float32Array.from({ length: 64 }, (_, index) => (index % 8 >= 5 ? 0.96 : 1));
+  const tiles = { width, height: width, columns: 8, values };
+  const world = new StreetWorld(
+    null,
+    [0, 0, 0],
+    () => {},
+    () => {},
+  );
+  const visibility = world.visibleChunks(view, streetFrustum(view), true);
+  const bounds: Bounds = [24, -14, -0.4, 25, -13, 0.4];
+  for (let i = 0; i < streetWebgpuOcclusion.minimumHiddenChunks; ++i)
+    visibility.visible.push({ mesh: { kind: "prop", id: String(i) }, bounds } as Chunk);
+
+  const reports: (StreetDepthTiles | undefined)[] = [];
+  world.reportDepth = (depth) => reports.push(depth?.tiles);
+  world.streamDepthCamera = camera;
+  const preview: Partial<StreetWebgpuPreview> = {
+    setBridgeCoverage() {},
+    flushOrderedMeshBatch() {},
+    captureFocusCutouts() {},
+    sampleOpaqueOcclusion(receive) {
+      receive(tiles);
+    },
+    drawSky() {
+      throw new Error("sampled depth");
+    },
+  };
+  Object.assign(world, { webgpuPreview: preview });
+  type Frame = Parameters<typeof finishStreetWorldFrame>[0];
+  const frame: Partial<Frame> = {
+    preview: world.webgpuPreview,
+    visibility,
+    camera: view,
+    occlusionMaterials: world.reflectionMaterials,
+    visible: visibility.visible,
+    fills: [],
+    finishTerrainCellBatch() {},
+    useInteriorClip() {},
+    cullBackFaces() {},
+    useFoliageLighting() {},
+    redraw() {},
+  };
+  expect(() => finishStreetWorldFrame.call(world, frame as Frame)).toThrow("sampled depth");
+  const prepare = () => {
+    const planned: Chunk[] = [];
+    world.prepareTextures = (visible) => {
+      planned.push(...visible);
+      throw new Error("planned textures");
+    };
+    expect(() =>
+      world.paint(
+        view,
+        [width, width],
+        false,
+        undefined,
+        null,
+        null,
+        null,
+        null,
+        () => null,
+        null,
+        false,
+      ),
+    ).toThrow("planned textures");
+    return planned;
+  };
+  return { hidden: world.opaqueOcclusion!.hidden, prepare, reports, visible: visibility.visible };
+}
+
+test("current depth selection keeps delayed camera data advisory", () => {
+  const previous = { ...rendererReview };
+  try {
+    const stock = delayedVisibility(camera);
+    expect(stock.hidden.size).toBe(stock.visible.length);
+    expect(stock.prepare()).toEqual([]);
+
+    rendererReview.active = rendererReview.opaqueSelection = true;
+    const combined = delayedVisibility(camera);
+    expect(combined.hidden.size).toBe(combined.visible.length);
+    expect(combined.prepare()).toEqual([]);
+
+    rendererReview.onlyOpaqueSelection = true;
+    const selected = delayedVisibility(camera);
+    expect(selected.reports[0]?.values).toHaveLength(64);
+    expect(selected.hidden.size).toBe(0);
+    // Even a previously populated result cannot trim new submissions.
+    selected.hidden.add(selected.visible[0]);
+    expect(selected.prepare()).toEqual(selected.visible);
+
+    const rolled = delayedVisibility({ ...camera, roll: Math.PI / 2 });
+    expect(rolled.reports).toEqual([undefined]);
+    expect(rolled.hidden.size).toBe(0);
+    expect(rolled.prepare()).toEqual(rolled.visible);
+  } finally {
+    Object.assign(rendererReview, previous);
+  }
 });
