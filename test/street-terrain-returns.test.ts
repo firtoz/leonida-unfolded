@@ -11,7 +11,10 @@ import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview
 import { ResidencyPressure } from "../src/explore/webgpu/street-webgpu-pressure";
 import type { GpuDiffuse, GpuTextureSource } from "../src/explore/webgpu/street-webgpu-resources";
 import { StreetWorld } from "../src/explore/world/street-world";
-import { terrainTextureBudget } from "../src/explore/world/street-world-render-inputs.hot";
+import {
+  terrainReturnBudget,
+  terrainTextureBudget,
+} from "../src/explore/world/street-world-render-inputs.hot";
 import type { Chunk, StreetDrawSpan } from "../src/explore/world/street-world-types";
 
 const normal = terrainNormalPrefix + "example";
@@ -150,7 +153,7 @@ test("restoring the first surface leaves foreground priority for the next real m
   }
 });
 
-test("inactive terrain fits both the terrain allowance and the previous active peak", () => {
+test("inactive terrain can exceed the active trimming threshold until current layers need room", () => {
   const { world, preview, add, select } = fixture();
   const a = add(normal, 5 * unit),
     b = add(height, 5 * unit);
@@ -158,10 +161,11 @@ test("inactive terrain fits both the terrain allowance and the previous active p
   select(height);
   expect(preview.hasResidentTexture(a)).toBe(true);
   select();
-  expect(preview.hasResidentTexture(a)).toBe(false);
+  expect(preview.hasResidentTexture(a)).toBe(true);
   expect(preview.hasResidentTexture(b)).toBe(true);
   add(color, 6 * unit);
   world.trimTerrainTextures();
+  expect(preview.hasResidentTexture(a)).toBe(false);
   expect(preview.hasResidentTexture(b)).toBe(false);
   expect(world.terrainTextureBytes).toBe(terrainTextureBudget + 6 * unit);
 });
@@ -234,7 +238,15 @@ test("active surfaces and queued work take priority over returning layers", asyn
 });
 
 test("refresh, pressure limits and disposal drain detached terrain once", () => {
-  for (const action of ["refresh", "finite", "loading", "dispose", "reclaim"]) {
+  for (const action of [
+    "refresh",
+    "finite",
+    "loading",
+    "dispose",
+    "reclaim",
+    "geometry",
+    "failed",
+  ]) {
     const { world, preview, add, select, released } = fixture();
     const handle = add(height);
     select(height);
@@ -249,10 +261,59 @@ test("refresh, pressure limits and disposal drain detached terrain once", () => 
       world.trimTerrainTextures();
     }
     if (action === "dispose") world.dispose();
+    if (action === "geometry") {
+      preview.reclaimGeometryBytes = unit;
+      world.trimTerrainTextures();
+    }
+    if (action === "failed") {
+      preview.pressure.failures++;
+      world.trimTerrainTextures();
+    }
     if (action === "reclaim") {
       preview.reclaimTextureBytes = unit;
       world.trimTerrainTextures();
     }
     expect(released.filter((h) => h === handle)).toHaveLength(1);
   }
+});
+
+test("reserve only a fraction of the active peak and never compound the allowance", () => {
+  const { world, preview, add, select } = fixture();
+  const handle = add(height, unit);
+  select(height);
+  const peak = world.terrainTextureBytes;
+  select();
+  const overlap = Math.floor(peak * terrainReturnBudget.overlapFraction);
+  add(color, overlap);
+  for (let i = 0; i < 8; i++) world.trimTerrainTextures();
+  expect(preview.hasResidentTexture(handle)).toBe(true);
+  add(normal, 1);
+  world.trimTerrainTextures();
+  expect(preview.hasResidentTexture(handle)).toBe(false);
+});
+
+test("the inactive limit keeps the newest terrain departures", () => {
+  const { preview, add, select, released } = fixture();
+  const count = terrainReturnBudget.maximumBytes / terrainTextureBudget;
+  const ids = Array.from({ length: count + 1 }, (_, i) => height + i);
+  const handles = ids.map((id) => add(id, terrainTextureBudget));
+  select(...ids);
+  select();
+  expect(released).toEqual([handles[0]]);
+  for (const handle of handles.slice(1)) expect(preview.hasResidentTexture(handle)).toBe(true);
+});
+
+test("larger working sets still have a fixed overlap ceiling", () => {
+  const { world, preview, add, select } = fixture();
+  const { maximumOverlapBytes, overlapFraction } = terrainReturnBudget;
+  add(color, (maximumOverlapBytes + unit) / overlapFraction);
+  const handle = add(height, maximumOverlapBytes);
+  select(height, color);
+  select(color);
+  add(normal, maximumOverlapBytes);
+  world.trimTerrainTextures();
+  expect(preview.hasResidentTexture(handle)).toBe(true);
+  add(normal + "next", 1);
+  world.trimTerrainTextures();
+  expect(preview.hasResidentTexture(handle)).toBe(false);
 });

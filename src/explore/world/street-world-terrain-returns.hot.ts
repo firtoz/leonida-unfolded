@@ -8,7 +8,7 @@ import {
 import type { StreetWebgpuPreview } from "../webgpu/street-webgpu-preview";
 import type { GpuDiffuse } from "../webgpu/street-webgpu-resources";
 import type { StreetWorld } from "./street-world";
-import { terrainTextureBudget } from "./street-world-render-inputs.hot";
+import { terrainReturnBudget, terrainTextureBudget } from "./street-world-render-inputs.hot";
 import type { NativeTextureRecipe } from "./street-world-types";
 
 const layerPrefixes = [
@@ -126,8 +126,10 @@ export class StreetTerrainReturns {
 
   balance() {
     const active = this.world.terrainTextureBytes;
-    const available = Math.min(terrainTextureBudget, this.peak - active);
-    // Keep recent departures first, only within space already used by active layers.
+    const { maximumBytes, maximumOverlapBytes, overlapFraction } = terrainReturnBudget;
+    const overlap = Math.min(maximumOverlapBytes, Math.floor(this.peak * overlapFraction));
+    const available = Math.min(maximumBytes, this.peak + overlap - active);
+    // Inactive layers never raise the peak or trigger a new allocation.
     for (const [id, layer] of this.layers) {
       if (this.bytes <= available) break;
       this.release(id, layer);

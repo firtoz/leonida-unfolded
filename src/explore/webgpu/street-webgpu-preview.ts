@@ -704,7 +704,9 @@ export class StreetWebgpuPreview {
     return (
       this.acceptsStreamingSources &&
       this.flexibleTextureBudget &&
+      !this.pressure.failures &&
       !this.pressure.recovery &&
+      !this.reclaimGeometryBytes &&
       !this.reclaimTextureBytes
     );
   }

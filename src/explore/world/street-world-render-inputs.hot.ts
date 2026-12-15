@@ -65,6 +65,13 @@ export const terrainNormalLimit = 8;
 export const largestTerrainWeight = 2048 * 2048;
 export const terrainWeightBudget = 2 * largestTerrainWeight + 1024 * 1024;
 export const terrainTextureBudget = 64 * 1024 * 1024;
+// Retain recent departures within the active high-water mark, with a
+// bounded margin for brief overlap while the camera crosses a tile edge.
+export const terrainReturnBudget = {
+  maximumBytes: 256 * 1024 * 1024,
+  overlapFraction: 1 / 32,
+  maximumOverlapBytes: 64 * 1024 * 1024,
+} as const;
 export const canopyTextureLimit = 40;
 export function textureOrder(
   scores: ReadonlyMap<string, number>,
