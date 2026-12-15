@@ -3,20 +3,21 @@ import type { StreetChunk } from "../assets/street-mesh";
 import {
   streetWebgpuVertexPacking as config,
   streetWebgpuRoadVertexLayout as layout,
+  streetWebgpuDecalVertexLayout as decalLayout,
   streetWebgpuVertexLayout as baseLayout,
   streetWebgpuOpacityByteScale,
 } from "./street-webgpu-constants";
 
 const wordBytes = Uint32Array.BYTES_PER_ELEMENT;
-const growCapacity = (required: number, ceiling = config.batchedBaseLimitBytes) =>
+const growCapacity = (required: number, ceiling = config.batchLimitBytes) =>
   Math.min(ceiling, 2 ** Math.ceil(Math.log2(required)));
-const roadShader = `
-struct Params {
+const roadParameters = `
+struct RoadParams {
   count:u32, secondUv:u32, thirdUv:u32, weights:u32,
   tangent:u32, secondTangent:u32, blend:u32, terrainControls:u32,
 }
-@group(0) @binding(0) var<uniform> params:Params;
-@group(0) @binding(1) var<storage,read> source:array<u32>;
+`;
+const packingBuffers = `@group(0) @binding(1) var<storage,read> source:array<u32>;
 @group(0) @binding(2) var<storage,read_write> output:array<u32>;
 
 fn lane(offset:u32,index:u32,fallback:u32)->u32{
@@ -24,11 +25,13 @@ fn lane(offset:u32,index:u32,fallback:u32)->u32{
   return source[offset+index];
 }
 
-@compute @workgroup_size(${config.workgroupSize})
-fn packRoad(@builtin(global_invocation_id) invocation:vec3<u32>){
-  let i=invocation.x;
-  if(i>=params.count){return;}
-  let destination=i*${layout.strideBytes / wordBytes}u;
+`;
+const roadOutputs = `
+fn blendByte(offset:u32,i:u32)->u32{
+  return (lane(offset,i/4u,0u)>>((i%4u)*8u))&255u;
+}
+
+fn packRoadVertex(params:RoadParams,i:u32,destination:u32){
   let pair=i*2u;
   output[destination]=lane(params.secondUv,pair,0u);
   output[destination+1u]=lane(params.secondUv,pair+1u,0u);
@@ -39,11 +42,22 @@ fn packRoad(@builtin(global_invocation_id) invocation:vec3<u32>){
   output[destination+${layout.tangentOffsetBytes / wordBytes + 1}u]=lane(params.tangent,pair+1u,0u);
   output[destination+${layout.secondaryTangentOffsetBytes / wordBytes}u]=lane(params.secondTangent,pair,0u);
   output[destination+${layout.secondaryTangentOffsetBytes / wordBytes + 1}u]=lane(params.secondTangent,pair+1u,0u);
-  let shift=(i%4u)*8u;
-  let blend=(lane(params.blend,i/4u,0u)>>shift)&255u;
+  let blend=blendByte(params.blend,i);
   let controls=(lane(params.terrainControls,i/2u,0u)>>((i%2u)*16u))&65535u;
   output[destination+${layout.decalBlendOffsetBytes / wordBytes}u]=
     blend | (controls << ${(layout.terrainWetnessOffsetBytes - layout.decalBlendOffsetBytes) * 8}u);
+}
+`;
+
+const roadShader = `
+${roadParameters}
+@group(0) @binding(0) var<uniform> params:RoadParams;
+${packingBuffers}
+${roadOutputs}
+@compute @workgroup_size(${config.workgroupSize})
+fn packRoad(@builtin(global_invocation_id) invocation:vec3<u32>){
+  let i=invocation.x;
+  if(i<params.count){packRoadVertex(params,i,i*${layout.strideBytes / wordBytes}u);}
 }
 `;
 
@@ -52,14 +66,7 @@ struct Params {
   count:u32, position:u32, uv:u32, normal:u32, tint:u32, opacity:u32,
 }
 `;
-const baseOutputs = `@group(0) @binding(1) var<storage,read> source:array<u32>;
-@group(0) @binding(2) var<storage,read_write> output:array<u32>;
-
-fn lane(offset:u32,index:u32,fallback:u32)->u32{
-  if(offset==${config.missingLane}u){return fallback;}
-  return source[offset+index];
-}
-
+const baseOutputs = `${packingBuffers}
 fn normalHalf(offset:u32,index:u32)->u32{
   return (lane(offset,index/2u,0u)>>((index%2u)*16u))&65535u;
 }
@@ -89,31 +96,50 @@ fn packBase(@builtin(global_invocation_id) invocation:vec3<u32>){
 }
 `;
 
-const baseBatchShader = `
+// One job per output stream. A workgroup always sees the same layout, even
+// when several streams share the submission and scratch buffers.
+const batchShader = `
 ${baseParameters}
+${roadParameters}
 @group(0) @binding(0) var<storage,read> jobs:array<u32>;
 ${baseOutputs}
+${roadOutputs}
 
 @compute @workgroup_size(${config.workgroupSize})
-fn packBaseBatch(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocation_index) laneIndex:u32){
+fn packBatch(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocation_index) laneIndex:u32){
   let job=jobs[jobs[0]+group.x];
-  let params=Params(jobs[job],jobs[job+1u],jobs[job+2u],jobs[job+3u],jobs[job+4u],jobs[job+5u]);
-  let i=(group.x-jobs[job+${config.baseBatchFirstWorkgroupWord}u])*${config.workgroupSize}u+laneIndex;
-  if(i<params.count){
-    packBaseVertex(params,i,jobs[job+${config.baseBatchOutputWord}u]+i*${baseLayout.strideBytes / wordBytes}u);
+  let i=(group.x-jobs[job+${config.batchFirstWorkgroupWord}u])*${config.workgroupSize}u+laneIndex;
+  let count=jobs[job];
+  if(i>=count){return;}
+  let start=jobs[job+${config.batchOutputWord}u];
+  let kind=jobs[job+${config.batchKindWord}u];
+  if(kind==${config.batchKind.road}u){
+    let params=RoadParams(count,jobs[job+1u],jobs[job+2u],jobs[job+3u],jobs[job+4u],jobs[job+5u],jobs[job+6u],jobs[job+7u]);
+    packRoadVertex(params,i,start+i*${layout.strideBytes / wordBytes}u);
+  }else if(kind==${config.batchKind.decal}u){
+    let destination=start+i*${decalLayout.strideBytes / wordBytes}u;
+    let uv=jobs[job+1u];
+    output[destination+${decalLayout.uvOffsetBytes / wordBytes}u]=lane(uv,i*2u,0u);
+    output[destination+${decalLayout.uvOffsetBytes / wordBytes + 1}u]=lane(uv,i*2u+1u,0u);
+    output[destination+${decalLayout.blendOffsetBytes / wordBytes}u]=blendByte(jobs[job+2u],i);
+  }else{
+    let params=Params(count,jobs[job+1u],jobs[job+2u],jobs[job+3u],jobs[job+4u],jobs[job+5u]);
+    packBaseVertex(params,i,start+i*${baseLayout.strideBytes / wordBytes}u);
   }
 }
 `;
 
 type PackingKernel = { pipeline: GPUComputePipeline; layout: GPUBindGroupLayout; label: string };
 type VertexLane = ArrayBufferView<ArrayBuffer> | undefined;
-type BaseBatchScratch = {
+type BatchScratch = {
   metadata: GPUBuffer;
   source: GPUBuffer;
   output: GPUBuffer;
   group: GPUBindGroup;
 };
-type BaseBatchJob = {
+type BatchKind = (typeof config.batchKind)[keyof typeof config.batchKind];
+type VertexBatchJob = {
+  kind: BatchKind;
   count: number;
   inputBytes: number;
   outputBytes: number;
@@ -123,20 +149,20 @@ type BaseBatchJob = {
 
 export class StreetWebgpuVertexPacker {
   private readonly transient: GPUBuffer[] = [];
-  private readonly baseBatch = new Map<GPUBuffer, BaseBatchJob>();
-  private baseBatchInputBytes = 0;
-  private baseBatchOutputBytes = 0;
-  private baseBatchWorkgroups = 0;
-  private baseBatchScratch?: BaseBatchScratch;
-  private baseBatchScratchInUse = false;
-  private baseBatchInput?: Uint8Array<ArrayBuffer>;
-  private baseBatchJobs?: Uint32Array<ArrayBuffer>;
+  private readonly batch = new Map<GPUBuffer, VertexBatchJob>();
+  private batchInputBytes = 0;
+  private batchOutputBytes = 0;
+  private batchWorkgroups = 0;
+  private batchScratch?: BatchScratch;
+  private batchScratchInUse = false;
+  private batchInput?: Uint8Array<ArrayBuffer>;
+  private batchJobs?: Uint32Array<ArrayBuffer>;
 
   private constructor(
     private readonly device: GPUDevice,
     private readonly road: PackingKernel,
     private readonly base: PackingKernel,
-    private readonly batchedBase: PackingKernel,
+    private readonly batched: PackingKernel,
   ) {}
 
   static async create(device: GPUDevice) {
@@ -153,17 +179,17 @@ export class StreetWebgpuVertexPacker {
       });
       return { pipeline, layout: pipeline.getBindGroupLayout(0), label };
     };
-    const [road, base, batchedBase] = await Promise.all([
+    const [road, base, batched] = await Promise.all([
       compile("Explore road attribute packing", roadShader, "packRoad"),
       compile("Explore base vertex packing", baseShader, "packBase"),
-      compile("Explore batched base vertex packing", baseBatchShader, "packBaseBatch"),
+      compile("Explore batched vertex packing", batchShader, "packBatch"),
     ]);
-    return new StreetWebgpuVertexPacker(device, road, base, batchedBase);
+    return new StreetWebgpuVertexPacker(device, road, base, batched);
   }
 
   encodeRoad(encoder: () => GPUCommandEncoder, mesh: StreetChunk, count: number) {
-    if (count < config.minimumRoadVertices) return;
-    return this.encode(this.road, encoder, count, layout.strideBytes, config.roadLaneBytes, [
+    if (count < config.minimumBatchedRoadVertices) return;
+    const sources = [
       mesh.road?.uv,
       mesh.terrainTintUV,
       mesh.road?.weights,
@@ -171,7 +197,34 @@ export class StreetWebgpuVertexPacker {
       mesh.terrainSecondaryTangents,
       mesh.decalBlend,
       mesh.terrainControls,
-    ]);
+    ];
+    if (count < config.minimumRoadVertices)
+      return this.queueBatch(
+        config.batchKind.road,
+        count,
+        layout.strideBytes,
+        config.roadLaneBytes,
+        sources,
+      );
+    return this.encode(
+      this.road,
+      encoder,
+      count,
+      layout.strideBytes,
+      config.roadLaneBytes,
+      sources,
+    );
+  }
+
+  encodeDecal(mesh: StreetChunk, count: number) {
+    if (count < config.minimumBatchedDecalVertices) return;
+    return this.queueBatch(
+      config.batchKind.decal,
+      count,
+      decalLayout.strideBytes,
+      config.decalLaneBytes,
+      [mesh.road?.uv, mesh.decalBlend],
+    );
   }
 
   encodeBase(
@@ -181,10 +234,16 @@ export class StreetWebgpuVertexPacker {
     uv: Float32Array<ArrayBuffer> | undefined,
     request?: MeshRequest,
   ) {
-    if (mesh.roller) return;
+    if (mesh.roller || count < config.minimumBatchedBaseVertices) return;
     const sources = [mesh.vertices, uv, mesh.normals, mesh.terrainColors, mesh.decalOpacity];
     return count < config.minimumBaseVertices
-      ? this.queueBaseBatch(count, sources)
+      ? this.queueBatch(
+          config.batchKind.base,
+          count,
+          baseLayout.strideBytes,
+          config.baseLaneBytes,
+          sources,
+        )
       : this.encode(
           this.base,
           encoder,
@@ -196,110 +255,132 @@ export class StreetWebgpuVertexPacker {
         );
   }
 
-  private queueBaseBatch(count: number, sources: readonly VertexLane[]) {
-    if (count < config.minimumBatchedBaseVertices) return;
+  private queueBatch(
+    kind: BatchKind,
+    count: number,
+    stride: number,
+    laneBytes: readonly number[],
+    sources: readonly VertexLane[],
+  ) {
     let inputBytes = 0;
-    for (const [lane, data] of sources.entries()) {
+    for (let lane = 0; lane < sources.length; lane++) {
+      const data = sources[lane];
       if (!data) continue;
-      if (data.byteLength !== count * config.baseLaneBytes[lane]) return;
+      if (data.byteLength !== count * laneBytes[lane]) return;
       inputBytes += Math.ceil(data.byteLength / wordBytes) * wordBytes;
     }
     const device = this.device;
-    const outputBytes = count * baseLayout.strideBytes;
+    const outputBytes = count * stride;
     const workgroups = Math.ceil(count / config.workgroupSize);
-    const limit = Math.min(config.batchedBaseLimitBytes, device.limits.maxStorageBufferBindingSize);
+    const limit = this.batchLimit();
     if (
-      this.baseBatchInputBytes + inputBytes > limit ||
-      this.baseBatchOutputBytes + outputBytes > limit ||
-      this.baseBatchWorkgroups + workgroups > device.limits.maxComputeWorkgroupsPerDimension
+      this.batchInputBytes + inputBytes > limit ||
+      this.batchOutputBytes + outputBytes > limit ||
+      this.batchWorkgroups + workgroups > device.limits.maxComputeWorkgroupsPerDimension
     )
       return;
     const buffer = device.createBuffer({
       size: outputBytes,
       usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
     });
-    this.baseBatch.set(buffer, { count, inputBytes, outputBytes, workgroups, sources });
-    this.baseBatchInputBytes += inputBytes;
-    this.baseBatchOutputBytes += outputBytes;
-    this.baseBatchWorkgroups += workgroups;
+    this.batch.set(buffer, { kind, count, inputBytes, outputBytes, workgroups, sources });
+    this.batchInputBytes += inputBytes;
+    this.batchOutputBytes += outputBytes;
+    this.batchWorkgroups += workgroups;
     return buffer;
   }
 
   cancelBaseBatch(buffer: GPUBuffer) {
-    const job = this.baseBatch.get(buffer);
+    const job = this.batch.get(buffer);
     if (!job) return;
-    this.baseBatch.delete(buffer);
-    this.baseBatchInputBytes -= job.inputBytes;
-    this.baseBatchOutputBytes -= job.outputBytes;
-    this.baseBatchWorkgroups -= job.workgroups;
+    this.batch.delete(buffer);
+    this.batchInputBytes -= job.inputBytes;
+    this.batchOutputBytes -= job.outputBytes;
+    this.batchWorkgroups -= job.workgroups;
   }
 
+  // Keep base and auxiliary streams together. Terrain copies read both in
+  // the upload encoder, before the main frame is submitted.
   flushBaseBatch(encoder: () => GPUCommandEncoder) {
-    if (!this.baseBatch.size) return;
-    const header = config.baseBatchHeaderWords;
-    const jobWords = config.baseBatchJobWords;
-    const groupStart = header + this.baseBatch.size * jobWords;
+    if (!this.batch.size) return;
+    const header = config.batchHeaderWords;
+    const jobWords = config.batchJobWords;
+    const groupStart = header + this.batch.size * jobWords;
 
-    if (!this.baseBatchInput || this.baseBatchInput.byteLength < this.baseBatchInputBytes)
-      this.baseBatchInput = new Uint8Array(growCapacity(this.baseBatchInputBytes));
-    const jobCount = groupStart + this.baseBatchWorkgroups;
-    if (!this.baseBatchJobs || this.baseBatchJobs.length < jobCount)
-      this.baseBatchJobs = new Uint32Array(growCapacity(jobCount));
-    const input = this.baseBatchInput.subarray(0, this.baseBatchInputBytes);
-    const jobs = this.baseBatchJobs.subarray(0, jobCount);
+    // A whole batch may use only default attribute values. The shader still
+    // requires a non-empty storage binding in that case.
+    const inputCapacity = Math.max(wordBytes, this.batchInputBytes);
+    if (!this.batchInput || this.batchInput.byteLength < inputCapacity)
+      this.batchInput = new Uint8Array(growCapacity(inputCapacity));
+    const jobCount = groupStart + this.batchWorkgroups;
+    if (!this.batchJobs || this.batchJobs.length < jobCount)
+      this.batchJobs = new Uint32Array(growCapacity(jobCount));
+    const input = this.batchInput.subarray(0, this.batchInputBytes);
+    const jobs = this.batchJobs.subarray(0, jobCount);
     jobs[0] = groupStart;
     let sourceOffset = 0,
       outputOffset = 0,
       groupOffset = 0,
       jobIndex = 0;
-    for (const job of this.baseBatch.values()) {
+    for (const job of this.batch.values()) {
       const index = header + jobIndex * jobWords;
       jobs[index] = job.count;
-      for (const [lane, data] of job.sources.entries()) {
+      jobs[index + config.batchKindWord] = job.kind;
+      for (let lane = 0; lane < job.sources.length; lane++) {
+        const data = job.sources[lane];
         jobs[index + lane + 1] = data ? sourceOffset / wordBytes : config.missingLane;
         if (!data) continue;
         input.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength), sourceOffset);
         sourceOffset += Math.ceil(data.byteLength / wordBytes) * wordBytes;
       }
-      jobs[index + config.baseBatchOutputWord] = outputOffset / wordBytes;
-      jobs[index + config.baseBatchFirstWorkgroupWord] = groupOffset;
+      jobs[index + config.batchOutputWord] = outputOffset / wordBytes;
+      jobs[index + config.batchFirstWorkgroupWord] = groupOffset;
       jobs.fill(index, groupStart + groupOffset, groupStart + groupOffset + job.workgroups);
       groupOffset += job.workgroups;
       outputOffset += job.outputBytes;
       jobIndex++;
     }
-    const { device, batchedBase: kernel } = this;
-    const { metadata, source, output, group } = this.reserveBaseBatchScratch(
+    const { device, batched: kernel } = this;
+    const { metadata, source, output, group } = this.reserveBatchScratch(
       jobs.byteLength,
-      input.byteLength,
-      this.baseBatchOutputBytes,
+      inputCapacity,
+      this.batchOutputBytes,
     );
     // Each dispatch reads its inputs when the encoder is submitted. A later
     // flush in the same submission must write to different scratch buffers.
     device.queue.writeBuffer(metadata, 0, jobs);
-    device.queue.writeBuffer(source, 0, input);
+    if (input.byteLength) device.queue.writeBuffer(source, 0, input);
     const command = encoder();
     const pass = command.beginComputePass({ label: kernel.label });
     pass.setPipeline(kernel.pipeline);
     pass.setBindGroup(0, group);
-    pass.dispatchWorkgroups(this.baseBatchWorkgroups);
+    pass.dispatchWorkgroups(this.batchWorkgroups);
     pass.end();
     outputOffset = 0;
-    for (const [buffer, job] of this.baseBatch) {
+    for (const [buffer, job] of this.batch) {
       command.copyBufferToBuffer(output, outputOffset, buffer, 0, job.outputBytes);
       outputOffset += job.outputBytes;
     }
-    this.clearBaseBatch();
+    this.clearBatch();
   }
 
-  private reserveBaseBatchScratch(metadataBytes: number, sourceBytes: number, outputBytes: number) {
-    if (this.baseBatchScratchInUse) {
-      const scratch = this.createBaseBatchScratch(metadataBytes, sourceBytes, outputBytes);
+  private batchLimit() {
+    const limits = this.device.limits;
+    return Math.min(
+      config.batchLimitBytes,
+      limits.maxStorageBufferBindingSize,
+      limits.maxBufferSize ?? Infinity,
+    );
+  }
+
+  private reserveBatchScratch(metadataBytes: number, sourceBytes: number, outputBytes: number) {
+    if (this.batchScratchInUse) {
+      const scratch = this.createBatchScratch(metadataBytes, sourceBytes, outputBytes);
       this.transient.push(scratch.metadata, scratch.source, scratch.output);
       return scratch;
     }
-    this.baseBatchScratchInUse = true;
-    const prior = this.baseBatchScratch;
+    this.batchScratchInUse = true;
+    const prior = this.batchScratch;
     if (
       prior &&
       prior.metadata.size >= metadataBytes &&
@@ -307,7 +388,7 @@ export class StreetWebgpuVertexPacker {
       prior.output.size >= outputBytes
     )
       return prior;
-    return (this.baseBatchScratch = this.createBaseBatchScratch(
+    return (this.batchScratch = this.createBatchScratch(
       metadataBytes,
       sourceBytes,
       outputBytes,
@@ -315,14 +396,14 @@ export class StreetWebgpuVertexPacker {
     ));
   }
 
-  private createBaseBatchScratch(
+  private createBatchScratch(
     metadataBytes: number,
     sourceBytes: number,
     outputBytes: number,
-    prior?: BaseBatchScratch,
-  ): BaseBatchScratch {
+    prior?: BatchScratch,
+  ): BatchScratch {
     const { device } = this;
-    const limit = Math.min(device.limits.maxStorageBufferBindingSize, config.batchedBaseLimitBytes);
+    const limit = this.batchLimit();
     const reserve = (buffer: GPUBuffer | undefined, size: number, usage: GPUBufferUsageFlags) => {
       if (buffer && buffer.size >= size) return buffer;
       buffer?.destroy();
@@ -335,7 +416,7 @@ export class StreetWebgpuVertexPacker {
     const source = reserve(prior?.source, sourceBytes, GPUBufferUsage.COPY_DST);
     const output = reserve(prior?.output, outputBytes, GPUBufferUsage.COPY_SRC);
     const group = device.createBindGroup({
-      layout: this.batchedBase.layout,
+      layout: this.batched.layout,
       entries: [
         { binding: 0, resource: { buffer: metadata } },
         { binding: 1, resource: { buffer: source } },
@@ -345,11 +426,11 @@ export class StreetWebgpuVertexPacker {
     return { metadata, source, output, group };
   }
 
-  private clearBaseBatch() {
-    this.baseBatch.clear();
-    this.baseBatchInputBytes = 0;
-    this.baseBatchOutputBytes = 0;
-    this.baseBatchWorkgroups = 0;
+  private clearBatch() {
+    this.batch.clear();
+    this.batchInputBytes = 0;
+    this.batchOutputBytes = 0;
+    this.batchWorkgroups = 0;
   }
 
   private encode(
@@ -445,17 +526,17 @@ export class StreetWebgpuVertexPacker {
 
   dispose() {
     this.releaseSubmitted();
-    this.baseBatchScratch?.metadata.destroy();
-    this.baseBatchScratch?.source.destroy();
-    this.baseBatchScratch?.output.destroy();
-    this.baseBatchScratch = undefined;
-    this.baseBatchInput = undefined;
-    this.baseBatchJobs = undefined;
+    this.batchScratch?.metadata.destroy();
+    this.batchScratch?.source.destroy();
+    this.batchScratch?.output.destroy();
+    this.batchScratch = undefined;
+    this.batchInput = undefined;
+    this.batchJobs = undefined;
   }
 
   releaseSubmitted() {
-    this.clearBaseBatch();
-    this.baseBatchScratchInUse = false;
+    this.clearBatch();
+    this.batchScratchInUse = false;
     for (const buffer of this.transient) buffer.destroy();
     this.transient.length = 0;
   }

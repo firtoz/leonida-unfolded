@@ -854,6 +854,12 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     const count = mesh.vertices.length / 4,
       bytes = count * strideBytes;
     if (!this.geometryRoom(bytes, placedDecal)) return false;
+    const batch = this.vertexPacker.encodeDecal(mesh, count);
+    if (batch) {
+      geometry.decal = batch;
+      this.accountGeometryUpload(geometry, bytes, placedDecal);
+      return true;
+    }
     const data = new ArrayBuffer(bytes),
       floats = new Float32Array(data),
       packed = new Uint8Array(data),
@@ -959,6 +965,8 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     if (!geometry) return;
     this.canopyCulling?.forget(geometry);
     this.vertexPacker.cancelBaseBatch(geometry.vertices);
+    if (geometry.road) this.vertexPacker.cancelBaseBatch(geometry.road);
+    if (geometry.decal) this.vertexPacker.cancelBaseBatch(geometry.decal);
     geometry.vertices.destroy();
     geometry.indices.destroy();
     geometry.terrainIndices?.buffer.destroy();

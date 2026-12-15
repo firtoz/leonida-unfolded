@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "bun:test";
 import type { StreetChunk } from "../src/explore/assets/street-mesh";
 import {
+  streetWebgpuDecalVertexLayout,
   streetWebgpuRoadVertexLayout,
   streetWebgpuVertexLayout,
   streetWebgpuVertexPacking,
@@ -166,6 +167,180 @@ test("base vertex flushes keep their inputs until the shared submission", async 
   }
 });
 
+test("mixed vertex uploads share aligned lanes, skip cancelled jobs and retain exact source bits", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "GPUBufferUsage");
+  Object.defineProperty(globalThis, "GPUBufferUsage", {
+    configurable: true,
+    value: { COPY_SRC: 1, COPY_DST: 2, STORAGE: 4, VERTEX: 8 },
+  });
+  const config = streetWebgpuVertexPacking;
+  const writes: Uint8Array[] = [];
+  const copies: { target: GPUBuffer; offset: number; bytes: number }[] = [];
+  const dispatches: number[] = [];
+  const limits = {
+    maxBufferSize: 1 << 25,
+    maxStorageBufferBindingSize: 1 << 24,
+    maxComputeWorkgroupsPerDimension: 65535,
+  };
+  const device = {
+    limits,
+    createShaderModule() {},
+    async createComputePipelineAsync() {
+      return { getBindGroupLayout() {} };
+    },
+    createBuffer({ size, usage }: GPUBufferDescriptor) {
+      assert(size > 0 && size <= limits.maxBufferSize);
+      return { size, usage, destroy() {} };
+    },
+    createBindGroup() {},
+    queue: {
+      writeBuffer(_: GPUBuffer, offset: number, data: ArrayBufferView) {
+        assert.equal(offset, 0);
+        writes.push(new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice());
+      },
+    },
+  };
+  const encode = () =>
+    ({
+      beginComputePass() {
+        return {
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups(n: number) {
+            dispatches.push(n);
+          },
+          end() {},
+        };
+      },
+      copyBufferToBuffer(
+        _: GPUBuffer,
+        offset: number,
+        target: GPUBuffer,
+        destination: number,
+        bytes: number,
+      ) {
+        assert.equal(destination, 0);
+        assert.equal(bytes, target.size);
+        copies.push({ target, offset, bytes });
+      },
+    }) as unknown as GPUCommandEncoder;
+  try {
+    const packer = await StreetWebgpuVertexPacker.create(device as unknown as GPUDevice);
+    const count =
+      Math.max(config.minimumBatchedRoadVertices, config.minimumBatchedDecalVertices) + 1;
+    const vertices = new Float32Array(count * 4).fill(-0.625);
+    const uv = new Float32Array(count * 2).fill(129.75);
+    const weights = new Uint8Array(count * 4).fill(0xe1);
+    const tangent = new Int16Array(count * 4).fill(-32768);
+    tangent[tangent.length - 1] = 32767;
+    const blend = new Uint8Array(count + 3).subarray(3);
+    blend[count - 1] = 0xb1;
+    const controls = new Uint16Array(count).fill(0x7cff);
+    controls[count - 1] = 0xe103;
+    const mesh = {
+      vertices,
+      road: { uv, weights },
+      terrainTangents: tangent,
+      decalBlend: blend,
+      terrainControls: controls,
+    } as StreetChunk;
+    const base = packer.encodeBase(encode, mesh, count, uv)!;
+    const discarded = packer.encodeRoad(encode, mesh, count)!;
+    const road = packer.encodeRoad(encode, mesh, count)!;
+    const decal = packer.encodeDecal(mesh, count)!;
+    packer.cancelBaseBatch(discarded);
+    packer.flushBaseBatch(encode);
+    assert.equal(writes.length, 2);
+    const jobs = new Uint32Array(writes[0].buffer);
+    const groupCount = Math.ceil(count / config.workgroupSize);
+    assert.deepEqual(dispatches, [3 * groupCount]);
+    assert.equal(jobs[0], config.batchHeaderWords + 3 * config.batchJobWords);
+    const layouts = [
+      {
+        kind: config.batchKind.base,
+        buffer: base,
+        stride: streetWebgpuVertexLayout.strideBytes,
+        lanes: [vertices, uv, undefined, undefined, undefined],
+      },
+      {
+        kind: config.batchKind.road,
+        buffer: road,
+        stride: streetWebgpuRoadVertexLayout.strideBytes,
+        lanes: [uv, undefined, weights, tangent, undefined, blend, controls],
+      },
+      {
+        kind: config.batchKind.decal,
+        buffer: decal,
+        stride: streetWebgpuDecalVertexLayout.strideBytes,
+        lanes: [uv, blend],
+      },
+    ];
+    let offset = 0,
+      input = 0;
+    for (const [i, { kind, buffer, stride, lanes }] of layouts.entries()) {
+      const job = config.batchHeaderWords + i * config.batchJobWords;
+      assert.equal(jobs[job], count);
+      assert.equal(jobs[job + config.batchKindWord], kind);
+      assert.equal(jobs[job + config.batchOutputWord] * 4, offset);
+      assert.equal(jobs[job + config.batchFirstWorkgroupWord], i * groupCount);
+      assert(
+        jobs
+          .subarray(jobs[0] + i * groupCount, jobs[0] + (i + 1) * groupCount)
+          .every((v) => v === job),
+      );
+      for (const [lane, source] of lanes.entries()) {
+        const address = jobs[job + 1 + lane];
+        if (!source) {
+          assert.equal(address, config.missingLane);
+          continue;
+        }
+        assert.equal(address * 4, input);
+        const actual = writes[1].subarray(input, input + source.byteLength);
+        assert.deepEqual(
+          actual,
+          new Uint8Array(source.buffer, source.byteOffset, source.byteLength),
+        );
+        input += Math.ceil(source.byteLength / 4) * 4;
+      }
+      assert.equal(copies[i].target, buffer);
+      assert.equal(copies[i].offset, offset);
+      assert.equal(copies[i].bytes, count * stride);
+      offset += count * stride;
+    }
+    assert.equal(writes[1].length, input);
+    assert.equal(copies.length, 3);
+    packer.releaseSubmitted();
+
+    assert.equal(
+      packer.encodeRoad(encode, {} as StreetChunk, config.minimumBatchedRoadVertices - 1),
+      undefined,
+    );
+    assert.equal(
+      packer.encodeDecal({} as StreetChunk, config.minimumBatchedDecalVertices - 1),
+      undefined,
+    );
+    assert.equal(
+      packer.encodeRoad(encode, { ...mesh, terrainControls: controls.subarray(1) }, count),
+      undefined,
+    );
+    assert.equal(packer.encodeDecal({ ...mesh, decalBlend: blend.subarray(1) }, count), undefined);
+    limits.maxComputeWorkgroupsPerDimension = groupCount - 1;
+    assert.equal(packer.encodeRoad(encode, mesh, count), undefined);
+    limits.maxComputeWorkgroupsPerDimension = groupCount;
+    limits.maxBufferSize = count * streetWebgpuDecalVertexLayout.strideBytes - 1;
+    assert.equal(packer.encodeDecal(mesh, count), undefined);
+    limits.maxBufferSize = 1 << 25;
+    assert.ok(packer.encodeRoad(encode, {} as StreetChunk, count));
+    packer.flushBaseBatch(encode);
+    assert.equal(writes.length, 3); // Only metadata for the all-default stream.
+    assert.deepEqual(dispatches, [3 * groupCount, groupCount]);
+    packer.dispose();
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "GPUBufferUsage", previous);
+    else Reflect.deleteProperty(globalThis, "GPUBufferUsage");
+  }
+});
+
 test("seabed batch preserves distinct tile index order and refuses invalid geometry", () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, "GPUBufferUsage");
   const copySource = 1;
@@ -204,7 +379,7 @@ test("seabed batch preserves distinct tile index order and refuses invalid geome
 test("overview batches change visible order without moving the resident tile rows", () => {
   const a = { indices: new Uint16Array([2, 1, 0]) };
   const b = { indices: new Uint32Array([3, 0, 2]) };
-  const blocks = new Map([
+  const blocks = new Map<typeof a | typeof b, { base: number }>([
     [a, { base: 0 }],
     [b, { base: 8 }],
   ]);
