@@ -1,15 +1,27 @@
 import { streetDistance } from "../streaming/street-priority";
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
 
-// Until the first eviction, an uncapped cache only needs a stamp on each
+// Until the first general reclaim, an uncapped cache only needs a stamp on each
 // frame's first use. Restore the exact order once, including distance ties.
 // Subsequent frames maintain it incrementally, just like a capped cache.
+function restoreOrder<K, V extends { useOrder?: number }>(cache: Map<K, V>) {
+  const ordered = [...cache].sort((a, b) => a[1].useOrder! - b[1].useOrder!);
+  cache.clear();
+  for (const [key, entry] of ordered) cache.set(key, entry);
+}
+
+export function texturesInUseOrder(view: StreetWebgpuPreview) {
+  if (view.textureSequence !== undefined) {
+    restoreOrder(view.textures);
+    view.textureSequence = undefined;
+  }
+  return view.textures;
+}
+
 export function geometryForReclaim(view: StreetWebgpuPreview) {
   const { geometry } = view;
   if (view.geometrySequence !== undefined) {
-    const ordered = [...geometry].sort((a, b) => a[1].useOrder! - b[1].useOrder!);
-    geometry.clear();
-    for (const [mesh, entry] of ordered) geometry.set(mesh, entry);
+    restoreOrder(geometry);
     view.geometrySequence = undefined;
   }
   return geometry;

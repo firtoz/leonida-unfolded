@@ -50,6 +50,7 @@ import {
   streetWebgpuFrameSkyIrradianceWord,
 } from "./street-webgpu-constants";
 import type { StreetFocusCutoutDraw } from "./street-webgpu-pipeline-types";
+import { texturesInUseOrder } from "./street-webgpu-pressure";
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
 import type { NativeTextureInput } from "./street-webgpu-resources";
 
@@ -315,7 +316,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
       inspection.begin(width, height);
       for (const [mesh, geometry] of this.geometry) inspection.registerMesh(geometry.indices, mesh);
       if (inspection.capturing) {
-        for (const entry of this.textures.values())
+        for (const entry of texturesInUseOrder(this).values())
           inspection.registerTexture(entry.texture, entry.sourceKey);
         for (const entry of this.detailArrays.values())
           inspection.registerTexture(entry.texture, "Material detail atlas");

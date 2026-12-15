@@ -6,6 +6,7 @@ import {
 } from "../src/explore/webgpu/street-webgpu-memory";
 import { GeometryAdmission } from "../src/explore/webgpu/street-webgpu-geometry-admission.hot";
 import { streetWebgpuGeometryHot } from "../src/explore/webgpu/street-webgpu-geometry.hot";
+import { streetWebgpuTextureResidencyHot } from "../src/explore/webgpu/street-webgpu-texture-residency.hot";
 import { ResidencyPressure } from "../src/explore/webgpu/street-webgpu-pressure";
 import type { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
 import type { StreetChunk } from "../src/explore/assets/street-mesh";
@@ -182,6 +183,60 @@ test("uncapped geometry preserves first-use order when pressure first breaks a d
   expect(view.geometrySequence).toBeUndefined();
   touch(a);
   expect([...geometry.keys()]).toEqual([b, d, a]);
+});
+
+test("texture recency keeps category victims ordered before a global reclaim", () => {
+  const color = { webgl: null };
+  const handles = [
+    color,
+    { shadowOf: color },
+    { skylineOf: color },
+    { webgl: null },
+    { shadowOf: color },
+    { skylineOf: color },
+    { webgl: null },
+  ];
+  const textures = new Map(
+    handles.map((h, i) => [
+      h,
+      { frame: 0, bytes: 4, useOrder: i + 1, coarseProp: i === 6 ? true : undefined },
+    ]),
+  );
+  const released: number[] = [];
+  const view = {
+    ...streetWebgpuTextureResidencyHot,
+    frame: 1,
+    textures,
+    textureSequence: handles.length,
+    textureSources: new Map(),
+    coarsePropKeys: new Set([undefined]),
+    textureInputChangeFrame: 0,
+    canopyAtlasReclaims: new Map(),
+    terrainTableBatches: [],
+    detailArrays: new Map(),
+    selectedShadowMask: () => false,
+    evictTexture(handle: typeof color) {
+      released.push(handles.indexOf(handle));
+      textures.delete(handle);
+    },
+  } as unknown as StreetWebgpuPreview;
+  const ids = () => Array.from(textures.keys(), (h) => handles.indexOf(h));
+  for (const i of [2, 0, 1, 6, 0]) view.textureForDraw(handles[i]);
+  expect(ids()).toEqual([0, 3, 4, 5, 2, 1, 6]);
+  view.frame++;
+  view.reclaimShadowMaskBytes = 4;
+  view.reclaimSkylineAtlasBytes = 8;
+  expect(view.reclaimTextureSpace()).toBeTrue();
+  expect(released).toEqual([4, 5]);
+  expect(view.textureSequence).toBe(handles.length + 4);
+  view.reclaimShadowMaskBytes = view.reclaimSkylineAtlasBytes = 0;
+  view.reclaimTextureBytes = 8;
+  expect(view.reclaimTextureSpace()).toBeTrue();
+  expect(released).toEqual([4, 5, 3, 2]);
+  expect(ids()).toEqual([0, 1, 6]);
+  expect(view.textureSequence).toBeUndefined();
+  view.textureForDraw(color);
+  expect(ids()).toEqual([1, 6, 0]);
 });
 
 test("no safe texture victims defers the batch without publishing invalid resources", async () => {

@@ -175,6 +175,7 @@ export type GpuDiffuse = {
   group: GPUBindGroup;
   bytes: number;
   frame: number;
+  useOrder?: number;
   sourceKey?: string;
   objectFrame?: number;
   retired?: true;

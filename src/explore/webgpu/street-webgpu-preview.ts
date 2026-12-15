@@ -282,6 +282,7 @@ export class StreetWebgpuPreview {
   readonly oceanDrawBatch = new StreetOceanDrawBatch();
   readonly waterPackets = new StreetWaterPackets();
   readonly textures = new Map<NativeTextureInput, GpuDiffuse>();
+  textureSequence?: number;
   // A later source or eviction may invalidate a touch earlier in this frame.
   textureInputChangeFrame = 0;
   textureFeedback?: StreetWebgpuTextureFeedback;
@@ -541,6 +542,7 @@ export class StreetWebgpuPreview {
     this.interiorClips = new StreetWebgpuInteriorClips(device);
     // Finite presets retain their existing synchronous admission accounting.
     if (!Number.isFinite(residency.textureBytes)) {
+      this.textureSequence = 0;
       this.textureAdmission = new StreetWebgpuTextureAdmission(
         device,
         (bytes) => this.pressure.recover(this, bytes),

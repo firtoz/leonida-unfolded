@@ -1,3 +1,4 @@
+import { texturesInUseOrder } from "./street-webgpu-pressure";
 import { encodeStreetTextureMips } from "./street-webgpu-mip-pass.hot";
 import { streetRendererTrace } from "../inspection/street-pipeline-trace";
 import { batchTextureFormat } from "./street-webgpu-terrain-batch.hot";
@@ -197,8 +198,17 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
     if (resident) {
       if (resident.frame === this.frame) return resident;
       resident.frame = this.frame;
-      this.textures.delete(handle);
-      this.textures.set(handle, resident);
+      if (this.textureSequence !== undefined) resident.useOrder = ++this.textureSequence;
+      // These categories also evict among themselves without global pressure.
+      if (
+        this.textureSequence === undefined ||
+        resident.coarseProp ||
+        "shadowOf" in handle ||
+        "skylineOf" in handle
+      ) {
+        this.textures.delete(handle);
+        this.textures.set(handle, resident);
+      }
       if (!this.needsCoarsePromotion(resident) && !this.needsScreenMipPromotion(resident, staged))
         return resident;
     }
@@ -460,6 +470,7 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
         },
         publish: (diffuse) => {
           if (resident) this.evictTexture(handle, resident);
+          if (this.textureSequence !== undefined) diffuse.useOrder = ++this.textureSequence;
           this.textures.set(handle, diffuse);
           this.shadowTextureReady(handle);
           this.textureBytes += bytes;
@@ -514,6 +525,7 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
       group,
       bytes,
       frame: this.frame,
+      useOrder: this.textureSequence === undefined ? undefined : ++this.textureSequence,
       sourceKey,
       coarseProp: coarseProp ? true : undefined,
     };
@@ -548,7 +560,7 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
       recipe: object;
       source?: GpuTextureSource;
     }[] = [];
-    for (const [handle, resident] of this.textures) {
+    for (const [handle, resident] of texturesInUseOrder(this)) {
       if (
         !resident.ordinaryDirect ||
         !("webgl" in handle) ||
@@ -757,7 +769,7 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
       reclaimed += entry.bytes;
       this.deleteDetailArray(key, entry);
     }
-    for (const [handle, diffuse] of this.textures) {
+    for (const [handle, diffuse] of texturesInUseOrder(this)) {
       if (diffuse.frame === this.frame || reclaimed >= this.reclaimTextureBytes) break;
       // The colour pass leaves these inputs idle between cascade rebuilds.
       if ("shadowOf" in handle && this.selectedShadowMask(handle.shadowOf)) continue;
