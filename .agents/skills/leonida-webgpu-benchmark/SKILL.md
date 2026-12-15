@@ -38,7 +38,16 @@ On hybrid Linux with NVIDIA PRIME, the launch prefix can be `prime-run`. For nat
 4. Run both build orders, with two measured passes per build in each order. Discard the first 12 steps. Pass indices 12 through 156 inclusive to `motionStats(frames)`. Each sample needs a pass `tag`, index `i`, `frameId`, render `viewport` as a width and height pair, `queuedBeforeSubmit` and `submittedAt` in milliseconds. The basic probe alone cannot provide those instrumented fields.
 5. Pool FPS as `1000 × total intervals / total elapsed milliseconds`. Include stalls. Report p95 and p99 submission gaps, counts over 100 ms, power, clocks and temperature when available. Distinguish submissions from display presentation. Check moving and stopped images separately, including nearby foliage and road details.
 
-Between builds, verify the test page ID and call `window.__releaseExploreWorker(expectedOrigin)` with the loopback origin saved by the harness. Navigate the same page to `about:blank`, wait for it to load, then call `Page.resetNavigationHistory` in the disposable profile. Check that GPU allocations settle near the starting level. If they stay high, close the dedicated browser and verify cleanup before launching a fresh profile. Retained resources can skew the next pass even with one tab.
+## Release each build
+
+A single tab can keep earlier loading workers alive. The render worker has a separate lifetime. Check the test page ID before releasing it and after each navigation.
+
+1. Call `window.__releaseExploreWorker(expectedOrigin)` on the viewer with the loopback origin saved by the harness. Then call `location.replace("about:blank")` in that page. Wait for the blank document to load and use `Page.resetNavigationHistory` in the disposable profile.
+2. Verify that the viewer's worker targets have disappeared. Where available, check worker threads and renderer memory for the exact test profile too.
+3. If the blank renderer still holds substantial memory after the workers have stopped, navigate the same tab to an empty page on a second loopback site you control. For example, serve a blank HTML file at `localhost` on the same port when the viewer uses `127.0.0.1`. Verify the URL and page load. Return to `about:blank`, wait for it to load and reset the navigation history again.
+4. Check that CPU and GPU memory settle near their starting levels. If workers or allocations remain, close the dedicated browser and verify cleanup before starting the next build in a fresh profile.
+
+## Reference bookmarks
 
 | Scene       | Bookmark values for x, y, z, heading, pitch, FOV   |
 | ----------- | -------------------------------------------------- |
