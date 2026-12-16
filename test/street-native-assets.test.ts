@@ -43,6 +43,7 @@ import {
   vegetationDrawId,
   vegetationFamily,
   vegetationInstanceLayout,
+  visibleNativeCanopyCandidates,
   type VegetationBatch,
   type VegetationLocator,
   type VegetationSource,
@@ -776,6 +777,56 @@ test("the turn reserve favors nearby canopy bounds regardless of the last view's
   const wanted: string[] = [];
   retainTurningCanopies(wanted, [keys[0], ...[...keys].reverse()], coverage, [0, 0, 0], () => true);
   expect(wanted).toEqual(keys.slice(0, limit));
+});
+
+test("nearby canopy requests respect visibility, existing placements and the turn budget", () => {
+  const limit = streetGeometryStreaming.turnCanopyRequests;
+  const tree = {
+    name: "tree",
+    hash: 1,
+    system: 1,
+    streams: [],
+    bounds: [-1, -1, 0, 1, 1, 6] as Bounds,
+  };
+  const stand = (x: number, count = 1, radius = 600): VegetationBatch => [
+    0,
+    x,
+    0,
+    count,
+    0,
+    radius,
+    x,
+    0,
+    x + 1,
+    1,
+    radius,
+    radius,
+    1n,
+    [2, 4],
+  ];
+  const onscreen = [stand(400), stand(410)];
+  const nearby = Array.from({ length: limit + 3 }, (_, i) => stand(40 + i, 16));
+  const source: VegetationSource = {
+    system: [0, 1, 1],
+    graphics: [],
+    batches: [stand(310, 10000), stand(35, 200, 5), ...nearby, ...onscreen],
+  };
+  const occupied = new Set([vegetationBatchId(source, nearby[0])]);
+  const select = (approaching?: (s: VegetationSource, b: Bounds) => boolean) =>
+    visibleNativeCanopyCandidates(
+      [source],
+      [0, 0],
+      [tree],
+      (b) => b[0] > 350,
+      occupied,
+      approaching,
+    ).map((row) => row.batch);
+  expect(select()).toEqual(onscreen);
+  expect(select(() => false)).toEqual(onscreen);
+  expect(select((s, b) => s === source && b[0] >= 0)).toEqual([
+    ...onscreen,
+    ...nearby.slice(1, limit + 1),
+  ]);
 });
 
 test("native packed grass and shrubs use authored bounds and bypass the near grass budget", () => {

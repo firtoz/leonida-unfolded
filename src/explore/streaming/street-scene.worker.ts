@@ -2179,10 +2179,24 @@ export function createStreetWorker(
             }
             if (!active()) return;
             const strict = view && streetFrustum(view);
+            const turning =
+              preview && view && prewarmRegion === undefined
+                ? streetFrustum(view, streetGeometryStreaming.turnFrustumMargin)
+                : undefined;
             const occupied = new Set(wanted.map(vegetationFamily));
             const authoredCanopy =
               preview && strict
-                ? visibleNativeCanopyCandidates(decoded, selectionPoint, models, strict, occupied)
+                ? visibleNativeCanopyCandidates(
+                    decoded,
+                    selectionPoint,
+                    models,
+                    strict,
+                    occupied,
+                    turning &&
+                      ((source, bounds, radius) =>
+                        !(source as Partial<NativeVegetationSource>).woodyDrawable &&
+                        turning(bounds, radius)),
+                  )
                 : [];
             for (const { source, batch } of authoredCanopy)
               occupied.add(vegetationBatchId(source, batch));
@@ -2758,7 +2772,7 @@ export function createStreetWorker(
                 known,
                 detailedPlants,
                 view.eye,
-                streetFrustum(view, streetGeometryStreaming.turnFrustumMargin),
+                turning ?? streetFrustum(view, streetGeometryStreaming.turnFrustumMargin),
               );
             if (distant && view && native?.packedImpostors?.length) {
               if (sealDefersBackground()) return meshes;

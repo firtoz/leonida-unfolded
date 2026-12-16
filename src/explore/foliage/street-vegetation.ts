@@ -538,8 +538,9 @@ export function visibleNativeCanopyCandidates(
   models: readonly VegetationModel[],
   inView: (bounds: Bounds, range: number) => boolean,
   occupied: ReadonlySet<string>,
+  approaching?: (source: VegetationSource, bounds: Bounds, range: number) => boolean,
 ) {
-  return sources
+  const candidates = sources
     .flatMap((source) =>
       source.batches.flatMap((batch) => {
         const [model, , , count, grass, , left, bottom, right, top, , , key, vertical] = batch;
@@ -554,30 +555,39 @@ export function visibleNativeCanopyCandidates(
           return [];
         const drawRadius = nativeVegetationRadius(batch);
         const distance = vegetationDistance(x, y, left, bottom, right, top);
+        if (distance > drawRadius) return [];
         const extent = Math.max(...bounds.map(Math.abs));
+        const footprint: Bounds = [
+          left - extent,
+          bottom - extent,
+          vertical[0] - extent,
+          right + extent,
+          top + extent,
+          vertical[1] + extent,
+        ];
+        const visible = inView(footprint, drawRadius);
         if (
-          distance > drawRadius ||
-          !inView(
-            [
-              left - extent,
-              bottom - extent,
-              vertical[0] - extent,
-              right + extent,
-              top + extent,
-              vertical[1] + extent,
-            ],
-            drawRadius,
-          )
+          !visible &&
+          (distance > canopyDrawRadius || !approaching?.(source, footprint, drawRadius))
         )
           return [];
         const score = ((bounds[5] - bounds[2]) * Math.sqrt(count)) / (distance + 35);
-        return [{ source, batch, drawRadius, score }];
+        return [{ source, batch, drawRadius, score, visible }];
       }),
     )
     .sort(
       (a, b) =>
-        b.score - a.score || a.source.system[0] - b.source.system[0] || a.batch[1] - b.batch[1],
+        Number(b.visible) - Number(a.visible) ||
+        b.score - a.score ||
+        a.source.system[0] - b.source.system[0] ||
+        a.batch[1] - b.batch[1],
     );
+  // Keep the entire visible list. The extra requests cover the frame edge
+  // during a turn while the next visibility update is still in flight.
+  const edge = candidates.findIndex((row) => !row.visible);
+  return edge < 0
+    ? candidates
+    : candidates.slice(0, edge + streetGeometryStreaming.turnCanopyRequests);
 }
 
 export function distantCanopyCandidates(
