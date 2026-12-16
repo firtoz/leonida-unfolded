@@ -19,7 +19,11 @@ import {
   closeMaterialPrefix,
   compressedMaterialFormats,
 } from "../src/explore/streaming/street-capacity";
-import { keepStreetStructureAcrossPartialRegion } from "../src/explore/streaming/street-scene.worker";
+import {
+  keepStreetStructureAcrossPartialRegion,
+  residentStreetStructure,
+} from "../src/explore/streaming/street-scene.worker";
+import { skylineRadius } from "../src/explore/world/street-grid";
 import { loadStreetRegion, type StreetChunk } from "../src/explore/assets/street-mesh";
 import {
   broadleafCanopyCandidates,
@@ -1319,6 +1323,29 @@ test("a partial region keeps a nearby structure whose placement was outside the 
   expect(
     keepStreetStructureAcrossPartialRegion(point, { bounds: [112, 0, -3, 240, 20, 6] }, 110, 450),
   ).toBe(true);
+});
+
+test("a partial region preserves district skylines up to their own horizon", () => {
+  const mesh: StreetChunk = {
+    id: "district",
+    kind: "skyline",
+    origin: [800, 200, 0],
+    bounds: [-900, -300, 0, 200, 100, 300],
+    vertices: new Float32Array(),
+    indices: new Uint16Array(),
+  };
+  const district = residentStreetStructure(mesh)!;
+  const keep = (x: number, entry = district) =>
+    keepStreetStructureAcrossPartialRegion([x, 0], entry, 110, 450);
+  expect(keep(0)).toBe(true);
+  expect(keep(1000 + skylineRadius)).toBe(true);
+  expect(keep(1001 + skylineRadius)).toBe(false);
+  const low = residentStreetStructure({ ...mesh, drawDistance: 600 })!;
+  expect(keep(1600, low)).toBe(true);
+  expect(keep(1601, low)).toBe(false);
+  expect(residentStreetStructure({ ...mesh, foregroundPreview: true })).toBeUndefined();
+  expect(residentStreetStructure({ ...mesh, vegetation: 100 })).toBeUndefined();
+  expect(residentStreetStructure({ ...mesh, kind: "terrain" })).toBeUndefined();
 });
 
 test("in-flight detail shadows cover the visible foreground on elevated terrain", () => {

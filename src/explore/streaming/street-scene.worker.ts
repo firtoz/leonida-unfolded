@@ -194,7 +194,30 @@ import { createTerrainPageDispatch } from "../terrain/street-terrain-page-dispat
 import { createStreetEnvironmentStreaming } from "../environment/street-environment-streaming.disk.worker";
 
 type HorizonEntry = { bounds: Bounds; cost: number; radius: number };
-type ResidentStreetStructure = { bounds: Bounds; placement?: StreetChunk["origin"] };
+type ResidentStreetStructure = {
+  bounds: Bounds;
+  placement?: StreetChunk["origin"];
+  skylineHorizon?: number;
+};
+
+export function residentStreetStructure(mesh: StreetChunk): ResidentStreetStructure | undefined {
+  if (
+    mesh.foregroundPreview ||
+    mesh.vegetation !== undefined ||
+    (mesh.kind !== "structure" &&
+      mesh.kind !== "prop" &&
+      mesh.kind !== "foliage" &&
+      mesh.kind !== "skyline")
+  )
+    return;
+  const [x, y, z] = mesh.origin,
+    [left, bottom, low, right, top, high] = mesh.bounds;
+  return {
+    bounds: [left + x, bottom + y, low + z, right + x, top + y, high + z],
+    placement: mesh.kind === "structure" && !mesh.instances ? mesh.origin : undefined,
+    skylineHorizon: mesh.kind === "skyline" ? (mesh.drawDistance ?? skylineRadius) : undefined,
+  };
+}
 
 function horizonDistance([x, y]: readonly [number, number], [left, bottom, , right, top]: Bounds) {
   return Math.hypot(Math.max(left - x, 0, x - right), Math.max(bottom - y, 0, y - top));
@@ -202,11 +225,14 @@ function horizonDistance([x, y]: readonly [number, number], [left, bottom, , rig
 
 export function keepStreetStructureAcrossPartialRegion(
   point: readonly [number, number],
-  { bounds, placement }: ResidentStreetStructure,
+  { bounds, placement, skylineHorizon }: ResidentStreetStructure,
   nearRadius: number,
   wideRadius: number,
 ) {
   const distance = horizonDistance(point, bounds);
+  // The near query cannot replace a district skyline. Its bounds can
+  // surround the camera even when the visible buildings are far away.
+  if (skylineHorizon !== undefined) return distance <= skylineHorizon;
   if (distance > wideRadius) return false;
   // The native query covers placement anchors. Long structures can intersect
   // the query circle even when the catalog has not checked their anchors.
@@ -915,18 +941,9 @@ export function createStreetWorker(
         if (!wanted.has(id)) residentStructures.delete(id);
     }
     const transfer = event.meshes.flatMap((mesh, index) => {
-      if (
-        (event.kind === "streetRegion" || event.kind === "streetRegionBatch") &&
-        !mesh.foregroundPreview &&
-        mesh.vegetation === undefined &&
-        (mesh.kind === "structure" || mesh.kind === "prop" || mesh.kind === "foliage")
-      ) {
-        const [x, y, z] = mesh.origin,
-          [left, bottom, low, right, top, high] = mesh.bounds;
-        residentStructures.set(mesh.id, {
-          bounds: [left + x, bottom + y, low + z, right + x, top + y, high + z],
-          placement: mesh.kind === "structure" && !mesh.instances ? mesh.origin : undefined,
-        });
+      if (event.kind === "streetRegion" || event.kind === "streetRegionBatch") {
+        const resident = residentStreetStructure(mesh);
+        if (resident) residentStructures.set(mesh.id, resident);
       }
       if (
         mesh.kind === "terrain" &&
