@@ -132,8 +132,8 @@ test("shared terrain pages keep the best visible span and report their planned p
     },
   });
   world.setTerrainStreamingDebug(true, false);
-  world["closestCenterSurface"] = () => undefined;
-  world["prepareTextures"]([chunk], view, () => true, []);
+  world["closestCenterSurface"] = () => null;
+  world["prepareTextures"]([chunk], view, () => true, [], false);
   expect(world["materialPlan"]?.dynamic).toEqual([shared, separate]);
   expect(world.terrainStreamingDebugView()?.pages.map((row) => [row.rank, row.pageRank])).toEqual([
     [1, 1],
@@ -181,13 +181,15 @@ test("a visible edge page follows the initial center-priority batch", () => {
       case 1:
         return { chunk, span: spans[2], depth: 30 };
       case firstOuter:
-        return edgeSampleEnabled ? { chunk, span: spans[1], depth: 25 } : undefined;
+        return edgeSampleEnabled ? { chunk, span: spans[1], depth: 25 } : null;
+      default:
+        return null;
     }
   };
-  world["prepareTextures"]([chunk], view, () => true, []);
+  world["prepareTextures"]([chunk], view, () => true, [], false);
   const original = world["materialPlan"]!.dynamic;
   edgeSampleEnabled = true;
-  world["prepareTextures"]([chunk], view, () => true, []);
+  world["prepareTextures"]([chunk], view, () => true, [], false);
   expect(original).toEqual([keys[3], keys[2], keys[4], keys[0], keys[5], keys[1]]);
   expect(world["materialPlan"]?.dynamic).toEqual([...original.slice(0, 4), keys[1], keys[5]]);
 });
@@ -204,23 +206,15 @@ test.each([vehiclePropPaintEffect, vehicleReflectorPropPaintEffect])(
     const texture = "vehicle fallback";
     const bounds: Bounds = [5, -1, -1, 6, 1, 1];
     const span = { first: 0, count: 3, texture, unsupportedEffect };
-    const chunk: Parameters<StreetWorld["streamingDebugRow"]>[0]["chunk"] = {
-      mesh: {
-        id: "vehicle",
-        kind: "prop",
-        bounds,
-        origin: [0, 0, 0],
-        appearance: { uv: new Float32Array(6), spans: [span] },
-        vertices: new Float32Array(12),
-        indices: new Uint16Array([0, 1, 2]),
-      },
+    const chunk = world["locate"]({
+      id: "vehicle",
+      kind: "prop",
       bounds,
-      visibilityPass: 0,
-      horizon: 0,
-      drawOrder: 0,
-      drawRank: 0,
-      drawDistance: 0,
-    };
+      origin: [0, 0, 0],
+      appearance: { uv: new Float32Array(6), spans: [span] },
+      vertices: new Float32Array(12),
+      indices: new Uint16Array([0, 1, 2]),
+    });
     const row = () => world["streamingDebugRow"]({ bounds, chunk, range: 5, span }, 1);
     world["pending"].add(texture);
     expect(row()).toMatchObject({

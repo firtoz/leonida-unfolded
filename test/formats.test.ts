@@ -116,10 +116,13 @@ test("a superseded native terrain lookup does not fetch packaged terrain", async
   let active = true,
     profileRequests = 0;
   const fetch = globalThis.fetch;
-  globalThis.fetch = (async () => {
-    profileRequests++;
-    return new Response(null, { status: 404 });
-  }) as typeof fetch;
+  globalThis.fetch = Object.assign(
+    async () => {
+      profileRequests++;
+      return new Response(null, { status: 404 });
+    },
+    { preconnect: fetch.preconnect },
+  );
   try {
     const result = await loadStreetRegion(
       new Archive("levels.rpf", new Blob()),
@@ -215,7 +218,7 @@ test("a ready scene batch publishes while the next cache lookup is still blocked
       system: 1,
       at: 0,
       hash: index,
-      indexed: true,
+      indexed: true as const,
     };
   });
   const chunks = assets.map(({ id }, index): StreetChunk => ({
@@ -1207,8 +1210,9 @@ test("close material refinements reuse compressed blocks on a new loader", async
     },
   } as Pick<StreetAssetCache, "get" | "put"> as StreetAssetCache;
   let decodes = 0;
-  const makeLoader = () =>
-    Object.assign(new StreetMaterialLoader({}, cache), {
+  const makeLoader = () => {
+    const loader = new StreetMaterialLoader({}, cache);
+    Object.assign(loader, {
       openTextures: () => ({
         compressedCloseColor: async (
           _: string,
@@ -1223,6 +1227,8 @@ test("close material refinements reuse compressed blocks on a new loader", async
         },
       }),
     });
+    return loader;
+  };
   const request = {
     kind: "streetTexture",
     epoch: 0,
@@ -1244,7 +1250,7 @@ test("close material refinements reuse compressed blocks on a new loader", async
 });
 
 test("native block reload prefers its GPU payload when decoded color is cached", async () => {
-  const image = { width: 4, height: 4, rgba: new Uint8Array(64), alphaCutout: true };
+  const image = { width: 4, height: 4, rgba: new Uint8ClampedArray(64), alphaCutout: true };
   const blocks: StreetBlockTexture = {
     format: "bc7",
     expandRgbaMips: true,
@@ -1256,7 +1262,8 @@ test("native block reload prefers its GPU payload when decoded color is cached",
     get: async (kind: string) => (kind === "texture" ? image : savedBlocks),
     put: () => {},
   } as Pick<StreetAssetCache, "get" | "put"> as StreetAssetCache;
-  const loader = Object.assign(new StreetMaterialLoader({}, cache), {
+  const loader = new StreetMaterialLoader({}, cache);
+  Object.assign(loader, {
     openTextures: () => ({
       compressedBaseColor: async () => null,
       nativeBaseColor: async () => {

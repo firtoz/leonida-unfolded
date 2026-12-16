@@ -37,7 +37,7 @@ test("material selection is independent of mesh delivery order and prior residen
       () => {},
       () => {},
     );
-    world["textures"].set(`material-${cached}`, {} as WebGLTexture);
+    world["textures"].set(`material-${cached}`, { webgl: {} as WebGLTexture });
     world.install(
       null,
       order.map((index) => ({
@@ -58,6 +58,7 @@ test("material selection is independent of mesh delivery order and prior residen
       { eye: [0, 0, 0], yaw: 0, pitch: 0, aspect: 1 },
       () => true,
       [],
+      false,
     );
     return [...world["materialPlan"]!.wanted];
   };
@@ -183,7 +184,13 @@ test("a visible sign texture stays selected as larger structures stream in", () 
     };
   }
   const wanted = () => {
-    world["prepareTextures"]([...world["chunks"].values()], camera, streetFrustum(camera), []);
+    world["prepareTextures"](
+      [...world["chunks"].values()],
+      camera,
+      streetFrustum(camera),
+      [],
+      false,
+    );
     return world["materialPlan"]!.wanted;
   };
   world.install(null, [
@@ -230,7 +237,13 @@ test("settled views stream all scene materials while aerial views prioritize mor
   world.install(null, meshes);
   const plan = (aerial: boolean) => {
     world["flightTerrain"] = aerial;
-    world["prepareTextures"]([...world["chunks"].values()], camera, streetFrustum(camera), []);
+    world["prepareTextures"](
+      [...world["chunks"].values()],
+      camera,
+      streetFrustum(camera),
+      [],
+      false,
+    );
     const { wanted, queue } = world["materialPlan"]!;
     return {
       wanted: wanted.size,
@@ -265,9 +278,9 @@ test("the foreground plan preserves scene, ground and layered textures across re
     () => {},
     (id) => requests.push(id),
   );
-  world["textures"].set("previous-region", {} as WebGLTexture);
-  world["groundTextures"].set("previous-ground", {} as WebGLTexture);
-  world["terrainTextures"].set("previous-layer", {} as WebGLTexture);
+  world["textures"].set("previous-region", { webgl: {} as WebGLTexture });
+  world["groundTextures"].set("previous-ground", { webgl: {} as WebGLTexture });
+  world["terrainTextures"].set("previous-layer", { webgl: {} as WebGLTexture });
   world["terrainTextureBytes"] = 96 * 1024 * 1024;
   world["requestTextureSet"](false, {
     wanted: new Set(["local"]),
@@ -312,7 +325,7 @@ test("settled road requests keep all visible masks and heights", () => {
       secondary: [0, 0, 0, 0],
       powers: [1, 1, 1, 1],
       height: {
-        textures: [`road-height:${i}:0`, `road-height:${i}:1`, null, null, null],
+        textures: [`road-height:${i}:0`, `road-height:${i}:1`, null, null],
         gain: [1, 1, 1, 1],
         cutoff: [0, 0, 0, 0],
       },
