@@ -50,6 +50,8 @@ export const streetTexturePlanning = {
   interiorApproachInputs: 128,
   nearbyTreeColors: 56,
   nearbyCanopyAtlases: 10,
+  turnStructureColors: 32,
+  turnStructureSide: 256,
   visiblePlacedTreeColors: 20,
   terrainPagesInFlight: 4,
   backgroundTerrainPagesDuringGeometryLoad: 2,

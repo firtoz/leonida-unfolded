@@ -1572,13 +1572,25 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     ]);
     // Queue off-screen reads behind visible work. Admit the corresponding
     // uploads too, or the staging cache can discard the pixels before a turn.
-    if (nearbyTrees && nativeEarlySurfaceSources)
-      for (const id of nearbyTrees.colors) {
+    if (!this.loading && this.installedMaterials && nativeEarlySurfaceSources) {
+      const plan = this.materialPlan;
+      const queueColor = (id: string) => {
         nativeEarlySurfaceSources.add(id);
-        if (this.materialPlan.wanted.has(id)) continue;
-        this.materialPlan.wanted.add(id);
-        if (!this.pending.has(id) && !this.textures.has(id)) this.materialPlan.queue.push(id);
+        if (plan.wanted.has(id)) return;
+        plan.wanted.add(id);
+        if (!this.pending.has(id) && !this.textures.has(id)) plan.queue.push(id);
+      };
+      if (nearbyTrees) for (const id of nearbyTrees.colors) queueColor(id);
+      const structures = this.installedMaterials.approachingStructureColors(
+        camera,
+        this.textures,
+        garageHidden,
+      );
+      for (const id of structures) {
+        if (!mipTargets.has(id)) mipTargets.set(id, streetTexturePlanning.turnStructureSide);
+        queueColor(id);
       }
+    }
     const firstPage = nearbyDynamic[0];
     if (firstPage && sampledPages.get(firstPage) === -1)
       this.materialPlan.centerTerrainPage = firstPage;

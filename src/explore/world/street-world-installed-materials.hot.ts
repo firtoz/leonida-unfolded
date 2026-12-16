@@ -1,5 +1,9 @@
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
-import { streetDistance, type StreetStreamView } from "../streaming/street-priority";
+import {
+  streetDistance,
+  streetGeometryApproach,
+  type StreetStreamView,
+} from "../streaming/street-priority";
 import { streetTexturePlanning } from "../streaming/street-streaming-constants";
 import { streetWebgpuMeshRecovery } from "../webgpu/street-webgpu-constants";
 import { textureOrder } from "./street-world-render-inputs.hot";
@@ -29,6 +33,7 @@ export class StreetInstalledMaterials {
   private readonly sectors = new Map<string, number>();
   private readonly packed = new Map<string, Chunk>();
   private readonly trees = new Set<Chunk>();
+  private readonly coarseStructures = new Set<Chunk>();
   private reorder = false;
 
   private count({ mesh }: Chunk, delta: number) {
@@ -52,6 +57,7 @@ export class StreetInstalledMaterials {
     const owner = streetChunkOwner(chunk);
     if (previous) {
       this.trees.delete(previous);
+      this.coarseStructures.delete(previous);
       this.count(previous, -1);
       const before = streetChunkOwner(previous);
       if (before !== owner) this.byOwner[before].delete(id);
@@ -65,6 +71,17 @@ export class StreetInstalledMaterials {
       (chunk.nativeCanopyTexture || (chunk.nativeFoliage && chunk.textureDemand?.nativeMeshSpans))
     )
       this.trees.add(chunk);
+    const { mesh } = chunk;
+    if (
+      mesh.kind === "structure" &&
+      mesh.placementLod?.children === 1 &&
+      mesh.appearance &&
+      !mesh.interior &&
+      !mesh.instances &&
+      !mesh.packedSlodCenter &&
+      !chunk.nativeFoliage
+    )
+      this.coarseStructures.add(chunk);
     if (chunk.mesh.packedSlodCenter) this.packed.set(id, chunk);
     else if (previous?.mesh.packedSlodCenter) this.packed.delete(id);
     this.count(chunk, 1);
@@ -72,6 +89,7 @@ export class StreetInstalledMaterials {
 
   remove(chunk: Chunk) {
     this.trees.delete(chunk);
+    this.coarseStructures.delete(chunk);
     this.byOwner[streetChunkOwner(chunk)].delete(chunk.mesh.id);
     if (chunk.mesh.packedSlodCenter) this.packed.delete(chunk.mesh.id);
     this.count(chunk, -1);
@@ -110,6 +128,33 @@ export class StreetInstalledMaterials {
       colors: textureOrder(colors, streetTexturePlanning.nearbyTreeColors),
       atlases: textureOrder(atlases, streetTexturePlanning.nearbyCanopyAtlases),
     };
+  }
+
+  // Single-child parents can be drawn as soon as the camera turns. Look
+  // ahead for their opaque colors while the detailed model is still loading.
+  approachingStructureColors(
+    camera: StreetStreamView,
+    textures: ReadonlyMap<string, StreetTextureHandle | null>,
+    hidden?: (chunk: Chunk) => boolean,
+  ) {
+    const colors = new Map<string, number>();
+    const approach = streetGeometryApproach(camera);
+    for (const chunk of this.coarseStructures) {
+      if (!approach(chunk.bounds) || hidden?.(chunk)) continue;
+      const range = streetDistance(chunk.bounds, camera.eye);
+      for (const { texture, count, overlay, cutout } of chunk.mesh.appearance!.spans) {
+        if (
+          count &&
+          !overlay &&
+          !cutout &&
+          texture?.startsWith("0x") &&
+          range < (colors.get(texture) ?? Infinity) &&
+          textures.get(texture) !== null
+        )
+          colors.set(texture, range);
+      }
+    }
+    return textureOrder(colors, streetTexturePlanning.turnStructureColors);
   }
 
   packedGroups(chunks: ReadonlyMap<string, Chunk>) {

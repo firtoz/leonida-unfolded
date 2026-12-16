@@ -55,7 +55,53 @@ test("nearby tree inputs follow placement replacement and skip packed grass and 
   expect(inputs().colors[0]).toBe("later");
 });
 
-test("tree lookahead follows visible reads and keeps decoded handles eligible for upload", () => {
+test("a turn prepares ordinary colors on nearby single-child structures", () => {
+  const installed = new StreetInstalledMaterials();
+  const camera = { eye: [0, 0, 0] as const, yaw: 0, pitch: 0, aspect: 1, fov: 60 };
+  const parent = (name: string, x = 40, fields = {}) =>
+    Object.assign(
+      mesh(
+        name,
+        { kind: "structure", placementLod: { children: 1 }, ...fields },
+        { texture: "0x" + name, count: 6 },
+        { texture: "0x" + name, count: 3 },
+        { texture: "0x001", count: 3, overlay: true },
+        { texture: "0x002", count: 3, cutout: true },
+        { texture: "0x003", count: 0 },
+        { texture: "terrain-layer:mask", count: 3 },
+      ),
+      { bounds: [x, 31, 0, x + 6, 35, 8] as Chunk["bounds"] },
+    );
+  const near = parent("a");
+  const hidden = parent("b");
+  const sources = () =>
+    installed.approachingStructureColors(camera, new Map([["0xc", null]]), (c) => c === hidden);
+  for (const chunk of [
+    near,
+    hidden,
+    parent("c"),
+    parent("d", -60),
+    parent("e", 170),
+    parent("f", 40, { placementLod: { children: 2 } }),
+    parent("ff", 40, { interior: {} }),
+    parent("fc", 40, { instances: {} }),
+  ])
+    installed.install(chunk);
+  expect(sources()).toEqual(["0xa"]);
+  const next = parent("a", 200);
+  installed.install(next, near);
+  expect(sources()).toEqual([]);
+  installed.remove(next);
+  const limit = streetTexturePlanning.turnStructureColors;
+  for (let i = 0; i <= limit; i++) installed.install(parent(String(i + 100), 60));
+  installed.install(near);
+  expect(sources()).toHaveLength(limit);
+  expect(sources()[0]).toBe("0xa");
+  installed.remove(near);
+  expect(sources()).not.toContain("0xa");
+});
+
+test("turn lookahead follows visible reads and keeps decoded handles eligible for upload", () => {
   const world = new StreetWorld(
     null,
     [0, 0, 0],
@@ -86,6 +132,16 @@ test("tree lookahead follows visible reads and keeps decoded handles eligible fo
   const ahead = tree("visible", 6),
     back = tree("behind", -5);
   world.install(null, [back, ahead], undefined, "vegetation");
+  index.install(
+    Object.assign(
+      mesh(
+        "wall",
+        { kind: "structure", placementLod: { children: 1 } },
+        { texture: "0xabc", count: 6 },
+      ),
+      { bounds: [40, 31, 0, 46, 35, 8] as Chunk["bounds"] },
+    ),
+  );
   const camera: StreetStreamView = { eye: [0, 0, 0], yaw: 0, pitch: 0, aspect: 1 };
   const prepare = () =>
     world.prepareTextures([world.chunks.get("visible")!], camera, streetFrustum(camera), [], false);
@@ -93,11 +149,14 @@ test("tree lookahead follows visible reads and keeps decoded handles eligible fo
   expect(world.materialPlan!.queue).toEqual(["visible"]);
   world.loading = false;
   prepare();
-  expect(world.materialPlan!.queue).toEqual(["visible", "behind"]);
+  expect(world.materialPlan!.queue).toEqual(["visible", "behind", "0xabc"]);
+  expect(world.materialMipTargets.get("0xabc")).toBe(streetTexturePlanning.turnStructureSide);
+  world.textures.set("0xabc", {} as StreetTextureHandle);
   world.textures.set("behind", {} as StreetTextureHandle);
   prepare();
   expect(world.materialPlan!.queue).toEqual(["visible"]);
   expect(world.nativeEarlyReloadWanted.has("behind")).toBeTrue();
+  expect(world.nativeEarlyReloadWanted.has("0xabc")).toBeTrue();
 });
 
 test("retiring an owner keeps texture references from other instances, kinds and live quality settings", () => {
