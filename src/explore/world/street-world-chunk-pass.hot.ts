@@ -1221,6 +1221,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
         staticMaterial: if (
           span.staticLayers &&
           !span.overlay &&
+          (previewChunk || drawLegacyOpaque) &&
           (!span.staticLayers.bridgePalette || previewChunk?.authoredBridgeMaterials) &&
           (!span.staticLayers.authoredProp ||
             (!chunk.mesh.instances && previewChunk?.authoredPropMaterials))
@@ -1306,7 +1307,9 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
               }
               continue;
             }
-            if (authored.authoredProp) break staticMaterial;
+            // Layer handles can arrive before their GPU bindings. Keep the
+            // ordinary color draw until this pass can submit the layered one.
+            if (!drawLegacyOpaque || authored.authoredProp) break staticMaterial;
             for (const [index, texture] of layers.entries()) {
               legacyGl?.activeTexture(legacyGl.TEXTURE2 + index);
               legacyGl?.bindTexture(legacyGl.TEXTURE_2D, texture?.webgl ?? null);

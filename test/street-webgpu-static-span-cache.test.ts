@@ -9,6 +9,7 @@ import { streetRigidInstanceLayout } from "../src/explore/world/street-instance-
 import { StreetWorld } from "../src/explore/world/street-world";
 import { prepareStreetChunkPainter } from "../src/explore/world/street-world-chunk-pass.hot";
 import type { StreetFrameOverlay } from "../src/explore/world/street-world-frame-types";
+import { staticLayerTextures } from "../src/explore/world/street-world-material-inputs";
 import type { Chunk, Resident } from "../src/explore/world/street-world-types";
 import type { Bounds } from "../src/map/native-spatial";
 
@@ -148,6 +149,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
       | "draws"
       | "detailDraws"
       | "vegetationDraws"
+      | "staticDetailUniforms"
       | "inView"
     > = {
       preview,
@@ -158,6 +160,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
       textured: 0,
       draws: 0,
       detailDraws: 0,
+      staticDetailUniforms: [null, null],
       // Only the full painter reads the initial vegetation counter.
       get vegetationDraws() {
         onPainter?.(draws.length);
@@ -876,6 +879,54 @@ test("static object eligibility follows the installed mesh even when its name is
   expect(locate({ vegetationLod: { key: "oak", count: 1, level: 2 } }).staticObject).toBeFalse();
   expect(locate({ packedSlodCenter: [0, 0, 0] }).staticObject).toBeFalse();
   expect(first.staticObject).toBeTrue();
+});
+
+const layers = {
+  textures: ["albedo", "weather", "mask", "dirt", "control"] as const,
+  weightPower: 1,
+  layerControl: 1,
+};
+
+test("an unavailable static binding falls back for one frame and retries the layers", () => {
+  const { mesh, preview, world, paint, install } = scene([{ texture: "a", staticLayers: layers }]);
+  install("a");
+  for (const id of staticLayerTextures(layers)) install(id, id, world.terrainTextures);
+  const complete = install("complete");
+  let attempts = 0;
+  preview.drawStaticLayers = () =>
+    ++attempts > 1 && preview.draw(mesh, 0, 3, complete, false, false, "object");
+  expect(paint()).toMatchObject({ draws: [[0, 3, "a"]], ready: true });
+  expect(paint()).toMatchObject({ draws: [[0, 3, "complete"]], ready: true });
+  expect(attempts).toBe(2);
+});
+
+test("a rigid prop keeps both spans when its static material textures arrive", () => {
+  const { mesh, chunk, gpu, geometry, world, paint, install } = scene(
+    [{ texture: "a", staticLayers: layers }, { texture: "b" }],
+    "prop",
+  );
+  mesh.replaces = undefined;
+  const poses = new Float32Array(streetRigidInstanceLayout.strideFloats);
+  mesh.instances = { poses };
+  mesh.vertices = new Float32Array(12);
+  mesh.indices = new Uint16Array([0, 1, 2, 2, 1, 0]);
+  Object.assign(chunk, world.locate(mesh));
+  Object.assign(gpu, { instanceMode: 1, instances: 1 });
+  Object.assign(geometry, { poses: {} as GPUBuffer, poseSource: poses });
+  install("a");
+  install("b");
+  const expected = {
+    draws: [
+      [0, 3, "a"],
+      [3, 3, "b"],
+    ],
+    ready: true,
+  };
+  expect(paint()).toMatchObject(expected);
+  expect(paint()).toMatchObject(expected);
+  for (const id of staticLayerTextures(layers)) install(id, id, world.terrainTextures);
+  expect(paint()).toMatchObject(expected);
+  expect(paint()).toMatchObject(expected);
 });
 
 test("whole rigid groups reuse pose and normal bindings across range changes", () => {
