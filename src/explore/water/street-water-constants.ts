@@ -77,6 +77,8 @@ export const streetWaterOwnership = {
   triangleWords: 6,
 } as const;
 export const streetWaterWave = {
+  // At grazing angles a pixel spans more water along the view than across it.
+  maxAnisotropy: 4,
   // Approximate short-fetch water using the depth of the ocean mesh. Keep
   // some ripples at the shore and recover the full spectrum offshore.
   shallowSlopeGain: 0.4,

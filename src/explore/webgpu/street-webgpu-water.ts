@@ -6,6 +6,7 @@ import {
   streetOceanSpectrum,
   streetWaterOwnership,
   streetWaterRoughness,
+  streetWaterWave,
 } from "../water/street-water-constants";
 import {
   StreetWebgpuWaterOwnership,
@@ -184,6 +185,7 @@ export class StreetWebgpuWater {
     this.repeat = device.createSampler({
       ...linear,
       mipmapFilter: "linear",
+      maxAnisotropy: streetWaterWave.maxAnisotropy,
       addressModeU: "repeat",
       addressModeV: "repeat",
     });
