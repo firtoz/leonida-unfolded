@@ -1,3 +1,13 @@
+export const streetSkylineMasts = {
+  detailMapClass: 3,
+  maximumMapSpanMeters: 256,
+  maximumMaps: 64,
+  maximumHeightMeters: 128,
+  axisToleranceMeters: 0.1,
+  jointToleranceMeters: 0.25,
+  maximumSections: 12,
+} as const;
+
 export const streetGeometryStreaming = {
   meshBatchMilliseconds: 90,
   foregroundImmediateMeshes: 5,

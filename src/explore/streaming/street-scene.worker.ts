@@ -3386,17 +3386,34 @@ export function createStreetWorker(
               const baseKey = bridge
                 ? `bridge-v${streetProxyCacheVersions.bridge}:${id}`
                 : `horizon-v${streetProxyCacheVersions.horizon}:${id}`;
-              const key = roadBridgeDrawable(asset.name)
-                ? `${baseKey}:bridge-material-v${streetMeshCacheVersions.bridgeMaterial}`
-                : baseKey;
+              const key = asset.skylineSupports
+                ? `${baseKey}:supports:${asset.skylineSupports.map((part) => part.id).join(",")}`
+                : roadBridgeDrawable(asset.name)
+                  ? `${baseKey}:bridge-material-v${streetMeshCacheVersions.bridgeMaterial}`
+                  : baseKey;
               const cached = await assetCache?.get("mesh", key);
-              let mesh = cached ?? (await loadStreetAsset(archive, asset, true));
+              let mesh = cached,
+                complete = true;
+              if (!mesh) {
+                try {
+                  mesh = await loadStreetAsset(archive, asset, true);
+                } catch (error) {
+                  if (!asset.skylineSupports) throw error;
+                  complete = false;
+                  mesh = await loadStreetAsset(
+                    archive,
+                    { ...asset, skylineSupports: undefined },
+                    true,
+                  );
+                }
+              }
               if (asset.placementLod?.distance) mesh.placementLod = asset.placementLod;
               if (!cached) {
                 mesh = bridge
                   ? { ...mesh, drawDistance: bridgeHorizon }
                   : simplifySkyline(mesh, 1.1);
-                if (horizonActive()) assetCache?.put("mesh", key, mesh, cachedMeshBytes(mesh));
+                if (complete && horizonActive())
+                  assetCache?.put("mesh", key, mesh, cachedMeshBytes(mesh));
               }
               return {
                 mesh,

@@ -24,6 +24,7 @@ import type {
 import { indexedDrawableBlocks, drawableBlocks } from "./street-drawable-resource.disk";
 import {
   indexedDescriptor,
+  indexedPartGroup,
   drawableWaterMaterials,
   scumDrawable,
   drawableNameReference,
@@ -417,9 +418,12 @@ export async function loadStreetAsset(
     resource,
   ]);
   const [placement, blocks] = await (endInputs ? ready.finally(endInputs) : ready);
+  const supports =
+    asset.skylineSupports &&
+    (await Promise.all(asset.skylineSupports.map((part) => indexedDrawableBlocks(archive, part))));
   const endDecode = trace?.enabled ? trace("Decode drawable geometry", label) : undefined;
   try {
-    return decodeStreetAsset(asset, placement, blocks, withMaterials);
+    return decodeStreetAsset(asset, placement, blocks, withMaterials, supports);
   } finally {
     endDecode?.();
   }
@@ -430,6 +434,7 @@ function decodeStreetAsset(
   placement: Placement,
   blocks: Awaited<ReturnType<typeof drawableBlocks>>,
   withMaterials: boolean,
+  supports?: Awaited<ReturnType<typeof indexedDrawableBlocks>>[],
 ): StreetChunk {
   const vertices: number[] = [],
     indices: number[] = [];
@@ -497,6 +502,33 @@ function decodeStreetAsset(
     inlandWater,
   );
   if (!indices.length) throw new Error("Empty street drawable.");
+  if (supports && asset.skylineSupports) {
+    for (const [index, part] of asset.skylineSupports.entries()) {
+      const resource = supports[index];
+      const ref = drawableNameReference(resource.metadata, part);
+      const group = ref >= 0 && indexedPartGroup(view(resource.metadata), ref, true, "camera");
+      if (!part.placement || !group) throw new Error("Missing skyline support level.");
+      const first = indices.length;
+      appendDrawable(
+        resource,
+        part,
+        0,
+        0,
+        part.placement,
+        placement.position,
+        material,
+        vertices,
+        indices,
+        true,
+        appearance,
+        group,
+        undefined,
+        undefined,
+        withMaterials,
+      );
+      if (indices.length === first) throw new Error("Empty skyline support level.");
+    }
+  }
   const mesh = chunk(
     asset.id ?? asset.name,
     kind,

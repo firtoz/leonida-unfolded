@@ -253,6 +253,7 @@ export type StreetChunk = StreetMesh & {
   drawDistance?: number;
 };
 export type StreetAsset = {
+  skylineSupports?: StreetAsset[];
   interior?: InteriorMembership;
   name: string;
   center: number[];

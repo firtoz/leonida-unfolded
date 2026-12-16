@@ -45,7 +45,8 @@ import {
   terrainMounts,
   terrainViewFootprint,
 } from "../terrain/street-native-terrain";
-import { streetTerrainTileSize, type DetailCell } from "../world/street-grid";
+import { aerialSkylineRadius, streetTerrainTileSize, type DetailCell } from "../world/street-grid";
+import { skylineMastPlan } from "../environment/street-horizon";
 import {
   readInteriorRoomVolumes,
   readStreetInteriorInstances,
@@ -70,7 +71,10 @@ import { readInteriorCollision } from "../world/street-interior-collision";
 import { decodeStaticCollision } from "../world/street-collision";
 import { pauseMapEntries, type PauseMapEntry } from "../../map/pause-map-buildings";
 import { streetWorkerActivityTrace } from "../inspection/street-pipeline-trace";
-import { streetGeometryStreaming } from "../streaming/street-streaming-constants";
+import {
+  streetGeometryStreaming,
+  streetSkylineMasts,
+} from "../streaming/street-streaming-constants";
 
 const worldCollisionTypes = new Set([6]);
 const worldCollisionMount = ({ path }: { path: string }) =>
@@ -1042,14 +1046,38 @@ export class StreetNativeCatalog {
       this.packs,
       true,
     );
-    return {
-      ...result,
-      maps: scenes.length,
-      registrationMs,
-      assets: result.assets.filter(
-        (asset) => asset.kind === "skyline" || bridgeDeckProxy(asset.name),
-      ),
-    };
+    let mapCount = scenes.length;
+    const assets = result.assets.filter(
+      (asset) => asset.kind === "skyline" || bridgeDeckProxy(asset.name),
+    );
+    // Only the airborne view requests low skyline objects. Keep its
+    // supplemental map reads bounded and optional.
+    if (active() && radius === aerialSkylineRadius) {
+      const plan = skylineMastPlan(assets, point);
+      if (plan) {
+        const maps: StreetArchiveMember[] = [];
+        for (const map of this.maps) {
+          if (!plan.overlaps(map)) continue;
+          maps.push(map);
+          if (maps.length === streetSkylineMasts.maximumMaps) break;
+        }
+        mapCount += maps.length;
+        const before = this.archive.bytesRead;
+        try {
+          const nearby = await this.resolve(
+            maps,
+            (row) => plan.includes(row.placement.position),
+            active,
+            radius,
+          );
+          if (active()) plan.attach(nearby.assets);
+        } catch {
+          // Missing support data must not discard the main skyline.
+        }
+        result.bytes += this.archive.bytesRead - before;
+      }
+    }
+    return { ...result, maps: mapCount, registrationMs, assets };
   }
 
   async queryVegetation(
