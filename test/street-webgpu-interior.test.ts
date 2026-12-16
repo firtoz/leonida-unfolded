@@ -74,6 +74,17 @@ test("portal uniforms retain identical edges and upload only the changed slot sp
     expect(writes).toHaveLength(4);
     expect(read(1)).toEqual(b);
     expect(read(4)).toEqual(b);
+    const full = new Float32Array(0);
+    expect(clips.prepare([full, full])).toBeFalse();
+    expect(clips.index(full)).toBe(1);
+    expect(clips.index(undefined)).toBe(0);
+    expect(read(1)).toHaveLength(0);
+    expect(writes.at(-1)).toEqual({ offset: slot(1).offset ?? 0, length: 4 });
+    expect(clips.prepare([full])).toBeFalse();
+    expect(writes).toHaveLength(5);
+    expect(clips.prepare([b])).toBeFalse();
+    expect(read(1)).toEqual(b);
+    expect(writes).toHaveLength(6);
   } finally {
     if (prior) Object.defineProperty(globalThis, "GPUBufferUsage", prior);
     else Reflect.deleteProperty(globalThis, "GPUBufferUsage");

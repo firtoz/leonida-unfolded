@@ -13,6 +13,7 @@ struct PortalClip {
 @group(0) @binding(${streetWebgpuInteriorBinding}) var<uniform> interiorPortal: PortalClip;
 override interiorPortalEnabled: bool = false;
 fn insideInteriorPortal(pixel: vec2<f32>, viewport: vec2<f32>) -> bool {
+  if(interiorPortal.header.x==0.0){return true;}
   let point=vec3(2.0*pixel.x/viewport.x-1.0,1.0-2.0*pixel.y/viewport.y,1.0);
   var inside=true;
   for(var i=0u;i<u32(interiorPortal.header.x);i++){

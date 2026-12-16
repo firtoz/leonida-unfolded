@@ -79,10 +79,9 @@ test("visibility cell rejection accounts for extended LOD horizons", () => {
   expect(scene["chunks"].get("far")?.visibilityCell?.visible).toBeFalse();
 });
 
-test("inside a room, only the authored coarse parent is paired with its visible detail", () => {
-  const scene = world();
+function roomWithCameraInside(): InteriorScene {
   const bounds: Bounds = [-2, -5, 7, 9, 5, 20];
-  const interior: InteriorScene = {
+  return {
     id: "interior",
     placement: { position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1] },
     bounds,
@@ -106,6 +105,35 @@ test("inside a room, only the authored coarse parent is paired with its visible 
       ],
     },
   };
+}
+
+test("a full-screen WebGPU room keeps its lighting without clipping exterior members", () => {
+  const scene = world();
+  const interior = roomWithCameraInside();
+  const members = [[1], [], [0, 1]].map((rooms, index) => {
+    const member = mesh(String(index), [4, -3, 8, 6, 3, 12]);
+    member.interior = { scene: interior, rooms };
+    return member;
+  });
+  scene.install(null, members);
+  const plan = () => scene["visibleChunks"](camera, streetFrustum(camera), true);
+  expect(plan().interiorClips.size).toBe(0);
+  Object.defineProperty(scene, "webgpuPreview", { value: {} });
+  scene["visibilityPlan"] = undefined;
+  const gpu = plan();
+  expect(gpu.visible).toHaveLength(3);
+  const [room, anyIndoor, shared] = members.map(({ id }) => scene["chunks"].get(id)!);
+  const clip = gpu.interiorClips.get(room);
+  expect(clip?.length).toBe(0);
+  expect(gpu.interiorClips.get(anyIndoor)).toBe(clip);
+  expect(gpu.interiorClips.has(shared)).toBeFalse();
+  expect(gpu.interiorClipEdges).toContain(clip!);
+});
+
+test("inside a room, only the authored coarse parent is paired with its visible detail", () => {
+  const scene = world();
+  const interior = roomWithCameraInside();
+  const { bounds } = interior;
   const detail = mesh("room", [4, -3, 8, 6, 3, 12]);
   detail.interior = { scene: interior, rooms: [1] };
   const coarse = mesh("coarse", bounds);

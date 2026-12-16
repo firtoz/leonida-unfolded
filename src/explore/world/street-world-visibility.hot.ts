@@ -45,6 +45,10 @@ import type {
   InstanceRange,
 } from "./street-world-types";
 
+// A full-screen room still uses indoor lighting. WebGPU shares one
+// unrestricted portal binding among those rooms.
+const fullRoomClip = new Float32Array(0);
+
 export const compareKeys = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 export const comparePriority = (a: number, b: number) => Math.fround(a) - Math.fround(b);
 
@@ -476,7 +480,8 @@ export function selectStreetVisibility(
         // Meshes sharing rooms also share one packed clip. Preserve the order
         // of first visible use for the camera's dynamic uniform offsets.
         if (membership.clip === undefined) {
-          membership.clip = packInteriorClip(openings) ?? null;
+          membership.clip =
+            packInteriorClip(openings) ?? (detail && !rooms.includes(0) ? fullRoomClip : null);
           if (membership.clip) (interiorClipEdges ??= []).push(membership.clip);
         }
         const clip = membership.clip;
