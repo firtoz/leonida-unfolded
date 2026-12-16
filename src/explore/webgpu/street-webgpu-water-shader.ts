@@ -109,6 +109,22 @@ fn waterDistance(reversedDepth:f32) -> f32 {
 fn flatWaterFresnel(cosine:f32) -> f32 {
   return .0204+.9796*pow(saturate(1.0-cosine),5.0);
 }
+fn oceanSunGlint(view:vec3f, sun:vec3f, normal:vec3f, nv:f32, footprint:f32) -> f32 {
+  let nl=saturate(dot(normal,sun));
+  if(sun.z<=0.0 || nl<=0.0){return 0.0;}
+  // A GGX lobe integrates the small facets within a pixel. Widen it as
+  // the footprint grows so the solar path stays continuous at distance.
+  let halfSun=normalize(view+sun);
+  let nh=saturate(dot(halfSun,normal));
+  let roughness=${waves.glint.roughness}*clamp(water.originTime.w,${waves.glint.minWindScale},${waves.glint.maxWindScale});
+  let unresolved=smoothstep(${waves.glint.filterStartMetersPerPixel},${waves.glint.filterEndMetersPerPixel}.0,footprint);
+  let a2=roughness*roughness*mix(1.0,${waves.glint.farVarianceScale}.0,unresolved);
+  let d=1.0-(1.0-a2)*nh*nh;
+  let distribution=a2/(${Math.PI}*d*d);
+  let visibility=.5/max(.0001,nl*sqrt(mix(a2,1.0,nv*nv))+nv*sqrt(mix(a2,1.0,nl*nl)));
+  let exposed=2.0*sun.z/(sun.z+sqrt(mix(a2,1.0,sun.z*sun.z)));
+  return ${waves.glint.intensity}*exposed*distribution*flatWaterFresnel(dot(halfSun,view))*visibility*nl;
+}
 fn oceanReflection(cosine:f32, viewZ:f32, reflectedZ:f32, footprint:f32) -> f32 {
   // Normal mips average towards a level surface. At grazing angles that
   // average reflects the horizon, even if individual waves hide the sky.
@@ -322,10 +338,15 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
       let weight=scene.a*smoothstep(0.0,.058,edge)*(1.0-smoothstep(${streetWaterOpticalDepth.reflectionFadeFraction},1.0,distance/${streetWaterReflection.casterRadiusMeters}.0));
       reflectedSky=mix(reflectedSky,linearColor(scene.rgb/max(.01,scene.a)),weight*.91);
     }
-    let lobe=max(dot(normalize(view+sun),normal),0.0);
-    let fineGlint=detail*(1.0-smoothstep(.07,.55,length(footprint)));
-    let glitter=(pow(lobe,20.0)*mix(.067,.033,shelf)+pow(lobe,52.0)*mix(.175,.125,shelf)+
-      pow(lobe,180.0)*mix(.25,.57,wavePatch)*fineGlint)*sunlit*max(0.0,sun.z);
+    var glitter=0.0;
+    if(ocean){
+      glitter=oceanSunGlint(view,sun,normal,cosine,majorAxis)*sunlit;
+    }else{
+      let lobe=max(dot(normalize(view+sun),normal),0.0);
+      let fineGlint=detail*(1.0-smoothstep(.07,.55,length(footprint)));
+      glitter=(pow(lobe,20.0)*mix(.067,.033,shelf)+pow(lobe,52.0)*mix(.175,.125,shelf)+
+        pow(lobe,180.0)*mix(.25,.57,wavePatch)*fineGlint)*sunlit*max(0.0,sun.z);
+    }
     opacity=1.0-(1.0-absorption)*(1.0-reflection);
     // The sky, planar reflection, and background have already gone through
     // the display transform. Only newly scattered light needs exposure here.

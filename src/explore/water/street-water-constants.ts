@@ -93,8 +93,8 @@ export const streetWaterWave = {
   vertexFadeStartMeters: 95,
   vertexFadeEndMeters: 230,
   // Keep short ripples on top of the wind spectrum while they are resolved.
-  rippleSlopeGain: 0.42,
-  swellSlopeGain: 1.2,
+  rippleSlopeGain: 0.67,
+  swellSlopeGain: 1.95,
   // Approximate the unresolved distribution of facet slopes in a grazing pixel.
   roughnessSlope: 0.08,
   maskedSkyFraction: 0.18,
@@ -102,6 +102,16 @@ export const streetWaterWave = {
   averagedSkyFraction: 0.8,
   filterStartMetersPerPixel: 0.24,
   filterEndMetersPerPixel: 4,
+  // Width of the unresolved wave slopes in the direct solar reflection.
+  glint: {
+    roughness: 0.11,
+    minWindScale: 0.5,
+    maxWindScale: 1.5,
+    filterStartMetersPerPixel: 0.08,
+    filterEndMetersPerPixel: 3,
+    farVarianceScale: 3,
+    intensity: 0.24,
+  },
 } as const;
 
 export const streetOceanSpectrum = {
