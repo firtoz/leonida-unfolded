@@ -24,6 +24,12 @@ Enable **Road names** in **Layers** to label roads as you zoom in and show the n
 
 Explore defaults to **Auto**. On supported game views, Auto first tries a WebGPU render worker on hardware with BC texture compression. It can retry WebGPU on the main thread or fall back to WebGL. The toolbar shows the active renderer. The renderer menu remembers your selection. If Explore shows **WebGPU stopped**, choose **Switch to WebGL** to resume at the same view.
 
+### Reduce shimmer in motion
+
+In WebGPU, open **Sidebar → Advanced graphics → Antialiasing** and choose **Temporal · TAA**. It combines samples from successive frames to steady fine details such as railings and distant windows. If textures look soft, try **High · edge search**, which filters each frame independently.
+
+New views use Temporal by default. Explore keeps your saved choice, including **Off**. A shared view can specify its own setting without changing your saved preference.
+
 ### Set a WebGPU memory target
 
 Open **Sidebar → Advanced graphics → WebGPU memory budget**. Choose **Custom target** to enter a limit in GiB, or **Reserve for other apps** to enter your GPU’s total memory and the amount to leave available. On an 8 GiB GPU, setting aside 1 GiB gives Explore a 7 GiB target. Choose **Apply** to restart Explore at the current view.
