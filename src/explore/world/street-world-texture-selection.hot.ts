@@ -656,6 +656,8 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     const nativePalettePropGroups = new Map<string, ProjectedInputs>();
     const nativeCoarsePropGroups = new Map<string, ProjectedInputs>();
     const closePropInputs = new Set<string>();
+    const interiorInputs = nativeEarlySurfaceSources && new Map<string, number>();
+    const approachRange = streetTexturePlanning.interiorApproachMeters ** 2;
     const nativeExteriorDecals = nativeSurfaceSources && new Map<string, number>();
     const nativeLayeredExteriorDecals = nativeSurfaceSources && new Map<string, ProjectedInputs>();
     const nativeSignGroups = new Map<string, ProjectedInputs>();
@@ -1292,6 +1294,13 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
             // Keep their inputs ahead of background work, after direct hits.
             if (propFocus !== undefined) promote(sampledPropMaterials, texture, 1 + propFocus);
           }
+          // A doorway can expose dozens of small surfaces before a focus
+          // sample hits one. Get their colors ahead of their normal maps.
+          if (interiorInputs && mesh.interior && range < approachRange && inFrame) {
+            promote(interiorInputs, texture, range);
+            if (bump && this.lightingMaterials)
+              promote(interiorInputs, bump, approachRange + range);
+          }
           if (nativeEarlySurfaceSources && objectRange < 32 ** 2 && inFrame) {
             closePropInputs.add(
               this.closeTextures.get(texture) ? closeMaterialPrefix + texture : texture,
@@ -1517,6 +1526,9 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     const skyline = textureOrder(skylineMaterials, skylineLimit, true);
     const lowSkyline = textureOrder(lowSkylineMaterials, this.loading ? 0 : 4, true);
     const nearestGround = textureOrder(nearbyGroundMaterials, 4);
+    const interior = interiorInputs?.size
+      ? textureOrder(interiorInputs, streetTexturePlanning.interiorApproachInputs)
+      : [];
     const primary = new Set([
       ...textureOrder(sampledMaterials),
       ...textureOrder(sampledPropMaterials),
@@ -1524,6 +1536,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       ...base.slice(0, 4),
       ...nearestGround,
       ...base.slice(4, 8),
+      ...interior.filter((id) => interiorInputs!.get(id)! < approachRange),
       ...props,
       ...base.slice(8, 16),
       ...visibleDecals,
@@ -1744,6 +1757,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         if (bump && this.lightingMaterials) foregroundSources.add(bump);
         if (mask) foregroundSources.add(mask);
       }
+      for (const id of interior) nativeEarlySurfaceSources.add(id);
       for (const id of foregroundSources) nativeEarlySurfaceSources.add(id);
       for (const id of nativeEarlySurfaceSources) nativeSurfaceSources.add(id);
       const nativeMeshSources = new Set<string>();

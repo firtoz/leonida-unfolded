@@ -9,8 +9,13 @@ import {
   type Bounds,
 } from "../src/map/native-spatial";
 import { StreetWorld } from "../src/explore/world/street-world";
+import { terrainNormalPrefix } from "../src/explore/terrain/street-terrain-material";
 import { streetBudgets } from "../src/explore/streaming/street-capacity";
-import { streetFrustum, streetTerrainFrustum } from "../src/explore/streaming/street-priority";
+import {
+  streetFrustum,
+  streetTerrainFrustum,
+  type StreetStreamView,
+} from "../src/explore/streaming/street-priority";
 import { streetTexturePlanning } from "../src/explore/streaming/street-streaming-constants";
 import {
   streetCameraFrustumCorners,
@@ -60,6 +65,79 @@ test("material selection is independent of mesh delivery order and prior residen
   expect(cold[0]).toBe("material-1000");
   expect(cold).not.toContain("material-1383");
   expect(plan([...meshes].reverse(), 1383)).toEqual(cold);
+});
+
+test("approaching an interior prepares nearby colors before extra normal maps", () => {
+  const world = new StreetWorld(
+    null,
+    [0, 0, 0],
+    () => {},
+    () => {},
+  );
+  const bounds: Bounds = [0, -2, 0, 32, 2, 4];
+  const scene: InteriorScene = {
+    id: "room",
+    bounds,
+    rooms: [bounds],
+    portals: [],
+    placement: { position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1] },
+  };
+  const panel = (id: string, x: number): StreetChunk => ({
+    id,
+    kind: "structure",
+    interior: { scene, rooms: [0] },
+    origin: [x, 0, 0],
+    bounds: [0, -1, -1, 0, 1, 1],
+    vertices: new Float32Array([0, -1, -1, 0, 0, 1, 0, 1, -1]),
+    indices: new Uint16Array([0, 1, 2]),
+    appearance: {
+      uv: new Float32Array(6),
+      spans: [
+        { first: 0, count: 3, surfacePalette: true, texture: id, bump: terrainNormalPrefix + id },
+      ],
+    },
+  });
+  const { interiorApproachMeters: range, interiorApproachInputs: limit } = streetTexturePlanning;
+  world.install(
+    null,
+    [
+      panel("behind", -5),
+      panel("far", range + 1),
+      panel("near", 5),
+      ...Array.from({ length: limit }, (_, i) => panel("wall" + i, 10)),
+    ],
+    undefined,
+    "interior",
+  );
+  Object.assign(world, {
+    lightingMaterials: true,
+    webgpuPreview: {
+      residency: { textureBytes: Infinity },
+      setGroundTextureDemand() {},
+      setPlacedDecalSources() {},
+      setSurfaceSourceKeys() {},
+    },
+  });
+  world.closestCenterSurface = () => null;
+  const camera: StreetStreamView = { eye: [0, 0, 0], yaw: 0, pitch: 0, aspect: 1 };
+  const prepare = (count: number) =>
+    world.prepareTextures(
+      [...world.chunks.values()].slice(0, count),
+      camera,
+      streetFrustum(camera),
+      [],
+      false,
+    );
+  prepare(3);
+  const normal = terrainNormalPrefix + "near";
+  expect([...world.nativeEarlyReloadWanted]).toEqual(["near", normal]);
+  expect(world.materialPlan!.wanted.has(normal)).toBe(false);
+  prepare(world.chunks.size);
+  expect(world.nativeEarlyReloadWanted.size).toBe(limit);
+  expect(world.nativeEarlyReloadWanted.has("near")).toBe(true);
+  expect(world.nativeEarlyReloadWanted.has(normal)).toBe(false);
+  prepare(0);
+  expect(world.nativeEarlyReloadWanted.size).toBe(0);
 });
 
 test("a visible sign texture stays selected as larger structures stream in", () => {

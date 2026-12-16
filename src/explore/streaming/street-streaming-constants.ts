@@ -43,6 +43,8 @@ export const streetMaterialStreaming = {
 export const terrainBakeHelperQuery = { key: "terrainBakeWorkers", enabledValue: "2" };
 
 export const streetTexturePlanning = {
+  interiorApproachMeters: 20,
+  interiorApproachInputs: 128,
   terrainPagesInFlight: 4,
   backgroundTerrainPagesDuringGeometryLoad: 2,
   terrainPagesInFlightAfterFirstBake: 6,
