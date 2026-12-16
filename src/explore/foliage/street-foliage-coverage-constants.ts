@@ -1,9 +1,10 @@
 export const streetFoliageCoverage = {
   frameBinding: 4,
-  side: 192,
+  side: 288,
   texelMeters: 0.25,
   tileMeters: 2,
   snapMeters: 8,
+  fadeMeters: 8,
   minimumRadiusMeters: 0.22,
   foliageMarginMeters: 0.42,
   maximumRadiusMeters: 2.5,

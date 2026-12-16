@@ -9,6 +9,14 @@ type Bounds = readonly [number, number, number, number, number, number];
 type Footprint = [x: number, y: number, z: number, rx: number, ry: number, strength: number];
 
 const extent = coverage.side * coverage.texelMeters;
+// A snapped window can be half a step away from the eye. Reserve another
+// half texel so both bilinear taps stay inside either window during a move.
+export const foliageCoverageRadius = (extent - coverage.snapMeters - coverage.texelMeters) / 2;
+
+export function foliageCoverageOrigin(eye: number) {
+  return Math.round(eye / coverage.snapMeters) * coverage.snapMeters - extent / 2;
+}
+
 const binsPerSide = extent / coverage.tileMeters;
 const texelsPerBin = coverage.tileMeters / coverage.texelMeters;
 const headerFloats = 4;
@@ -32,12 +40,15 @@ fn foliageCoverageCell(at: vec2i, z: f32) -> f32 {
 }
 fn groundFoliageObscurance(world: vec3f, normal: vec3f) -> f32 {
   if (normal.z <= ${coverage.receiverMinimumNormal}) { return 0.0; }
+  let radius = distance(world.xy, frame.eye.xy);
+  if (radius >= ${foliageCoverageRadius}) { return 0.0; }
+  let fade = 1.0 - smoothstep(${foliageCoverageRadius - coverage.fadeMeters}, ${foliageCoverageRadius}, radius);
   let texel = (world.xy - foliageField.region.xy) / ${coverage.texelMeters} - 0.5;
   let at = vec2i(floor(texel));
   let weight = fract(texel);
   let low = mix(foliageCoverageCell(at, world.z), foliageCoverageCell(at + vec2i(1, 0), world.z), weight.x);
   let high = mix(foliageCoverageCell(at + vec2i(0, 1), world.z), foliageCoverageCell(at + vec2i(1), world.z), weight.x);
-  return mix(low, high, weight.y) * smoothstep(${coverage.receiverMinimumNormal}, ${coverage.receiverFullWeightNormal}, normal.z);
+  return fade * mix(low, high, weight.y) * smoothstep(${coverage.receiverMinimumNormal}, ${coverage.receiverFullWeightNormal}, normal.z);
 }
 `;
 
@@ -221,8 +232,8 @@ export class StreetWebgpuFoliageCoverage {
   }
 
   prepare(encoder: GPUCommandEncoder, eye: readonly number[]) {
-    const x = Math.floor(eye[0] / coverage.snapMeters) * coverage.snapMeters - extent / 2;
-    const y = Math.floor(eye[1] / coverage.snapMeters) * coverage.snapMeters - extent / 2;
+    const x = foliageCoverageOrigin(eye[0]);
+    const y = foliageCoverageOrigin(eye[1]);
     if (!this.dirty && x === this.cellX && y === this.cellY) return;
     this.cellX = x;
     this.cellY = y;
