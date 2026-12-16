@@ -19,7 +19,9 @@ import {
   streetFocusPriority,
   streetCenterSurface,
   streetFrustum,
+  streetGeometryApproach,
   streetGeometryDepthAdmission,
+  streetGeometryFrustum,
   streetScreenMipSide,
 } from "../src/explore/streaming/street-priority";
 import { StreetWorld } from "../src/explore/world/street-world";
@@ -491,6 +493,25 @@ test("a hidden geometry read becomes eligible when the camera turns toward it", 
     }),
   ).toBe(false);
   expect(allowsStreetGeometry(job, { view: reverse, visible: streetFrustum(reverse) })).toBe(true);
+});
+
+test("nearby silhouettes can stream just outside the camera before a turn", () => {
+  const camera = { ...view, aspect: 1, fov: 60 };
+  const visible = streetGeometryFrustum(camera);
+  const approach = streetGeometryApproach(camera);
+  const gate = { view: camera, visible, approach };
+  const edge: Bounds = [40, 31, 0, 46, 35, 8];
+  const job = { bounds: [edge] };
+  expect(visible(edge)).toBe(false);
+  expect(allowsStreetGeometry(job, gate)).toBe(true);
+  expect(allowsStreetGeometry({ ...job, detail: edge }, gate)).toBe(false);
+  expect(allowsStreetGeometry(job, { ...gate, occludes: () => true })).toBe(false);
+  expect(allowsStreetGeometry(job, { ...gate, admits: () => false })).toBe(false);
+  expect(approach([40, 31, 0, 41, 32, 1])).toBe(false);
+  expect(approach([40, 70, 0, 46, 75, 8])).toBe(false);
+  expect(approach([160, 124, 0, 184, 140, 32])).toBe(false);
+  expect(approach([-46, 31, 0, -40, 35, 8])).toBe(false);
+  expect(streetGeometryApproach({ ...camera, fov: 25 })(edge)).toBe(false);
 });
 
 test("projected size chooses detail and material mips before reads", () => {

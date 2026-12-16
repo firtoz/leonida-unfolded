@@ -27,6 +27,7 @@ import {
   isDistantStreetGeometryOccluded,
   reorderStreetReadPriority,
   streetGeometryDepthAdmission,
+  streetGeometryApproach,
   streetGeometryFrustum,
   streetDistance,
   type StreetDeferredGeometry,
@@ -1221,6 +1222,7 @@ export async function loadStreetRegion(
         ? {
             view: priorityCamera,
             visible: streetGeometryFrustum(priorityCamera),
+            approach: streetGeometryApproach(priorityCamera),
             ...streetGeometryDepthAdmission(geometryStreaming.occluder()),
             admits: geometryStreaming.admit,
           }

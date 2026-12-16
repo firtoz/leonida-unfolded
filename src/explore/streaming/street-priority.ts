@@ -1,4 +1,8 @@
-import { streetMaterialStreaming, streetStreamingFocus } from "./street-streaming-constants";
+import {
+  streetGeometryStreaming,
+  streetMaterialStreaming,
+  streetStreamingFocus,
+} from "./street-streaming-constants";
 import type { Bounds } from "../../map/native-spatial";
 import {
   flightTerrainRadius,
@@ -288,6 +292,20 @@ export function streetGeometryFrustum(view: StreetStreamView) {
   return streetFrustum(view, 1, far, near);
 }
 
+// Give nearby silhouettes time to arrive during a turn. Offscreen reads
+// retain their normal lower priority and never admit a fine detail job.
+export function streetGeometryApproach(view: StreetStreamView) {
+  const { near, far } = streetCameraClipDepths(view);
+  const { turnFrustumMargin, turnRadiusMeters, turnMinExtentPerMeter } = streetGeometryStreaming;
+  const nearView = streetFrustum(view, turnFrustumMargin, far, near);
+  return (bounds: Bounds) => {
+    const distanceSquared = streetDistance(bounds, view.eye);
+    if (distanceSquared >= turnRadiusMeters ** 2) return false;
+    const extent = Math.max(bounds[3] - bounds[0], bounds[4] - bounds[1], bounds[5] - bounds[2]);
+    return extent ** 2 > distanceSquared * turnMinExtentPerMeter ** 2 && nearView(bounds);
+  };
+}
+
 export type StreetDeferredGeometry = {
   bounds: Bounds[];
   minimumPixels?: number;
@@ -298,6 +316,7 @@ export type StreetGeometryContribution = (bounds: Bounds, job: StreetDeferredGeo
 export type StreetGeometryGate = {
   view: StreetStreamView;
   visible: ReturnType<typeof streetFrustum>;
+  approach?: (bounds: Bounds) => boolean;
   occludes?: (bounds: Bounds) => boolean;
   admits?: (bounds: Bounds) => boolean;
   dependent?: StreetGeometryContribution;
@@ -364,7 +383,8 @@ export function allowsStreetGeometry(job: StreetDeferredGeometry, gate: StreetGe
     !job.bounds.some((bounds) => {
       if (gate.admits?.(bounds) === false) return false;
       return (
-        (gate.visible(bounds, Infinity) && !gate.occludes?.(bounds)) ||
+        ((gate.visible(bounds, Infinity) || (!job.detail && gate.approach?.(bounds))) &&
+          !gate.occludes?.(bounds)) ||
         (!job.detail && gate.dependent?.(bounds, job))
       );
     })

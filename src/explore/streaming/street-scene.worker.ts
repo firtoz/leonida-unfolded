@@ -132,6 +132,7 @@ import {
   isDistantStreetGeometryOccluded,
   reorderStreetReadPriority,
   streetGeometryDepthAdmission,
+  streetGeometryApproach,
   streetGeometryFrustum,
   streetFrustum,
   type StreetDeferredGeometry,
@@ -715,6 +716,7 @@ export function createStreetWorker(
       const gate = {
         view,
         visible: streetGeometryFrustum(view),
+        approach: streetGeometryApproach(view),
         ...streetGeometryDepthAdmission(
           rankOccluded ? stockStreamOccludes : geometryOccluder(),
           rankOccluded ? leasedSolidTiles?.priority : undefined,
