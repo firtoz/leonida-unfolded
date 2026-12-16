@@ -389,6 +389,40 @@ test("shadow cascades snap to the same world cells from different scene origins"
   }
 });
 
+test("overhead shadows keep fixed surfaces on the same texel grid across camera moves", () => {
+  const shadows = new StreetShadows(null, false, undefined, "overhead");
+  const project = (origin: [number, number, number], shift: number) => {
+    const pixels: number[] = [];
+    shadows.update(
+      [shift - origin[0], -shift - origin[1], 2],
+      origin,
+      [0, 0, 1],
+      1,
+      shift,
+      shift * 1000,
+      true,
+      0,
+      0,
+      () => null,
+      (_, __, axes, target) => {
+        for (const row of axes.slice(0, 2))
+          pixels.push(((row[3] - row[0] * origin[0] - row[1] * origin[1]) * target.size) / 2);
+      },
+    );
+    expect(pixels).toHaveLength(2);
+    return pixels;
+  };
+  const start = project([7.85, -3.15, 0], 0);
+  for (const shift of [2, 4, 6]) {
+    const next = project([-1802.167, 2657.98, 0], shift);
+    for (let i = 0; i < 2; i++) {
+      const delta = next[i] - start[i];
+      expect(Math.abs(delta)).toBeGreaterThan(1);
+      expect(delta).toBeCloseTo(Math.round(delta), 7);
+    }
+  }
+});
+
 test("distant shadows follow flight beyond the cached projection", () => {
   const shadows = new StreetShadows(null, true);
   const centers: number[] = [];

@@ -255,7 +255,16 @@ export class StreetShadows {
       ];
       const row = (axis: Vec, range: number, sign = 1) => {
         const scale = sign / range;
-        return [axis[0] * scale, axis[1] * scale, axis[2] * scale, -dot(center, axis) * scale];
+        let offset = dot(center, axis);
+        if (this.projection === "overhead" && sign > 0) {
+          // A moving shadow map must sample the same world positions under a
+          // stationary roof. Keep the existing refresh cadence, then round the
+          // two image axes to whole texels relative to the world origin.
+          const texel = (2 * range) / this.size;
+          const base = dot(origin, axis);
+          offset = Math.round((offset + base) / texel) * texel - base;
+        }
+        return [axis[0] * scale, axis[1] * scale, axis[2] * scale, -offset * scale];
       };
       const axes = [row(right, extent), row(up, extent), row(sun, extent + 100, -1)];
       const inside = (bounds: Bounds) => streetShadowIntersectsBounds(axes, bounds);
