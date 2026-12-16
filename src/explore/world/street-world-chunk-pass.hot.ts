@@ -10,7 +10,7 @@ import type { StreetFrameOverlay, StreetReadyPropMaterial } from "./street-world
 import { streetImposterBandGeometry } from "../foliage/street-imposter-constants";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import { streetRigidInstanceLayout } from "./street-instance-layout";
-import type { StreetSkylineStencil } from "./street-stencil-constants";
+import type { StreetSkylineDraw } from "./street-stencil-constants";
 import type { StreetWebgpuPreview, StreetWebgpuSurface } from "../webgpu/street-webgpu-preview";
 import {
   streetStaticLayerPowerFloor,
@@ -149,7 +149,7 @@ type PrepareStreetChunkPainterChunk = {
   from: number;
   linear: number;
   drawNativeSkyline: boolean | undefined;
-  skylineState: StreetSkylineStencil | undefined;
+  skylineState: StreetSkylineDraw | undefined;
   colorRanges: InstanceRange[] | undefined;
   parentTiles?: StreetCanopyTiles;
   cropStart: number;

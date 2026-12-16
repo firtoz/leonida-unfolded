@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
 import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
+import {
+  aggregateReceiver,
+  streetSkylineStencil,
+} from "../src/explore/world/street-stencil-constants";
 
-function residentDraw(kind: "structure" | "terrain", levels: number) {
+function residentDraw(kind: "structure" | "terrain" | "skyline", levels: number) {
   const mesh = { kind },
     handle = {};
   const pipeline = {},
@@ -70,6 +74,38 @@ test("resident draws read the mip count only for a requested reduction and respe
     expect(gpu.draw(mesh, 6, 12, handle, false, false)).toBeTrue();
     expect(calls[2][0]).toBe(original);
   }
+});
+
+test("skyline detail leaves unresolved pixels to its parent while requesting a compact atlas", () => {
+  const { gpu, mesh, handle, calls, original } = residentDraw("skyline", 1);
+  const missing = {},
+    fallback = {};
+  const state = streetSkylineStencil(aggregateReceiver, false, false, 0, 0, true);
+  Object.assign(gpu, {
+    fallback: { group: fallback },
+    skylinePipeline: () => ({}),
+    skylineAtlasInputs: new Map(),
+    missingSkylineAtlasInputs: new Set(),
+    useTextureInput: (key: unknown) => !key || gpu.textures.has(key),
+    hasTextureInput: (key: unknown) => gpu.textures.has(key),
+  });
+  const draw = (texture: object | null, coarse?: object) =>
+    gpu.drawSkyline(mesh, 0, 3, texture, false, false, false, state, coarse);
+  expect(draw(missing)).toBeTrue();
+  expect(calls[0][0]).toBe(fallback);
+  state.preserveParent = true;
+  gpu.missingSkylineAtlasInputs.clear();
+  expect(draw(missing)).toBeFalse();
+  expect(gpu.missingSkylineAtlasInputs.has(missing)).toBeTrue();
+  expect(calls).toHaveLength(1);
+  expect(draw(missing, handle)).toBeTrue();
+  gpu.skylineAtlasInputs.set(missing, handle);
+  expect(draw(missing)).toBeTrue();
+  expect(draw(handle)).toBeTrue();
+  expect(draw(null)).toBeTrue();
+  expect(calls).toHaveLength(5);
+  for (const [group] of calls.slice(1, 4)) expect(group).toBe(original);
+  expect(calls[4][0]).toBe(fallback);
 });
 
 test("queued terrain fallback retains the original subrange and material", () => {

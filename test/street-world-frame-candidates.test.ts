@@ -8,6 +8,7 @@ import type { Chunk } from "../src/explore/world/street-world-types";
 import {
   streetFrameMeshes,
   streetFrameDrawOrder,
+  streetSkylineBackdrop,
   streetSkylineCandidates,
 } from "../src/explore/world/street-world-frame-candidates.hot";
 import {
@@ -45,6 +46,27 @@ test("a bridge may become drawable or hidden during a held view", () => {
   expect(streetFrameMeshes(plan, cache, other, hidden)).toEqual([c, e]);
   expect(streetFrameMeshes(plan, cache, other)).toBe(visible);
   expect(visible).toEqual([a, b, c, d, e]);
+});
+
+test("a district can retain a drawn grandparent through an incomplete intermediate level", () => {
+  const district = member("district", 3),
+    block = member("block", 2),
+    building = member("building", 1);
+  const parents = new Map([
+    [building, block],
+    [block, district],
+  ]);
+  const cache = new Map([
+    [district, { opaqueCoverageFrame: 8 }],
+    [block, { opaqueCoverageFrame: 5 }],
+  ]);
+  expect(streetSkylineBackdrop(building, parents, cache, 8)).toBeTrue();
+  expect(streetSkylineBackdrop(building, parents, cache, 8, new Set([district]))).toBeFalse();
+  expect(streetSkylineBackdrop(building, parents, cache, 9)).toBeFalse();
+  parents.delete(block);
+  expect(streetSkylineBackdrop(building, parents, cache, 8)).toBeFalse();
+  cache.set(block, { opaqueCoverageFrame: 9 });
+  expect(streetSkylineBackdrop(building, parents, cache, 9)).toBeTrue();
 });
 
 test("skyline candidates follow visible children, atlas availability and stable distance ties", () => {

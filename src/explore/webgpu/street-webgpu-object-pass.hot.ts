@@ -31,7 +31,7 @@ import {
   streetRigidInstanceLayout,
 } from "../world/street-instance-layout";
 import { roadWearDecalTextures } from "../materials/street-road-material";
-import type { StreetSkylineStencil } from "../world/street-stencil-constants";
+import type { StreetSkylineDraw } from "../world/street-stencil-constants";
 import type { StreetChunk } from "../assets/street-mesh";
 import {
   streetWebgpuOcclusion,
@@ -169,7 +169,7 @@ export interface StreetWebgpuObjectPassHotMethods {
     terrain?: boolean,
     surfaceLayer?: "static" | "decal" | "compactDecal" | "room",
     prop?: StreetWebgpuPropInputs,
-    skyline?: StreetSkylineStencil,
+    skyline?: StreetSkylineDraw,
     skylineCoarse?: StreetTextureHandle,
     foliagePass?: FoliageEdgePass,
     terrainRanges?: readonly StreetTerrainIndexRange[],
@@ -183,7 +183,7 @@ export interface StreetWebgpuObjectPassHotMethods {
     singleSided: boolean,
     cutout: boolean,
     projected: boolean,
-    state: StreetSkylineStencil,
+    state: StreetSkylineDraw,
     coarse?: StreetTextureHandle,
   ): boolean;
   canopyShape(mesh: StreetChunk, geometry: GpuGeometry): Int16Array<ArrayBuffer> | undefined;
@@ -694,7 +694,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     terrain = false,
     surfaceLayer?: "static" | "decal" | "compactDecal" | "room",
     prop?: StreetWebgpuPropInputs,
-    skyline?: StreetSkylineStencil,
+    skyline?: StreetSkylineDraw,
     skylineCoarse?: StreetTextureHandle,
     foliagePass: FoliageEdgePass = streetWebgpuFoliageEdgePass.cutout,
     terrainRanges?: readonly StreetTerrainIndexRange[],
@@ -838,7 +838,10 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
         ? this.skylineAtlas(skylineCoarse ?? texture)
         : undefined;
     const sourceMaterial =
-      primary ?? coarse ?? atlas ?? (!texture || (skyline && !cutout) ? this.fallback : undefined);
+      primary ??
+      coarse ??
+      atlas ??
+      (!texture || (skyline && !cutout && !skyline.preserveParent) ? this.fallback : undefined);
     if (!sourceMaterial) return false;
     const normal = prop?.normal ? this.textureForDraw(prop.normal) : undefined;
     if (prop?.normal && !normal) return false;
@@ -1352,7 +1355,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     singleSided: boolean,
     cutout: boolean,
     projected: boolean,
-    state: StreetSkylineStencil,
+    state: StreetSkylineDraw,
     coarse?: StreetTextureHandle,
   ) {
     return this.draw(

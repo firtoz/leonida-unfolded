@@ -141,6 +141,7 @@ export type VisibilityPlan = {
   bridgeFallbacks: Map<Chunk, Chunk>;
   bridgeParents: Set<Chunk>;
   skylineChildren: Map<Chunk, Chunk[]>;
+  skylineParents?: ReadonlyMap<Chunk, Chunk>;
   terrainFillParents?: Set<Chunk>;
   skylineCoverage: Map<Chunk, { read: number; write: number }>;
   preciseBridgeCoverage: boolean;

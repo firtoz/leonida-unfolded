@@ -17,6 +17,8 @@ export type StreetSkylineStencil = {
   offset: boolean;
 };
 
+export type StreetSkylineDraw = StreetSkylineStencil & { preserveParent?: true };
+
 export function streetSkylineStencil(
   surface: number,
   attachment: boolean,
@@ -24,7 +26,7 @@ export function streetSkylineStencil(
   read: number,
   write: number,
   stencil: boolean,
-): StreetSkylineStencil {
+): StreetSkylineDraw {
   if (!stencil)
     return { reference: 0, readMask: 0, writeMask: 0, compare: "always", offset: !attachment };
   if (attachment)

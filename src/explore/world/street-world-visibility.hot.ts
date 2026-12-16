@@ -659,6 +659,7 @@ export function selectStreetVisibility(
       }
     }
   const skylineChildren = new Map<Chunk, Chunk[]>();
+  let skylineParents: VisibilityPlan["skylineParents"];
   const skylineCoverage: VisibilityPlan["skylineCoverage"] = new Map();
   let bridgeCoverage: Map<StreetChunk, number> | undefined;
   const families = attachedFamilies();
@@ -667,6 +668,7 @@ export function selectStreetVisibility(
     // proving completeness, but require a draw only for selected children.
     const incomplete: Chunk[] = [];
     const parents = new Map<Chunk, Chunk>();
+    skylineParents = parents;
     for (const [parent, children] of families.skyline) {
       if (!aggregateFallback.has(parent)) continue;
       const needed = children.filter((child) => child.visibilityPass === pass);
@@ -900,6 +902,7 @@ export function selectStreetVisibility(
     bridgeFallbacks,
     bridgeParents,
     skylineChildren,
+    skylineParents,
     terrainFillParents,
     skylineCoverage,
     preciseBridgeCoverage,

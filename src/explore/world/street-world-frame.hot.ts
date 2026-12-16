@@ -66,6 +66,7 @@ import type { Chunk, VisibilityPlan, Resident, InstanceRange } from "./street-wo
 import {
   streetFrameDrawOrder,
   streetFrameMeshes,
+  streetSkylineBackdrop,
   streetSkylineCandidates,
 } from "./street-world-frame-candidates.hot";
 import { buildAttachedLodFamilies, selectStreetVisibility } from "./street-world-visibility.hot";
@@ -524,6 +525,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       bridgeFallbacks,
       bridgeParents,
       skylineChildren,
+      skylineParents,
       terrainFillParents,
       skylineCoverage,
       pairedCanopyChildren,
@@ -1664,6 +1666,19 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       const skylineState = skylineMesh
         ? streetSkylineStencil(surface, lodFill, fallback, read, write, stencil)
         : undefined;
+      if (
+        drawNativeSkyline &&
+        skylineState &&
+        skylineParents &&
+        !drawLegacyOpaque &&
+        !nativeSkyline.filtersInspectedScene &&
+        streetSkylineBackdrop(chunk, skylineParents, this.cache, this.frame - 1, occluded)
+      ) {
+        // Skip unresolved spans both before decode and during GPU upload.
+        // The existing coverage mask leaves just those pixels to the parent.
+        parentReady = true;
+        skylineState.preserveParent = true;
+      }
       if (
         stencil &&
         (surface !== stencilSurface ||

@@ -556,6 +556,8 @@ test("an authored skyline needs all sibling identities and every selected child"
       parent.mesh.id,
       children.map((chunk) => chunk.mesh.id),
     ]);
+  const links = () =>
+    [...(plan().skylineParents ?? [])].map(([child, parent]) => [child.mesh.id, parent.mesh.id]);
   const unrelated = {
     ...child,
     id: "unrelated",
@@ -563,6 +565,7 @@ test("an authored skyline needs all sibling identities and every selected child"
   };
   world.install(null, [parent, child, unrelated]);
   expect(selected()).toEqual([]);
+  expect(links()).toEqual([["visible", "parent"]]);
   const partial = new Map(
     [...plan().skylineCoverage].map(([chunk, coverage]) => [chunk.mesh.id, coverage]),
   );
@@ -571,9 +574,11 @@ test("an authored skyline needs all sibling identities and every selected child"
   expect(partial.has("unrelated")).toBeFalse();
   world.install(null, [sibling]);
   expect(selected()).toEqual([["parent", ["visible"]]]);
+  expect(links()).toEqual([["visible", "parent"]]);
   expect(plan().skylineCoverage.size).toBe(0);
   world.install(null, [{ ...sibling, id: "duplicate-sibling" }]);
   expect(selected()).toEqual([]);
+  expect(links()).toEqual([["visible", "parent"]]);
   world.install(
     ["parent", "visible", "sibling"],
     [{ ...sibling, bounds: [520, -30, 0, 560, -10, 20], drawDistance: 200 }],

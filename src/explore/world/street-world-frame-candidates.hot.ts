@@ -56,6 +56,21 @@ export function streetFrameMeshes(
     : filtered;
 }
 
+// A finer district can arrive through several incomplete levels at once.
+// Follow only unique, selected links, including those with offscreen siblings.
+export function streetSkylineBackdrop(
+  child: Chunk,
+  parents: ReadonlyMap<Chunk, Chunk>,
+  cache: ReadonlyMap<Chunk, Pick<Resident, "opaqueCoverageFrame">>,
+  previousFrame: number,
+  occluded?: ReadonlySet<Chunk>,
+) {
+  for (let parent = parents.get(child); parent; parent = parents.get(parent))
+    if (cache.get(parent)?.opaqueCoverageFrame === previousFrame && !occluded?.has(parent))
+      return true;
+  return false;
+}
+
 // Parent names, bounds and authored atlas keys belong to installed chunks.
 // The renderer still checks textures and coverage on every frame.
 export function streetSkylineCandidates(
