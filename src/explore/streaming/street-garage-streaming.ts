@@ -94,18 +94,6 @@ export function streetGarageCanPostponeDistantVegetation(
   return garageSolidTiles(tiles)?.every((depth) => depth < limit) ?? false;
 }
 
-export function retainGarageFarVegetation(wanted: string[], known: readonly string[]) {
-  const base = (id: string) => id.replace(/(?::atlas)?:far$/, "");
-  const selected = new Set(wanted.map(base));
-  for (const id of known) {
-    if (!id.startsWith("packed-impostor:") && !id.endsWith(":far")) continue;
-    const family = base(id);
-    if (selected.has(family)) continue;
-    selected.add(family);
-    wanted.push(id);
-  }
-}
-
 // These two native supports are the only early archive reads added by the
 // garage policy. An incomplete catalog leaves the ordinary region path in charge.
 export function missingGarageSupports<

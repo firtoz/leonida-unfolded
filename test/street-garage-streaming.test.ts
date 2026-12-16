@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { retainDistantVegetation } from "../src/explore/foliage/street-vegetation";
 import {
   StreetGarageDeparture,
   garageExitPrewarmView,
@@ -6,7 +7,6 @@ import {
   garageStreamingViewBoundaryChanged,
   missingGarageSupports,
   nearGarageProofOrigin,
-  retainGarageFarVegetation,
   selectGarageExitWoody,
   streetGarageCanPostponeDistantVegetation,
   streetGarageStreamOccluder,
@@ -138,7 +138,7 @@ test("garage vegetation needs matching camera depth and an independent caster ex
 
 test("garage deferral retains distant vegetation without replacing selected near variants", () => {
   const wanted = ["front"];
-  retainGarageFarVegetation(wanted, [
+  retainDistantVegetation(wanted, [
     "front:far",
     "hidden:atlas:far",
     "hidden:far",

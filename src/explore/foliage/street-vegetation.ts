@@ -429,6 +429,35 @@ export function vegetationBatchId(source: VegetationLocator, batch: VegetationBa
   return `vegetation:${source.system[0].toString(16)}-${batch[1].toString(16)}`;
 }
 
+export function vegetationDrawId(
+  source: VegetationLocator,
+  batch: VegetationBatch,
+  distant: boolean,
+  atlas: boolean,
+) {
+  const id = vegetationBatchId(source, batch);
+  if (atlas) return id + ":atlas:far";
+  // Native packed plants use the full set of instances and the authored
+  // draw distance in both queries. Give them one resident mesh that survives
+  // the nearby update until the distant selection is complete.
+  return distant || nativePackedRange(batch) !== undefined ? id + ":far" : id;
+}
+
+export function vegetationFamily(id: string) {
+  return id.replace(/(?::atlas)?:far$/, "");
+}
+
+export function retainDistantVegetation(wanted: string[], known: readonly string[]) {
+  const selected = new Set(wanted.map(vegetationFamily));
+  for (const id of known) {
+    if (!id.startsWith("packed-impostor:") && !id.endsWith(":far")) continue;
+    const family = vegetationFamily(id);
+    if (selected.has(family)) continue;
+    selected.add(family);
+    wanted.push(id);
+  }
+}
+
 export function nativePackedPlantCandidates(
   sources: VegetationSource[],
   [x, y]: readonly [number, number],

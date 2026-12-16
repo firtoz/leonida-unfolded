@@ -23,7 +23,6 @@ import {
   garagePrewarmViewAdvanced,
   missingGarageSupports,
   nearGarageProofOrigin,
-  retainGarageFarVegetation,
   selectGarageExitWoody,
   streetGarageCanPostponeDistantVegetation,
   streetGarageStreamOccluder,
@@ -74,10 +73,13 @@ import {
   readVegetationGraphics,
   readVegetationHeader,
   readVegetationSource,
+  retainDistantVegetation,
   scanVegetation,
   vegetationBatchId,
   vegetationCandidates,
   vegetationDistance,
+  vegetationDrawId,
+  vegetationFamily,
   vegetationInstanceLayout,
   vegetationUpdateSize,
   visibleNativeCanopyCandidates,
@@ -2048,7 +2050,7 @@ export function createStreetWorker(
             if (deferDistant) return;
             deferDistant = true;
             garageFarVegetationDeferred = true;
-            retainGarageFarVegetation(wanted, known);
+            retainDistantVegetation(wanted, known);
             reportGarageStreaming("vegetation-deferred");
           };
           const sealDefersBackground = () => {
@@ -2172,7 +2174,7 @@ export function createStreetWorker(
             }
             if (!active()) return;
             const strict = view && streetFrustum(view);
-            const occupied = new Set(wanted);
+            const occupied = new Set(wanted.map(vegetationFamily));
             const authoredCanopy =
               preview && strict
                 ? visibleNativeCanopyCandidates(decoded, selectionPoint, models, strict, occupied)
@@ -2303,8 +2305,7 @@ export function createStreetWorker(
             const meshes: Awaited<ReturnType<typeof loadVegetationGeometry>>[] = [];
             const concurrency = streetBudgets.materialReads;
             const batchId = (job: (typeof batches)[number]) =>
-              vegetationBatchId(job.source, job.batch) +
-              (job.atlas ? ":atlas:far" : distant ? ":far" : "");
+              vegetationDrawId(job.source, job.batch, distant, job.atlas);
             const liveView = streamView;
             if (!distant && liveView) {
               const priority = streetLoadPriority(liveView);
@@ -2883,17 +2884,8 @@ export function createStreetWorker(
             const nearMeshes = await streamPlants(false);
             if (!active()) return;
             nearVegetation = [...wanted];
-            const nearby = new Set(wanted);
-            const initial = includeDistant
-              ? [
-                  ...wanted,
-                  ...known.filter(
-                    (id) =>
-                      id.startsWith("packed-impostor:") ||
-                      (id.endsWith(":far") && !nearby.has(id.replace(/(?::atlas)?:far$/, ""))),
-                  ),
-                ]
-              : [...wanted];
+            const initial = [...wanted];
+            if (includeDistant) retainDistantVegetation(initial, known);
             lastVegetation = { ...request, known: initial };
             sendStreetRegion({
               kind: "streetVegetation",
@@ -2927,12 +2919,11 @@ export function createStreetWorker(
           if (sameCell && !deferDistant) {
             // Keep a small reserve for turning back. Only one draw variant
             // may survive for each authored vegetation batch.
-            const base = (id: string) => id.replace(/(?::atlas)?:far$/, "");
-            const selected = new Set(wanted.map(base));
+            const selected = new Set(wanted.map(vegetationFamily));
             let reserve = 16;
             for (const id of known) {
               if (!id.endsWith(":far")) continue;
-              const batch = base(id);
+              const batch = vegetationFamily(id);
               if (selected.has(batch)) continue;
               wanted.push(id);
               selected.add(batch);

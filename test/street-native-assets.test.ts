@@ -27,6 +27,7 @@ import {
 } from "../src/explore/view/street-destination";
 import {
   nativePackedPlantCandidates,
+  retainDistantVegetation,
   nativePackedTintInstanceTag,
   nearbyVegetationSources,
   packedGrassPlacementBounds,
@@ -37,6 +38,8 @@ import {
   scanVegetation,
   vegetationBatchId,
   vegetationCandidates,
+  vegetationDrawId,
+  vegetationFamily,
   vegetationInstanceLayout,
   type VegetationBatch,
   type VegetationLocator,
@@ -710,6 +713,31 @@ test("packed drawable fallback keeps the instance band and fits the replacement 
     ),
   );
   expect(reserved.models()).toEqual([{ tag, key }]);
+});
+
+test("a packed plant batch stays installed while the next cell resolves its distant selection", () => {
+  const source: VegetationLocator = { system: [0, 1, 1], graphics: [] };
+  const grass: VegetationBatch = [0, 32, 0, 100, 1, 170, 100, 0, 110, 10, 200, 170, 1n];
+  const tree: VegetationBatch = [0, 64, 0, 100, 0, 170, 100, 0, 110, 10, 200, 170, 2n];
+  const local: VegetationBatch = [0, 96, 0, 100, 1, 170, 100, 0, 110, 10, 200];
+  const near = (batch: VegetationBatch) => vegetationDrawId(source, batch, false, false);
+  const far = (batch: VegetationBatch) => vegetationDrawId(source, batch, true, false);
+
+  const initial: string[] = [];
+  retainDistantVegetation(initial, [near(grass), near(tree), near(local)]);
+  expect(initial).toEqual([far(grass)]);
+  expect(near(grass)).toBe(far(grass));
+  expect(vegetationFamily(near(grass))).toBe(vegetationBatchId(source, grass));
+
+  const returning = [near(grass), near(tree)];
+  retainDistantVegetation(returning, [
+    far(grass),
+    far(tree),
+    vegetationDrawId(source, tree, true, true),
+  ]);
+  expect(returning).toEqual([near(grass), near(tree)]);
+  expect(near(tree)).not.toBe(far(tree));
+  expect(near(local)).not.toBe(far(local));
 });
 
 test("native packed grass and shrubs use authored bounds and bypass the near grass budget", () => {
