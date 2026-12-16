@@ -17,6 +17,7 @@ export type StreetOceanPhase = {
   slots: readonly [Slot, Slot];
   lengths: StreetOceanWave["lengths"];
   blend: number;
+  spectrumWeight?: number;
   computation?: { seed: StreetOceanSeed; step: number };
 };
 
@@ -34,6 +35,7 @@ export class StreetOceanWaves {
   private lengths?: StreetOceanWave["lengths"];
   private beaufort?: number;
   private clock?: number;
+  private spectrumStart?: number;
 
   constructor(
     private readonly gl: WebGL2RenderingContext | null,
@@ -101,12 +103,22 @@ export class StreetOceanWaves {
     }
   }
 
-  update(now: number, beaufort: number, moving: boolean): StreetOceanPhase | undefined {
+  update(
+    now: number,
+    beaufort: number,
+    moving: boolean,
+    computeOnly = false,
+  ): StreetOceanPhase | undefined {
     if (!this.available) return;
     this.open();
-    if (!this.ready) return;
+    // Near the coast keep the procedural surface on devices that would
+    // otherwise need to transform and upload three wave fields on the CPU.
+    if (!this.ready || (computeOnly && !this.compute)) return;
     if (this.beaufort !== beaufort || (!moving && this.clock !== undefined)) {
-      if (this.beaufort !== beaufort) this.seed = undefined;
+      if (this.beaufort !== beaufort) {
+        this.seed = undefined;
+        this.spectrumStart = undefined;
+      }
       this.beaufort = beaufort;
       this.phases = [];
       this.next = undefined;
@@ -130,10 +142,14 @@ export class StreetOceanWaves {
       // jump straight to the surrounding pair without replaying stale work.
       const step = Math.floor(time / phaseStep);
       const first = (step % 2) as Slot;
+      this.spectrumStart ??= now;
       return {
         slots: [first, moving ? (first ? 0 : 1) : first],
         lengths: this.lengths,
         blend: (time - step * phaseStep) / phaseStep,
+        spectrumWeight: moving
+          ? Math.min(1, Math.max(0, now - this.spectrumStart) / streetOceanSpectrum.startupBlendMs)
+          : 1,
         computation: { seed: this.seed, step },
       };
     }
@@ -241,6 +257,7 @@ export class StreetOceanWaves {
     this.seed = undefined;
     this.phases = [];
     this.clock = undefined;
+    this.spectrumStart = undefined;
     this.lengths = undefined;
     for (const texture of this.textures ?? []) this.gl?.deleteTexture(texture);
     this.textures = undefined;

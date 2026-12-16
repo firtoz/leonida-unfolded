@@ -804,9 +804,12 @@ export function finishStreetWorldFrame(
   const ocean = aboveOcean && water.some((entry) => entry.ocean);
   const aerialBackdrop = ocean && !frameVariables.animateWater && this.flightTerrain;
   const waveWind = lighting?.oceanBeaufort;
-  const nativeOcean = aerialBackdrop && waveWind !== undefined && this.oceanWaves?.available;
+  const coastalSpectrum =
+    ocean && preview && frameVariables.animateWater && rendererReview.oceanCompute;
+  const nativeOcean =
+    (aerialBackdrop || coastalSpectrum) && waveWind !== undefined && this.oceanWaves?.available;
   const oceanPhase = nativeOcean
-    ? this.oceanWaves?.update(time, waveWind!, allowWaterReplay)
+    ? this.oceanWaves?.update(time, waveWind!, allowWaterReplay, !aerialBackdrop)
     : undefined;
   const useWaterDepthProof =
     waterDepthProof !== undefined &&

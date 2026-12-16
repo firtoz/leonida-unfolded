@@ -103,8 +103,22 @@ fn waterNoise(p: vec2<f32>) -> f32 {
 fn unpackSlope(value: vec4<f32>) -> vec2<f32> {
   return select((value.rg*255.0-128.0)/127.0,(value.ag-vec2(${streetWaterRoughness.slopeCenter.join(",")}))*${streetWaterRoughness.slopeScale},water.flags.z>0.0);
 }
-fn waterDistance(depth:f32) -> f32 {
-  return ${streetNearPlane}/max(.000001,1.0-depth+${streetNearPlane}/water.headingFar.z);
+fn waterDistance(reversedDepth:f32) -> f32 {
+  return ${streetNearPlane}/max(.000001,reversedDepth+${streetNearPlane}/water.headingFar.z);
+}
+fn flatWaterFresnel(cosine:f32) -> f32 {
+  return .0204+.9796*pow(saturate(1.0-cosine),5.0);
+}
+fn oceanReflection(cosine:f32, viewZ:f32, reflectedZ:f32, footprint:f32) -> f32 {
+  // Normal mips average towards a level surface. At grazing angles that
+  // average reflects the horizon, even if individual waves hide the sky.
+  let unresolved=smoothstep(${waves.filterStartMetersPerPixel},${waves.filterEndMetersPerPixel}.0,footprint);
+  let width=${waves.roughnessSlope}*water.originTime.w;
+  let horizon=${waves.horizonBlendSine};
+  let visible=mix(${waves.maskedSkyFraction},1.0,smoothstep(-horizon,horizon,reflectedZ));
+  let facet=flatWaterFresnel(length(vec2f(cosine,width)))*visible;
+  let mean=flatWaterFresnel(length(vec2f(viewZ,horizon*water.originTime.w)))*${waves.averagedSkyFraction};
+  return mix(facet,mean,unresolved);
 }
 fn waterSky(direction: vec3<f32>) -> vec3<f32> {
   let uv=vec2(atan2(direction.y,direction.x)*(.5/3.14159265)+.5,sqrt(max(0.0,direction.z)));
@@ -133,13 +147,18 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
   let north=vec2(-.36,.84);
   let distance=length(frame.eye.xyz-v.world);
   let detail=1.0-smoothstep(${waves.nearMeters}.0,${waves.farMeters}.0,distance);
-  let footprint=fwidth(p);
-  let pointDx=dpdx(p);let pointDy=dpdy(p);
+  let pointDx=dpdx(v.world.xy);let pointDy=dpdy(v.world.xy);
+  let footprint=abs(pointDx)+abs(pointDy);
+  let majorAxis=max(length(pointDx),length(pointDy));
   var slope=vec2(0.0);
   let wide=p*.0412+vec2(-.042,-.023)*time;
   let fine=vec2(dot(p,vec2(.65,.76)),dot(p,vec2(-.76,.65)))*.171+vec2(.121,.042)*time;
-  let wideDx=dpdx(wide);let wideDy=dpdy(wide);
+  let wideDx=pointDx*.0412;let wideDy=pointDy*.0412;
   let fineDx=dpdx(fine);let fineDy=dpdy(fine);
+  // The complete spectrum replaces both bump samples beyond ripple range.
+  let useBump=lit && water.opticsFlags.z>0.0 && (!ocean || detail>0.0 || water.opticsFlags.w<1.0);
+  var primary=vec2(0.0);
+  if(useBump){primary=unpackSlope(textureSampleGrad(waterBump,waterRepeat,wide,wideDx,wideDy));}
   var phase=0.0;var crossPhase=0.0;var wavePatch=.5;
   if(detail>0.0){
     phase=dot(p,east)-time*1.35+1.3*sin(dot(p,vec2(-.071,.097)));
@@ -153,8 +172,7 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
     slope=east*ripple.x*.12+north*ripple.y*.10;
     if(lit){
       wavePatch=waterNoise(p*.162+vec2(12.8,8.0));
-      if(water.opticsFlags.z>0.0){
-        let primary=unpackSlope(textureSampleGrad(waterBump,waterRepeat,wide,wideDx,wideDy));
+      if(useBump){
         let fineSlope=unpackSlope(textureSampleGrad(waterBump,waterRepeat,fine,fineDx,fineDy));
         let secondary=vec2(dot(fineSlope,vec2(.65,-.76)),dot(fineSlope,vec2(.76,.65)));
         slope=slope*.26+primary*.63+secondary*mix(.28,.49,wavePatch);
@@ -170,23 +188,25 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
   let offshore=vec2(dot(p,rotation),dot(p,vec2(-rotation.y,rotation.x)))*.0147+vec2(.023,-.012)*time;
   let offshoreDx=dpdx(offshore);let offshoreDy=dpdy(offshore);
   if(lit){
-    if(water.opticsFlags.z>0.0){
+    if(useBump){
       let slow=unpackSlope(textureSampleGrad(waterBump,waterRepeat,offshore,offshoreDx,offshoreDy));
       let swell=vec2(dot(slow,vec2(rotation.x,-rotation.y)),dot(slow,rotation));
       let resolved=1.0-.74*smoothstep(1.1,6.0,length(footprint));
       slope+=swell*mix(.18,.34,1.0-detail)*resolved;
-      if(detail<.82){slope+=unpackSlope(textureSampleGrad(waterBump,waterRepeat,wide,wideDx,wideDy))*(1.0-detail)*.19*resolved;}
+      slope+=primary*(1.0-detail)*.19*resolved;
     }
     slope*=water.originTime.w;
   }
   if(ocean&&water.opticsFlags.w>0.0){
-    slope=vec2(0.0);
+    var spectrum=vec2(0.0);
     for(var band=0;band<${streetOceanSpectrum.bands};band++){
       let scale=water.oceanPhase[band];
       let first=textureSampleGrad(oceanWaves0,waterRepeat,p/scale,band,pointDx/scale,pointDy/scale).rg;
       let second=textureSampleGrad(oceanWaves1,waterRepeat,p/scale,band,pointDx/scale,pointDy/scale).rg;
-      slope+=mix(first,second,water.oceanPhase.w);
+      spectrum+=mix(first,second,water.oceanPhase.w);
     }
+    let ripples=slope*(${waves.rippleSlopeGain}*detail);
+    slope=mix(slope,spectrum*${waves.swellSlopeGain}+ripples,water.opticsFlags.w);
   }
   if (lit && ocean) {
     // Use the continuous bed depth, independent of objects in the depth buffer.
@@ -202,12 +222,12 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
   var depth=select(select(${streetWaterOpticalDepth.inlandFallbackMeters},max(v.uv.x,0.0),previewBed),max(0.0,v.uv.x),ocean);
   let hasBackdrop=water.viewport.z>0.0;
   var waterHasBottom=water.viewport.w==0.0;
-  let plane=waterDistance(1.0-v.position.z);
+  let plane=waterDistance(v.position.z);
   if(hasBackdrop&&ocean&&depth<26.0){
     let sampled=textureLoad(opaqueDepth,vec2<i32>(v.position.xy),0).r;
     let actual=(waterDistance(sampled)-plane)*(frame.eye.z-v.world.z)/max(plane,.01);
-    waterHasBottom=waterHasBottom||(sampled<1.0&&actual>0.0);
-    if(sampled<1.0&&actual>=.025&&actual<max(depth*1.8,depth+3.0)){
+    waterHasBottom=waterHasBottom||(sampled>0.0&&actual>0.0);
+    if(sampled>0.0&&actual>=.025&&actual<max(depth*1.8,depth+3.0)){
       depth=mix(depth,actual,(1.0-smoothstep(10.0,24.0,depth))*.80);
     }
   }
@@ -257,7 +277,7 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
         }
       }
     }
-    var interfaceReflection=.0204+.9796*pow(1.0-cosine,5.0);
+    var interfaceReflection=flatWaterFresnel(cosine);
     ${
       moments
         ? `
@@ -272,9 +292,9 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
     }`
         : ""
     }
-    // Facets pointing below the horizon see other facets instead of open sky.
-    let skyWeight=select(mix(.37,1.0,smoothstep(-.25,.05,reflected.z)),smoothstep(0.0,${streetWaterOpticalDepth.horizonBlendSine},reflected.z),ocean);
-    let reflection=min(interfaceReflection*skyWeight,.86);
+    var reflection=interfaceReflection*mix(.37,1.0,smoothstep(-.25,.05,reflected.z));
+    if(ocean){reflection=oceanReflection(cosine,view.z,reflected.z,majorAxis);}
+    reflection=min(reflection,.86);
     let sunlit=shadowVisibility(v.world,vec3(0.0,0.0,1.0),sun)*cloudSunVisibility(v.world);
     var skyIncident=water.skyLight.xyz;
     if(frame.ambientSkyControl.w>=0.0){

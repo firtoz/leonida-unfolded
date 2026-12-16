@@ -69,7 +69,7 @@ const depthCopyShader = `
 fn main(@builtin(global_invocation_id) id:vec3<u32>){
   if(any(id.xy>=textureDimensions(sceneDepth))){return;}
   let p=vec2<i32>(id.xy);
-  textureStore(opaqueDepth,p,vec4(1.0-textureLoad(sceneDepth,p,0)));
+  textureStore(opaqueDepth,p,vec4(textureLoad(sceneDepth,p,0)));
 }`;
 
 export type StreetWebgpuWaterPacket = {
@@ -713,7 +713,7 @@ export class StreetWebgpuWater {
         Number(Boolean(optics)),
         Number(Boolean(tile)),
         Number(Boolean(bump || this.fallbackWave)),
-        Number(Boolean(first && second)),
+        first && second ? (phase?.spectrumWeight ?? 1) : 0,
         ...(frame.lighting?.skyLight ?? [0, 0, 0]),
         Number(Boolean(materials?.moments)),
         ...(phase?.lengths ?? [1, 1, 1]),

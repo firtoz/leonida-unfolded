@@ -129,16 +129,19 @@ test("GPU ocean requests one seed per wind and resumes on exact adjacent phases"
         slots: [1, 0],
         lengths,
         blend: 0.25,
+        spectrumWeight: 0,
         computation: { seed, step: 1 },
       });
       const resumed = sim.update(864000.5 * phaseStepMs, 2, true);
       expect(resumed?.slots).toEqual([0, 1]);
       expect(resumed?.blend).toBe(0.5);
+      expect(resumed?.spectrumWeight).toBe(1);
       expect(resumed?.computation?.step).toBe(864000);
       expect(sim.update(900000 * phaseStepMs, 2, false)).toEqual({
         slots: [0, 0],
         lengths,
         blend: 0,
+        spectrumWeight: 1,
         computation: { seed, step: 0 },
       });
       expect(messages.length).toBe(1);
@@ -157,12 +160,37 @@ test("GPU ocean requests one seed per wind and resumes on exact adjacent phases"
   );
 });
 
+test("coastal waves blend from the procedural surface and keep their phase across altitude changes", async () => {
+  await withWorker(
+    async () => true,
+    async (sim, messages, send) => {
+      expect(sim.update(0, 2, true, true)).toBeUndefined();
+      expect(messages).toEqual([{ beaufort: 2, ticks: 0, compute: true }]);
+      await send({ beaufort: 2, lengths, seed });
+      const start = 10 * phaseStepMs;
+      const fade = streetOceanSpectrum.startupBlendMs;
+      expect(sim.update(start, 2, true, true)?.spectrumWeight).toBe(0);
+      expect(sim.update(start + fade / 2, 2, true)?.spectrumWeight).toBe(0.5);
+      const coast = sim.update(start + fade, 2, true, true);
+      expect(coast?.spectrumWeight).toBe(1);
+      expect(coast?.computation?.step).toBe(Math.floor((start + fade) / phaseStepMs));
+      expect(messages).toHaveLength(1);
+      expect(sim.update(start + fade, 3, true, true)).toBeUndefined();
+      await send({ beaufort: 3, lengths, seed });
+      expect(sim.update(start + fade, 3, true, true)?.spectrumWeight).toBe(0);
+      expect(sim.update(start + fade, 3, false, true)?.spectrumWeight).toBe(1);
+    },
+  );
+});
+
 test("failed compute preparation keeps double buffered worker uploads", async () => {
   await withWorker(
     async () => {
       throw Error("Compute unavailable");
     },
     async (sim, messages, send, uploads) => {
+      expect(sim.update(9, 2, true, true)).toBeUndefined();
+      expect(messages).toHaveLength(0);
       sim.update(10, 2, true);
       expect(messages).toEqual([{ beaufort: 2, ticks: 0 }]);
       const wave = { beaufort: 2, lengths, pixels: new Uint16Array(2) };

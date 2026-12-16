@@ -3,7 +3,6 @@ export const streetWaterOpticalDepth = {
   // Approximate wet diffuse response in the viewer's linear color space.
   wetBedTransmission: [0.12, 0.24, 0.27],
   saturatedBedDepthMeters: 0.25,
-  horizonBlendSine: 0.25,
   reflectionFadeFraction: 0.9,
   refractiveIndex: 1.333,
 } as const;
@@ -93,6 +92,16 @@ export const streetWaterWave = {
   secondarySpeed: 0.73,
   vertexFadeStartMeters: 95,
   vertexFadeEndMeters: 230,
+  // Keep short ripples on top of the wind spectrum while they are resolved.
+  rippleSlopeGain: 0.42,
+  swellSlopeGain: 1.2,
+  // Approximate the unresolved distribution of facet slopes in a grazing pixel.
+  roughnessSlope: 0.08,
+  maskedSkyFraction: 0.18,
+  horizonBlendSine: 0.18,
+  averagedSkyFraction: 0.8,
+  filterStartMetersPerPixel: 0.24,
+  filterEndMetersPerPixel: 4,
 } as const;
 
 export const streetOceanSpectrum = {
@@ -101,6 +110,7 @@ export const streetOceanSpectrum = {
   slopeChannels: 2,
   bytesPerSlope: 2,
   phaseStepMs: 100,
+  startupBlendMs: 600,
   coefficientWords: 4,
   // vec3 gradient scales followed by the low and high step words, padded
   // to the uniform struct's 16 byte alignment.
