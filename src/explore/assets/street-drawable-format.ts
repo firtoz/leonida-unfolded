@@ -227,12 +227,14 @@ export function descriptorParts(
 }
 
 export type IndexedPartGroup = { parts: number[]; ordinals: number[] };
+type ModelPass = "all" | "camera";
 
 export function indexedPartLevel(
   data: DataView,
   reference: number,
   detail: number,
   materials: number,
+  pass: ModelPass = "all",
 ): IndexedPartGroup | undefined {
   const lod = systemReference(data, reference + levels.models + levels.pointerBytes * detail, 12);
   if (lod < 0) return;
@@ -243,19 +245,54 @@ export function indexedPartLevel(
   const parts: number[] = [],
     ordinals: number[] = [];
   try {
+    // A level may contain a second, simplified model occupying the same
+    // space as the visible one. Validate every model before using its mask.
+    const maskAt = reference + levels.renderMasks + detail * levels.renderMaskBytes;
+    const levelMask =
+      pass === "camera" && count > 1 && maskAt >= 0 && maskAt < data.byteLength
+        ? data.getUint8(maskAt)
+        : 0;
+    let checkMasks = (levelMask & levels.cameraMask) !== 0;
+    let combined = 0;
+    let excluded: { first: number; length: number }[] | undefined;
     for (let i = 0; i < count; i++) {
-      const descriptor = pointer(data, list + i * levels.pointerBytes, system, 40) + 8;
+      const model = pointer(data, list + i * levels.pointerBytes, system, 40);
+      const descriptor = model + 8;
       const group = descriptorParts(data, descriptor, materials, true);
+      if (
+        checkMasks &&
+        model + levels.modelPartCount + Uint16Array.BYTES_PER_ELEMENT > data.byteLength
+      )
+        checkMasks = false;
+      if (checkMasks) {
+        const mask = data.getUint8(model + levels.modelRenderMask);
+        combined |= mask;
+        if (!mask || data.getUint16(model + levels.modelPartCount, true) !== group.length)
+          checkMasks = false;
+        else if (!(mask & levels.cameraMask))
+          (excluded ??= []).push({ first: parts.length, length: group.length });
+      }
       parts.push(...group);
       ordinals.push(...materialOrdinals(data, descriptor, group, materials));
     }
-    if (parts.length <= 512) return { parts, ordinals };
+    if (parts.length > 512) return;
+    if (excluded && checkMasks && combined === levelMask)
+      for (const { first, length } of excluded.reverse()) {
+        parts.splice(first, length);
+        ordinals.splice(first, length);
+      }
+    return { parts, ordinals };
   } catch {
     // A partially available model can't stand in for the complete level.
   }
 }
 
-export function indexedPartGroup(data: DataView, reference: number, coarse = false) {
+export function indexedPartGroup(
+  data: DataView,
+  reference: number,
+  coarse = false,
+  pass: ModelPass = "all",
+) {
   const shader = systemReference(data, reference + levels.shaderGroup, levels.shaderGroupBytes);
   if (shader < 0) return;
   const materials = data.getUint16(shader + levels.materialCount, true);
@@ -265,6 +302,7 @@ export function indexedPartGroup(data: DataView, reference: number, coarse = fal
       reference,
       coarse ? levels.count - 1 - level : level,
       materials,
+      pass,
     );
     if (group) return group;
   }

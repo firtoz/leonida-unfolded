@@ -116,6 +116,7 @@ import { treeWindLayout } from "../foliage/street-wind-constants";
 import { appendRuntimeSign } from "./street-drawable-sign";
 import { nativePaletteMaterial, nativeRegionTintMaterial } from "../foliage/street-vegetation";
 import { drawableBlocks } from "./street-drawable-resource.disk";
+import { streetTerrainMaterial } from "./street-drawable-constants";
 import {
   type DrawableName,
   drawableNameReference,
@@ -218,7 +219,12 @@ export function appendDrawable(
     (appearance?.coarseGeometry ||
       indexedRootShape(drawable) ||
       (typeof drawable !== "string" && drawable.drawable !== undefined))
-      ? indexedPartGroup(data, ref, appearance?.coarseGeometry)
+      ? indexedPartGroup(
+          data,
+          ref,
+          appearance?.coarseGeometry,
+          material === streetTerrainMaterial ? "all" : "camera",
+        )
       : undefined);
   if (authored) geometryParts = authored.parts;
   else if (!geometryParts && geometryDescriptor !== undefined)
@@ -590,7 +596,7 @@ export function appendDrawable(
         bucket === 128 &&
         reflectedColorBinding(data, binding, layerOneDiffuseBindingHash) === texture;
       const groundPalette =
-        material === 65 &&
+        material === streetTerrainMaterial &&
         ground === false &&
         bucket === 0 &&
         effect === pxmGroundDirtEffect &&
@@ -675,13 +681,13 @@ export function appendDrawable(
         ground === false && bucket === 2 && effect === groundBlendDecalEffect;
       const standardGround =
         withColors &&
-        material === 65 &&
+        material === streetTerrainMaterial &&
         ground === false &&
         bucket === 0 &&
         effect === standardGroundEffect;
       const groundPaletteDecal =
         withColors &&
-        material === 65 &&
+        material === streetTerrainMaterial &&
         ground === false &&
         (standardDecal || groundBlendDecal) &&
         reflectedColorBinding(data, binding, materialBBindingHash) === opaqueMaterialBTexture;

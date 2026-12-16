@@ -1,3 +1,5 @@
+export const streetTerrainMaterial = 65;
+
 export const streetPlacedNormals = {
   minimumVertices: 512,
   shortBits: 8,
@@ -14,6 +16,13 @@ export const drawableLevels = {
   materialCount: 24,
   models: -0x58,
   ranges: -0x38,
+  // The second byte of each level's flags summarizes the model masks.
+  renderMasks: -0x27,
+  renderMaskBytes: 4,
   pointerBytes: 8,
   count: 4,
+  // These fields are relative to each model in a level.
+  modelRenderMask: 0x34,
+  modelPartCount: 0x36,
+  cameraMask: 1,
 } as const;
