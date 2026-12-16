@@ -59,7 +59,7 @@ test("detail overrides inherit their own master and old settings keep stock rend
   });
 });
 
-test("WebGPU uses high AA on first use and preserves explicit modes including off", () => {
+test("WebGPU uses temporal AA on first use and preserves explicit modes including off", () => {
   for (const antialiasing of ["off", "fast", "high", "temporal"] as const) {
     const preference = normalizeStreetWebgpuQuality({ antialiasing, softFoliageEdges: true });
     expect(streetWebgpuQualityOptions(preference)).toMatchObject({
@@ -67,7 +67,10 @@ test("WebGPU uses high AA on first use and preserves explicit modes including of
       softFoliageEdges: true,
     });
   }
-  expect(normalizeStreetWebgpuQuality({}).antialiasing).toBe("high");
+  for (const value of [undefined, null, {}, { textureQuality: "low" }]) {
+    const pref = normalizeStreetWebgpuQuality(value);
+    expect(streetWebgpuQualityOptions(pref).antialiasing).toBe("temporal");
+  }
   expect(normalizeStreetWebgpuQuality({ antialiasing: "unknown" }).antialiasing).toBe("off");
 });
 

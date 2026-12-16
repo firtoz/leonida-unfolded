@@ -156,7 +156,7 @@ export function normalizeStreetWebgpuQuality(value: unknown): StreetWebgpuQualit
     decals: quality.decals !== false,
     antialiasing:
       streetWebgpuAntialiasingModes.find((mode) => mode === quality.antialiasing) ??
-      (quality.antialiasing === undefined ? "high" : "off"),
+      (quality.antialiasing === undefined ? "temporal" : "off"),
     ambientOcclusion:
       streetWebgpuAmbientOcclusionPreferences.find(
         (mode) => mode === (quality.ambientOcclusion ?? quality.groundShading),

@@ -19,6 +19,22 @@ test("linked Explore cameras keep precision, render dimensions, flight, lighting
   expect(streetLink(new URLSearchParams("view=1,2,3&speed=0.71"))?.destination.speed).toBe(0.71);
   expect([link.minute, link.clouds]).toEqual([600, 65]);
 });
+
+test("camera links preserve explicit AA and default omitted quality fields", () => {
+  const read = (quality?: object, aa?: string) => {
+    const query = new URLSearchParams({ view: "1,2,3" });
+    if (quality) query.set("quality", JSON.stringify(quality));
+    if (aa) query.set("aa", aa);
+    return streetLink(query);
+  };
+  expect(read()?.quality).toBeUndefined();
+  expect(read({ textureQuality: "low" })?.quality?.antialiasing).toBe("temporal");
+  expect(read({ antialiasing: "high" })?.quality?.antialiasing).toBe("high");
+  expect(read({ antialiasing: "temporal" }, "off")?.quality?.antialiasing).toBe("off");
+  expect(read({}, "high")?.quality?.antialiasing).toBe("high");
+  expect(read({}, "unknown")).toBeUndefined();
+});
+
 test("ordinary views and invalid links do not apply capture overrides", () => {
   for (const params of [
     "",
