@@ -1,3 +1,8 @@
+import type { StreetTextureHandle } from "../materials/street-texture-handle";
+import { streetDistance, type StreetStreamView } from "../streaming/street-priority";
+import { streetTexturePlanning } from "../streaming/street-streaming-constants";
+import { streetWebgpuMeshRecovery } from "../webgpu/street-webgpu-constants";
+import { textureOrder } from "./street-world-render-inputs.hot";
 import type { Chunk } from "./street-world-types";
 
 type Owner = "region" | "interior" | "vegetation";
@@ -23,6 +28,7 @@ export class StreetInstalledMaterials {
   private readonly textures = new Map<string, number>();
   private readonly sectors = new Map<string, number>();
   private readonly packed = new Map<string, Chunk>();
+  private readonly trees = new Set<Chunk>();
   private reorder = false;
 
   private count({ mesh }: Chunk, delta: number) {
@@ -45,6 +51,7 @@ export class StreetInstalledMaterials {
     const id = chunk.mesh.id;
     const owner = streetChunkOwner(chunk);
     if (previous) {
+      this.trees.delete(previous);
       this.count(previous, -1);
       const before = streetChunkOwner(previous);
       if (before !== owner) this.byOwner[before].delete(id);
@@ -52,12 +59,19 @@ export class StreetInstalledMaterials {
       if (!previous.mesh.packedSlodCenter && chunk.mesh.packedSlodCenter) this.reorder = true;
     }
     this.byOwner[owner].set(id, chunk);
+    if (
+      !chunk.mesh.packedSlodCenter &&
+      !chunk.mesh.packedVegetationTint &&
+      (chunk.nativeCanopyTexture || (chunk.nativeFoliage && chunk.textureDemand?.nativeMeshSpans))
+    )
+      this.trees.add(chunk);
     if (chunk.mesh.packedSlodCenter) this.packed.set(id, chunk);
     else if (previous?.mesh.packedSlodCenter) this.packed.delete(id);
     this.count(chunk, 1);
   }
 
   remove(chunk: Chunk) {
+    this.trees.delete(chunk);
     this.byOwner[streetChunkOwner(chunk)].delete(chunk.mesh.id);
     if (chunk.mesh.packedSlodCenter) this.packed.delete(chunk.mesh.id);
     this.count(chunk, -1);
@@ -65,6 +79,37 @@ export class StreetInstalledMaterials {
 
   has(id: string, sectorDetail: boolean) {
     return this.textures.has(id) || (sectorDetail && this.sectors.has(id));
+  }
+
+  // A turn can expose nearby tree crowns before another read and upload
+  // finish. Only visit installed tree groups, including placed trees whose
+  // meshes arrive on the region stream instead of the vegetation stream.
+  nearbyTrees(
+    eye: StreetStreamView["eye"],
+    textures: ReadonlyMap<string, StreetTextureHandle | null>,
+    hidden?: (chunk: Chunk) => boolean,
+  ) {
+    const colors = new Map<string, number>();
+    const atlases = new Map<string, number>();
+    for (const chunk of this.trees) {
+      const range = streetDistance(chunk.bounds, eye);
+      if (range > streetWebgpuMeshRecovery.foliageRangeMeters ** 2 || hidden?.(chunk)) continue;
+      const atlas = chunk.nativeCanopyTexture;
+      if (atlas) {
+        if (range < (atlases.get(atlas) ?? Infinity)) atlases.set(atlas, range);
+        continue;
+      }
+      const spans = chunk.mesh.appearance!.spans;
+      for (const index of chunk.textureDemand!.nativeMeshSpans!) {
+        const id = spans[index].texture!;
+        if (range < (colors.get(id) ?? Infinity) && textures.get(id) !== null)
+          colors.set(id, range);
+      }
+    }
+    return {
+      colors: textureOrder(colors, streetTexturePlanning.nearbyTreeColors),
+      atlases: textureOrder(atlases, streetTexturePlanning.nearbyCanopyAtlases),
+    };
   }
 
   packedGroups(chunks: ReadonlyMap<string, Chunk>) {

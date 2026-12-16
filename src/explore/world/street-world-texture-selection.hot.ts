@@ -495,6 +495,10 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       if (mesh.vegetation === undefined) continue;
       for (const id of textureDemand?.canopy ?? []) this.canopyWanted.add(id);
     }
+    const nearbyTrees = this.loading
+      ? undefined
+      : this.installedMaterials?.nearbyTrees(camera.eye, this.textures, garageHidden);
+    if (nearbyTrees) for (const id of nearbyTrees.atlases) this.canopyWanted.add(id);
     // Fill the visible queue first, then retain the textures for resident
     // packed groups so a quick turn can use their atlases immediately.
     const packedGroups = this.installedMaterials?.packedGroups(this.chunks);
@@ -698,6 +702,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     const visibleAffine = nativeSurfaceSources && new Map<string, VisibleMeshMaterial>();
     const visibleRigid = nativeSurfaceSources && new Map<string, VisibleMeshMaterial>();
     const visibleFoliage = nativeSurfaceSources && new Map<string, VisibleMeshMaterial>();
+    const placedTreeColors = nativeSurfaceSources && new Map<string, number>();
     const visiblePackedGrass = nativeSurfaceSources && new Map<string, VisibleMeshMaterial>();
     const plantLightingInputs =
       this.webgpuPreview?.authoredTreeNormals && this.lightingMaterials
@@ -788,11 +793,14 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
             const extent = spanBounds?.[index] ?? bounds;
             if (!(kind === "foliage" ? nearNativeMesh(extent) : onScreen(extent, horizon)))
               continue;
-            const score = materialScore(extent, streetDistance(extent, camera.eye), true);
+            const range = streetDistance(extent, camera.eye);
+            const score = materialScore(extent, range, true);
             const spec = bump && span.plantSurface?.spec;
             if (score > (selected.get(texture)?.score ?? 0))
               selected.set(texture, { score, bump, spec });
             if (groupInputs) {
+              if (placedTreeColors && mesh.vegetation === undefined)
+                promote(placedTreeColors, texture, range);
               hasCutout ||= Boolean(span.cutout);
               hasOpaque ||= !span.cutout;
               groupInputs.add(texture);
@@ -811,7 +819,6 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
                 plantLightingInputs.add(bump);
                 plantLightingInputs.add(spec);
               }
-              const range = streetDistance(extent, camera.eye);
               promote(objectNormals, bump, range);
               if (spec) promote(objectNormals, spec, range);
             }
@@ -1538,6 +1545,9 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       ...base.slice(4, 8),
       ...interior.filter((id) => interiorInputs!.get(id)! < approachRange),
       ...props,
+      ...(placedTreeColors?.size
+        ? textureOrder(placedTreeColors, streetTexturePlanning.visiblePlacedTreeColors)
+        : []),
       ...base.slice(8, 16),
       ...visibleDecals,
       ...visibleWaterDecals,
@@ -1560,6 +1570,15 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     this.materialPlan = this.planTextureSet(ordered, false, nearbyDynamic, groundRoads, [
       ...primary,
     ]);
+    // Queue off-screen reads behind visible work. Admit the corresponding
+    // uploads too, or the staging cache can discard the pixels before a turn.
+    if (nearbyTrees && nativeEarlySurfaceSources)
+      for (const id of nearbyTrees.colors) {
+        nativeEarlySurfaceSources.add(id);
+        if (this.materialPlan.wanted.has(id)) continue;
+        this.materialPlan.wanted.add(id);
+        if (!this.pending.has(id) && !this.textures.has(id)) this.materialPlan.queue.push(id);
+      }
     const firstPage = nearbyDynamic[0];
     if (firstPage && sampledPages.get(firstPage) === -1)
       this.materialPlan.centerTerrainPage = firstPage;
@@ -1836,6 +1855,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         [
           ...new Set([
             ...visibleCanopyAtlases,
+            ...(nearbyTrees?.atlases ?? []),
             ...[...this.canopyWanted].filter((id) => id.startsWith(nativeCanopyAtlasPrefix)),
           ]),
         ].slice(0, streetWebgpuCanopyResidency.atlasGroups),

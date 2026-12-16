@@ -45,6 +45,9 @@ export const terrainBakeHelperQuery = { key: "terrainBakeWorkers", enabledValue:
 export const streetTexturePlanning = {
   interiorApproachMeters: 20,
   interiorApproachInputs: 128,
+  nearbyTreeColors: 56,
+  nearbyCanopyAtlases: 10,
+  visiblePlacedTreeColors: 20,
   terrainPagesInFlight: 4,
   backgroundTerrainPagesDuringGeometryLoad: 2,
   terrainPagesInFlightAfterFirstBake: 6,
