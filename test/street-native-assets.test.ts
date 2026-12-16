@@ -19,6 +19,7 @@ import {
   packedImpostorView,
 } from "../src/explore/foliage/street-packed-impostors";
 import { streetFrustum } from "../src/explore/streaming/street-priority";
+import { streetGeometryStreaming } from "../src/explore/streaming/street-streaming-constants";
 import type { StreetChunk } from "../src/explore/assets/street-mesh";
 import {
   defaultStreetFov,
@@ -28,6 +29,7 @@ import {
 import {
   nativePackedPlantCandidates,
   retainDistantVegetation,
+  retainTurningCanopies,
   nativePackedTintInstanceTag,
   nearbyVegetationSources,
   packedGrassPlacementBounds,
@@ -738,6 +740,42 @@ test("a packed plant batch stays installed while the next cell resolves its dist
   expect(returning).toEqual([near(grass), near(tree)]);
   expect(near(tree)).not.toBe(far(tree));
   expect(near(local)).not.toBe(far(local));
+});
+
+test("turns keep resident canopies in view without drawing their replacements twice", () => {
+  const eye = [100, 80, 2] as const;
+  const resident = (x: number, radius = 500) => ({
+    radius,
+    canopyBounds: [x, 78, 0, x + 10, 84, 30] as Bounds,
+  });
+  const coverage = new Map<string, { canopyBounds?: Bounds; radius: number }>([
+    ["oak:atlas:far", resident(195)],
+    ["ash:atlas:far", resident(160)],
+    ["pine:atlas:far", resident(180)],
+    ["west:atlas:far", resident(10)],
+    ["expired:atlas:far", resident(150, 49)],
+    ["remote:atlas:far", resident(500)],
+    ["unloaded:atlas:far", resident(155)],
+    ["grass:far", { radius: 300 }],
+  ]);
+  const known = [...coverage.keys()].filter((id) => !id.startsWith("unloaded"));
+  const wanted = ["ash", "pine:far"];
+  const view = streetFrustum({ eye, yaw: 0, pitch: 0, aspect: 1.5 });
+  retainTurningCanopies(wanted, [...known, "missing:atlas:far"], coverage, eye, view);
+  expect(wanted).toEqual(["ash", "pine:far", "oak:atlas:far"]);
+  retainTurningCanopies(wanted, known, coverage, eye, view);
+  expect(wanted).toHaveLength(3);
+});
+
+test("the turn reserve favors nearby canopy bounds regardless of the last view's order", () => {
+  const limit = streetGeometryStreaming.turnCanopyBatches;
+  const keys = Array.from({ length: limit + 4 }, (_, i) => `tree${i}:atlas:far`);
+  const coverage = new Map(
+    keys.map((id, i) => [id, { radius: 250, canopyBounds: [i, 0, 0, i + 1, 1, 10] as Bounds }]),
+  );
+  const wanted: string[] = [];
+  retainTurningCanopies(wanted, [keys[0], ...[...keys].reverse()], coverage, [0, 0, 0], () => true);
+  expect(wanted).toEqual(keys.slice(0, limit));
 });
 
 test("native packed grass and shrubs use authored bounds and bypass the near grass budget", () => {

@@ -74,6 +74,7 @@ import {
   readVegetationHeader,
   readVegetationSource,
   retainDistantVegetation,
+  retainTurningCanopies,
   scanVegetation,
   vegetationBatchId,
   vegetationCandidates,
@@ -681,6 +682,12 @@ export function createStreetWorker(
     );
   }
 
+  function vegetationWorldBounds(mesh: StreetChunk): Bounds {
+    const [x, y, z] = mesh.origin;
+    const [left, bottom, low, right, top, high] = mesh.bounds;
+    return [left + x, bottom + y, low + z, right + x, top + y, high + z];
+  }
+
   function holdCoveredVegetation(mesh: StreetChunk) {
     const proof = vegetationReadProof();
     const prior = heldVegetation.get(mesh.id);
@@ -690,9 +697,7 @@ export function createStreetWorker(
     }
     if (!proof || !mesh.instances || mesh.appearance?.spans.some((span) => span.water))
       return false;
-    const [x, y, z] = mesh.origin;
-    const [left, bottom, low, right, top, high] = mesh.bounds;
-    const bounds: Bounds = [left + x, bottom + y, low + z, right + x, top + y, high + z];
+    const bounds = vegetationWorldBounds(mesh);
     if (!vegetationCovered(bounds, proof)) return false;
     const bytes = cachedMeshBytes(mesh);
     if (heldVegetationBytes + bytes > streetGeometryStreaming.deferredVegetationBytes) return false;
@@ -823,7 +828,7 @@ export function createStreetWorker(
   }
   const canopyAtlases = new Map<string, ReturnType<typeof bakeCanopyAtlas>>();
   const packedAtlasGeometry = new Map<bigint, { model: StreetChunk; texture: string }>();
-  const detailedPlants = new Map<string, ImpostorCoverage>();
+  const detailedPlants = new Map<string, ImpostorCoverage & { canopyBounds?: Bounds }>();
   let archivePreparer: ReturnType<typeof openRpf9Preparer> | undefined;
   let nativeImposters: ReturnType<typeof openStreetImposterMetadata> | undefined;
   let nativeAtlasTable: Promise<Map<bigint, ImposterAtlasRecord> | undefined> | undefined;
@@ -2686,6 +2691,7 @@ export function createStreetWorker(
                       positions[to + axis] = poses[from + axis] + placed.origin[axis];
                   detailedPlants.set(id, {
                     positions,
+                    canopyBounds: atlas ? vegetationWorldBounds(placed) : undefined,
                     radius: placed.vegetationFadeStart ?? radius,
                     model: BigInt("0x" + drawableNameKey(model.name)),
                   });
@@ -2744,6 +2750,16 @@ export function createStreetWorker(
             )
               return;
             ordinaryPlaced = true;
+            // Include retained placements in the coverage test before choosing
+            // packed impostors. Otherwise both versions can draw together.
+            if (distant && view && !deferDistant)
+              retainTurningCanopies(
+                wanted,
+                known,
+                detailedPlants,
+                view.eye,
+                streetFrustum(view, streetGeometryStreaming.turnFrustumMargin),
+              );
             if (distant && view && native?.packedImpostors?.length) {
               if (sealDefersBackground()) return meshes;
               const registry = await imposterMetadata()

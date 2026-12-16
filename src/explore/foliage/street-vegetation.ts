@@ -4,6 +4,7 @@ import { emptyBounds, type Bounds } from "../../map/native-spatial";
 import type { InstanceTile, StreetChunk } from "../assets/street-mesh";
 import { plantLevelSettings } from "./street-plant-level-constants";
 import { streetBudgets } from "../streaming/street-capacity";
+import { streetGeometryStreaming } from "../streaming/street-streaming-constants";
 import {
   nativeWoodyInstanceLayout,
   streetAffineInstanceLayout,
@@ -455,6 +456,36 @@ export function retainDistantVegetation(wanted: string[], known: readonly string
     if (selected.has(family)) continue;
     selected.add(family);
     wanted.push(id);
+  }
+}
+
+// A turn can change the priority order before the next cell is ready. Keep
+// already installed cards near the new view until their detailed batch wins.
+export function retainTurningCanopies(
+  wanted: string[],
+  known: readonly string[],
+  coverage: ReadonlyMap<string, { canopyBounds?: Bounds; radius: number }>,
+  [x, y]: readonly [number, number, number],
+  inView: (bounds: Bounds) => boolean,
+) {
+  const selected = new Set(wanted.map(vegetationFamily));
+  const candidates: { id: string; distance: number }[] = [];
+  for (const id of known) {
+    const resident = coverage.get(id);
+    if (!resident?.canopyBounds || selected.has(vegetationFamily(id))) continue;
+    const bounds = resident.canopyBounds;
+    const distance = vegetationDistance(x, y, bounds[0], bounds[1], bounds[3], bounds[4]);
+    if (distance >= Math.min(canopyDrawRadius, resident.radius) || !inView(bounds)) continue;
+    candidates.push({ id, distance });
+  }
+  candidates.sort((a, b) => a.distance - b.distance);
+  let reserve = streetGeometryStreaming.turnCanopyBatches;
+  for (const { id } of candidates) {
+    const batch = vegetationFamily(id);
+    if (selected.has(batch)) continue;
+    selected.add(batch);
+    wanted.push(id);
+    if (!--reserve) break;
   }
 }
 

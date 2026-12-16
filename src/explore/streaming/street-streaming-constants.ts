@@ -32,6 +32,7 @@ export const streetGeometryStreaming = {
   detailPixels: 48,
   residentDetailPixels: 36,
   turnFrustumMargin: 1.72,
+  turnCanopyBatches: 24,
   turnRadiusMeters: 155,
   turnMinExtentPerMeter: 0.055,
   turnReplayMilliseconds: 40,
