@@ -1581,13 +1581,13 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
         if (!this.pending.has(id) && !this.textures.has(id)) plan.queue.push(id);
       };
       if (nearbyTrees) for (const id of nearbyTrees.colors) queueColor(id);
-      const structures = this.installedMaterials.approachingStructureColors(
+      const colors = this.installedMaterials.approachingOpaqueColors(
         camera,
         this.textures,
         garageHidden,
       );
-      for (const id of structures) {
-        if (!mipTargets.has(id)) mipTargets.set(id, streetTexturePlanning.turnStructureSide);
+      for (const id of colors) {
+        if (!mipTargets.has(id)) mipTargets.set(id, streetTexturePlanning.turnColorSide);
         queueColor(id);
       }
     }

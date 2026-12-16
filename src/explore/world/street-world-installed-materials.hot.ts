@@ -5,7 +5,11 @@ import {
   type StreetStreamView,
 } from "../streaming/street-priority";
 import { streetTexturePlanning } from "../streaming/street-streaming-constants";
-import { streetWebgpuMeshRecovery } from "../webgpu/street-webgpu-constants";
+import {
+  streetWebgpuCoarseProps,
+  streetWebgpuMeshRecovery,
+} from "../webgpu/street-webgpu-constants";
+import { streetRigidInstanceLayout } from "./street-instance-layout";
 import { textureOrder } from "./street-world-render-inputs.hot";
 import type { Chunk } from "./street-world-types";
 
@@ -34,6 +38,7 @@ export class StreetInstalledMaterials {
   private readonly packed = new Map<string, Chunk>();
   private readonly trees = new Set<Chunk>();
   private readonly coarseStructures = new Set<Chunk>();
+  private readonly repeatedProps = new Set<Chunk>();
   private reorder = false;
 
   private count({ mesh }: Chunk, delta: number) {
@@ -58,6 +63,7 @@ export class StreetInstalledMaterials {
     if (previous) {
       this.trees.delete(previous);
       this.coarseStructures.delete(previous);
+      this.repeatedProps.delete(previous);
       this.count(previous, -1);
       const before = streetChunkOwner(previous);
       if (before !== owner) this.byOwner[before].delete(id);
@@ -82,6 +88,16 @@ export class StreetInstalledMaterials {
       !chunk.nativeFoliage
     )
       this.coarseStructures.add(chunk);
+    if (
+      mesh.kind === "prop" &&
+      mesh.instances &&
+      !mesh.instances.affine &&
+      mesh.instances.poses.length > streetRigidInstanceLayout.strideFloats &&
+      mesh.appearance &&
+      !mesh.interior &&
+      !chunk.nativeFoliage
+    )
+      this.repeatedProps.add(chunk);
     if (chunk.mesh.packedSlodCenter) this.packed.set(id, chunk);
     else if (previous?.mesh.packedSlodCenter) this.packed.delete(id);
     this.count(chunk, 1);
@@ -90,6 +106,7 @@ export class StreetInstalledMaterials {
   remove(chunk: Chunk) {
     this.trees.delete(chunk);
     this.coarseStructures.delete(chunk);
+    this.repeatedProps.delete(chunk);
     this.byOwner[streetChunkOwner(chunk)].delete(chunk.mesh.id);
     if (chunk.mesh.packedSlodCenter) this.packed.delete(chunk.mesh.id);
     this.count(chunk, -1);
@@ -130,18 +147,19 @@ export class StreetInstalledMaterials {
     };
   }
 
-  // Single-child parents can be drawn as soon as the camera turns. Look
-  // ahead for their opaque colors while the detailed model is still loading.
-  approachingStructureColors(
+  // A whole row of props can become visible together. Reserve separate
+  // slots so a dense group cannot crowd out single-child structures.
+  approachingOpaqueColors(
     camera: StreetStreamView,
     textures: ReadonlyMap<string, StreetTextureHandle | null>,
     hidden?: (chunk: Chunk) => boolean,
   ) {
-    const colors = new Map<string, number>();
     const approach = streetGeometryApproach(camera);
-    for (const chunk of this.coarseStructures) {
-      if (!approach(chunk.bounds) || hidden?.(chunk)) continue;
+    const colors = new Map<string, number>();
+    const include = (chunk: Chunk, maxRangeSquared: number) => {
+      if (!approach(chunk.bounds)) return;
       const range = streetDistance(chunk.bounds, camera.eye);
+      if (range > maxRangeSquared || hidden?.(chunk)) return;
       for (const { texture, count, overlay, cutout } of chunk.mesh.appearance!.spans) {
         if (
           count &&
@@ -153,8 +171,17 @@ export class StreetInstalledMaterials {
         )
           colors.set(texture, range);
       }
+    };
+    for (const chunk of this.coarseStructures) include(chunk, Infinity);
+    const result = textureOrder(colors, streetTexturePlanning.turnStructureColors);
+    if (this.repeatedProps.size) {
+      colors.clear();
+      for (const chunk of this.repeatedProps)
+        include(chunk, streetWebgpuCoarseProps.rangeMeters ** 2);
+      for (const id of result) colors.delete(id);
+      result.push(...textureOrder(colors, streetTexturePlanning.turnPropColors));
     }
-    return textureOrder(colors, streetTexturePlanning.turnStructureColors);
+    return result;
   }
 
   packedGroups(chunks: ReadonlyMap<string, Chunk>) {

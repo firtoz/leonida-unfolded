@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { Chunk } from "../src/explore/world/street-world-types";
 import type { StreetTextureHandle } from "../src/explore/materials/street-texture-handle";
+import { streetRigidInstanceLayout } from "../src/explore/world/street-instance-layout";
 import { StreetWorld } from "../src/explore/world/street-world";
 import type { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
 import {
@@ -75,7 +76,7 @@ test("a turn prepares ordinary colors on nearby single-child structures", () => 
   const near = parent("a");
   const hidden = parent("b");
   const sources = () =>
-    installed.approachingStructureColors(camera, new Map([["0xc", null]]), (c) => c === hidden);
+    installed.approachingOpaqueColors(camera, new Map([["0xc", null]]), (c) => c === hidden);
   for (const chunk of [
     near,
     hidden,
@@ -97,6 +98,60 @@ test("a turn prepares ordinary colors on nearby single-child structures", () => 
   installed.install(near);
   expect(sources()).toHaveLength(limit);
   expect(sources()[0]).toBe("0xa");
+  installed.remove(near);
+  expect(sources()).not.toContain("0xa");
+});
+
+test("turn lookahead prepares repeated rigid props without displacing structure colors", () => {
+  const installed = new StreetInstalledMaterials();
+  const camera = { eye: [0, 0, 0] as const, yaw: 0, pitch: 0, aspect: 1, fov: 60 };
+  const group = (id: string, x = 30, count = 2, fields = {}, color = id) =>
+    Object.assign(
+      mesh(
+        id,
+        {
+          kind: "prop",
+          instances: { poses: new Float32Array(count * streetRigidInstanceLayout.strideFloats) },
+          ...fields,
+        },
+        { texture: "0x" + color, count: 6 },
+        { texture: "0xfe", count: 6, overlay: true },
+        { texture: "0xff", count: 6, cutout: true },
+      ),
+      { bounds: [x, 20, 0, x + 8, 27, 1] as Chunk["bounds"] },
+    );
+  const near = group("a");
+  const hidden = group("b");
+  const sources = () =>
+    installed.approachingOpaqueColors(camera, new Map([["0xc", null]]), (c) => c === hidden);
+  for (const chunk of [
+    near,
+    hidden,
+    group("c"),
+    group("d", 90),
+    group("e", -60),
+    group("f", 30, 1),
+    group("aa", 30, 2, { interior: {} }),
+    group("ab", 30, 2, { instances: { affine: true, poses: new Float32Array(32) } }),
+  ])
+    installed.install(chunk);
+  expect(sources()).toEqual(["0xa"]);
+  const next = group("a", 90);
+  installed.install(next, near);
+  expect(sources()).toEqual([]);
+  installed.install(near, next);
+  const wall = group("11", 65, 1, {
+    kind: "structure",
+    placementLod: { children: 1 },
+    instances: undefined,
+  });
+  installed.install(wall);
+  installed.install(group("12", 30, 2, {}, "11"));
+  expect(sources()).toEqual(["0x11", "0xa"]);
+  const limit = streetTexturePlanning.turnPropColors;
+  for (let i = 0; i <= limit; i++) installed.install(group(String(i + 100), 40));
+  expect(sources()).toHaveLength(1 + limit);
+  expect(sources().slice(0, 2)).toEqual(["0x11", "0xa"]);
   installed.remove(near);
   expect(sources()).not.toContain("0xa");
 });
@@ -143,20 +198,36 @@ test("turn lookahead follows visible reads and keeps decoded handles eligible fo
     ),
   );
   const camera: StreetStreamView = { eye: [0, 0, 0], yaw: 0, pitch: 0, aspect: 1 };
+  index.install(
+    Object.assign(
+      mesh(
+        "row",
+        {
+          kind: "prop",
+          instances: { poses: new Float32Array(2 * streetRigidInstanceLayout.strideFloats) },
+        },
+        { texture: "0xdef", count: 6 },
+      ),
+      { bounds: [40, 30, 0, 56, 33, 1] as Chunk["bounds"] },
+    ),
+  );
   const prepare = () =>
     world.prepareTextures([world.chunks.get("visible")!], camera, streetFrustum(camera), [], false);
   prepare();
   expect(world.materialPlan!.queue).toEqual(["visible"]);
   world.loading = false;
   prepare();
-  expect(world.materialPlan!.queue).toEqual(["visible", "behind", "0xabc"]);
-  expect(world.materialMipTargets.get("0xabc")).toBe(streetTexturePlanning.turnStructureSide);
+  expect(world.materialPlan!.queue).toEqual(["visible", "behind", "0xabc", "0xdef"]);
+  expect(world.materialMipTargets.get("0xabc")).toBe(streetTexturePlanning.turnColorSide);
+  expect(world.materialMipTargets.get("0xdef")).toBe(streetTexturePlanning.turnColorSide);
+  world.textures.set("0xdef", {} as StreetTextureHandle);
   world.textures.set("0xabc", {} as StreetTextureHandle);
   world.textures.set("behind", {} as StreetTextureHandle);
   prepare();
   expect(world.materialPlan!.queue).toEqual(["visible"]);
   expect(world.nativeEarlyReloadWanted.has("behind")).toBeTrue();
   expect(world.nativeEarlyReloadWanted.has("0xabc")).toBeTrue();
+  expect(world.nativeEarlyReloadWanted.has("0xdef")).toBeTrue();
 });
 
 test("retiring an owner keeps texture references from other instances, kinds and live quality settings", () => {
