@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { TemporalCamera } from "../src/explore/webgpu/street-webgpu-temporal.hot";
 import { streetWebgpuTemporal } from "../src/explore/webgpu/street-webgpu-constants";
+import { streetFarPlane, streetNearPlane } from "../src/explore/world/street-grid";
 
 function sample(camera: TemporalCamera, origin = 0, eye = 0, forward = 1) {
   const uniform = new Float32Array(20);
@@ -41,4 +42,16 @@ test("history survives origin shifts and rejects cuts and reversals", () => {
   expect(camera.data[36]).toBe(0);
   sample(camera, 200, 0, -1);
   expect(camera.data[36]).toBe(0);
+});
+
+test("temporal projection preserves distant reversed depth at the frame uniform boundary", () => {
+  const camera = new TemporalCamera();
+  const offset = streetNearPlane / streetFarPlane;
+  camera.prepare(new Float32Array(20), [0, 0, 0], 1 + offset, 1920, 1080);
+  expect(camera.data[35]).toBe(Math.fround(offset));
+  for (const distance of [1, 100, 5000, streetFarPlane]) {
+    const depth = Math.fround(streetNearPlane / distance - offset);
+    const meters = streetNearPlane / Math.fround(camera.data[35] + depth);
+    expect(Math.abs(meters / distance - 1)).toBeLessThan(1e-6);
+  }
 });

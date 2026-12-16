@@ -32,7 +32,9 @@ export class TemporalCamera {
       Math.hypot(data[32], data[33], data[34]) > settings.cutMeters
     )
       this.reset();
-    data[35] = scale;
+    // Subtract in double precision. At the far plane the remaining
+    // offset is small enough to lose significant bits in a float near 1.
+    data[35] = scale - 1;
     data[36] = Math.min(settings.historyWeight, this.samples / (1 + this.samples));
     const [x, y] = settings.offsets[this.samples++ % settings.offsets.length];
     data[38] = x / settings.unitsPerPixel;
