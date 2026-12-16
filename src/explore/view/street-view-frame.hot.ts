@@ -411,6 +411,9 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
         this.render(performance.now());
       })
     ) {
+      // Compare the next attempt with the last submitted pose. A GPU wait
+      // can exceed the settling interval while this move is still unseen.
+      if (cameraMoved) this.lastCamera = previous;
       this.sceneDirty ||= sceneChanged;
       return;
     }
