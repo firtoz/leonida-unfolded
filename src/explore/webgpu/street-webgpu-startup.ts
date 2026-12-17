@@ -1,9 +1,31 @@
+import { streetWebgpuFramePacing } from "./street-webgpu-constants";
+
 export type StreetWebgpuStartup = {
   label: string;
   detail?: string;
   done?: number;
   total?: number;
 };
+
+// Large groups of even asynchronous render pipelines can monopolize the
+// browser's GPU process. Share slots across the heavy startup groups so
+// loading UI can still be composited while the worker awaits compilation.
+export function streetWebgpuStartupCompiler(device: GPUDevice) {
+  const waiting: (() => void)[] = [];
+  let active = 0;
+  return async (descriptor: GPURenderPipelineDescriptor) => {
+    if (active < streetWebgpuFramePacing.concurrentStartupPipelines) active++;
+    else await new Promise<void>((resume) => waiting.push(resume));
+    try {
+      return await device.createRenderPipelineAsync(descriptor);
+    } finally {
+      // Hand the current slot straight to the oldest waiter, even on failure.
+      const next = waiting.shift();
+      if (next) next();
+      else active--;
+    }
+  };
+}
 
 // Each batch reports only the work submitted for this device. Group related
 // jobs by name so a slower one remains visible after its siblings finish.

@@ -1,10 +1,37 @@
 import { expect, test } from "bun:test";
+import { streetWebgpuFramePacing } from "../src/explore/webgpu/street-webgpu-constants";
 import { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
 import { StreetWebgpuSky } from "../src/explore/webgpu/street-webgpu-sky";
 import {
   streetWebgpuStartupBatch,
+  streetWebgpuStartupCompiler,
   type StreetWebgpuStartup,
 } from "../src/explore/webgpu/street-webgpu-startup";
+
+test("large startup groups share slots in order and release them after failures", async () => {
+  const limit = streetWebgpuFramePacing.concurrentStartupPipelines;
+  const queue = Array.from({ length: limit + 2 }, () => Promise.withResolvers<GPURenderPipeline>());
+  const started: number[] = [];
+  const compile = streetWebgpuStartupCompiler({
+    createRenderPipelineAsync({ label }: GPURenderPipelineDescriptor) {
+      const index = Number(label);
+      started.push(index);
+      return queue[index].promise;
+    },
+  } as GPUDevice);
+  const jobs = queue.map((_, i) => compile({ label: String(i) } as GPURenderPipelineDescriptor));
+  expect(started).toEqual(Array.from({ length: limit }, (_, i) => i));
+  const error = new Error("invalid shader");
+  queue[0].reject(error);
+  await expect(jobs[0]).rejects.toBe(error);
+  expect(started.at(-1)).toBe(limit);
+  const pipeline = {} as GPURenderPipeline;
+  queue[limit].resolve(pipeline);
+  expect(await jobs[limit]).toBe(pipeline);
+  expect(started.at(-1)).toBe(limit + 1);
+  for (const job of queue.slice(1)) job.resolve(pipeline);
+  expect(await Promise.all(jobs.slice(1))).toEqual(Array(limit + 1).fill(pipeline));
+});
 
 test("the device stage is visible while the request is pending and keeps its error", async () => {
   const events: StreetWebgpuStartup[] = [];

@@ -65,6 +65,7 @@ host.onmessage = ({ data }: MessageEvent<StreetRenderWorkerRequest>) => {
         data.bindless && supportsBindless,
         data.quality,
         (progress) => send({ kind: "startup", progress }),
+        interactive ? () => view?.redraw() : undefined,
       );
       send({ kind: "startup", progress: { label: "Opening the scene" } });
       preview.interactiveWorker = interactive;

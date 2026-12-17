@@ -13,13 +13,11 @@ import {
   StreetVisibleInstances,
 } from "../world/street-visible-instances";
 import type { StreetGpuResourceTable } from "./street-webgpu-bindless";
-import { StreetWebgpuAntialiasingPass } from "./street-webgpu-antialiasing";
 import type { StreetStreamView } from "../streaming/street-priority";
 import type { StreetFoliageRaySource } from "./street-webgpu-foliage-rays";
 import { streetWebgpuFoliageRays as foliageRayConstants } from "./street-webgpu-foliage-ray-constants";
 import {
   sameStreetOcclusionView,
-  StreetWebgpuOcclusion,
   StreetWebgpuSolidDepth,
   type StreetDepthTiles,
   type StreetSolidDepthDraw,
@@ -350,7 +348,6 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     const mode = inspection && requested === "temporal" ? "high" : requested;
     let color = destination;
     if (mode !== "off") {
-      this.antialiasingPass ??= new StreetWebgpuAntialiasingPass(device, destination.format);
       color = this.antialiasingPass.target(width, height);
       const temporal = this.antialiasingPass.setTemporal(mode === "temporal", this.depth);
       temporal?.camera.prepare(
@@ -433,11 +430,10 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
         void createOpaqueSelectionPipeline(device)
           .then((pipeline) => {
             if (this.disposed) return;
-            const reduction = (this.opaqueOcclusion ??= new StreetWebgpuOcclusion(device));
             this.opaqueSelection = new StreetOpaqueSelection(
               device,
               this.camera,
-              reduction.pipeline,
+              this.opaqueOcclusion.pipeline,
               pipeline,
             );
           })
@@ -625,7 +621,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
   canSampleOpaqueDepth(focusOnly: boolean) {
     if (this.disposed) return false;
     const sampler = this.opaqueOcclusion;
-    return !sampler || (focusOnly ? sampler.focusAvailable : sampler.available);
+    return focusOnly ? sampler.focusAvailable : sampler.available;
   },
 
   captureFocusCutouts(record?: (mesh: StreetChunk, draw: StreetFocusCutoutDraw) => void) {
@@ -638,7 +634,6 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
   ) {
     const { pass, encoder, depth, depthView, waterFrame } = this;
     if (!pass || !encoder || !depth || !depthView || !waterFrame || this.disposed) return;
-    this.opaqueOcclusion ??= new StreetWebgpuOcclusion(this.device);
     if (!this.canSampleOpaqueDepth(focusOnly)) return;
     this.finishScenePass(pass);
     const draws = focusOnly ? undefined : this.solidFrame?.draws;
@@ -648,7 +643,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     };
     if (draws?.length) {
       this.solidOcclusion ??= {
-        sampler: new StreetWebgpuOcclusion(this.device),
+        sampler: this.opaqueOcclusion.independentSampler(),
         target: new StreetWebgpuSolidDepth(this.device, this.camera),
       };
     }

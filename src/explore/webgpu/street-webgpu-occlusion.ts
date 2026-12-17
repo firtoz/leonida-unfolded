@@ -247,20 +247,30 @@ export function streetOpaqueOccluder(
 }
 
 export class StreetWebgpuOcclusion {
-  private readonly shader: GPUShaderModule;
-  readonly pipeline: GPUComputePipeline;
-  private focusPipeline?: GPUComputePipeline;
   private pending = false;
   private nextSample = 0;
   private nextFocusSample = 0;
 
-  constructor(private readonly device: GPUDevice) {
-    this.shader = device.createShaderModule({ code: shader });
-    this.pipeline = device.createComputePipeline({
-      label: "Explore opaque depth tiles",
-      layout: "auto",
-      compute: { module: this.shader, entryPoint: "main" },
-    });
+  private constructor(
+    private readonly device: GPUDevice,
+    readonly pipeline: GPUComputePipeline,
+    private readonly focusPipeline: GPUComputePipeline,
+  ) {}
+
+  static async create(device: GPUDevice) {
+    const module = device.createShaderModule({ code: shader });
+    const compile = (label: string, entryPoint: string) =>
+      device.createComputePipelineAsync({ label, layout: "auto", compute: { module, entryPoint } });
+    const [tiles, focus] = await Promise.all([
+      compile("Explore opaque depth tiles", "main"),
+      compile("Explore material priority depth", "focus"),
+    ]);
+    return new StreetWebgpuOcclusion(device, tiles, focus);
+  }
+
+  // Solid and opaque depth share programs but have independent readbacks.
+  independentSampler() {
+    return new StreetWebgpuOcclusion(this.device, this.pipeline, this.focusPipeline);
   }
 
   get available() {
@@ -282,13 +292,7 @@ export class StreetWebgpuOcclusion {
     this.nextFocusSample = time + streetTexturePlanning.regularMilliseconds;
     if (!focusOnly) this.nextSample = time + settings.sampleIntervalMilliseconds;
     const { device } = this;
-    const pipeline = focusOnly
-      ? (this.focusPipeline ??= device.createComputePipeline({
-          label: "Explore material priority depth",
-          layout: "auto",
-          compute: { module: this.shader, entryPoint: "focus" },
-        }))
-      : this.pipeline;
+    const pipeline = focusOnly ? this.focusPipeline : this.pipeline;
     const { width, height } = depth;
     const columns = focusOnly ? 0 : Math.ceil(width / settings.tilePixels);
     const rows = focusOnly ? 0 : Math.ceil(height / settings.tilePixels);

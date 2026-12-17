@@ -11,7 +11,13 @@ import {
   type StreetGpuResourceTable,
 } from "./street-webgpu-bindless";
 import type { StreetWebgpuQualityOptions } from "./street-webgpu-quality";
-import { streetWebgpuStartupBatch, type StreetWebgpuStartup } from "./street-webgpu-startup";
+import {
+  streetWebgpuStartupBatch,
+  streetWebgpuStartupCompiler,
+  type StreetWebgpuStartup,
+} from "./street-webgpu-startup";
+import { StreetWebgpuAntialiasingPass } from "./street-webgpu-antialiasing";
+import { StreetWebgpuOcclusion } from "./street-webgpu-occlusion";
 import { StreetWebgpuDirectionalAmbient } from "./street-webgpu-directional-ambient";
 import { StreetWebgpuContactShadows } from "./street-webgpu-contact-shadows";
 import { streetFoliageCoverage } from "../foliage/street-foliage-coverage-constants";
@@ -104,6 +110,10 @@ import {
   type BindlessOpaque,
 } from "./street-webgpu-pipeline-types";
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
+import {
+  StreetPipelineVariants,
+  type StreetPipelineResolver,
+} from "./street-webgpu-pipeline-variants";
 
 export async function prepareStreetWebgpu(
   canvas: HTMLCanvasElement | OffscreenCanvas,
@@ -113,6 +123,7 @@ export async function prepareStreetWebgpu(
   enableBindless: boolean,
   quality?: StreetWebgpuQualityOptions,
   onStartup?: (progress: StreetWebgpuStartup) => void,
+  onPipelineReady?: () => void,
 ) {
   const context = canvas.getContext("webgpu");
   if (!context) throw Error("The WebGPU canvas is unavailable.");
@@ -173,6 +184,7 @@ export async function prepareStreetWebgpu(
   let opaqueModule: GPUShaderModule | undefined;
   try {
     ExploreMemory.install(device);
+    const compilePipeline = streetWebgpuStartupCompiler(device);
     const format = navigator.gpu.getPreferredCanvasFormat();
     const sky = await StreetWebgpuSky.create(device, format, quality, onStartup);
     onStartup?.({ label: "Preparing scene lighting" });
@@ -303,6 +315,7 @@ export async function prepareStreetWebgpu(
           overheadOcclusion,
           supportsTerrainLipShadows,
           onStartup,
+          compilePipeline,
         )
       : undefined;
     const emptyLayout = shadows ? device.createBindGroupLayout({ entries: [] }) : undefined;
@@ -743,6 +756,8 @@ export async function prepareStreetWebgpu(
       };
     };
     const descriptors = new WeakMap<GPURenderPipeline, GPURenderPipelineDescriptor>();
+    const streamed = new StreetPipelineVariants(device, descriptors, onError);
+    streamed.onReady = onPipelineReady;
     let overviewBatchPipeline: StreetWebgpuPreview["overviewBatchPipeline"];
     if (rendererReview.terrainFillBatch) {
       onStartup?.({ label: "Compiling distant terrain shaders" });
@@ -813,7 +828,7 @@ export async function prepareStreetWebgpu(
           entryPoint: "fragmentOverviewBatch",
         },
       };
-      const pipeline = await device.createRenderPipelineAsync(descriptor).catch(() => undefined);
+      const pipeline = await compilePipeline(descriptor).catch(() => undefined);
       if (pipeline) {
         descriptors.set(pipeline, descriptor);
         overviewBatchPipeline = { layout: coverageLayout, pipeline };
@@ -894,9 +909,7 @@ export async function prepareStreetWebgpu(
               },
             },
           };
-          const pipeline = await device
-            .createRenderPipelineAsync(descriptor)
-            .catch(() => undefined);
+          const pipeline = await compilePipeline(descriptor).catch(() => undefined);
           if (pipeline) descriptors.set(pipeline, descriptor);
           return pipeline;
         }),
@@ -963,7 +976,7 @@ export async function prepareStreetWebgpu(
                 entryPoint: fragmentEntry,
               },
             };
-            const pipeline = await device.createRenderPipelineAsync(descriptor);
+            const pipeline = await compilePipeline(descriptor);
             descriptors.set(pipeline, descriptor);
             return pipeline;
           }),
@@ -1147,13 +1160,16 @@ ${bindings
             entryPoint: "fragmentUnifiedTerrain",
           },
         };
-        const variant = await device.createRenderPipelineAsync(descriptor);
+        const variant = await compilePipeline(descriptor);
         descriptors.set(variant, descriptor);
         return variant;
       }),
     ).catch(() => undefined);
     const unifiedValidation = await device.popErrorScope();
-    const bridgeCoverageVariants = new WeakMap<GPURenderPipeline, Map<number, GPURenderPipeline>>();
+    const bridgeCoverageVariants = new WeakMap<
+      GPURenderPipeline,
+      Map<number, StreetPipelineResolver>
+    >();
     const bridgeCoveragePipeline = (base: GPURenderPipeline, mask: number) => {
       let variants = bridgeCoverageVariants.get(base);
       if (!variants) bridgeCoverageVariants.set(base, (variants = new Map()));
@@ -1168,15 +1184,14 @@ ${bindings
             stencilWriteMask: (depthStencil.stencilWriteMask ?? 0) | mask,
           },
         };
-        variant = device.createRenderPipeline(descriptor);
-        descriptors.set(variant, descriptor);
+        variant = streamed.create(descriptor);
         variants.set(mask, variant);
       }
-      return variant;
+      return variant();
     };
     const foliageVariants = new WeakMap<
       GPURenderPipeline,
-      Map<FoliageEdgePass, GPURenderPipeline>
+      Map<FoliageEdgePass, StreetPipelineResolver>
     >();
     const foliageEdgePipeline: FoliageEdgePipeline = (base, foliageEdgePass) => {
       let variants = foliageVariants.get(base);
@@ -1185,7 +1200,7 @@ ${bindings
         foliageVariants.set(base, variants);
       }
       const resident = variants.get(foliageEdgePass);
-      if (resident) return resident;
+      if (resident) return resident();
       const descriptor = descriptors.get(base)!;
       const fragment = descriptor.fragment!;
       const edge = foliageEdgePass === streetWebgpuFoliageEdgePass.edge;
@@ -1207,18 +1222,17 @@ ${bindings
             ? { ...descriptor.depthStencil!, depthWriteEnabled: false, stencilWriteMask: 0 }
             : descriptor.depthStencil,
       };
-      const variant = device.createRenderPipeline(variantDescriptor);
-      descriptors.set(variant, variantDescriptor);
+      const variant = streamed.create(variantDescriptor);
       variants.set(foliageEdgePass, variant);
-      return variant;
+      return variant();
     };
-    const portalVariants = new WeakMap<GPURenderPipeline, GPURenderPipeline>();
+    const portalVariants = new WeakMap<GPURenderPipeline, StreetPipelineResolver>();
     const portalPipeline = (base: GPURenderPipeline) => {
       let variant = portalVariants.get(base);
       if (!variant) {
         const descriptor = descriptors.get(base)!,
           fragment = descriptor.fragment!;
-        variant = device.createRenderPipeline({
+        variant = streamed.create({
           ...descriptor,
           fragment: {
             ...fragment,
@@ -1227,10 +1241,10 @@ ${bindings
         });
         portalVariants.set(base, variant);
       }
-      return variant;
+      return variant();
     };
     const compileSurface = async (descriptor: GPURenderPipelineDescriptor) => {
-      const result = await device.createRenderPipelineAsync(descriptor);
+      const result = await compilePipeline(descriptor);
       descriptors.set(result, descriptor);
       return result;
     };
@@ -1259,7 +1273,7 @@ ${bindings
       }
       return compiled;
     };
-    const deferredPipelines = new Map<string, () => GPURenderPipeline>();
+    const deferredPipelines = new Map<string, StreetPipelineResolver>();
     const deferredVariants = (
       surface: StreetWebgpuSurface,
       withCutout: boolean,
@@ -1272,14 +1286,7 @@ ${bindings
         let resolve = deferredPipelines.get(key);
         if (!resolve) {
           const descriptor = pipelineDescriptor(state, singleSided, cutout, layered, prop);
-          let compiled: GPURenderPipeline | undefined;
-          resolve = () => {
-            if (!compiled) {
-              compiled = device.createRenderPipeline(descriptor);
-              descriptors.set(compiled, descriptor);
-            }
-            return compiled;
-          };
+          resolve = streamed.create(descriptor);
           deferredPipelines.set(key, resolve);
         }
         return resolve;
@@ -1288,7 +1295,7 @@ ${bindings
       if (withCutout) variants.push(variant(false, true), variant(true, true));
       return variants;
     };
-    const skylineVariants = new Map<string, GPURenderPipeline>();
+    const skylineVariants = new Map<string, StreetPipelineResolver>();
     const skylinePipeline: SkylinePipeline = (state, singleSided, cutout) => {
       const key = `${state.compare}:${state.readMask}:${state.writeMask}:${state.offset}:${singleSided}:${cutout}`;
       let variant = skylineVariants.get(key);
@@ -1309,11 +1316,10 @@ ${bindings
               skylineDepthOffset: streetWebgpuSkylineDepthOffset,
             },
           };
-        variant = device.createRenderPipeline(descriptor);
-        descriptors.set(variant, descriptor);
+        variant = streamed.create(descriptor);
         skylineVariants.set(key, variant);
       }
-      return variant;
+      return variant();
     };
     const mipModule = device.createShaderModule({
       label: "Explore RGBA mip generation",
@@ -1322,7 +1328,16 @@ ${bindings
     const scene = streetWebgpuStartupBatch("Preparing scene shader groups", onStartup);
     const surfaces = Object.keys(surfacesByKind) as StreetWebgpuSurface[];
     const surfacePromises = surfaces.map(async (surface) => {
-      if (surface === "overview") return [surface, deferredVariants(surface, false)] as const;
+      // Interactive views can draw the base surface while a decal, overlay
+      // or unusual combination of layer and receiver finishes compiling.
+      const primary =
+        surface === "object" ||
+        surface === "road" ||
+        surface === "terrain" ||
+        surface === "terrainFallback" ||
+        surface === "fill";
+      if (surface === "overview" || (onPipelineReady && !primary))
+        return [surface, deferredVariants(surface, false)] as const;
       const variants = [pipeline(surface, false, false), pipeline(surface, true, false)];
       if (surface === "object" || surface === "road")
         variants.push(pipeline(surface, false, true), pipeline(surface, true, true));
@@ -1338,16 +1353,20 @@ ${bindings
     ] as const;
     const layeredPipelines = (kinds: readonly StreetWebgpuSurface[], mode: LayeredPipeline) =>
       Promise.all(
-        kinds.map(
-          async (surface) =>
-            [
-              surface,
-              await Promise.all([
-                pipeline(surface, false, false, mode),
-                pipeline(surface, true, false, mode),
-              ]),
-            ] as const,
-        ),
+        kinds.map(async (surface): Promise<readonly [StreetWebgpuSurface, SurfacePipeline[]]> => {
+          const primary =
+            (mode === "terrain" && (surface === "terrain" || surface === "terrainFallback")) ||
+            (mode === "road" && surface === "road") ||
+            (mode === "static" && surface === "object");
+          if (onPipelineReady && !primary) return [surface, deferredVariants(surface, false, mode)];
+          return [
+            surface,
+            await Promise.all([
+              pipeline(surface, false, false, mode),
+              pipeline(surface, true, false, mode),
+            ]),
+          ];
+        }),
       );
     // These variants depend on streamed material or placement data. Resolve
     // the exact descriptor on the first draw that selects it.
@@ -1457,6 +1476,8 @@ ${bindings
       compactMip,
       blockUntile,
       vertexPacker,
+      antialiasingPass,
+      opaqueOcclusion,
     ] = await scene.all([
       scene.track("surfaces", Promise.all(surfacePromises)),
       scene.track("roads", layeredPipelines([...roadSurfaces, "object"], "road")),
@@ -1471,7 +1492,7 @@ ${bindings
             async (format) =>
               [
                 format,
-                await device.createRenderPipelineAsync({
+                await compilePipeline({
                   layout: "auto",
                   vertex: { module: mipModule, entryPoint: "vertexMain" },
                   fragment: {
@@ -1511,6 +1532,7 @@ ${bindings
             shadows?.samplingLayout,
             coverage,
             moments,
+            compilePipeline,
           );
         })(),
       ),
@@ -1553,6 +1575,8 @@ ${bindings
       scene.track("textures", StreetWebgpuCompactMip.create(device)),
       scene.track("textures", StreetWebgpuBlockUntile.create(device)),
       scene.track("geometry", StreetWebgpuVertexPacker.create(device)),
+      scene.track("antialiasing", StreetWebgpuAntialiasingPass.create(device, format)),
+      scene.track("depth", StreetWebgpuOcclusion.create(device)),
     ]);
     const pipelines = new Map<StreetWebgpuSurface, SurfacePipeline[]>(entries);
     const propPipelines = new Map<PropVertexMode, SurfacePipeline[]>([
@@ -1603,7 +1627,7 @@ ${bindings
         const bindlessLayout = device.createPipelineLayout(bindlessLayoutDescriptor);
         const compile = (singleSided: boolean) => {
           const descriptor = pipelineDescriptor(surfacesByKind.object, singleSided, false);
-          return device.createRenderPipelineAsync({
+          return compilePipeline({
             ...descriptor,
             label: "Explore bindless opaque",
             layout: bindlessLayout,
@@ -1745,6 +1769,9 @@ ${bindings
     ] as const;
     return {
       constructorArgs,
+      streamed,
+      antialiasingPass,
+      opaqueOcclusion,
       descriptors,
       terrainTablePipeline,
       overviewBatchPipeline,

@@ -921,7 +921,10 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     if (!variants) return;
     const index = Number(singleSided) + 2 * Number(cutout);
     const variant = variants[index];
-    return typeof variant === "function" ? (variants[index] = variant()) : variant;
+    if (typeof variant !== "function") return variant;
+    const pipeline = variant();
+    if (pipeline) variants[index] = pipeline;
+    return pipeline;
   },
 
   ensureDecalGeometry(geometry: GpuGeometry, mesh: StreetChunk, placedDecal = false) {

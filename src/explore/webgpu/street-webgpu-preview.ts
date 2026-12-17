@@ -4,6 +4,7 @@ import type { StreetOpaqueSelection } from "./street-webgpu-opaque-selection.hot
 import type { StreetCanopyCulling } from "./street-webgpu-canopy-culling.hot";
 import type { StreetPlantSelection } from "./street-webgpu-plant-levels.hot";
 import type { StreetSceneBundles, StreetScenePass } from "./street-webgpu-scene-bundles.hot";
+import type { StreetPipelineVariants } from "./street-webgpu-pipeline-variants";
 import { exploreMemory, type MemoryListener } from "./street-webgpu-memory";
 import { GeometryAdmission } from "./street-webgpu-geometry-admission.hot";
 import { ResidencyPressure } from "./street-webgpu-pressure";
@@ -399,7 +400,7 @@ export class StreetWebgpuPreview {
   residentEarlyTextures = new Set<NativeTextureInput>();
   depth?: GPUTexture;
   depthView?: GPUTextureView;
-  opaqueOcclusion?: StreetWebgpuOcclusion;
+  opaqueOcclusion!: StreetWebgpuOcclusion;
   recordFocusCutout?: (mesh: StreetChunk, draw: StreetFocusCutoutDraw) => void;
   solidOcclusion?: { sampler: StreetWebgpuOcclusion; target: StreetWebgpuSolidDepth };
   solidFrame?: {
@@ -424,6 +425,7 @@ export class StreetWebgpuPreview {
   interactiveWorker = false;
   pacedWorker = false;
   readonly selectionBudget = new StreetSelectionBudget();
+  streamedPipelines?: StreetPipelineVariants;
   opaqueSelection?: StreetOpaqueSelection;
   requestedOpaqueSelection = false;
   pass?: StreetScenePass;
@@ -473,7 +475,7 @@ export class StreetWebgpuPreview {
   inspectionDescriptors?: WeakMap<GPURenderPipeline, GPURenderPipelineDescriptor>;
   readonly inspectionLayers = new WeakMap<GPUBindGroup, readonly GPUTexture[]>();
 
-  antialiasingPass?: StreetWebgpuAntialiasingPass;
+  antialiasingPass!: StreetWebgpuAntialiasingPass;
   workerFrameListener?: (time: number) => void;
   antialiasingFrame?: {
     destination: GPUTexture;
@@ -501,7 +503,10 @@ export class StreetWebgpuPreview {
     readonly pipelines: SurfacePipelines,
     readonly bindless: BindlessOpaque | undefined,
     readonly skylinePipeline: SkylinePipeline,
-    readonly bridgeCoveragePipeline: (base: GPURenderPipeline, mask: number) => GPURenderPipeline,
+    readonly bridgeCoveragePipeline: (
+      base: GPURenderPipeline,
+      mask: number,
+    ) => GPURenderPipeline | undefined,
     readonly propPipelines: ReadonlyMap<PropVertexMode, SurfacePipeline[]>,
     readonly foliageEdgePipeline: FoliageEdgePipeline,
     readonly rigidDecalPipelines: SurfacePipelines,
@@ -538,7 +543,7 @@ export class StreetWebgpuPreview {
     readonly waterReflection: StreetWebgpuWaterReflection,
     readonly contactShadows: StreetWebgpuContactShadows,
     readonly foliageRays: StreetWebgpuFoliageRays | undefined,
-    readonly portalPipeline: (base: GPURenderPipeline) => GPURenderPipeline,
+    readonly portalPipeline: (base: GPURenderPipeline) => GPURenderPipeline | undefined,
     setting: StreetWebgpuResidency,
     readonly onError: (message: string) => void,
     readonly plantLevelPipeline?: GPUComputePipeline,
@@ -594,6 +599,7 @@ export class StreetWebgpuPreview {
     enableBindless: boolean,
     quality?: StreetWebgpuQualityOptions,
     onStartup?: (progress: StreetWebgpuStartup) => void,
+    onPipelineReady?: () => void,
   ) {
     const resources = await prepareStreetWebgpu(
       canvas,
@@ -603,10 +609,14 @@ export class StreetWebgpuPreview {
       enableBindless,
       quality,
       onStartup,
+      onPipelineReady,
     );
     try {
       onStartup?.({ label: "Finalizing the renderer" });
       const preview = new StreetWebgpuPreview(...resources.constructorArgs);
+      preview.streamedPipelines = resources.streamed;
+      preview.antialiasingPass = resources.antialiasingPass;
+      preview.opaqueOcclusion = resources.opaqueOcclusion;
       preview.inspectionDescriptors = resources.descriptors;
       preview.terrainTablePipeline = resources.terrainTablePipeline;
       if (preview.terrainTablePipeline && terrainIndexStorageUsage()) {
@@ -881,6 +891,7 @@ export class StreetWebgpuPreview {
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.streamedPipelines?.dispose();
     this.releaseInactiveTerrain?.();
     this.releaseInactiveTerrain = undefined;
     this.stopPipelineTiming();

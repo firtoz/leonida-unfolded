@@ -1715,6 +1715,7 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       ? this.overviewGroup(mesh, geometry, coveredCells)
       : this.fallback.group;
     const pipeline = this.portalIndex ? this.portalPipeline(base) : base;
+    if (!pipeline) return false;
     this.bindInteriorClip(pass, this.portalIndex);
     if (pipeline !== this.pipeline) {
       pass.setPipeline(pipeline);

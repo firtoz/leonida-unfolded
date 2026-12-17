@@ -30,6 +30,7 @@ import {
   streetWebgpuDepthFormat,
   streetWebgpuVertexLayout,
 } from "./street-webgpu-constants";
+import { streetWebgpuStartupCompiler } from "./street-webgpu-startup";
 import {
   streetWebgpuAffineVertexBuffer,
   streetWebgpuRigidVertexBuffer,
@@ -221,6 +222,7 @@ export class StreetWebgpuWater {
     shadowLayout: GPUBindGroupLayout | undefined,
     coverageEnabled: boolean,
     roughness?: StreetWebgpuWaterMoments,
+    compilePipeline = streetWebgpuStartupCompiler(device),
   ) {
     const momentBindings = streetWaterRoughness.bindings;
     const layout = device.createBindGroupLayout({
@@ -369,9 +371,44 @@ export class StreetWebgpuWater {
     });
     const descriptors = new Map<GPURenderPipeline, GPURenderPipelineDescriptor>();
     const compile = async (description: GPURenderPipelineDescriptor) => {
-      const compiled = await device.createRenderPipelineAsync(description);
+      const compiled = await compilePipeline(description);
       descriptors.set(compiled, description);
       return compiled;
+    };
+    // These four variants occur as soon as the first inland and overview
+    // tiles overlap. Compiling the depth and colour passes during a draw
+    // can block the queue for hundreds of milliseconds.
+    const variants = new Map<string, GPURenderPipeline>();
+    const variantKey = (
+      mode: InstanceMode,
+      shade: boolean,
+      clipped: boolean,
+      covered: boolean,
+      archiveMedium: boolean,
+      ownership: boolean,
+      pauseMapDepth: boolean,
+    ) => `${mode}:${shade}:${clipped}:${covered}:${archiveMedium}:${ownership}:${pauseMapDepth}`;
+    const warm = async ({
+      shade,
+      archiveMedium = false,
+      ownership = false,
+      pauseMapDepth = false,
+    }: {
+      shade: boolean;
+      archiveMedium?: boolean;
+      ownership?: boolean;
+      pauseMapDepth?: boolean;
+    }) => {
+      const settings = [
+        "ordinary",
+        shade,
+        false,
+        false,
+        archiveMedium,
+        ownership,
+        pauseMapDepth,
+      ] as const;
+      variants.set(variantKey(...settings), await compile(descriptor(...settings)));
     };
     const [pipelines, copy] = await Promise.all([
       Promise.all(
@@ -384,9 +421,12 @@ export class StreetWebgpuWater {
         ),
       ),
       depthCopy,
+      warm({ shade: true, pauseMapDepth: true }),
+      warm({ shade: false, ownership: true }),
+      warm({ shade: true, ownership: true, pauseMapDepth: true }),
+      warm({ shade: true, archiveMedium: true }),
     ]);
-    const ordinary = new Map(pipelines),
-      variants = new Map<string, GPURenderPipeline>();
+    const ordinary = new Map(pipelines);
     const pipeline = (
       mode: InstanceMode,
       shade: boolean,
@@ -398,7 +438,15 @@ export class StreetWebgpuWater {
     ) => {
       if (!clipped && !covered && !archiveMedium && !ownership && !pauseMapDepth)
         return ordinary.get(mode)![Number(shade)];
-      const key = `${mode}:${shade}:${clipped}:${covered}:${archiveMedium}:${ownership}:${pauseMapDepth}`;
+      const key = variantKey(
+        mode,
+        shade,
+        clipped,
+        covered,
+        archiveMedium,
+        ownership,
+        pauseMapDepth,
+      );
       let result = variants.get(key);
       if (!result) {
         const description = descriptor(
