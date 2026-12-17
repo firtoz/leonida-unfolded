@@ -16,7 +16,7 @@ import type {
   StreetBlockTexture,
   StreetSectorReliefImage,
 } from "../terrain/street-terrain-material";
-import type { CollisionCache } from "./street-world-collision.hot";
+import { StreetCollisionCache } from "./street-world-collision.hot";
 import {
   streetScreenProjector,
   type StreetPendingBox,
@@ -122,7 +122,7 @@ export class StreetWorld {
   readonly cache = new Map<Chunk, Resident>();
   readonly sharedGeometry = new Map<string, SharedGeometry>();
   readonly canopyTransformMatches = new WeakMap<Chunk, WeakMap<Chunk, boolean>>();
-  readonly collision: CollisionCache = new Map();
+  readonly collision = new StreetCollisionCache();
   readonly textures = this.staticSpans.base;
   readonly nativeTextureRecipes = new WeakMap<StreetTextureHandle, NativeTextureRecipe>();
   nativeReloadWanted: ReadonlySet<string> = new Set();
