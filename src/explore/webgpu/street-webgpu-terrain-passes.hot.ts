@@ -20,6 +20,7 @@ import {
   sameTerrainCellInput,
   terrainBatchMatches,
   terrainCellIndexCount,
+  terrainVertexRange,
   uploadTerrainCellBatch,
   type StreetTerrainBatchInput,
   type StreetTerrainCellBatch,
@@ -1024,14 +1025,16 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
     const materialStride = batch.roadTable
       ? unifiedTerrain.vertexStrideBytes
       : terrainBatchLayout.materialStrideBytes;
-    const count = vertices.size / vertexStride;
+    const slice = terrainVertexRange(input);
+    if (!slice) return false;
+    const { first, count } = slice;
     const offset = batch.vertexCount;
     const atlasOffset = batch.atlasOriginCount * streetWebgpuAtlasOriginFloats;
     const atlasByteOffset = atlasOffset * Float32Array.BYTES_PER_ELEMENT;
     const atlasBytes = input.atlasIndex
       ? streetWebgpuAtlasOriginFloats * Float32Array.BYTES_PER_ELEMENT
       : 0;
-    const geometryBytes = vertices.size + count * materialStride + atlasBytes;
+    const geometryBytes = count * (vertexStride + materialStride) + atlasBytes;
     if (
       (offset + count) * vertexStride > batch.vertices.size ||
       atlasByteOffset + atlasBytes > batch.atlasOrigins.size ||
@@ -1083,8 +1086,14 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       metadata[i + 1] = material;
     }
     this.device.queue.writeBuffer(batch.materials, offset * materialStride, metadata);
-    encoder.copyBufferToBuffer(vertices, 0, batch.vertices, offset * vertexStride, vertices.size);
-    batch.vertexBlocks.push({ input, material, offset, first: 0, count });
+    encoder.copyBufferToBuffer(
+      vertices,
+      first * vertexStride,
+      batch.vertices,
+      offset * vertexStride,
+      count * vertexStride,
+    );
+    batch.vertexBlocks.push({ input, material, offset, first, count });
     batch.vertexCount += count;
     this.geometryUploadBytes += geometryBytes;
     return true;

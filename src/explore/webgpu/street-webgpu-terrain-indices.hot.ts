@@ -1,4 +1,28 @@
+import type { StreetChunk } from "../assets/street-mesh";
+import { terrainIndexExtent } from "../terrain/street-terrain-index-bounds";
 import type { StreetTerrainIndexRange } from "./street-webgpu-terrain-batch.hot";
+
+// Batches and the material table revisit the same source spans on each
+// selection. The indices are immutable. A replacement gets its own cache,
+// and a different length at the same offset replaces the old result.
+const rangeExtents = new WeakMap<
+  StreetChunk["indices"],
+  Map<number, { count: number; low: number; high: number }>
+>();
+
+export function terrainRangeExtent(
+  { indices, terrainIndexBounds }: StreetChunk,
+  { first, count }: StreetTerrainIndexRange,
+) {
+  let extents = rangeExtents.get(indices);
+  if (!extents) rangeExtents.set(indices, (extents = new Map()));
+  const cached = extents.get(first);
+  if (cached?.count === count) return cached;
+  const { low, high } = terrainIndexExtent(indices, first, count, terrainIndexBounds);
+  const extent = { count, low, high };
+  extents.set(first, extent);
+  return extent;
+}
 
 export function terrainIndexScratch(
   batch: { indices: GPUBuffer; indexScratch?: Uint32Array<ArrayBuffer> },

@@ -974,9 +974,11 @@ export function createStreetWorker(
         (event.kind === "streetRegion" || event.kind === "streetRegionBatch") &&
         lastRegion?.serial === event.serial &&
         lastRegion.prepareTerrainIndexBounds &&
-        mesh.kind === "terrain" &&
+        (mesh.kind === "terrain" || mesh.kind === "road") &&
         !mesh.overview
       ) {
+        // Ground and road spans share the same batch. Send index bounds
+        // alongside both so a late material cannot force another full scan.
         const bounds = prepareTerrainIndexBounds(mesh.indices);
         if (bounds) {
           event.meshes[index] = { ...mesh, terrainIndexBounds: bounds };
