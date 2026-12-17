@@ -21,7 +21,7 @@ import {
 } from "../webgpu/street-webgpu-occlusion";
 import { streetNearPlane } from "./street-grid";
 import type { Bounds } from "../../map/native-spatial";
-import { collisionFaces, collisionVertex } from "./street-world-collision.hot";
+import { collisionVertex } from "./street-world-collision.hot";
 import { streetFrustum, type StreetStreamView } from "../streaming/street-priority";
 import { poseRoller } from "./street-roller";
 import { streetCameraClipOffset } from "../view/street-camera-projection.hot";
@@ -362,7 +362,7 @@ export const streetWorldOcclusionHot: StreetWorldOcclusionHotMethods & ThisType<
         f < low
       )
         continue;
-      for (const face of collisionFaces(this.collision, chunk, left, bottom, right, top)) {
+      for (const face of this.collision.faces(chunk, left, bottom, right, top)) {
         if (face.groundBlend || face.bounds[2] > high || face.bounds[5] < low) continue;
         const p = collisionVertex(chunk, face.a),
           q = collisionVertex(chunk, face.b),

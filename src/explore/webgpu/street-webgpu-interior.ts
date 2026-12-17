@@ -56,37 +56,46 @@ export class StreetWebgpuInteriorClips {
       });
       this.data = new Float32Array(capacity / Float32Array.BYTES_PER_ELEMENT);
     }
-    if (this.indices.size) {
-      const stride = this.strideBytes / Float32Array.BYTES_PER_ELEMENT;
-      let first = this.data.length,
-        end = 0;
-      for (const [edges, index] of this.indices) {
-        const offset = index * stride;
-        const count = edges.length / vectorFloats;
-        const start = offset + vectorFloats;
-        // A new visibility plan can assign the same planes to an existing slot.
-        // Compare the active prefix even when the caller reuses a typed array.
-        let unchanged = this.data[offset] === count;
-        for (let i = 0; unchanged && i < edges.length; i++)
-          unchanged = Object.is(this.data[start + i], edges[i]);
-        if (unchanged) continue;
-        this.data[offset] = count;
-        this.data.set(edges, start);
-        first = Math.min(first, offset);
-        end = start + edges.length;
-      }
-      // Slots follow insertion order. The shader reads only header.x edges so
-      // the final slot's alignment padding and inactive tail can stay resident.
-      if (end > first)
-        this.device.queue.writeBuffer(
-          this.uniform!,
-          first * Float32Array.BYTES_PER_ELEMENT,
-          this.data,
-          first,
-          end - first,
-        );
-    }
+    if (this.indices.size) this.upload();
     return resized;
+  }
+
+  reproject(clips: ReadonlyMap<Float32Array, Float32Array>) {
+    for (const edges of this.indices.keys()) if (!clips.has(edges)) return false;
+    this.upload(clips);
+    return true;
+  }
+
+  private upload(clips?: ReadonlyMap<Float32Array, Float32Array>) {
+    const stride = this.strideBytes / Float32Array.BYTES_PER_ELEMENT;
+    let first = this.data.length,
+      end = 0;
+    for (const [original, index] of this.indices) {
+      const edges = clips?.get(original) ?? original;
+      const offset = index * stride;
+      const count = edges.length / vectorFloats;
+      const start = offset + vectorFloats;
+      // A new visibility plan can assign the same planes to an existing slot.
+      // Compare the active prefix even when the caller reuses a typed array.
+      let unchanged = this.data[offset] === count;
+      for (let i = 0; unchanged && i < edges.length; i++)
+        unchanged = Object.is(this.data[start + i], edges[i]);
+      if (unchanged) continue;
+      this.data[offset] = count;
+      this.data.set(edges, start);
+      first = Math.min(first, offset);
+      end = start + edges.length;
+    }
+    // Slots follow insertion order. The shader reads only header.x edges so
+    // the final slot's alignment padding and inactive tail can stay resident.
+    if (end > first)
+      this.device.queue.writeBuffer(
+        this.uniform!,
+        first * Float32Array.BYTES_PER_ELEMENT,
+        this.data,
+        first,
+        end - first,
+      );
   }
 
   index(edges: Float32Array | undefined) {

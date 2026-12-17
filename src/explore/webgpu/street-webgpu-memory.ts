@@ -1,3 +1,5 @@
+import { streetWebgpuFramePacing } from "./street-webgpu-constants";
+
 // Four overlay updates per second, only while visible.
 export const memorySampleIntervalMs = 250;
 // Requested payloads for this Explore device only. Native heap alignment,
@@ -75,6 +77,28 @@ export class ExploreMemory {
   peak = 0;
   packing = 0;
   private readonly releases = new FinalizationRegistry<Allocation>((entry) => this.release(entry));
+  private readonly retired: (() => void)[] = [];
+  private retiredBytes = 0;
+  private retaining = false;
+
+  // A render bundle holds native references, but explicit destroy() would
+  // still invalidate it. Defer retirements only until the next selection.
+  // Under pressure abandon the cached list instead of retaining a large batch.
+  retainScene() {
+    this.retaining = true;
+  }
+
+  get sceneRetained() {
+    return this.retaining;
+  }
+
+  releaseScene() {
+    this.retaining = false;
+    for (const release of this.retired) release();
+    this.retired.length = 0;
+    this.retiredBytes = 0;
+  }
+
   get total() {
     return this.buffers + this.textures + this.targets;
   }
@@ -114,7 +138,22 @@ export class ExploreMemory {
     this.releases.register(resource, entry, entry);
     const destroy = resource.destroy.bind(resource);
     resource.destroy = () => {
-      if (this.releases.unregister(entry)) this.release(entry);
+      if (!this.releases.unregister(entry)) return;
+      if (this.retaining) {
+        this.retiredBytes += entry.bytes;
+        if (
+          this.retiredBytes <= streetWebgpuFramePacing.maximumRetiredBytes &&
+          this.retired.length < streetWebgpuFramePacing.maximumRetiredResources
+        ) {
+          this.retired.push(() => {
+            this.release(entry);
+            destroy();
+          });
+          return;
+        }
+        this.releaseScene();
+      }
+      this.release(entry);
       destroy();
     };
   }

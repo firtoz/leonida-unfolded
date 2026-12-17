@@ -1,4 +1,5 @@
 import type { StreetTerrainBatchInput } from "./street-webgpu-terrain-batch.hot";
+import type { StreetPipelineResolver } from "./street-webgpu-pipeline-variants";
 import { StreetWebgpuTextureTable } from "./street-webgpu-bindless";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import type { StreetCanopyFocusShape } from "../foliage/street-canopy-focus";
@@ -86,14 +87,14 @@ export type SkylinePipeline = (
   state: StreetSkylineStencil,
   singleSided: boolean,
   cutout: boolean,
-) => GPURenderPipeline;
+) => GPURenderPipeline | undefined;
 export type FoliageEdgePass =
   (typeof streetWebgpuFoliageEdgePass)[keyof typeof streetWebgpuFoliageEdgePass];
 export type FoliageEdgePipeline = (
   base: GPURenderPipeline,
   pass: FoliageEdgePass,
-) => GPURenderPipeline;
-export type SurfacePipeline = GPURenderPipeline | (() => GPURenderPipeline);
+) => GPURenderPipeline | undefined;
+export type SurfacePipeline = GPURenderPipeline | StreetPipelineResolver;
 export type SurfacePipelines = ReadonlyMap<StreetWebgpuSurface, SurfacePipeline[]>;
 export type BindlessOpaque = {
   textures: StreetWebgpuTextureTable;

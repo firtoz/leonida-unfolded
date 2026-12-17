@@ -47,16 +47,18 @@ class ShorelineTiles {
 
   remember(id: string, meshes: StreetChunk[]) {
     const { maximumTiles, maximumBytes } = streetOceanShorelineCache;
-    const bytes = meshes.reduce(
-      (sum, mesh) =>
-        sum +
-        mesh.vertices.byteLength +
-        mesh.indices.byteLength +
-        (mesh.appearance?.uv.byteLength ?? 0) +
-        (mesh.normals?.byteLength ?? 0) +
-        (mesh.terrainColors?.byteLength ?? 0),
-      0,
-    );
+    const bytes = meshes
+      .flatMap((mesh) => (mesh.coarseCoast ? [mesh, mesh.coarseCoast] : [mesh]))
+      .reduce(
+        (sum, mesh) =>
+          sum +
+          mesh.vertices.byteLength +
+          mesh.indices.byteLength +
+          (mesh.appearance?.uv.byteLength ?? 0) +
+          (mesh.normals?.byteLength ?? 0) +
+          (mesh.terrainColors?.byteLength ?? 0),
+        0,
+      );
     if (bytes > maximumBytes || this.tiles.has(id)) return;
     while (this.tiles.size >= maximumTiles || this.bytes + bytes > maximumBytes) {
       const [oldest, tile] = this.tiles.entries().next().value!;
@@ -75,6 +77,7 @@ export async function loadStreetOcean(
   overviewAlbedo?: Promise<StreetOverviewAlbedo | undefined>,
   surfaceMeters = 0,
   lowMeters = surfaceMeters,
+  coarseFromTriangles = Infinity,
 ) {
   const [world, { elevation, width, height }, atlas, albedo] = await Promise.all([
     loadWorld(common),
@@ -97,6 +100,7 @@ export async function loadStreetOcean(
     albedo,
     surfaceMeters,
     lowMeters,
+    coarseFromTriangles,
   );
 }
 
@@ -110,6 +114,7 @@ export function streetOceanFromElevation(
   overviewAlbedo?: StreetOverviewAlbedo,
   surfaceMeters = 0,
   lowMeters = surfaceMeters,
+  coarseFromTriangles = Infinity,
 ) {
   const xStep = (columns * CELL) / width,
     yStep = (rows * CELL) / height;
@@ -590,6 +595,7 @@ export function streetOceanFromElevation(
         ).catch(() => []);
         if (!active()) break;
         const cuts: OverviewShoreCuts = new Map();
+        const coarseCuts: OverviewShoreCuts = new Map();
         const mesh = buildStreetOceanShoreline(
           id,
           coarse,
@@ -601,6 +607,7 @@ export function streetOceanFromElevation(
           cuts,
           surfaceMeters,
           lowMeters,
+          { minimumTriangles: coarseFromTriangles, cuts: coarseCuts },
         );
         // Don't remember absent/corrupt archive reads as an empty mesh.
         if (!mesh) continue;
@@ -609,6 +616,11 @@ export function streetOceanFromElevation(
           const overviewId = `overview:${col},${row}`;
           const replacement = terrainMesh(col, row, overviewId, cuts);
           if (!replacement) continue;
+          // Only switch LOD when the paired dry land and water agree.
+          if (mesh.coarseCoast) {
+            replacement.coarseCoast = terrainMesh(col, row, overviewId, coarseCuts);
+            if (!replacement.coarseCoast) mesh.coarseCoast = undefined;
+          }
           meshes.push(replacement);
           wanted.push(overviewId);
           pairedOverview.add(overviewId);

@@ -47,7 +47,7 @@ export const rendererReview = {
   terrainDecalBatch: options.includes("terrainDecalBatch"),
   terrainOpaqueBatch: options.includes("terrainOpaqueBatch"),
   layeredTerrainBatch: options.includes("layeredTerrainBatch"),
-  terrainWorkerBounds: options.includes("terrainWorkerBounds"),
+  terrainWorkerBounds: !options.includes("noTerrainWorkerBounds"),
   canopyInstanceRemap: options.includes("canopyInstanceRemap"),
   instanceRangeBatch,
   asyncInstanceRanges:

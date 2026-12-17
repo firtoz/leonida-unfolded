@@ -6,19 +6,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { rendererReview } from "../src/explore/inspection/street-renderer-review";
 import { StreetFrameInspectorTextureReader } from "../src/explore/inspection/street-frame-inspector-texture";
-import { StreetWebgpuAntialiasingPass } from "../src/explore/webgpu/street-webgpu-antialiasing";
 import { createTextureFeedbackPipeline } from "../src/explore/webgpu/street-webgpu-texture-feedback";
 import { createTerrainScatterPipeline } from "../src/explore/webgpu/street-webgpu-terrain-scatter";
 import { createOceanPipelines } from "../src/explore/webgpu/street-webgpu-ocean";
 import { createWaterSelectionPipeline } from "../src/explore/webgpu/street-webgpu-water-selection";
 import { createTerrainLipPipeline } from "../src/explore/webgpu/street-webgpu-terrain-lips";
 import { StreetWebgpuMeshMap } from "../src/explore/webgpu/street-webgpu-mesh-map";
-import {
-  StreetWebgpuOcclusion,
-  StreetWebgpuSolidDepth,
-} from "../src/explore/webgpu/street-webgpu-occlusion";
+import { StreetWebgpuSolidDepth } from "../src/explore/webgpu/street-webgpu-occlusion";
 import { createOpaqueSelectionPipeline } from "../src/explore/webgpu/street-webgpu-opaque-selection";
-import { TemporalResources } from "../src/explore/webgpu/street-webgpu-temporal";
 import {
   streetWebgpuBindless,
   streetWebgpuCanopyCulling,
@@ -134,10 +129,8 @@ for (const { bindless, review } of [
     bindless,
   );
 }
-// These passes compile when first used, so build each one directly.
-new StreetWebgpuAntialiasingPass(device, "bgra8unorm");
-new TemporalResources(device, standIn(), standIn());
-new StreetWebgpuOcclusion(device);
+// AA, temporal resolve and occlusion compile during preview setup.
+// These remaining passes still compile on first use.
 await createOpaqueSelectionPipeline(device);
 new StreetWebgpuSolidDepth(device, standIn());
 new StreetWebgpuMeshMap(device, canvas, standIn(), standIn());

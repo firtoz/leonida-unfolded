@@ -236,11 +236,140 @@ export const streetWebgpuMemory = {
 export const streetWebgpuGeometryUploadBytesPerFrame = 16 * 1024 * 1024;
 export const streetWebgpuPlacedDecalGeometryHeadroomBytes = 8 * 1024 * 1024;
 export const streetWebgpuMaxFramesInFlight = 2;
+// A submission still draws the scene with the current camera, even when
+// the worker can reuse the previous visibility and material decisions.
+export const streetWebgpuFramePacing = {
+  concurrentStartupPipelines: 3,
+  concurrentPipelineCompilations: 2,
+  targetMilliseconds: 1000 / 40,
+  idleMilliseconds: 1000 / 60,
+  displayToleranceMilliseconds: 1.5,
+  refreshMilliseconds: 180,
+  streamingMilliseconds: 75,
+  stationaryMilliseconds: 240,
+  settledMilliseconds: 2400,
+  preparationLeadMilliseconds: 28,
+  maximumTravelMeters: 6,
+  maximumFlightTravelMeters: 96,
+  flightTravelPerMeterOfAltitude: 0.23,
+  maximumTurnRadians: 0.15,
+  turnFovFraction: 0.15,
+  // Centre the padded selection slightly into a turn. Keep enough room
+  // behind the camera direction to display this frame and reverse course.
+  turnLeadMilliseconds: 65,
+  turnLeadFraction: 0.7,
+  prepareAtFraction: 0.78,
+  frustumMargin: 1.3,
+  preparedTravelMeters: 2.5,
+  preparedTurnRadians: 0.09,
+  movingTextureUploadBytes: 2 * 1024 * 1024,
+  movingGeometryUploadBytes: 4 * 1024 * 1024,
+  meshTransferSliceBytes: 1024 * 1024,
+  // Additional offscreen geometry beyond the regular resident mesh count.
+  recentMeshes: 768,
+  recentMeshBytes: 128 * 1024 * 1024,
+  maximumRetiredBytes: 24 * 1024 * 1024,
+  maximumRetiredResources: 512,
+} as const;
+// Costs include visibility, material selection, shadows and command encoding.
+// Require several cheap selections before extending the draw distance again.
+export const streetWebgpuSelectionBudget = {
+  weight: 0.45,
+  maximumSampleMilliseconds: 58,
+  reduceMilliseconds: 22,
+  restoreMilliseconds: 10,
+  recoverySamples: 3,
+  streamingGraceMilliseconds: 1200,
+  activeUploadBytes: 1024 * 1024,
+  zoomFov: 53,
+  // Independently decoded edges of the same 128 m cell can land on
+  // opposite sides of a float rounding boundary.
+  terrainEdgeToleranceMeters: 0.001,
+} as const;
+// Above the nearby terrain, grow the footprint of low-detail scenery with
+// altitude. Tree cards have a shorter useful range than the city silhouette.
+export const streetWebgpuAerialDetail = {
+  canopyMeters: 1800,
+  minimumBuildingExtentMeters: 18,
+} as const;
+// Visibility only, in metres. Leave streaming, floor probes and collision
+// alone, and keep cheaper canopy cards beyond the range of full trees.
+export const streetWebgpuInteractiveRanges = [
+  {
+    aerialRadiusPerMeter: 4,
+    terrainDetail: 68,
+    foliage: 70,
+    canopy: 260,
+    road: 100,
+    water: 900,
+    skyline: { near: 190, far: 1650, extents: 5.5 },
+    object: { near: 50, far: 124, extents: 6 },
+  },
+  {
+    aerialRadiusPerMeter: 3.1,
+    terrainDetail: 48,
+    foliage: 48,
+    canopy: 200,
+    road: 72,
+    water: 800,
+    skyline: { near: 120, far: 850, extents: 3 },
+    object: { near: 33, far: 88, extents: 4 },
+  },
+  {
+    aerialRadiusPerMeter: 2.45,
+    terrainDetail: 26,
+    foliage: 32,
+    canopy: 160,
+    road: 56,
+    water: 700,
+    skyline: { near: 120, far: 650, extents: 2.5 },
+    object: { near: 27, far: 70, extents: 3 },
+  },
+] as const;
+// Only repeated GPU stalls can take the resolution below its usual floor.
+// At very low device clocks the vertex cost alone can exceed a frame.
+export const streetWebgpuOverloadRange = {
+  aerialRadiusPerMeter: 0,
+  terrainDetail: 7,
+  terrainBase: 120,
+  foliage: 11,
+  canopy: 60,
+  road: 32,
+  water: 180,
+  skyline: { near: 90, far: 260, extents: 1.8 },
+  object: { near: 15, far: 40, extents: 2 },
+  overview: 840,
+} as const;
+export const streetWebgpuResolution = {
+  scales: [1, 0.88, 0.75, 0.625, 0.5, 0.4, 1 / 3, 0.25],
+  minimumPixels: 480 * 270,
+  sampleMilliseconds: 400,
+  maximumGapMilliseconds: 1000,
+  slowMilliseconds: 1000 / 49,
+  recoverMilliseconds: 1000 / 55,
+  minimumWaitMilliseconds: 8,
+  recoveryWindows: 4,
+  emergencyRecoveryWindows: 2,
+  emergencyRecoveryStep: 2,
+  // Above this rate there is room for a large jump in pixel and vertex work.
+  emergencyRecoveryMilliseconds: 1000 / 75,
+  emergencyRecoveredWaitFraction: 0.06,
+  emergencyDrainedFraction: 0.3,
+  saturatedFraction: 0.35,
+  recoveredFraction: 0.18,
+  regularMinimumScale: 0.75,
+  severeWaitMilliseconds: 34,
+  severeStep: 6,
+} as const;
 // Start a new bundle at the next mesh after the target. Shorter runs
 // must still cover the cost of restoring the pass bindings on replay.
-export const streetWebgpuSceneBundle = { minimumDraws: 2, targetDraws: 12 } as const;
-// Allow two 60 Hz refresh intervals before waking a stalled worker callback.
-export const streetWebgpuWorkerFrameWakeMilliseconds = 1000 / 30;
+export const streetWebgpuSceneBundle = {
+  minimumDraws: 2,
+  targetDraws: 12,
+  retainedDraws: 32,
+} as const;
+// Resume a stalled worker callback within the frame budget.
+export const streetWebgpuWorkerFrameWakeMilliseconds = streetWebgpuFramePacing.idleMilliseconds;
 export const streetWebgpuInstancePreparation = {
   // Bound both the GPU copy bandwidth and host commands before falling
   // back to direct draws or background packing.

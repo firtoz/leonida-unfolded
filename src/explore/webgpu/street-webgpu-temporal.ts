@@ -2,10 +2,20 @@ import { temporalShader } from "./street-webgpu-temporal-shader";
 
 // Two matrices and two aligned vec4 slots for eye motion, depth bias, weight and jitter.
 export const temporalUniformFloats = 2 * 16 + 2 * 4;
+const historyFormat = "rgba16float";
+
+export function createTemporalPipeline(device: GPUDevice, format: GPUTextureFormat) {
+  const module = device.createShaderModule({ label: "Explore temporal AA", code: temporalShader });
+  return device.createRenderPipelineAsync({
+    label: "Explore temporal resolve",
+    layout: "auto",
+    vertex: { module, entryPoint: "fullscreen" },
+    fragment: { module, entryPoint: "resolve", targets: [{ format }, { format: historyFormat }] },
+  });
+}
 
 export class TemporalResources {
   protected readonly buffer: GPUBuffer;
-  protected readonly pipeline: GPURenderPipeline;
   protected readonly histories: GPUTexture[];
   protected readonly groups: GPUBindGroup[];
 
@@ -13,17 +23,8 @@ export class TemporalResources {
     protected readonly device: GPUDevice,
     scene: GPUTexture,
     depth: GPUTexture,
+    protected readonly pipeline: GPURenderPipeline,
   ) {
-    const module = device.createShaderModule({
-      label: "Explore temporal AA",
-      code: temporalShader,
-    });
-    const format = "rgba16float";
-    this.pipeline = device.createRenderPipeline({
-      layout: "auto",
-      vertex: { module, entryPoint: "fullscreen" },
-      fragment: { module, entryPoint: "resolve", targets: [{ format: scene.format }, { format }] },
-    });
     this.buffer = device.createBuffer({
       size: temporalUniformFloats * Float32Array.BYTES_PER_ELEMENT,
       usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -36,7 +37,7 @@ export class TemporalResources {
       device.createTexture({
         label: "Explore temporal color and linear depth",
         size: [scene.width, scene.height],
-        format,
+        format: historyFormat,
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT,
       }),
     );

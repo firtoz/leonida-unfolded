@@ -12,7 +12,7 @@ import {
 import { streetGeometryStreaming } from "./street-streaming-constants";
 import { streetWebgpuOcclusion } from "../webgpu/street-webgpu-constants";
 import { streetShadowIntersectsBounds } from "../lighting/street-shadows";
-import { streetWaterReflection } from "../water/street-water-constants";
+import { streetCoarseCoast, streetWaterReflection } from "../water/street-water-constants";
 import {
   streetWaterExpandedOccluder,
   streetWaterReflectionStreamCandidate,
@@ -35,6 +35,7 @@ import {
   streetGarageOcclusionView,
 } from "../world/street-garage-visibility";
 import { prepareTerrainIndexBounds } from "../terrain/street-terrain-index-bounds";
+import { packStreetTiles, prepareStreetLocalGeometry } from "./street-local-geometry";
 import {
   hasStreetOccludingDepth,
   sameStreetOcclusionView,
@@ -973,9 +974,11 @@ export function createStreetWorker(
         (event.kind === "streetRegion" || event.kind === "streetRegionBatch") &&
         lastRegion?.serial === event.serial &&
         lastRegion.prepareTerrainIndexBounds &&
-        mesh.kind === "terrain" &&
+        (mesh.kind === "terrain" || mesh.kind === "road") &&
         !mesh.overview
       ) {
+        // Ground and road spans share the same batch. Send index bounds
+        // alongside both so a late material cannot force another full scan.
         const bounds = prepareTerrainIndexBounds(mesh.indices);
         if (bounds) {
           event.meshes[index] = { ...mesh, terrainIndexBounds: bounds };
@@ -1001,6 +1004,19 @@ export function createStreetWorker(
       if (mesh.decalOpacity) buffers.push(mesh.decalOpacity.buffer);
       if (mesh.decalBlend) buffers.push(mesh.decalBlend.buffer);
       if (mesh.canopyExtents) buffers.push(mesh.canopyExtents.buffer);
+      if (
+        event.kind === "streetVegetation" &&
+        lastRegion?.screenStreaming &&
+        mesh.packedSlodCenter &&
+        mesh.instances?.tiles?.length
+      ) {
+        const tileData = packStreetTiles(mesh.instances.tiles);
+        event.meshes[index] = {
+          ...event.meshes[index],
+          instances: { ...mesh.instances, tiles: undefined, tileData },
+        };
+        buffers.push(tileData.buffer);
+      }
       if (mesh.instances) buffers.push(mesh.instances.poses.buffer);
       if (mesh.instances?.ordinals) buffers.push(mesh.instances.ordinals.buffer);
       if (mesh.instances?.tintSelectors) buffers.push(mesh.instances.tintSelectors.buffer);
@@ -1008,6 +1024,27 @@ export function createStreetWorker(
       if (mesh.instances?.propDirtControls) buffers.push(mesh.instances.propDirtControls.buffer);
       if (mesh.collision)
         buffers.push(mesh.collision.vertices.buffer, mesh.collision.indices.buffer);
+      // Do this after all readers of the source coordinates, immediately
+      // before transferring ownership. Packed poses are compared on arrival.
+      if (
+        !mesh.instances &&
+        (event.kind === "streetRegion" || event.kind === "streetRegionBatch") &&
+        lastRegion?.serial === event.serial &&
+        lastRegion.renderOrigin
+      ) {
+        event.meshes[index] = {
+          ...event.meshes[index],
+          localGeometry: prepareStreetLocalGeometry(mesh, lastRegion.renderOrigin),
+        };
+        const coarse = mesh.coarseCoast;
+        if (coarse) {
+          coarse.localGeometry = prepareStreetLocalGeometry(coarse, lastRegion.renderOrigin);
+          buffers.push(coarse.vertices.buffer, coarse.indices.buffer);
+          if (coarse.appearance) buffers.push(coarse.appearance.uv.buffer);
+          if (coarse.normals) buffers.push(coarse.normals.buffer);
+          if (coarse.terrainColors) buffers.push(coarse.terrainColors.buffer);
+        }
+      }
       return buffers;
     });
     endTransfer?.();
@@ -2695,6 +2732,7 @@ export function createStreetWorker(
                   limit,
                   !distant || preview,
                   heightOnly?.has(joaat(model.name)),
+                  lastRegion?.screenStreaming,
                 );
                 if (!active()) return;
                 if (fullDensity && (!batch[4] || packedShrub) && placed.instances) {
@@ -3264,6 +3302,7 @@ export function createStreetWorker(
                     albedo,
                     Math.max(0, ...heights),
                     Math.min(0, ...heights),
+                    request.renderOrigin ? streetCoarseCoast.minimumTriangles : undefined,
                   );
                 })
                 .catch(() => undefined));

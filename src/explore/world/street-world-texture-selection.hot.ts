@@ -1,5 +1,6 @@
 import { streetWebgpuFixedTextureBudget } from "../webgpu/street-webgpu-cache-budget";
 import { streetTextureOrder, streetTexturePriority } from "./street-texture-priority.hot";
+import { paceStreetTextureSelection } from "./street-texture-plan-timing.hot";
 import { StreetMaterialMap } from "./street-world-material-map.hot";
 import { streetImposterBandGeometry } from "../foliage/street-imposter-constants";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
@@ -101,6 +102,7 @@ export interface StreetWorldTextureSelectionHotMethods {
     visible: readonly Chunk[],
     rendered: ReadonlyMap<Chunk, StreetFocusCutoutDraw[]>,
     { width, height, focus }: StreetDepthTiles,
+    centerOnly: boolean,
     occluded?: ReadonlySet<Chunk>,
   ): (CenterSurfaceHit | undefined)[];
   prepareTextures(
@@ -257,6 +259,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     visible: readonly Chunk[],
     rendered: ReadonlyMap<Chunk, StreetFocusCutoutDraw[]>,
     { width, height, focus }: StreetDepthTiles,
+    centerOnly: boolean,
     occluded?: ReadonlySet<Chunk>,
   ) {
     if (!focus?.length || !rendered.size) return [];
@@ -267,6 +270,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     this.textureProjector(camera);
     const candidates = this.centerSurfaceCandidates(visible, occluded);
     return surfaceSamples.map(([x, y], sample) => {
+      if (centerOnly && sample !== 0) return;
       const depth = focus[sample];
       if (!(depth >= 0 && depth < 1)) return;
       const ndcX = (2 * (pixel(width, x) + 0.5)) / width - 1;
@@ -403,15 +407,17 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
             index,
           ) ?? undefined);
     };
-    const centerHits = Array.from({ length: centerSurfaceSamples }, (_, index) =>
-      traceSample(index),
-    );
+    // Keep the centre ray during streaming and travel. A full plan after
+    // settling refreshes the peripheral samples from the new view.
+    const centerOnly = deferEdgeSamples && paceStreetTextureSelection(this);
+    const centerCount = centerOnly ? 1 : centerSurfaceSamples;
+    const centerHits = Array.from({ length: centerCount }, (_, index) => traceSample(index));
     const edgeCount = samples.length - centerSurfaceSamples;
     if (!deferEdgeSamples) {
       this.edgeFocusCursor = 0;
       for (let index = 0; index < edgeCount; index++)
         this.edgeFocusHits[index] = traceSample(centerSurfaceSamples + index);
-    } else {
+    } else if (!centerOnly) {
       const deadline = performance.now() + streetStreamingFocus.movingEdgeBudgetMilliseconds;
       for (let i = 0; i < streetStreamingFocus.movingEdgeSamplesPerPlan; i++) {
         const index = this.edgeFocusCursor;
@@ -421,6 +427,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       }
     }
     for (const [index, [screenX, screenY]] of samples.entries()) {
+      if (centerOnly && index >= centerCount) break;
       const hit =
         index < centerSurfaceSamples
           ? centerHits[index]

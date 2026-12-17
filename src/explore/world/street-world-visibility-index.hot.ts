@@ -3,6 +3,52 @@ import type { Chunk, VisibilityCell } from "./street-world-types";
 import type { StreetWorld } from "./street-world";
 import { packedVisibilityCellMeters } from "./street-grid";
 
+const minimapColors = {
+  terrain: "#3a4943",
+  water: "#234d61",
+  road: "#969080",
+  structure: "#6d6776",
+} as const;
+
+export type StreetMinimapLayers = Record<keyof typeof minimapColors, Map<Chunk, Bounds>>;
+
+function minimapLayer(layers: StreetMinimapLayers, chunk: Chunk) {
+  const { kind, replaces, visualOnly } = chunk.mesh;
+  if (replaces || visualOnly) return;
+  if (kind === "terrain" || kind === "water" || kind === "road" || kind === "structure")
+    return layers[kind];
+}
+
+// New chunks append in map order. Replacements and removals invalidate the
+// order below, but an ordinary stream of additions can extend the bitsets.
+function appendVisibilityChunk(
+  order: NonNullable<StreetWorld["visibilityOrder"]>,
+  chunk: Chunk,
+  fallback: boolean,
+) {
+  const ordinal = order.chunks.length;
+  const word = ordinal >>> 5;
+  const bit = 1 << (ordinal & 31);
+  if (word >= order.fallback.length) {
+    const previous = order.fallback;
+    order.fallback = new Uint32Array(Math.max(1, previous.length * 2));
+    order.fallback.set(previous);
+    order.candidates = new Uint32Array(order.fallback.length);
+  }
+  order.chunks.push(chunk);
+  if (fallback) {
+    order.fallback[word] |= bit;
+    return;
+  }
+  const cell = chunk.visibilityCell;
+  if (!cell) return;
+  let mask = order.masks.get(cell);
+  if (!mask) order.masks.set(cell, (mask = []));
+  const last = mask.length - 1;
+  if (mask[last - 1] === word) mask[last] |= bit;
+  else mask.push(word, bit);
+}
+
 export interface StreetWorldVisibilityIndexHotMethods {
   paintMinimap(
     ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D,
@@ -28,34 +74,27 @@ export const streetWorldVisibilityIndexHot: StreetWorldVisibilityIndexHotMethods
       top = y + span / 2;
     ctx.fillStyle = "#161f2b";
     ctx.fillRect(0, 0, width, height);
-    const colors = {
-      terrain: "#3a4943",
-      water: "#234d61",
-      road: "#969080",
-      structure: "#6d6776",
-    } as const;
-    const boxes: Record<keyof typeof colors, Bounds[]> = {
-      terrain: [],
-      water: [],
-      road: [],
-      structure: [],
-    };
-    for (const { mesh, bounds } of this.chunks.values()) {
-      const { kind } = mesh;
-      if (
-        (kind !== "terrain" && kind !== "water" && kind !== "road" && kind !== "structure") ||
-        mesh.replaces ||
-        mesh.visualOnly
-      )
-        continue;
-      const [x0, y0, , x1, y1] = bounds;
-      if (x0 > left + span || x1 < left || y0 > top || y1 < top - span) continue;
-      if (kind !== "terrain" && Math.min(x1 - x0, y1 - y0) > span / 2) continue;
-      boxes[kind].push(bounds);
+    // Build only for the geometric minimap. Streaming keeps the four layers
+    // current so HUD updates can skip all unrelated mesh and material data.
+    if (!this.minimapLayers) {
+      this.minimapLayers = {
+        terrain: new Map(),
+        water: new Map(),
+        road: new Map(),
+        structure: new Map(),
+      };
+      for (const chunk of this.chunks.values())
+        minimapLayer(this.minimapLayers, chunk)?.set(chunk, chunk.bounds);
     }
     for (const kind of ["terrain", "water", "road", "structure"] as const) {
-      ctx.fillStyle = colors[kind];
-      for (const [x0, y0, , x1, y1] of boxes[kind]) {
+      ctx.fillStyle = minimapColors[kind];
+      for (const bounds of this.minimapLayers[kind].values()) {
+        const x0 = bounds[0],
+          y0 = bounds[1],
+          x1 = bounds[3],
+          y1 = bounds[4];
+        if (x0 > left + span || x1 < left || y0 > top || y1 < top - span) continue;
+        if (kind !== "terrain" && Math.min(x1 - x0, y1 - y0) > span / 2) continue;
         ctx.fillRect(
           ((x0 - left) * width) / span,
           ((top - y1) * height) / span,
@@ -69,7 +108,9 @@ export const streetWorldVisibilityIndexHot: StreetWorldVisibilityIndexHotMethods
   addVisibilityCell(chunk: Chunk) {
     const { mesh, bounds } = chunk,
       [left, bottom, , right, top] = bounds;
-    this.visibilityOrder = undefined;
+    if (this.minimapLayers) minimapLayer(this.minimapLayers, chunk)?.set(chunk, bounds);
+    if (!mesh.overview && (mesh.kind === "terrain" || mesh.kind === "road"))
+      this.shadowFloorBounds.add(bounds);
     if (mesh.kind === "collision") return;
     // Packed batches span large areas, but their tiles share many spatial
     // cells with other models. Keep tile order and enclose every footprint.
@@ -97,6 +138,7 @@ export const streetWorldVisibilityIndexHot: StreetWorldVisibilityIndexHotMethods
     }
     if (right - left > 192 || top - bottom > 192) {
       this.visibilityFallback.add(chunk);
+      if (this.visibilityOrder) appendVisibilityChunk(this.visibilityOrder, chunk, true);
       return;
     }
     const key = `${Math.floor((left + right) / 192)},${Math.floor((bottom + top) / 192)}`;
@@ -126,12 +168,16 @@ export const streetWorldVisibilityIndexHot: StreetWorldVisibilityIndexHotMethods
     chunk.visibilityCell = cell;
     // Terrain has a separate frustum. Interior tracking runs even when the
     // owning chunk is outside the view.
-    if (mesh.kind === "terrain" || mesh.interior) this.visibilityFallback.add(chunk);
+    const fallback = mesh.kind === "terrain" || Boolean(mesh.interior);
+    if (fallback) this.visibilityFallback.add(chunk);
     else cell.drawCandidateCount++;
+    if (this.visibilityOrder) appendVisibilityChunk(this.visibilityOrder, chunk, fallback);
   },
 
   removeVisibilityCell(chunk: Chunk) {
     this.visibilityOrder = undefined;
+    if (this.minimapLayers) minimapLayer(this.minimapLayers, chunk)?.delete(chunk);
+    this.shadowFloorBounds.delete(chunk.bounds);
     if (chunk.packedTileCells)
       for (const cell of chunk.packedTileCells)
         if (!--cell.count) this.packedTileCells.delete(cell.key);
@@ -145,32 +191,16 @@ export const streetWorldVisibilityIndexHot: StreetWorldVisibilityIndexHotMethods
 
   visibilityCandidates() {
     if (!this.visibilityOrder) {
-      const chunks = [...this.chunks.values()];
-      const fallback = new Uint32Array(Math.ceil(chunks.length / 32));
-      const masks = new Map<VisibilityCell, number[]>();
-      for (let ordinal = 0; ordinal < chunks.length; ordinal++) {
-        const chunk = chunks[ordinal];
-        const word = ordinal >>> 5;
-        const bit = 1 << (ordinal & 31);
-        if (this.visibilityFallback.has(chunk)) {
-          fallback[word] |= bit;
-          continue;
-        }
-        const cell = chunk.visibilityCell;
-        if (!cell) continue;
-        let mask = masks.get(cell);
-        if (!mask) masks.set(cell, (mask = []));
-        const last = mask.length - 1;
-        if (mask[last - 1] === word) mask[last] |= bit;
-        else mask.push(word, bit);
-      }
+      const words = Math.ceil(this.chunks.size / 32);
       this.visibilityOrder = {
-        chunks,
-        masks,
-        fallback,
-        candidates: new Uint32Array(fallback.length),
+        chunks: [],
+        masks: new Map<VisibilityCell, number[]>(),
+        fallback: new Uint32Array(words),
+        candidates: new Uint32Array(words),
         selected: [],
       };
+      for (const chunk of this.chunks.values())
+        appendVisibilityChunk(this.visibilityOrder, chunk, this.visibilityFallback.has(chunk));
     }
     const { chunks, masks, fallback, candidates, selected } = this.visibilityOrder;
     candidates.set(fallback);

@@ -1,5 +1,5 @@
 import type { StreetChunk } from "../assets/street-mesh";
-import { streetWaterMaterial } from "./street-water-constants";
+import { streetCoarseCoast, streetWaterMaterial } from "./street-water-constants";
 import type { StreetWaterHeightTile } from "./street-water-height-atlas.disk";
 
 type CoarseOcean = {
@@ -142,6 +142,40 @@ function connectFineShoreline(
   };
 }
 
+type ConnectedShore = NonNullable<ReturnType<typeof connectFineShoreline>>;
+
+// Preserve the full-resolution flood fill. A canal can reach the ocean via
+// a passage narrower than one coarse sample. Keep the same world positions
+// for the retained heights and the same unknown markers over archive holes.
+function reduceConnectedShore(
+  fine: ConnectedShore,
+  cutoff: number,
+  metersPerUnit: number,
+): ConnectedShore {
+  const step = streetCoarseCoast.sampleStride;
+  const width = Math.ceil(fine.width / step),
+    height = Math.ceil(fine.height / step);
+  const raw = new Uint16Array(width * height);
+  const connected = new Uint8Array(raw.length);
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const sample = (y * fine.width + x) * step;
+      raw[y * width + x] = fine.raw[sample];
+      connected[y * width + x] = fine.connected[sample];
+    }
+  return {
+    raw,
+    connected,
+    width,
+    height,
+    west: fine.west,
+    north: fine.north,
+    stepX: fine.stepX * step,
+    stepY: fine.stepY * step,
+    depth: (i) => (cutoff - raw[i]) * metersPerUnit,
+  };
+}
+
 /** Fill only the connected fine-water portion that the existing overview mesh leaves uncovered. */
 export function buildStreetOceanShoreline(
   id: string,
@@ -154,18 +188,53 @@ export function buildStreetOceanShoreline(
   landCuts?: OverviewShoreCuts,
   surfaceMeters = 0,
   lowMeters = surfaceMeters,
+  reduced?: { minimumTriangles: number; cuts: OverviewShoreCuts },
+): StreetChunk | undefined {
+  // Dry land and new water share the nominal datum only when built as a pair.
+  const cutoff = datum + (surfaceMeters - (landCuts ? 0 : minimumDepth)) / metersPerUnit;
+  const connectedFine = tiles.length
+    ? connectFineShoreline(tiles, coarse, cutoff, metersPerUnit)
+    : undefined;
+  const mesh = shoreMesh(
+    id,
+    coarse,
+    tile,
+    connectedFine,
+    minimumDepth,
+    landCuts,
+    surfaceMeters,
+    lowMeters,
+  );
+  if (mesh && connectedFine && reduced && mesh.indices.length >= reduced.minimumTriangles * 3) {
+    const grid = reduceConnectedShore(connectedFine, cutoff, metersPerUnit);
+    const low = shoreMesh(
+      id,
+      coarse,
+      tile,
+      grid,
+      minimumDepth,
+      reduced.cuts,
+      surfaceMeters,
+      lowMeters,
+    );
+    if (low && low.indices.length < mesh.indices.length && (landCuts?.size || !reduced.cuts.size))
+      mesh.coarseCoast = low;
+  }
+  return mesh;
+}
+
+function shoreMesh(
+  id: string,
+  coarse: CoarseOcean,
+  tile: OceanTile,
+  connectedFine: ConnectedShore | undefined,
+  minimumDepth: number,
+  landCuts: OverviewShoreCuts | undefined,
+  surfaceMeters: number,
+  lowMeters: number,
 ): StreetChunk | undefined {
   const range = surfaceMeters - lowMeters;
-  // Dry land and new water share the nominal datum only when built as a pair.
   const surfaceCutoff = landCuts ? 0 : minimumDepth;
-  const connectedFine = tiles.length
-    ? connectFineShoreline(
-        tiles,
-        coarse,
-        datum + (surfaceMeters - surfaceCutoff) / metersPerUnit,
-        metersPerUnit,
-      )
-    : undefined;
   if (!connectedFine && !range) return;
   const { origin, x0, x1, y0, y1 } = tile;
   const vertices: number[] = [],

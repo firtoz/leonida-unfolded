@@ -1,14 +1,15 @@
 import { streetDrawPass } from "./street-draw-order-constants";
 import { prepareStreetTextureDemand } from "../streaming/street-texture-demand";
-import {
-  streetAffineInstanceLayout,
-  streetRigidInstanceLayout,
-  streetTileVisibilityLayout,
-} from "./street-instance-layout";
+import { streetAffineInstanceLayout } from "./street-instance-layout";
 import { streetDrawColorRoute } from "../materials/street-material-constants";
 import type { StreetChunk } from "../assets/street-mesh";
 import { emptyBounds, extendBounds, type Bounds } from "../../map/native-spatial";
 import { dynamicTerrainPrefix } from "../terrain/street-terrain-material";
+import {
+  packStreetTiles,
+  prepareStreetLocalGeometry,
+  restoreStreetTiles,
+} from "../streaming/street-local-geometry";
 import { streetFrustum } from "../streaming/street-priority";
 import {
   authoredLodParent,
@@ -55,25 +56,13 @@ export interface StreetWorldSceneMethods {
 export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> = {
   locate(mesh: StreetChunk): Chunk {
     const [dx, dy, dz] = mesh.origin.map((value, i) => value - this.origin[i]);
-    const { vertices, bounds, instances } = mesh;
-    const positions = instances?.poses ?? vertices,
-      stride = instances?.affine
-        ? streetAffineInstanceLayout.strideFloats
-        : instances
-          ? streetRigidInstanceLayout.strideFloats
-          : 4;
-    for (let i = 0; i < positions.length; i += stride) {
-      positions[i] += dx;
-      positions[i + 1] += dy;
-      positions[i + 2] += dz;
-    }
-    const collision = mesh.collision?.vertices;
-    if (collision)
-      for (let i = 0; i < collision.length; i += 3) {
-        collision[i] += dx;
-        collision[i + 1] += dy;
-        collision[i + 2] += dz;
-      }
+    const { bounds, instances } = mesh;
+    const geometry = prepareStreetLocalGeometry(mesh, this.origin);
+    if (mesh.localGeometry && geometry !== mesh.localGeometry) mesh.localGeometry = geometry;
+    // A transfer can arrive after the world origin changed. The coast LOD
+    // shares the owner's transform but has an independent vertex buffer.
+    if (mesh.coarseCoast)
+      mesh.coarseCoast.localGeometry = prepareStreetLocalGeometry(mesh.coarseCoast, this.origin);
     const local = ([x0, y0, z0, x1, y1, z1]: Bounds): Bounds => [
       x0 + dx,
       y0 + dy,
@@ -99,21 +88,9 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       const dynamicPage = span.texture?.startsWith(dynamicTerrainPrefix) ? span.texture : undefined;
       const blendPage = span.terrain?.sectorBlendPage;
       const closePage = span.terrain?.sectorPage;
-      let terrainBounds = span.textureBounds && local(span.textureBounds);
-      if (!instances && mesh.kind === "terrain" && span.count && (span.terrain || dynamicPage)) {
-        // Projected texture bounds can cover a whole part, including triangles
-        // assigned to another material. Rank the work against this draw's mesh.
-        const bounds = emptyBounds();
-        for (let at = span.first; at < span.first + span.count; at++) {
-          const vertex = mesh.indices[at] * 4;
-          for (let axis = 0; axis < 3; axis++) {
-            bounds[axis] = Math.min(bounds[axis], vertices[vertex + axis]);
-            bounds[axis + 3] = Math.max(bounds[axis + 3], vertices[vertex + axis]);
-          }
-        }
-        terrainBounds = bounds;
-        if (spanBounds) spanBounds[index] = bounds;
-      }
+      const tight = geometry.terrainBounds?.[index];
+      const terrainBounds = tight ?? (span.textureBounds && local(span.textureBounds));
+      if (tight && spanBounds) spanBounds[index] = tight;
       if (terrainBounds) {
         if (dynamicPage) (textureBounds ??= []).push([dynamicPage, terrainBounds]);
         if (blendPage) (textureBounds ??= []).push([blendPage, terrainBounds]);
@@ -145,17 +122,7 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
     const tiles = instances?.tiles?.map((tile) => ({ ...tile, bounds: local(tile.bounds) }));
     // Walk a contiguous list during culling. Keep the original tile objects
     // for the independent texture, shadow, and placement queries.
-    const { stride: tileStride, first: tileFirst, count: tileCount } = streetTileVisibilityLayout;
-    const visibilityTiles = tiles && new Float64Array(tiles.length * tileStride);
-    if (tiles && visibilityTiles) {
-      for (let i = 0; i < tiles.length; i++) {
-        const { first, count, bounds } = tiles[i];
-        const offset = i * tileStride;
-        visibilityTiles.set(bounds, offset);
-        visibilityTiles[offset + tileFirst] = first;
-        visibilityTiles[offset + tileCount] = count;
-      }
-    }
+    const visibilityTiles = tiles && packStreetTiles(tiles);
     let fullTileRange: Chunk["fullTileRange"];
     if (tiles && tiles.length > 1 && (mesh.kind !== "prop" || instances?.affine)) {
       const bounds = emptyBounds();
@@ -357,7 +324,6 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
     lane: "region" | "vegetation" | "interior" = "region",
   ) {
     if (this.occlusionReview) this.occlusionRevision++;
-    if (wanted !== null) this.visibilityPlan = undefined;
     const camera = this.streamCamera,
       inView = camera && streetFrustum(camera, 1.18);
     let redraw = wanted !== null;
@@ -365,6 +331,7 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       const previous = this.chunks.get(mesh.id);
       if (mesh.foregroundPreview && previous) continue;
       this.pendingBoxes.delete(mesh.id);
+      if (mesh.instances?.tileData) restoreStreetTiles(mesh.instances);
       // Packed selections can be refreshed by a turn or nearby cell change
       // even when this group's authored instances are identical.
       if (previous && samePackedFoliage(previous.mesh, mesh, this.origin)) continue;
@@ -408,7 +375,11 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
             (inView(chunk.bounds, horizon) || (!!previous && inView(previous.bounds, horizon))));
       }
     }
-    if (lane === "region" && wanted !== null && this.loading) redraw = true;
+    if (lane === "region" && wanted !== null && this.loading) {
+      // Reconsider fallback coverage once all of the region has arrived.
+      this.visibilityPlan = undefined;
+      redraw = true;
+    }
     if (redraw) this.textureSelectionDirty = true;
     if (wanted === null) return redraw;
     if (lane === "region") {
@@ -441,6 +412,7 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       this.collision.delete(chunk);
       this.removeVisibilityCell(chunk);
       this.installedMaterials?.remove(chunk);
+      this.visibilityPlan = undefined;
       this.chunks.delete(key);
       this.chunkRevision++;
       this.webgpuPreview?.removeFoliageCoverage(key);

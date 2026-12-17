@@ -30,6 +30,7 @@ import {
   streetWebgpuDepthFormat,
   streetWebgpuVertexLayout,
 } from "./street-webgpu-constants";
+import { streetWebgpuStartupCompiler } from "./street-webgpu-startup";
 import {
   streetWebgpuAffineVertexBuffer,
   streetWebgpuRigidVertexBuffer,
@@ -91,6 +92,7 @@ type Geometry = {
   poses?: GPUBuffer;
 };
 type Draw = StreetWebgpuWaterDraw<Geometry>;
+type WaterCommands = { depth: GPURenderBundle; color: GPURenderBundle };
 type InstanceMode = "ordinary" | "rigid" | "affine";
 type SampledTexture = { texture: GPUTexture; view: GPUTextureView };
 type FrameBindings = {
@@ -221,6 +223,7 @@ export class StreetWebgpuWater {
     shadowLayout: GPUBindGroupLayout | undefined,
     coverageEnabled: boolean,
     roughness?: StreetWebgpuWaterMoments,
+    compilePipeline = streetWebgpuStartupCompiler(device),
   ) {
     const momentBindings = streetWaterRoughness.bindings;
     const layout = device.createBindGroupLayout({
@@ -369,9 +372,44 @@ export class StreetWebgpuWater {
     });
     const descriptors = new Map<GPURenderPipeline, GPURenderPipelineDescriptor>();
     const compile = async (description: GPURenderPipelineDescriptor) => {
-      const compiled = await device.createRenderPipelineAsync(description);
+      const compiled = await compilePipeline(description);
       descriptors.set(compiled, description);
       return compiled;
+    };
+    // These four variants occur as soon as the first inland and overview
+    // tiles overlap. Compiling the depth and colour passes during a draw
+    // can block the queue for hundreds of milliseconds.
+    const variants = new Map<string, GPURenderPipeline>();
+    const variantKey = (
+      mode: InstanceMode,
+      shade: boolean,
+      clipped: boolean,
+      covered: boolean,
+      archiveMedium: boolean,
+      ownership: boolean,
+      pauseMapDepth: boolean,
+    ) => `${mode}:${shade}:${clipped}:${covered}:${archiveMedium}:${ownership}:${pauseMapDepth}`;
+    const warm = async ({
+      shade,
+      archiveMedium = false,
+      ownership = false,
+      pauseMapDepth = false,
+    }: {
+      shade: boolean;
+      archiveMedium?: boolean;
+      ownership?: boolean;
+      pauseMapDepth?: boolean;
+    }) => {
+      const settings = [
+        "ordinary",
+        shade,
+        false,
+        false,
+        archiveMedium,
+        ownership,
+        pauseMapDepth,
+      ] as const;
+      variants.set(variantKey(...settings), await compile(descriptor(...settings)));
     };
     const [pipelines, copy] = await Promise.all([
       Promise.all(
@@ -384,9 +422,12 @@ export class StreetWebgpuWater {
         ),
       ),
       depthCopy,
+      warm({ shade: true, pauseMapDepth: true }),
+      warm({ shade: false, ownership: true }),
+      warm({ shade: true, ownership: true, pauseMapDepth: true }),
+      warm({ shade: true, archiveMedium: true }),
     ]);
-    const ordinary = new Map(pipelines),
-      variants = new Map<string, GPURenderPipeline>();
+    const ordinary = new Map(pipelines);
     const pipeline = (
       mode: InstanceMode,
       shade: boolean,
@@ -398,7 +439,15 @@ export class StreetWebgpuWater {
     ) => {
       if (!clipped && !covered && !archiveMedium && !ownership && !pauseMapDepth)
         return ordinary.get(mode)![Number(shade)];
-      const key = `${mode}:${shade}:${clipped}:${covered}:${archiveMedium}:${ownership}:${pauseMapDepth}`;
+      const key = variantKey(
+        mode,
+        shade,
+        clipped,
+        covered,
+        archiveMedium,
+        ownership,
+        pauseMapDepth,
+      );
       let result = variants.get(key);
       if (!result) {
         const description = descriptor(
@@ -776,6 +825,7 @@ export class StreetWebgpuWater {
     frame: WaterFrame,
     draws: readonly Draw[],
     generateMips: WaterMipEncoder,
+    retained?: WeakMap<GPUBindGroup, WaterCommands>,
   ) {
     const phase = frame.oceanPhase;
     if (this.ocean && phase?.computation) {
@@ -802,25 +852,44 @@ export class StreetWebgpuWater {
       stencilLoadOp: "load",
       stencilStoreOp: "store",
     } as const;
-    const admitted = this.ownership.prepare(draws, frame.origin);
+    // Retained draws are the admitted set from this exact selection. The
+    // ocean phase, sky and refraction can still change the input group.
+    const admitted = retained ? draws : this.ownership.prepare(draws, frame.origin);
+    let commands = retained?.get(group);
+    if (retained && !commands) {
+      const record = (shade: boolean) => {
+        const bundle = this.device.createRenderBundleEncoder({
+          colorFormats: shade ? [frame.color.format] : [],
+          depthStencilFormat: frame.depth.format,
+          depthReadOnly: shade,
+        });
+        this.encode(bundle, frame, group, admitted, shade);
+        return bundle.finish();
+      };
+      commands = { depth: record(false), color: record(true) };
+      retained.set(group, commands);
+    }
     const depth = encoder.beginRenderPass({
       label: "Setup · Water depth",
       colorAttachments: [],
       depthStencilAttachment: { ...attach, depthLoadOp: "load", depthStoreOp: "store" },
     });
-    this.encode(depth, frame, group, admitted, false);
+    if (commands) depth.executeBundles([commands.depth]);
+    else this.encode(depth, frame, group, admitted, false);
     depth.end();
     const color = encoder.beginRenderPass({
       label: "Scene · Water surface",
       colorAttachments: [{ view: frame.color.createView(), loadOp: "load", storeOp: "store" }],
       depthStencilAttachment: { ...attach, depthReadOnly: true },
     });
-    this.encode(color, frame, group, admitted, true);
+    color.setStencilReference(0);
+    if (commands) color.executeBundles([commands.color]);
+    else this.encode(color, frame, group, admitted, true);
     return { pass: color, draws: admitted };
   }
 
   private encode(
-    pass: GPURenderPassEncoder,
+    pass: GPURenderPassEncoder | GPURenderBundleEncoder,
     frame: WaterFrame,
     group: GPUBindGroup,
     draws: readonly Draw[],
@@ -830,7 +899,6 @@ export class StreetWebgpuWater {
     pass.setBindGroup(2, group);
     if (shade && frame.shadowGroup)
       pass.setBindGroup(streetWebgpuShadowBindGroup, frame.shadowGroup);
-    if (shade) pass.setStencilReference(0);
     let pipeline: GPURenderPipeline | undefined,
       last: Geometry | undefined,
       cameraGroup = frame.cameraGroup,

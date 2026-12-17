@@ -2,7 +2,11 @@ import { readResources, type Archive } from "../../archives/archive.disk";
 import { inflate, view } from "../../archives/archive";
 import { emptyBounds, type Bounds } from "../../map/native-spatial";
 import type { InstanceTile, StreetChunk } from "../assets/street-mesh";
-import { plantLevelSettings } from "./street-plant-level-constants";
+import {
+  detailedWoodyMinimumIndices,
+  plantLevelSettings,
+  vegetationTileMeters,
+} from "./street-plant-level-constants";
 import { streetBudgets } from "../streaming/street-capacity";
 import { streetGeometryStreaming } from "../streaming/street-streaming-constants";
 import {
@@ -1074,6 +1078,7 @@ export async function placeVegetation(
   sampleLimit?: number,
   authoredDistance = true,
   scaleHeightOnly = false,
+  fineVisibility = false,
 ): Promise<StreetChunk> {
   const [, , , count, grass] = batch;
   const { data, low, high, scaleMin, scaleMax, stride, packedRange } = await readVegetationBatch(
@@ -1092,7 +1097,13 @@ export async function placeVegetation(
   >();
   // Spread the budget across the full authored batch, keeping the same instances as the camera moves.
   const samples = Math.min(count, sampleLimit ?? (grass ? 256 : 512));
-  const tileSize = grass ? (radius > grassDrawRadius ? 24 : 8) : 32;
+  const tileSize = grass
+    ? radius > grassDrawRadius
+      ? vegetationTileMeters.distantGrass
+      : vegetationTileMeters.grass
+    : fineVisibility && mesh.indices.length > detailedWoodyMinimumIndices
+      ? vegetationTileMeters.detailedWoody
+      : vegetationTileMeters.woody;
   const keyedAffine = !grass && batch[12] !== undefined;
   // Only the WebGPU tiered geometry uses the fourth extras component for
   // the fade offset. Other geometry keeps its existing tint discriminator.

@@ -1,4 +1,5 @@
 import { TemporalResolve } from "./street-webgpu-temporal.hot";
+import { createTemporalPipeline } from "./street-webgpu-temporal";
 import type { StreetWebgpuAntialiasing } from "./street-webgpu-quality";
 
 type EnabledAntialiasing = Exclude<StreetWebgpuAntialiasing, "off">;
@@ -140,25 +141,40 @@ export class StreetWebgpuAntialiasingPass {
   temporal?: TemporalResolve;
   private texture?: GPUTexture;
   private group?: GPUBindGroup;
-  private readonly layout: GPUBindGroupLayout;
-  private readonly pipelineLayout: GPUPipelineLayout;
-  private readonly module: GPUShaderModule;
   private readonly sampler: GPUSampler;
-  private readonly pipelines = new Map<EnabledAntialiasing, GPURenderPipeline>();
 
-  constructor(
+  private constructor(
     private readonly device: GPUDevice,
     private readonly format: GPUTextureFormat,
+    private readonly layout: GPUBindGroupLayout,
+    private readonly pipelines: Record<EnabledAntialiasing, GPURenderPipeline>,
   ) {
-    this.layout = device.createBindGroupLayout({
+    this.sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
+  }
+
+  // Only the textures and their bindings depend on the render size.
+  static async create(device: GPUDevice, format: GPUTextureFormat) {
+    const layout = device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: {} },
         { binding: 1, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
       ],
     });
-    this.pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.layout] });
-    this.module = device.createShaderModule({ label: "Explore antialiasing", code: shader });
-    this.sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const module = device.createShaderModule({ label: "Explore antialiasing", code: shader });
+    const spatial = (mode: "fast" | "high") =>
+      device.createRenderPipelineAsync({
+        label: `Explore antialiasing (${mode})`,
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: "fullscreen" },
+        fragment: { module, entryPoint: mode, targets: [{ format }] },
+      });
+    const [fast, high, temporal] = await Promise.all([
+      spatial("fast"),
+      spatial("high"),
+      createTemporalPipeline(device, format),
+    ]);
+    return new StreetWebgpuAntialiasingPass(device, format, layout, { fast, high, temporal });
   }
 
   target(width: number, height: number) {
@@ -185,16 +201,6 @@ export class StreetWebgpuAntialiasingPass {
 
   paint(encoder: GPUCommandEncoder, destination: GPUTexture, mode: EnabledAntialiasing) {
     if (mode === "temporal") return this.temporal!.paint(encoder, destination);
-    let pipeline = this.pipelines.get(mode);
-    if (!pipeline) {
-      pipeline = this.device.createRenderPipeline({
-        label: `Explore antialiasing (${mode})`,
-        layout: this.pipelineLayout,
-        vertex: { module: this.module, entryPoint: "fullscreen" },
-        fragment: { module: this.module, entryPoint: mode, targets: [{ format: this.format }] },
-      });
-      this.pipelines.set(mode, pipeline);
-    }
     const pass = encoder.beginRenderPass({
       label: "Setup · Antialiasing resolve",
       colorAttachments: [
@@ -206,14 +212,20 @@ export class StreetWebgpuAntialiasingPass {
         },
       ],
     });
-    pass.setPipeline(pipeline);
+    pass.setPipeline(this.pipelines[mode]);
     pass.setBindGroup(0, this.group!);
     pass.draw(3);
     pass.end();
   }
 
   setTemporal(enabled: boolean, depth: GPUTexture) {
-    if (enabled) this.temporal ??= new TemporalResolve(this.device, this.texture!, depth);
+    if (enabled)
+      this.temporal ??= new TemporalResolve(
+        this.device,
+        this.texture!,
+        depth,
+        this.pipelines.temporal,
+      );
     else if (this.temporal) {
       this.temporal.destroy();
       this.temporal = undefined;

@@ -17,7 +17,11 @@ import {
 } from "./street-webgpu-shadow-selection.hot";
 import type { GpuGeometry } from "./street-webgpu-resources";
 import { streetWebgpuCanopyShadowShader } from "./street-webgpu-canopy-shadow";
-import { streetWebgpuStartupBatch, type StreetWebgpuStartup } from "./street-webgpu-startup";
+import {
+  streetWebgpuStartupBatch,
+  streetWebgpuStartupCompiler,
+  type StreetWebgpuStartup,
+} from "./street-webgpu-startup";
 import { motionFieldLayout, type StreetWebgpuMotionField } from "./street-webgpu-motion-field";
 import { branchWindShader } from "./street-webgpu-branch-wind";
 import {
@@ -551,6 +555,7 @@ export class StreetWebgpuShadows {
     overheadOcclusion = false,
     terrainLipShadows = false,
     onStartup?: (progress: StreetWebgpuStartup) => void,
+    compilePipeline = streetWebgpuStartupCompiler(device),
   ) {
     const shadows = streetWebgpuStartupBatch("Compiling shadow shaders", onStartup);
     const projectionLayout = device.createBindGroupLayout({
@@ -626,7 +631,7 @@ export class StreetWebgpuShadows {
       depthBias: streetShadowMap.depthBias,
       depthBiasSlopeScale: streetShadowMap.slopeBias,
     };
-    const canopy = device.createRenderPipelineAsync({
+    const canopy = compilePipeline({
       label: "Explore canopy reprojected shadow depth",
       layout: castLayout,
       vertex: {
@@ -669,7 +674,7 @@ export class StreetWebgpuShadows {
         if (instances) buffers.push(instances);
         if (mode === "affineNormal") buffers.push(streetWebgpuCanopyShapeBuffer);
         const build = (cutoff?: number) =>
-          device.createRenderPipelineAsync({
+          compilePipeline({
             label: `Explore ${mode} shadow ${cutoff ? "cutout" : "depth"}`,
             layout: cutoff ? castLayout : opaqueLayout,
             vertex: { module, entryPoint: mode, buffers },

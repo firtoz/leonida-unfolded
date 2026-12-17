@@ -2,14 +2,23 @@ import { streetPipelineClock, streetRendererTrace } from "../inspection/street-p
 import { streetRigidInstanceLayout, streetTileVisibilityLayout } from "./street-instance-layout";
 import { skylineCoverageBits } from "./street-stencil-constants";
 import type { StreetWebgpuPreview } from "../webgpu/street-webgpu-preview";
+import {
+  streetWebgpuAerialDetail,
+  streetWebgpuInteractiveRanges,
+  streetWebgpuSelectionBudget,
+  streetWebgpuOverloadRange,
+} from "../webgpu/street-webgpu-constants";
+import type { StreetInteractiveRange } from "../webgpu/street-webgpu-selection-budget.hot";
+import { streetProjection } from "../view/street-destination";
+import { streetSelectionView } from "./street-world-preparation.hot";
+import { interiorOpenings, StreetInteriorProjection } from "./street-interior-projection.hot";
 import type { InstanceTile, StreetChunk } from "../assets/street-mesh";
-import { aerialSkylineRadius } from "./street-grid";
+import { aerialSkylineRadius, overviewTerrainRadius, streetTerrainTileSize } from "./street-grid";
 import type { Bounds } from "../../map/native-spatial";
 import {
   matchPlacedCanopyOrdinals,
   sameVegetationAffinesByOrdinal,
   uncoveredVegetationRanges,
-  vegetationDistance,
 } from "../foliage/street-vegetation";
 import {
   streetDistance,
@@ -59,7 +68,7 @@ export function buildAttachedLodFamilies(chunks: Iterable<Chunk>) {
     const { mesh } = chunk,
       lod = mesh.placementLod;
     if (!lod) continue;
-    const key = `${lod.map}:${lod.ordinal}`;
+    const key = chunk.visibilityPlacement?.key ?? `${lod.map}:${lod.ordinal}`;
     attached.set(key, attached.has(key) ? null : chunk);
     if (!mesh.instances && lod.distance && roadBridgeDrawable(mesh.modelName ?? ""))
       bridgeIds.set(key, bridgeIds.has(key) ? null : chunk);
@@ -74,14 +83,15 @@ export function buildAttachedLodFamilies(chunks: Iterable<Chunk>) {
     for (const child of ids.values()) {
       const link = child?.mesh.placementLod;
       if (!child || !link?.parent) continue;
-      const parent = ids.get(link.parent.join(":")),
+      const parentKey = child.visibilityPlacement?.parentKey ?? link.parent.join(":");
+      const parent = ids.get(parentKey),
         parentLink = parent?.mesh.placementLod;
       if (!parent || !parentLink?.children || link.level >= parentLink.level) continue;
       if (
         families === bridges &&
         child.mesh.kind === "road" &&
-        attached.get(`${link.map}:${link.ordinal}`) === child &&
-        attached.get(link.parent.join(":")) === parent
+        attached.get(child.visibilityPlacement?.key ?? `${link.map}:${link.ordinal}`) === child &&
+        attached.get(parentKey) === parent
       )
         bridgeCoverageParents.set(child, parent);
       if (families === skyline && (child.mesh.kind !== "skyline" || parentLink.children <= 1))
@@ -96,6 +106,9 @@ export function buildAttachedLodFamilies(chunks: Iterable<Chunk>) {
 
 type StreetVisibilityInputs = {
   detail: StreetWebgpuPreview | undefined;
+  interactiveRange?: StreetInteractiveRange;
+  terrainBaseReady: (chunk: Chunk) => boolean;
+  terrainOverviewReady: (chunk: Chunk) => boolean;
   origin: readonly [number, number, number];
   flightTerrain: boolean;
   pass: number;
@@ -132,6 +145,20 @@ function hasUncoveredPose(
 
 // Texture planning and streaming only need to know whether a batch contributes.
 // Try the previous visible tile first. Its visibility is always tested anew.
+// Radius is horizontal and inclusive. Most tiles in a moving tree group
+// are out of range, so reject them before testing the frustum planes.
+function withinTileRadius(
+  bounds: ArrayLike<number>,
+  offset: number,
+  x: number,
+  y: number,
+  radius: number,
+) {
+  const dx = Math.max(bounds[offset] - x, 0, x - bounds[offset + 3]);
+  const dy = Math.max(bounds[offset + 1] - y, 0, y - bounds[offset + 4]);
+  return dx * dx + dy * dy <= radius * radius;
+}
+
 function hasVisibleTile(
   chunk: Chunk,
   view: CanopyView,
@@ -146,10 +173,7 @@ function hasVisibleTile(
   const frustum = chunk.parentCanopy ? view.regular! : view.frustum;
   let at = card.witness;
   for (let i = 0; i < data.length; i += stride) {
-    if (
-      frustum.visibleTile(data, horizon, at) &&
-      vegetationDistance(x, y, data[at], data[at + 1], data[at + 3], data[at + 4]) <= radius
-    ) {
+    if (withinTileRadius(data, at, x, y, radius) && frustum.visibleTile(data, horizon, at)) {
       const { first, count } = streetTileVisibilityLayout;
       if (!covered || hasUncoveredPose(chunk, data[at + first], data[at + count], covered)) {
         card.witness = at;
@@ -194,8 +218,8 @@ export class StreetCanopyTiles {
   includesTile({ bounds, first, count }: InstanceTile) {
     const { frustum, regular, x, y } = this.view;
     return (
+      withinTileRadius(bounds, 0, x, y, this.radius) &&
       (this.parent ? regular! : frustum)(bounds, this.horizon) &&
-      vegetationDistance(x, y, bounds[0], bounds[1], bounds[3], bounds[4]) <= this.radius &&
       (!this.covered || hasUncoveredPose(this.chunk, first, count, this.covered))
     );
   }
@@ -235,7 +259,7 @@ function selectTileRanges(
     const farX = Math.max(Math.abs(bounds[0] - x), Math.abs(bounds[3] - x));
     const farY = Math.max(Math.abs(bounds[1] - y), Math.abs(bounds[4] - y));
     // A batch cut by a frustum plane can still be entirely in range.
-    if (radius !== undefined && Math.hypot(farX, farY) <= radius) radius = undefined;
+    if (radius !== undefined && farX * farX + farY * farY <= radius * radius) radius = undefined;
     if (farX <= horizon && farY <= horizon && radius === undefined && view.contains(bounds))
       return full.ranges;
   }
@@ -250,16 +274,8 @@ function selectTileRanges(
     if (cell && !cell.visible) continue;
     if (!cell || cell.coveredRadius >= cutoff) {
       if (
-        !view.visibleTile(data, horizon, offset) ||
-        (radius !== undefined &&
-          vegetationDistance(
-            x,
-            y,
-            data[offset],
-            data[offset + 1],
-            data[offset + 3],
-            data[offset + 4],
-          ) > radius)
+        (radius !== undefined && !withinTileRadius(data, offset, x, y, radius)) ||
+        !view.visibleTile(data, horizon, offset)
       )
         continue;
     }
@@ -274,6 +290,29 @@ function selectTileRanges(
   return ranges;
 }
 
+const rangeLevels = [...streetWebgpuInteractiveRanges, streetWebgpuOverloadRange];
+const waterRanges = rangeLevels.map((level) => level.water);
+const roadRanges = rangeLevels.map((level) => level.road);
+const treeRanges = rangeLevels.map((level) => level.canopy);
+const foliageRanges = rangeLevels.map((level) => level.foliage);
+const navigationRanges = rangeLevels.map(() => Infinity);
+
+// The mesh and its local bounds are stable for the lifetime of a chunk.
+// Compute its distance limits once, even when the frame budget changes.
+function interactiveRanges(chunk: Chunk, foliage: boolean) {
+  const { visibilityKind: kind, mesh, bounds } = chunk;
+  if (kind === "water") return waterRanges;
+  if (kind === "navigation") return navigationRanges;
+  if (kind === "road") return roadRanges;
+  if (mesh.vegetationLod?.fallback || mesh.packedSlodCenter) return treeRanges;
+  if (foliage) return foliageRanges;
+  const extent = Math.max(bounds[3] - bounds[0], bounds[4] - bounds[1], bounds[5] - bounds[2]);
+  return rangeLevels.map((level) => {
+    const range = kind === "skyline" ? level.skyline : level.object;
+    return Math.min(range.far, Math.max(range.near, extent * range.extents));
+  });
+}
+
 export function selectStreetVisibility(
   camera: StreetStreamView,
   inView: ReturnType<typeof streetFrustum>,
@@ -281,6 +320,9 @@ export function selectStreetVisibility(
   preciseBridgeCoverage: boolean,
   {
     detail,
+    interactiveRange,
+    terrainBaseReady,
+    terrainOverviewReady,
     origin,
     flightTerrain,
     pass,
@@ -303,6 +345,36 @@ export function selectStreetVisibility(
   const bands = detail?.distanceQuality;
   const fixedMeshScale = detail?.meshLodScale ?? 1;
   const fixedFoliageScale = detail?.foliageLodScale ?? 1;
+  const zoom = interactiveRange
+    ? Math.max(
+        1,
+        streetProjection(camera.fov) / streetProjection(streetWebgpuSelectionBudget.zoomFov),
+      )
+    : 1;
+  // High quality extends the interactive range using the existing LOD
+  // multiplier. Removing the limit entirely can leave the GPU vertex-bound
+  // even at minimum resolution. All presets share the emergency limits.
+  const emergency = interactiveRange === streetWebgpuOverloadRange;
+  const meshZoom = emergency ? zoom : zoom * Math.max(1, fixedMeshScale);
+  const foliageZoom = emergency ? zoom : zoom * Math.max(1, fixedFoliageScale);
+  const rangeIndex = interactiveRange ? rangeLevels.indexOf(interactiveRange) : -1;
+  // A street-level sphere eventually misses the ground altogether in flight.
+  // Only expand cheap proxies, and keep the authored range and frustum tests.
+  const altitude = z + origin[2];
+  const footprint =
+    flightTerrain && interactiveRange
+      ? (altitude - streetTerrainTileSize) * interactiveRange.aerialRadiusPerMeter
+      : 0;
+  const aerialRadius =
+    interactiveRange && footprint > interactiveRange.canopy
+      ? Math.min(overviewTerrainRadius, footprint) * zoom
+      : 0;
+  const canopyRadius = interactiveRange
+    ? Math.max(
+        interactiveRange.canopy * foliageZoom,
+        Math.min(aerialRadius, streetWebgpuAerialDetail.canopyMeters * zoom),
+      )
+    : Infinity;
   const visible: Chunk[] = [],
     fallbackTerrain = new Set<Chunk>(),
     aggregateFallback = new Set<Chunk>();
@@ -316,9 +388,13 @@ export function selectStreetVisibility(
   const canopyParents = new Map<string, Chunk | null>();
   const canopyChildren: Chunk[] = [];
   const placedFoliage = new Map<string, Chunk[]>();
-  const terrainInView = streetTerrainFrustum({ ...camera, flightTerrain: flightTerrain });
+  // Retained draws can rotate into the margin before the next selection.
+  // Apply it to the separate terrain and tree planes as well as the meshes.
+  const margin = interactiveRange ? inView.margin : 1;
+  const selection = streetSelectionView(camera);
+  const terrainInView = streetTerrainFrustum({ ...selection, flightTerrain }, margin);
   const instanceRanges = new Map<Chunk, InstanceRange[]>();
-  const packedInView = streetFrustum(camera, 1, camera.farPlane);
+  const packedInView = streetFrustum(selection, margin, camera.farPlane);
   const canopyTiles = cullCanopies ? new Map<Chunk, StreetCanopyTiles>() : undefined;
   const canopyView = { frustum: packedInView, regular: inView, x, y };
   // Only the CPU range builder uses the packed-cell shortcuts.
@@ -347,6 +423,7 @@ export function selectStreetVisibility(
     | undefined;
   const interiorClips = new Map<Chunk, Float32Array>();
   let interiorClipEdges: Float32Array[] | undefined;
+  let interiorProjection: StreetInteriorProjection | undefined;
   const worldCamera = {
     ...camera,
     eye: [x + origin[0], y + origin[1], z + origin[2]] as const,
@@ -369,15 +446,52 @@ export function selectStreetVisibility(
   const chunks = skipped ? candidates() : allChunks;
   for (const collection of [chunks, navigation.values()])
     for (const chunk of collection) {
-      const { visibilityKind: kind, bounds, interior } = chunk;
+      const { visibilityKind: kind, bounds, interior, mesh } = chunk;
       if (kind === "collision") continue;
       const { rangeScale } = chunk;
       const foliage = rangeScale === "vegetation" || rangeScale === "foliage";
       const scaled = foliage || (rangeScale === "mesh" && fixedMeshScale > 1);
-      const distance = bands && scaled ? streetDistance(bounds, camera.eye) : undefined;
+      let distance: number | undefined;
+      // Moving views reject many small objects well inside the streaming
+      // horizon. Check their range before evaluating LOD bands and planes.
+      // Interiors still need camera tracking even outside the frustum.
+      if (interactiveRange && !interior && kind !== "terrain") {
+        const limits = (chunk.visibilityRanges ??= interactiveRanges(chunk, foliage));
+        const range =
+          limits[rangeIndex] * (foliage || mesh.vegetationLod?.fallback ? foliageZoom : meshZoom);
+        if (kind === "water") {
+          // In flight the ocean completes the gaps cut in the overview
+          // terrain. Keep it out to the same horizon as that terrain.
+          const surface = flightTerrain && (mesh.id.startsWith("ocean:") || mesh.pauseMapWater);
+          const radius = surface
+            ? interactiveRange === streetWebgpuOverloadRange
+              ? interactiveRange.overview * zoom
+              : Infinity
+            : range;
+          if (!withinTileRadius(bounds, 0, x, y, radius)) continue;
+        } else {
+          distance = streetDistance(bounds, camera.eye);
+          if (distance > range * range) {
+            if (!aerialRadius) continue;
+            let radius: number;
+            if (mesh.packedSlodCenter || mesh.vegetationLod?.fallback) radius = canopyRadius;
+            else if (kind === "skyline") radius = aerialRadius;
+            else if (
+              kind === "structure" &&
+              mesh.placementLod?.children &&
+              Math.max(bounds[3] - bounds[0], bounds[4] - bounds[1], bounds[5] - bounds[2]) >=
+                streetWebgpuAerialDetail.minimumBuildingExtentMeters
+            )
+              radius = Math.min(aerialRadius, streetHorizon);
+            else continue;
+            if (!withinTileRadius(bounds, 0, x, y, radius)) continue;
+          }
+        }
+      }
+      if (bands && scaled) distance ??= streetDistance(bounds, camera.eye);
       const scale = !scaled
         ? 1
-        : distance !== undefined
+        : bands && distance !== undefined
           ? detail!.modelLodScaleAt(distance, foliage)
           : foliage
             ? fixedFoliageScale
@@ -402,7 +516,25 @@ export function selectStreetVisibility(
         )
           continue;
       } else if (!inView(bounds, horizon)) continue;
-      const { mesh } = chunk;
+      if (interactiveRange && !interior && kind === "terrain") {
+        // Ground coverage below a high flight must not depend on eye height.
+        if (interactiveRange === streetWebgpuOverloadRange) {
+          const range = mesh.overview ? interactiveRange.overview : interactiveRange.terrainBase;
+          if (
+            !withinTileRadius(bounds, 0, x, y, range * zoom) &&
+            (mesh.overview || terrainOverviewReady(chunk))
+          )
+            continue;
+        }
+        if (mesh.replaces && !mesh.overview) {
+          distance ??= streetDistance(bounds, camera.eye);
+          if (
+            distance > (interactiveRange.terrainDetail * meshZoom) ** 2 &&
+            terrainBaseReady(chunk)
+          )
+            continue;
+        }
+      }
       let aggregate = false;
       if (kind === "skyline") {
         const [left, bottom, , right, top] = bounds;
@@ -454,6 +586,14 @@ export function selectStreetVisibility(
             if (inside && scene.lodParent) {
               const exterior = selected.get(0);
               const exteriorClip = exterior && packInteriorClip(exterior);
+              if (interactiveRange && exteriorClip)
+                (interiorProjection ??= new StreetInteriorProjection()).add(
+                  scene,
+                  tracked,
+                  selected,
+                  [0],
+                  exteriorClip,
+                );
               if (!exterior || exteriorClip)
                 (interiorLodRooms ??= new Map()).set(scene.id, {
                   room: tracked.rooms[0],
@@ -467,9 +607,7 @@ export function selectStreetVisibility(
         const key = `${scene.id}:${rooms.join(",")}`;
         let membership = clipsByMembership?.get(key);
         if (!membership) {
-          const openings = (
-            rooms.length ? rooms : [...selected.keys()].filter((room) => room !== 0)
-          ).flatMap((room) => selected.get(room) ?? []);
+          const openings = interiorOpenings(selected, rooms);
           (clipsByMembership ??= new Map()).set(key, (membership = { openings }));
         }
         const { openings } = membership;
@@ -482,17 +620,32 @@ export function selectStreetVisibility(
         if (membership.clip === undefined) {
           membership.clip =
             packInteriorClip(openings) ?? (detail && !rooms.includes(0) ? fullRoomClip : null);
-          if (membership.clip) (interiorClipEdges ??= []).push(membership.clip);
+          if (membership.clip) {
+            (interiorClipEdges ??= []).push(membership.clip);
+            if (interactiveRange)
+              (interiorProjection ??= new StreetInteriorProjection()).add(
+                scene,
+                interiorCamera.get(scene.id)!,
+                selected,
+                rooms,
+                membership.clip,
+              );
+          }
         }
         const clip = membership.clip;
         if (clip) interiorClips.set(chunk, clip);
       }
       const { rigidProp } = chunk;
-      const radius = chunk.tiles
+      let radius = chunk.tiles
         ? mesh.vegetation === undefined
           ? mesh.drawDistance
           : mesh.vegetation * scale
         : undefined;
+      if (interactiveRange && !interior && radius !== undefined) {
+        if (mesh.packedSlodCenter || mesh.vegetationLod?.fallback)
+          radius = Math.min(radius, canopyRadius);
+        else if (foliage) radius = Math.min(radius, interactiveRange.foliage * foliageZoom);
+      }
       if (
         canopyTiles &&
         (chunk.packedCanopy || chunk.parentCanopy) &&
@@ -891,6 +1044,7 @@ export function selectStreetVisibility(
   const indoorFoliage = indoorRooms.length === 1 ? indoorRooms[0] : undefined;
   const plan: VisibilityPlan = {
     camera,
+    interactiveRange,
     indoorFoliage,
     flightTerrain,
     visible,
@@ -912,6 +1066,7 @@ export function selectStreetVisibility(
     placedCanopyReplacements,
     interiorClips,
     interiorLodExteriorClips,
+    interiorProjection,
     interiorClipEdges: interiorLodExteriorClips
       ? [...(interiorClipEdges ?? []), ...interiorLodExteriorClips.values()]
       : interiorClipEdges,

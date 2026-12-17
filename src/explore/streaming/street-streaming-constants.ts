@@ -9,6 +9,10 @@ export const streetSkylineMasts = {
 } as const;
 
 export const streetGeometryStreaming = {
+  // At top speed, replacing a request on each 64 m boundary gives the
+  // worker only 32 ms before even an overview batch becomes obsolete.
+  flightRegionIntervalMilliseconds: 320,
+  flightVegetationIntervalMilliseconds: 175,
   meshBatchMilliseconds: 90,
   foregroundImmediateMeshes: 5,
   geometryLookaheadJobs: 8,
@@ -117,6 +121,7 @@ export const streetStreamingFocus = {
   // Scene projection and readback round differently on the CPU and GPU.
   surfaceDepthTolerance: 0.000002,
   triangleLeafSize: 48,
+  triangleBoundsStride: 6,
   minimumIndexedTriangles: 144,
   triangleBoundsRoundoff: 32 * Number.EPSILON,
   movingEdgeSamplesPerPlan: 4,

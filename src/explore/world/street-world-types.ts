@@ -1,4 +1,6 @@
 import type { StreetCanopyTiles } from "./street-world-visibility.hot";
+import type { StreetInteriorProjection } from "./street-interior-projection.hot";
+import type { StreetInteractiveRange } from "../webgpu/street-webgpu-selection-budget.hot";
 import type { StreetTextureDemand } from "../streaming/street-texture-demand";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import type { InstanceTile, StreetChunk } from "../assets/street-mesh";
@@ -58,6 +60,7 @@ export type NativeTextureReload = {
 export type Chunk = {
   mesh: StreetChunk;
   visibilityKind: StreetChunk["kind"];
+  visibilityRanges?: readonly number[];
   interior?: StreetChunk["interior"];
   bounds: Bounds;
   tiles?: InstanceTile[];
@@ -126,6 +129,8 @@ export type CenterSurfaceHit = {
   depth: number;
 };
 export type VisibilityPlan = {
+  prepared?: boolean;
+  interactiveRange?: StreetInteractiveRange;
   camera: StreetStreamView;
   flightTerrain: boolean;
   visible: Chunk[];
@@ -133,6 +138,7 @@ export type VisibilityPlan = {
   interiorClips: Map<Chunk, Float32Array>;
   interiorLodExteriorClips?: Map<Chunk, Float32Array>;
   interiorClipEdges?: Float32Array[];
+  interiorProjection?: StreetInteriorProjection;
   indoorFoliage?: IndoorFoliageRoom;
   aggregateFallback: Set<Chunk>;
   instanceRanges: Map<Chunk, InstanceRange[]>;
@@ -195,6 +201,7 @@ export type Resident = {
   frame: number;
   viewFrame?: number;
   opaqueCoverageFrame?: number;
+  overviewDrawFrame?: number;
   distantTerrainFrame?: number;
   bytes: number;
   shadowMaterials?: string[];
