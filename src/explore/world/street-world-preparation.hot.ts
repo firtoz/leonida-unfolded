@@ -1,7 +1,9 @@
-import type { StreetStreamView } from "../streaming/street-priority";
+import { streetFrustum, type StreetStreamView } from "../streaming/street-priority";
 import { streetCameraAxes, streetCameraClipOffset } from "../view/street-camera-projection.hot";
 import { streetProjection } from "../view/street-destination";
 import { streetWebgpuFramePacing as pacing } from "../webgpu/street-webgpu-constants";
+import type { StreetRetainedScene } from "../webgpu/street-webgpu-retained-scene.hot";
+import type { StreetWorld } from "./street-world";
 import type { VisibilityPlan } from "./street-world-types";
 
 export function streetSelectionView(camera: StreetStreamView): StreetStreamView {
@@ -65,4 +67,56 @@ export function takePreparedVisibility(plan: VisibilityPlan, camera: StreetStrea
       pacing.preparedTravelMeters ** 2 &&
     streetSelectionCoversTurn(prior, camera)
   );
+}
+
+// Spend the CPU time after a retained submission on just one part of the
+// next selection. Only full frames publish new geometry and shadow maps.
+export function prepareStreetSelection(
+  world: StreetWorld,
+  scene: StreetRetainedScene,
+  camera: StreetStreamView,
+  moving: boolean,
+) {
+  const plan = world.pendingTexturePlan;
+  if (plan) {
+    world.pendingTexturePlan = undefined;
+    if (plan.revision !== world.chunkRevision) {
+      // A streamed replacement may have retired an owner since submission.
+      plan.input[0] = plan.input[0].filter(
+        (chunk) =>
+          world.chunks.get(chunk.mesh.id) === chunk ||
+          world.navigation.get(chunk.mesh.id) === chunk,
+      );
+      world.textureSelectionDirty = true;
+    }
+    world.prepareTextures(...plan.input);
+    world.textureView = plan.view;
+    world.requestPlannedTextures();
+    return;
+  }
+  // Keep presenting until the selection expires. Forcing a rebuild on the
+  // very next tick puts the cost of both stages into one display interval.
+  if (
+    scene.prepared ||
+    scene.interiorProjection ||
+    (!moving && world.visibilityPlan) ||
+    !scene.prepareNext(camera, world.loading)
+  )
+    return;
+  const inView = streetFrustum(streetSelectionView(camera), moving ? pacing.frustumMargin : 1);
+  const visibility = world.visibleChunks(camera, inView, true, moving);
+  visibility.prepared = moving;
+  scene.prepared = true;
+}
+
+// The shadow camera needs an approximate altitude band. Constructing a full
+// triangle index for every cell crossed in flight can block an entire frame.
+// Use conservative bounds only for this estimate. Landings still use faces.
+export function streetShadowFloor(world: StreetWorld, x: number, y: number, z: number) {
+  let floor = -Infinity;
+  for (const bounds of world.shadowFloorBounds) {
+    if (x < bounds[0] || y < bounds[1] || x > bounds[3] || y > bounds[4] || z < bounds[2]) continue;
+    floor = Math.max(floor, Math.min(z, bounds[5]));
+  }
+  return Number.isFinite(floor) ? floor : null;
 }

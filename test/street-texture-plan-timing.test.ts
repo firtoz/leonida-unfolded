@@ -54,6 +54,19 @@ test("small movements keep their place until the moving or settled deadline", ()
   expect(tick(view, 1, false).due).toBe(true);
 });
 
+test("a deferred survey waits during loading and refreshes once the view settles", () => {
+  const world = state();
+  world.loading = true;
+  world.textureView!.deferredEdgeSamples = true;
+  const tick = () =>
+    streetTexturePlanTiming(world, view, false, 1, ready, undefined, undefined, world.loading);
+  expect(tick().due).toBe(false);
+  world.loading = false;
+  expect(tick().due).toBe(true);
+  delete world.textureView!.deferredEdgeSamples;
+  expect(tick().due).toBe(false);
+});
+
 test("resource arrivals, parent changes, occlusion and zoom bypass camera throttling", () => {
   const now = limits.warmWebgpuMilliseconds;
   const world = state();

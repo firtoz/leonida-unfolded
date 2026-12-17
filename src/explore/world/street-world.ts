@@ -64,6 +64,7 @@ import {
 } from "./street-world-view-streaming.hot";
 import { type StreetWorldDebugMethods, streetWorldDebug } from "./street-world-debug";
 import {
+  type StreetMinimapLayers,
   type StreetWorldVisibilityIndexHotMethods,
   streetWorldVisibilityIndexHot,
 } from "./street-world-visibility-index.hot";
@@ -188,6 +189,11 @@ export class StreetWorld {
     items: StreamingDebugItem[];
   };
   retireUnreferencedTextures = false;
+  pendingTexturePlan?: {
+    revision: number;
+    input: Parameters<StreetWorldTextureSelectionHotMethods["prepareTextures"]>;
+    view: NonNullable<StreetWorld["textureView"]>;
+  };
   textureView?: {
     centerCutout?: StreetDrawSpan;
     deferredEdgeSamples?: true;
@@ -243,6 +249,8 @@ export class StreetWorld {
   meshBytes = 0;
   frame = 0;
   region = "";
+  nextFlightRegion = -Infinity;
+  nextFlightVegetation = -Infinity;
   readonly garageDeparture = new StreetGarageDeparture();
   navigationRegion = "";
   vegetationRegion = "";
@@ -352,6 +360,8 @@ export class StreetWorld {
   occlusionLighting?: StreetLighting;
   readonly packedTileCells = new Map<string, PackedTileCell>();
   visibilityCells?: Map<string, VisibilityCell>;
+  minimapLayers?: StreetMinimapLayers;
+  readonly shadowFloorBounds = new Set<Bounds>();
   readonly visibilityFallback = new Set<Chunk>();
   visibilityOrder?: {
     chunks: Chunk[];
@@ -479,6 +489,7 @@ export class StreetWorld {
   });
 
   dispose() {
+    this.pendingTexturePlan = undefined;
     for (const end of this.terrainPageSubmissionWaits?.values() ?? []) end();
     this.terrainPageSubmissionWaits?.clear();
     if (this.lastTerrainPageOrder?.length) this.reportTerrainPageOrder?.([]);

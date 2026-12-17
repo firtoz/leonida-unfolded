@@ -12,6 +12,7 @@ import {
 import type { StreetFocusCutoutDraw, StreetWebgpuPreview } from "../webgpu/street-webgpu-preview";
 import { streetDecalDepthBias, surfacePaletteMode } from "../materials/street-material-constants";
 import { prepareGarageMotionOcclusion } from "./street-garage-motion";
+import { paceStreetTextureSelection } from "./street-texture-plan-timing.hot";
 import {
   isGarageViewCovered,
   streetGarageOccluder,
@@ -216,7 +217,10 @@ export function finishStreetWorldFrame(
   if (packedSlodCenter) legacyGl?.uniform4f(packedSlodUniform, 0, 0, 0, 0);
   if (stencil) legacyGl?.disable(legacyGl.STENCIL_TEST);
   if (skyline) legacyGl?.disable(legacyGl.POLYGON_OFFSET_FILL);
+  const simplifiedWater = preview?.pacedWorker && preview.selectionBudget.overloaded;
   if (fills.length) {
+    const overviewMesh = (mesh: StreetChunk) =>
+      simplifiedWater && mesh.coarseCoast ? mesh.coarseCoast : mesh;
     useDetailNormal();
     legacyGl?.uniform1i(alphaLayer, 0);
     legacyGl?.uniform1i(instanced, 0);
@@ -282,9 +286,10 @@ export function finishStreetWorldFrame(
         while (end < fills.length && canBatchOverview(fills[end])) end++;
         overviewRunEnd = end;
         if (end > i + 1) {
-          const meshes = fills.slice(i, end).map(({ chunk }) => chunk.mesh);
+          const meshes = fills.slice(i, end).map(({ chunk }) => overviewMesh(chunk.mesh));
           const masks = meshes.map((mesh) => coveredOverviewCells.get(mesh.id) ?? 0);
           if (preview.drawOverviewBatch(meshes, masks)) {
+            for (let j = i; j < end; j++) fills[j].gpu.overviewDrawFrame = this.frame;
             i = end - 1;
             continue;
           }
@@ -334,9 +339,14 @@ export function finishStreetWorldFrame(
       }
       if (
         chunk.mesh.overview &&
-        preview?.drawOverview(chunk.mesh, coveredOverviewCells.get(chunk.mesh.id) ?? 0)
-      )
+        preview?.drawOverview(
+          overviewMesh(chunk.mesh),
+          coveredOverviewCells.get(chunk.mesh.id) ?? 0,
+        )
+      ) {
+        gpu.overviewDrawFrame = this.frame;
         continue;
+      }
       if (
         texture &&
         !chunk.mesh.overview &&
@@ -617,14 +627,24 @@ export function finishStreetWorldFrame(
         sameStreetOcclusionView(camera, this.focusView) &&
         this.webgpuPreview === leaseRenderer
       ) {
-        const hits = this.matchFocusCutouts(camera, visible, cutoutDraws, tiles, occluded);
+        // A partial proof is never stable. Once the view settles we capture
+        // fresh depth and check the additional off-centre texture samples.
+        const stable = !moving && !settling && !uploads && !this.loading;
+        const hits = this.matchFocusCutouts(
+          camera,
+          visible,
+          cutoutDraws,
+          tiles,
+          !stable && paceStreetTextureSelection(this),
+          occluded,
+        );
         const previous =
           this.focusCutoutProof?.plan === visibility ? this.focusCutoutProof.hits : [];
         this.focusCutoutProof = {
           plan: visibility,
           camera,
           materials: occlusionMaterials,
-          stable: !moving && !settling && !uploads && !this.loading,
+          stable,
           hits,
         };
         if (
@@ -805,7 +825,11 @@ export function finishStreetWorldFrame(
   const aerialBackdrop = ocean && !frameVariables.animateWater && this.flightTerrain;
   const waveWind = lighting?.oceanBeaufort;
   const coastalSpectrum =
-    ocean && preview && frameVariables.animateWater && rendererReview.oceanCompute;
+    ocean &&
+    preview &&
+    !simplifiedWater &&
+    frameVariables.animateWater &&
+    rendererReview.oceanCompute;
   const nativeOcean =
     (aerialBackdrop || coastalSpectrum) && waveWind !== undefined && this.oceanWaves?.available;
   const oceanPhase = nativeOcean
@@ -821,6 +845,7 @@ export function finishStreetWorldFrame(
   if (reflectionReceiversHidden) preview?.invalidateWaterReflection();
   const reflectionRequest =
     ocean &&
+    !simplifiedWater &&
     frameVariables.animateWater &&
     lighting &&
     !reflectionReceiversHidden &&
@@ -848,7 +873,9 @@ export function finishStreetWorldFrame(
     if (packets.length)
       preview.drawWater(
         packets,
-        Boolean(ocean && (frameVariables.animateWater || aerialBackdrop) && lighting),
+        Boolean(
+          !simplifiedWater && ocean && (frameVariables.animateWater || aerialBackdrop) && lighting,
+        ),
         aerialBackdrop,
         seaLevel,
         oceanPhase,

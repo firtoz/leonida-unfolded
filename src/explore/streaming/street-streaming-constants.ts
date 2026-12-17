@@ -9,6 +9,10 @@ export const streetSkylineMasts = {
 } as const;
 
 export const streetGeometryStreaming = {
+  // At top speed, replacing a request on each 64 m boundary gives the
+  // worker only 32 ms before even an overview batch becomes obsolete.
+  flightRegionIntervalMilliseconds: 320,
+  flightVegetationIntervalMilliseconds: 175,
   meshBatchMilliseconds: 90,
   foregroundImmediateMeshes: 5,
   geometryLookaheadJobs: 8,

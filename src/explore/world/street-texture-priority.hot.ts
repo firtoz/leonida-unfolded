@@ -45,6 +45,10 @@ export function streetTexturePriority(
   moving: boolean,
 ) {
   const preview = world.webgpuPreview;
+  // A moving plan already prioritises the centre hit. Rank the remaining
+  // groups by their enclosing bounds until the full survey after stopping.
+  if (moving && preview?.pacedWorker && !preview.inspection?.active && !world.streamingDebug)
+    return (chunk: Chunk) => focus(chunk.bounds);
   const feedback =
     moving &&
     preview?.device &&

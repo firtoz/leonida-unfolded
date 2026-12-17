@@ -324,7 +324,6 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
     lane: "region" | "vegetation" | "interior" = "region",
   ) {
     if (this.occlusionReview) this.occlusionRevision++;
-    if (wanted !== null) this.visibilityPlan = undefined;
     const camera = this.streamCamera,
       inView = camera && streetFrustum(camera, 1.18);
     let redraw = wanted !== null;
@@ -376,7 +375,11 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
             (inView(chunk.bounds, horizon) || (!!previous && inView(previous.bounds, horizon))));
       }
     }
-    if (lane === "region" && wanted !== null && this.loading) redraw = true;
+    if (lane === "region" && wanted !== null && this.loading) {
+      // Reconsider fallback coverage once all of the region has arrived.
+      this.visibilityPlan = undefined;
+      redraw = true;
+    }
     if (redraw) this.textureSelectionDirty = true;
     if (wanted === null) return redraw;
     if (lane === "region") {
@@ -409,6 +412,7 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       this.collision.delete(chunk);
       this.removeVisibilityCell(chunk);
       this.installedMaterials?.remove(chunk);
+      this.visibilityPlan = undefined;
       this.chunks.delete(key);
       this.chunkRevision++;
       this.webgpuPreview?.removeFoliageCoverage(key);
