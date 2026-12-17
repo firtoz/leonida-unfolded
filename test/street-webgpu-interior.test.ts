@@ -1,5 +1,48 @@
 import { expect, test } from "bun:test";
 import { StreetWebgpuInteriorClips } from "../src/explore/webgpu/street-webgpu-interior";
+import {
+  packInteriorClip,
+  visibleInteriorRooms,
+  type InteriorScene,
+} from "../src/explore/world/street-interior";
+import { StreetInteriorProjection } from "../src/explore/world/street-interior-projection.hot";
+
+test("retained portals move with the camera and invalidate on crossing or losing a room", () => {
+  const bounds = [10, -5, -5, 20, 5, 5] as const;
+  const scene: InteriorScene = {
+    id: "window",
+    placement: { position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1] },
+    bounds,
+    rooms: [bounds, bounds],
+    portals: [
+      {
+        from: 0,
+        to: 1,
+        plane: [1, 0, 0, 10],
+        corners: [
+          [10, -1, -1],
+          [10, 1, -1],
+          [10, 1, 1],
+          [10, -1, 1],
+        ],
+      },
+    ],
+  };
+  const view = { eye: [7, 0, 0] as const, yaw: 0, pitch: 0, aspect: 1, fov: 90 };
+  const selected = visibleInteriorRooms(scene, view, [0]);
+  const clip = packInteriorClip(selected.get(1)!)!;
+  expect(clip.length).toBeGreaterThan(0);
+  const projection = new StreetInteriorProjection();
+  projection.add(scene, { eye: view.eye, rooms: [0] }, selected, [1], clip);
+  const origin = [8, 0, 0] as const;
+  const next = { ...view, eye: [-1, 0.4, 0] as const, yaw: 0.06 };
+  const updated = projection.project(next, origin)?.get(clip);
+  const exact = visibleInteriorRooms(scene, { ...next, eye: [7, 0.4, 0] }, [0]);
+  expect(updated).toEqual(packInteriorClip(exact.get(1)!));
+  expect(updated).not.toEqual(clip);
+  expect(projection.project({ ...next, yaw: Math.PI }, origin)).toBeUndefined();
+  expect(projection.project({ ...next, eye: [2.1, 0, 0] }, origin)).toBeUndefined();
+});
 
 test("portal uniforms retain identical edges and upload only the changed slot span", () => {
   const prior = Object.getOwnPropertyDescriptor(globalThis, "GPUBufferUsage");
@@ -85,6 +128,13 @@ test("portal uniforms retain identical edges and upload only the changed slot sp
     expect(clips.prepare([b])).toBeFalse();
     expect(read(1)).toEqual(b);
     expect(writes).toHaveLength(6);
+    expect(clips.reproject(new Map([[a, b]]))).toBeFalse();
+    expect(writes).toHaveLength(6);
+    expect(clips.reproject(new Map([[b, a]]))).toBeTrue();
+    expect(clips.index(b)).toBe(1);
+    expect(read(1)).toEqual(a);
+    expect(clips.prepare([b])).toBeFalse();
+    expect(read(1)).toEqual(b);
   } finally {
     if (prior) Object.defineProperty(globalThis, "GPUBufferUsage", prior);
     else Reflect.deleteProperty(globalThis, "GPUBufferUsage");

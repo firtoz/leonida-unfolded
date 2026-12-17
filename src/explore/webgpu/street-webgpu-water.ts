@@ -92,6 +92,7 @@ type Geometry = {
   poses?: GPUBuffer;
 };
 type Draw = StreetWebgpuWaterDraw<Geometry>;
+type WaterCommands = { depth: GPURenderBundle; color: GPURenderBundle };
 type InstanceMode = "ordinary" | "rigid" | "affine";
 type SampledTexture = { texture: GPUTexture; view: GPUTextureView };
 type FrameBindings = {
@@ -824,6 +825,7 @@ export class StreetWebgpuWater {
     frame: WaterFrame,
     draws: readonly Draw[],
     generateMips: WaterMipEncoder,
+    retained?: WeakMap<GPUBindGroup, WaterCommands>,
   ) {
     const phase = frame.oceanPhase;
     if (this.ocean && phase?.computation) {
@@ -850,25 +852,44 @@ export class StreetWebgpuWater {
       stencilLoadOp: "load",
       stencilStoreOp: "store",
     } as const;
-    const admitted = this.ownership.prepare(draws, frame.origin);
+    // Retained draws are the admitted set from this exact selection. The
+    // ocean phase, sky and refraction can still change the input group.
+    const admitted = retained ? draws : this.ownership.prepare(draws, frame.origin);
+    let commands = retained?.get(group);
+    if (retained && !commands) {
+      const record = (shade: boolean) => {
+        const bundle = this.device.createRenderBundleEncoder({
+          colorFormats: shade ? [frame.color.format] : [],
+          depthStencilFormat: frame.depth.format,
+          depthReadOnly: shade,
+        });
+        this.encode(bundle, frame, group, admitted, shade);
+        return bundle.finish();
+      };
+      commands = { depth: record(false), color: record(true) };
+      retained.set(group, commands);
+    }
     const depth = encoder.beginRenderPass({
       label: "Setup · Water depth",
       colorAttachments: [],
       depthStencilAttachment: { ...attach, depthLoadOp: "load", depthStoreOp: "store" },
     });
-    this.encode(depth, frame, group, admitted, false);
+    if (commands) depth.executeBundles([commands.depth]);
+    else this.encode(depth, frame, group, admitted, false);
     depth.end();
     const color = encoder.beginRenderPass({
       label: "Scene · Water surface",
       colorAttachments: [{ view: frame.color.createView(), loadOp: "load", storeOp: "store" }],
       depthStencilAttachment: { ...attach, depthReadOnly: true },
     });
-    this.encode(color, frame, group, admitted, true);
+    color.setStencilReference(0);
+    if (commands) color.executeBundles([commands.color]);
+    else this.encode(color, frame, group, admitted, true);
     return { pass: color, draws: admitted };
   }
 
   private encode(
-    pass: GPURenderPassEncoder,
+    pass: GPURenderPassEncoder | GPURenderBundleEncoder,
     frame: WaterFrame,
     group: GPUBindGroup,
     draws: readonly Draw[],
@@ -878,7 +899,6 @@ export class StreetWebgpuWater {
     pass.setBindGroup(2, group);
     if (shade && frame.shadowGroup)
       pass.setBindGroup(streetWebgpuShadowBindGroup, frame.shadowGroup);
-    if (shade) pass.setStencilReference(0);
     let pipeline: GPURenderPipeline | undefined,
       last: Geometry | undefined,
       cameraGroup = frame.cameraGroup,

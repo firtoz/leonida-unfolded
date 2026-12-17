@@ -4,6 +4,7 @@ import type { StreetOpaqueSelection } from "./street-webgpu-opaque-selection.hot
 import type { StreetCanopyCulling } from "./street-webgpu-canopy-culling.hot";
 import type { StreetPlantSelection } from "./street-webgpu-plant-levels.hot";
 import type { StreetSceneBundles, StreetScenePass } from "./street-webgpu-scene-bundles.hot";
+import { releaseStreetScene, type StreetRetainedScene } from "./street-webgpu-retained-scene.hot";
 import type { StreetPipelineVariants } from "./street-webgpu-pipeline-variants";
 import { exploreMemory, type MemoryListener } from "./street-webgpu-memory";
 import { GeometryAdmission } from "./street-webgpu-geometry-admission.hot";
@@ -426,6 +427,9 @@ export class StreetWebgpuPreview {
   pacedWorker = false;
   readonly selectionBudget = new StreetSelectionBudget();
   streamedPipelines?: StreetPipelineVariants;
+  retainedScene?: StreetRetainedScene;
+  overlayBundles?: StreetSceneBundles;
+  historyBundles?: StreetSceneBundles;
   opaqueSelection?: StreetOpaqueSelection;
   requestedOpaqueSelection = false;
   pass?: StreetScenePass;
@@ -636,6 +640,7 @@ export class StreetWebgpuPreview {
   }
 
   setLiveQuality(quality: StreetWebgpuQualityOptions) {
+    releaseStreetScene(this);
     this.staticSpanQualityRevision++;
     this.quality = quality;
     this.directionalAmbient?.setGroundOcclusion(quality.directionalGroundOcclusion === true);
@@ -892,6 +897,8 @@ export class StreetWebgpuPreview {
     if (this.disposed) return;
     this.disposed = true;
     this.streamedPipelines?.dispose();
+    releaseStreetScene(this);
+    this.overlayBundles = this.historyBundles = undefined;
     this.releaseInactiveTerrain?.();
     this.releaseInactiveTerrain = undefined;
     this.stopPipelineTiming();

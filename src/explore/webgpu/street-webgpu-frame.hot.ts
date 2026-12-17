@@ -13,6 +13,14 @@ import {
   StreetVisibleInstances,
 } from "../world/street-visible-instances";
 import type { StreetGpuResourceTable } from "./street-webgpu-bindless";
+import {
+  canRetainStreetScene,
+  releaseStreetScene,
+  resolveStreetTarget,
+  streetColorTarget,
+  StreetRetainedScene,
+  trackStreetSubmission,
+} from "./street-webgpu-retained-scene.hot";
 import type { StreetStreamView } from "../streaming/street-priority";
 import type { StreetFoliageRaySource } from "./street-webgpu-foliage-rays";
 import { streetWebgpuFoliageRays as foliageRayConstants } from "./street-webgpu-foliage-ray-constants";
@@ -26,10 +34,7 @@ import {
   streetWebgpuShadowBindGroup,
   type StreetNearShadowOmission,
 } from "./street-webgpu-shadows";
-import {
-  streetCameraClipDepths,
-  streetReversedDepthProjection,
-} from "../view/street-camera-projection.hot";
+import { streetReversedDepthProjection } from "../view/street-camera-projection.hot";
 import type { StreetLighting } from "../lighting/street-lighting";
 import type { StreetChunk } from "../assets/street-mesh";
 import {
@@ -51,6 +56,7 @@ import type { StreetFocusCutoutDraw } from "./street-webgpu-pipeline-types";
 import { texturesInUseOrder } from "./street-webgpu-pressure";
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
 import type { NativeTextureInput } from "./street-webgpu-resources";
+import type { StreetInteriorProjection } from "../world/street-interior-projection.hot";
 
 export interface StreetWebgpuFrameHotMethods {
   begin(
@@ -70,8 +76,10 @@ export interface StreetWebgpuFrameHotMethods {
       width: number;
       height: number;
     },
+    interiorProjection?: StreetInteriorProjection,
+    selectionCamera?: StreetStreamView,
   ): void;
-  resumeWritableScene(label: string): void;
+  resumeWritableScene(stage: "overlay" | "history"): void;
   finishScenePass(pass: StreetScenePass): void;
   drawContactShadows(
     revision: number,
@@ -116,8 +124,11 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
       width: number;
       height: number;
     },
+    interiorProjection?: StreetInteriorProjection,
+    selectionCamera = camera,
   ) {
     const [x, y, z] = camera.eye;
+    if (this.retainedScene) releaseStreetScene(this);
     this.solidFrame =
       collectSolidOcclusion &&
       (typeof collectSolidOcclusion !== "boolean" ||
@@ -219,7 +230,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     this.shadowMaskDeferred = false;
     this.shadowGeometryReclaimPending = false;
     this.shadowGeometryUploadDeferred = false;
-    const { canvas, device, context } = this;
+    const { canvas, device } = this;
     if (!this.depth || canvas.width !== width || canvas.height !== height) {
       canvas.width = width;
       canvas.height = height;
@@ -343,23 +354,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
       uniform[58] = lighting.cloudLayer[0];
       uniform[59] = lighting.cloudLayer[1];
     }
-    const destination = context.getCurrentTexture();
-    const requested = this.quality.antialiasing ?? "off";
-    const mode = inspection && requested === "temporal" ? "high" : requested;
-    let color = destination;
-    if (mode !== "off") {
-      color = this.antialiasingPass.target(width, height);
-      const temporal = this.antialiasingPass.setTemporal(mode === "temporal", this.depth);
-      temporal?.camera.prepare(
-        uniform,
-        origin,
-        streetCameraClipDepths(camera).scale,
-        width,
-        height,
-      );
-      this.antialiasingFrame = { destination, mode };
-    } else this.antialiasingPass?.releaseTarget();
-    this.cameraUpdates.write(device.queue, this.camera, uniform);
+    const color = streetColorTarget(this, camera, width, height);
     if (lighting && this.shadows) {
       this.drawingShadowGeometry = true;
       try {
@@ -415,7 +410,17 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     };
     const scene = encoder.beginRenderPass(attachments);
     let pass: StreetScenePass = scene;
-    if (sceneReady && !inspection) {
+    if ((!interiorClips || interiorProjection) && canRetainStreetScene(this))
+      this.retainedScene = new StreetRetainedScene(
+        selectionCamera,
+        width,
+        height,
+        lighting,
+        stationary,
+        interiorProjection,
+        origin[2],
+      );
+    if ((sceneReady || this.retainedScene) && !inspection) {
       const usesResourceTable = Boolean(this.activeBindless);
       if (
         this.sceneBundles?.format !== color.format ||
@@ -445,7 +450,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
         selectOpaque && !camera.roll && !this.solidFrame
           ? this.opaqueSelection?.begin(encoder, colorView, this.depth, this.depthView!)
           : undefined;
-      pass = this.sceneBundles.begin(scene, selection);
+      pass = this.sceneBundles.begin(scene, selection, this.retainedScene?.color);
     } else this.sceneBundles = undefined;
     pass.setBindGroup(0, this.cameraGroup!);
     if (shadowGroup) pass.setBindGroup(streetWebgpuShadowBindGroup, shadowGroup);
@@ -546,6 +551,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
       depthChanged || this.geometryUploadBytes > 0 || this.textureUploadBytes > 0,
     );
     if (!parameters && !gather) return false;
+    if (parameters && this.retainedScene) this.retainedScene.contactRevision = revision;
     this.finishScenePass(this.pass);
     if (gather && directionalAmbient) directionalAmbient.gather(this.encoder, this.depth, revision);
     this.pass = parameters
@@ -666,14 +672,14 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
         complete();
       });
     } else this.opaqueOcclusion.sample(encoder, depth, original, focusOnly);
-    this.resumeWritableScene("Scene · After depth sampling");
+    this.resumeWritableScene("overlay");
   },
 
-  resumeWritableScene(label: string) {
+  resumeWritableScene(stage: "overlay" | "history") {
     const { encoder, waterFrame, depthView } = this;
     if (!encoder || !waterFrame || !depthView) throw Error("Missing scene attachments");
     const attachments: GPURenderPassDescriptor & { resourceTable?: StreetGpuResourceTable } = {
-      label,
+      label: stage === "history" ? "Scene · Foliage history depth" : "Scene · After depth sampling",
       resourceTable: this.activeBindless?.textures.table,
       colorAttachments: [{ view: waterFrame.color.createView(), loadOp: "load", storeOp: "store" }],
       depthStencilAttachment: {
@@ -684,7 +690,18 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
         stencilStoreOp: "store",
       },
     };
-    this.pass = encoder.beginRenderPass(attachments);
+    const pass = encoder.beginRenderPass(attachments);
+    this.pass = pass;
+    if (this.retainedScene) {
+      const history = stage === "history";
+      const slot = history ? "historyBundles" : "overlayBundles";
+      const bundles = (this[slot] ??= new StreetSceneBundles(this.device, waterFrame.color.format));
+      this.pass = bundles.begin(
+        pass,
+        undefined,
+        history ? this.retainedScene.historyDepth : this.retainedScene.color,
+      );
+    }
     this.pass.setBindGroup(0, this.cameraGroup!);
     if (waterFrame.shadowGroup)
       this.pass.setBindGroup(streetWebgpuShadowBindGroup, waterFrame.shadowGroup);
@@ -709,7 +726,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     // water. Fractional foliage must not occlude the background during blending.
     if (this.antialiasingFrame?.mode === "temporal" && this.foliageEdgeDraws.length) {
       this.finishScenePass(this.pass);
-      this.resumeWritableScene("Scene · Foliage history depth");
+      this.resumeWritableScene("history");
       for (const { paint } of this.foliageEdgeDraws)
         paint(streetWebgpuFoliageEdgePass.historyDepth);
       this.foliageEdgeDraws.length = 0;
@@ -738,11 +755,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     this.canopyCulling?.encode(uploads);
     this.plantSelection?.encode(uploads);
     this.pass.end();
-    const antialiasing = this.antialiasingFrame;
-    if (antialiasing) {
-      this.antialiasingPass!.paint(this.encoder, antialiasing.destination, antialiasing.mode);
-      this.antialiasingFrame = undefined;
-    }
+    resolveStreetTarget(this, this.encoder);
     const collectTextureFeedback = this.textureFeedback?.encode(this.encoder);
     this.inspection?.resolveProbe(this.encoder);
     if (streetGpuTrace && this.device.features.has("timestamp-query"))
@@ -761,7 +774,17 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
       this.atlasIndices.size,
       gpuSample?.start,
     );
-    this.workerFrameListener?.(performance.timeOrigin + performance.now());
+    const submitted = performance.now();
+    // These inputs belong only to the upload command buffer. The retained
+    // render pass references the outputs, even for very large terrain cells.
+    this.vertexPacker.releaseSubmitted();
+    this.compactMip.releaseSubmitted();
+    this.blockUntile.releaseSubmitted();
+    if (this.retainedScene) {
+      this.retainedScene.submittedAt = submitted;
+      exploreMemory(this.device)?.retainScene();
+    }
+    this.workerFrameListener?.(performance.timeOrigin + submitted);
     endSubmit?.();
     gpuSample?.collect();
     collectTextureFeedback?.();
@@ -785,23 +808,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     if (meshes) [meshes.encoding, meshes.submitted] = [meshes.submitted, meshes.encoding];
     if (!this.pressure?.recovery) this.textureAdmission?.allocate();
     this.instancePreparation?.submit();
-    // Destroyed textures can still occupy device memory until their last
-    // submitted frame finishes. Bound how far the CPU can enqueue work.
-    this.framesInFlight++;
-    const endDrain = streetGpuTrace?.(
-      "GPU queue drain",
-      `Frame ${this.frame} submitted to queue completion`,
-    );
-    const completed = () => {
-      endDrain?.();
-      this.framesInFlight--;
-      const wake = this.wakeFrame;
-      this.wakeFrame = undefined;
-      wake?.();
-    };
-    void this.device.queue.onSubmittedWorkDone().then(completed, completed);
-    this.compactMip.releaseSubmitted();
-    this.blockUntile.releaseSubmitted();
+    trackStreetSubmission(this);
     this.geometryAdmission?.sweep(this.frame);
     if (this.pressure?.deferred.size)
       for (const [key, last] of this.pressure.deferred)
@@ -828,7 +835,6 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
           paused: !!this.pressure.recovery,
         });
     }
-    this.vertexPacker.releaseSubmitted();
     this.encoder = undefined;
     this.mipEncoder = undefined;
     this.pass = undefined;
