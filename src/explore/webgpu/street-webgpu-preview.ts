@@ -1,4 +1,5 @@
 import { StreetBufferUpdates } from "./street-webgpu-buffer-updates.hot";
+import { StreetSelectionBudget } from "./street-webgpu-selection-budget.hot";
 import type { StreetOpaqueSelection } from "./street-webgpu-opaque-selection.hot";
 import type { StreetCanopyCulling } from "./street-webgpu-canopy-culling.hot";
 import type { StreetPlantSelection } from "./street-webgpu-plant-levels.hot";
@@ -418,6 +419,11 @@ export class StreetWebgpuPreview {
   encoder?: GPUCommandEncoder;
   mipEncoder?: GPUCommandEncoder;
   sceneBundles?: StreetSceneBundles;
+  // Transfer tickets can outlive a change in motion preference. Keep their
+  // upload mode fixed, but only defer scene work while frames are scheduled.
+  interactiveWorker = false;
+  pacedWorker = false;
+  readonly selectionBudget = new StreetSelectionBudget();
   opaqueSelection?: StreetOpaqueSelection;
   requestedOpaqueSelection = false;
   pass?: StreetScenePass;

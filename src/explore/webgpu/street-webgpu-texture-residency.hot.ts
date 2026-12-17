@@ -25,6 +25,7 @@ import {
   streetWebgpuForegroundTextureHeadroomBytes,
   streetWebgpuTextureAdmission,
   streetWebgpuTextureUploadBytesPerFrame,
+  streetWebgpuFramePacing,
   streetWebgpuTextureReturnReclaimBytes,
 } from "./street-webgpu-constants";
 import {
@@ -401,7 +402,10 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
       bytes + stagingBytes + untileBytes + (source.expandRgbaMips ? source.sourceBytes : 0);
     if (
       (this.textureUploadBytes &&
-        this.textureUploadBytes + uploadBytes > streetWebgpuTextureUploadBytesPerFrame) ||
+        this.textureUploadBytes + uploadBytes >
+          (this.pacedWorker && this.skyMotion?.moving
+            ? streetWebgpuFramePacing.movingTextureUploadBytes
+            : streetWebgpuTextureUploadBytesPerFrame)) ||
       (stagingBytes && !this.compactMip.canStage(stagingBytes))
     ) {
       this.deferredUpload = true;

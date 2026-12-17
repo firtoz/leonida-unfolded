@@ -196,7 +196,12 @@ export class StreetWebgpuVertexPacker {
     return new StreetWebgpuVertexPacker(device, road, base, batched);
   }
 
-  encodeRoad(encoder: () => GPUCommandEncoder, mesh: StreetChunk, count: number) {
+  encodeRoad(
+    encoder: () => GPUCommandEncoder,
+    mesh: StreetChunk,
+    count: number,
+    request?: MeshRequest,
+  ) {
     if (count < config.minimumBatchedRoadVertices) return;
     const sources = [
       mesh.road?.uv,
@@ -222,6 +227,7 @@ export class StreetWebgpuVertexPacker {
       layout.strideBytes,
       config.roadLaneBytes,
       sources,
+      request,
     );
   }
 
@@ -491,11 +497,10 @@ export class StreetWebgpuVertexPacker {
 
     let input: GPUBuffer, params: GPUBuffer, output: GPUBuffer;
     if (request) {
-      const buffers = request.admission.take(request.mesh, request.frame, [
-        inputDescriptor,
-        paramsDescriptor,
-        outputDescriptor,
-        {
+      const descriptors = [inputDescriptor, paramsDescriptor, outputDescriptor];
+      const transfers = request.staged ? [{ buffer: 0, lanes: sources }] : undefined;
+      if (request.mesh) {
+        descriptors.push({
           label: "Explore base indices",
           size: Math.ceil(request.mesh.indices.byteLength / wordBytes) * wordBytes,
           usage:
@@ -504,8 +509,15 @@ export class StreetWebgpuVertexPacker {
             (request.mesh.kind === "terrain"
               ? GPUBufferUsage.COPY_SRC | terrainIndexStorageUsage()
               : 0),
-        },
-      ]);
+        });
+        transfers?.push({ buffer: 3, lanes: [request.mesh.indices] });
+      }
+      const buffers = request.admission.take(
+        request.mesh ?? request.road,
+        request.frame,
+        descriptors,
+        transfers,
+      );
       if (!buffers) return null;
       [input, params, output, request.indices] = buffers;
     } else {
@@ -513,17 +525,20 @@ export class StreetWebgpuVertexPacker {
       params = device.createBuffer(paramsDescriptor);
       output = device.createBuffer(outputDescriptor);
     }
-    for (const [i, data] of sources.entries()) {
-      if (!data) continue;
-      const offset = words[i + 1] * wordBytes;
-      const aligned = data.byteLength - (data.byteLength % wordBytes);
-      if (aligned) device.queue.writeBuffer(input, offset, data.buffer, data.byteOffset, aligned);
-      if (aligned < data.byteLength) {
-        const tail = new Uint8Array(wordBytes);
-        tail.set(new Uint8Array(data.buffer, data.byteOffset + aligned, data.byteLength - aligned));
-        device.queue.writeBuffer(input, offset + aligned, tail);
+    if (!request?.staged)
+      for (const [i, data] of sources.entries()) {
+        if (!data) continue;
+        const offset = words[i + 1] * wordBytes;
+        const aligned = data.byteLength - (data.byteLength % wordBytes);
+        if (aligned) device.queue.writeBuffer(input, offset, data.buffer, data.byteOffset, aligned);
+        if (aligned < data.byteLength) {
+          const tail = new Uint8Array(wordBytes);
+          tail.set(
+            new Uint8Array(data.buffer, data.byteOffset + aligned, data.byteLength - aligned),
+          );
+          device.queue.writeBuffer(input, offset + aligned, tail);
+        }
       }
-    }
     device.queue.writeBuffer(params, 0, words);
     const group = device.createBindGroup({
       layout: kernel.layout,

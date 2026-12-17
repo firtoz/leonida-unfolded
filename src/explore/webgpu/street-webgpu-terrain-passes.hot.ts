@@ -1118,6 +1118,9 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       plan.roadRows.size *
         (streetWebgpuLayeredMaterialFloats + unifiedTerrain.tableSlotWords) *
         Float32Array.BYTES_PER_ELEMENT;
+    // Batch construction is optional. Keep large selections on the existing
+    // individual draws instead of mapping an oversized buffer in one frame.
+    if (this.pacedWorker && baseGeometryBytes > streetWebgpuGeometryUploadBytesPerFrame) return;
     const geometryLimit =
       this.residency.geometryBytes -
       streetWebgpuCompanionBytes(this.residency, plan.textureBytes - (previous?.textureBytes ?? 0));
@@ -1144,6 +1147,8 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       terrainStreaming.spareIndexBytes +
       extraAtlasFloats * Float32Array.BYTES_PER_ELEMENT;
     const reserveGeometry =
+      (!this.pacedWorker ||
+        baseGeometryBytes + extraGeometry <= terrainTable.maxGeometryBuildBytes) &&
       Math.max(
         plan.vertexBytes + extraVertices * stride,
         plan.materialBytes + extraVertices * materialStride,
