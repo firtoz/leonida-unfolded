@@ -11,4 +11,4 @@ The viewer streams geometry and materials independently. Trace request, decode, 
 - Preserve a valid coarse texture until its replacement can draw. Protect visible reloads from eviction and repeated staging.
 - Measure CPU work and GPU completion when evaluating block untile, vertex packing, or other compute preparation. Use deterministic inputs to check that CPU and GPU outputs agree before testing a live route.
 
-For hardware work, use the [shared workflow](../../../.agents/skills/leonida-webgpu-team/SKILL.md). The FPS benchmark is `bun run bench:fps`. Set the local game folder with `TERRAIN_TEST_GAME_FOLDER` and choose a private output directory with `FPS_RESULTS`.
+For hardware work, use the [shared workflow](../../../.agents/skills/leonida-webgpu-team/SKILL.md). Follow the [WebGPU benchmark procedure](../../../.agents/skills/leonida-webgpu-benchmark/SKILL.md) to measure [worker frame pacing](frame-pacing.md). The `bun run bench:fps` script measures the WebGL path.
