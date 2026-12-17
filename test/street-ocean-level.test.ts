@@ -124,6 +124,7 @@ test("complete shore tiles retain their paired land after transfer and retry par
     undefined,
     2,
     -0.45,
+    1,
   );
   const load = (known = new Set<string>()) => ocean.shoreline([20, 60], known, () => true);
   expect((await load()).meshes.length).toBeGreaterThan(0);
@@ -141,6 +142,18 @@ test("complete shore tiles retain their paired land after transfer and retry par
   expect(first.meshes[0].vertices.byteLength).toBe(0);
   const next = await load();
   expect(next).toEqual(reference);
+  const compact = await load();
+  const [land, water] = compact.meshes.map((mesh) => mesh.coarseCoast);
+  expect(land?.id).toBe(first.wanted[0]);
+  expect(land?.overview).toBe(true);
+  expect(water?.id).toBe(first.wanted[1]);
+  expect(water?.indices.length).toBeLessThan(reference.meshes[1].indices.length);
+  expect(water?.appearance?.uv.length).toBe(water!.vertices.length / 2);
+  expect(water?.appearance?.spans[0].count).toBe(water!.indices.length);
+  expect(land?.indices.buffer).not.toBe(compact.meshes[0].indices.buffer);
+  expect(water?.indices.buffer).not.toBe(compact.meshes[1].indices.buffer);
+  // Transferring the alternate geometry must leave the cache intact.
+  structuredClone(compact, { transfer: [land!.indices.buffer, water!.vertices.buffer] });
   next.meshes[0].vertices[0] = 1234;
   next.meshes[1].origin[0] = 1234;
   expect(await load()).toEqual(reference);

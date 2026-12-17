@@ -31,6 +31,9 @@ export const streetOceanShorelineCache = {
   maximumTiles: 18,
   maximumBytes: 16 * 1024 * 1024,
 } as const;
+// A fine coast can contain hundreds of thousands of triangles per tile.
+// Supply the original elevation grid as a second LOD only for dense tiles.
+export const streetCoarseCoast = { minimumTriangles: 16 * 1024, sampleStride: 8 } as const;
 export const streetWaterOpticsRegion = { radiusTiles: 2, retainedRegions: 2 } as const;
 export const streetWaterAnimation = {
   framesPerSecond: 30,

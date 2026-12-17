@@ -117,6 +117,7 @@ export const streetStreamingFocus = {
   // Scene projection and readback round differently on the CPU and GPU.
   surfaceDepthTolerance: 0.000002,
   triangleLeafSize: 48,
+  triangleBoundsStride: 6,
   minimumIndexedTriangles: 144,
   triangleBoundsRoundoff: 32 * Number.EPSILON,
   movingEdgeSamplesPerPlan: 4,

@@ -85,6 +85,31 @@ test("focus triangle ranges preserve depth under scaled, sheared and mirrored po
   expect(index.depth(cameraRay.affinePose(affine, 0)!, Infinity)).toBe(4);
 });
 
+test("flat focus trees visit every leaf of uneven spans and skip incomplete triangles", () => {
+  const leaf = streetStreamingFocus.triangleLeafSize;
+  for (const size of [leaf * 3, leaf * 4 + 1, leaf * 7 - 1, leaf * 11 + 7]) {
+    const faces = [panel(0.5, -10, 10)];
+    for (let i = 0; i < size; i++) {
+      const y = (Math.floor(i / leaf) - 5) * 2;
+      faces.push(panel(20 + (i % leaf), y - 0.9, y + 0.9));
+    }
+    faces.push(panel(1, -10, 10));
+    const { vertices, indices } = geometry(faces);
+    const words = Uint32Array.from(indices);
+    const length = size * 3 + 2;
+    const index = new StreetFocusTriangleRange(vertices, words, 3, length);
+    index.depth(streetCenterSurface(view), Infinity);
+    for (let group = 0; group < Math.ceil(size / leaf); group++) {
+      const yaw = Math.atan2((group - 5) * 2, 20);
+      const ray = streetCenterSurface({ ...view, yaw });
+      const expected = ray.depth(vertices, words, 3, length, Infinity);
+      expect(expected).toBeFinite();
+      expect(index.depth(ray, Infinity)).toBe(expected);
+      expect(index.depth(ray, 10)).toBe(10);
+    }
+  }
+});
+
 test("center focus skips masked spans and preserves the opaque span index across placements", () => {
   const world = new StreetWorld(
     null,

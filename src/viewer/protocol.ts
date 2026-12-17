@@ -128,6 +128,7 @@ export type Request =
       prioritizeOccludedGeometry?: true;
       prioritizeOccludedVegetation?: true;
       prepareTerrainIndexBounds?: true;
+      renderOrigin?: readonly [number, number, number];
     };
 export type Event =
   | { kind: "progress"; label: string; done: number; total: number }

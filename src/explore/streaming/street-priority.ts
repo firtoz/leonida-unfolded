@@ -506,12 +506,17 @@ export function streetCenterSurface(
 
 function streetSurfaceRay(eye: StreetStreamView["eye"], direction: StreetStreamView["eye"]) {
   const [dx, dy, dz] = direction;
-  const boundsEntry = (bounds: Bounds, limit: number, minimum = streetNearPlane) => {
+  const boundsEntry = (
+    bounds: Bounds | Float64Array,
+    limit: number,
+    minimum = streetNearPlane,
+    offset = 0,
+  ) => {
     let near = minimum;
     let far = limit;
     for (let axis = 0; axis < 3; axis++) {
-      const start = bounds[axis] - eye[axis];
-      const end = bounds[axis + 3] - eye[axis];
+      const start = bounds[offset + axis] - eye[axis];
+      const end = bounds[offset + axis + 3] - eye[axis];
       const step = direction[axis];
       if (step === 0) {
         if (start > 0 || end < 0) return;

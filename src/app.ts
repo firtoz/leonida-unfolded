@@ -2654,6 +2654,7 @@ function streetViewSource(
         known,
         karst: karstYaw !== undefined ? true : undefined,
         screenStreaming: native ? true : undefined,
+        renderOrigin: native && worldEntry ? worldEntry : undefined,
         oceanLevelMeters: native ? oceanLevelMeters : undefined,
         preferReadyGeometry: readyGeometryToggle.checked ? true : undefined,
         garageStreaming: native && rendererReview.garageStreaming ? true : undefined,
