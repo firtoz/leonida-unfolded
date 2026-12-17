@@ -66,16 +66,25 @@ export type StreetShadowTarget = {
 export const streetShadowUnit = streetShadowMap.nearSamplerUnit;
 export const streetDistantShadowUnit = streetShadowMap.distantSamplerUnit;
 const dot = (a: Vec, b: Vec) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-export function streetShadowIntersectsBounds(
-  axes: readonly (readonly number[])[],
-  [x0, y0, z0, x1, y1, z1]: Bounds,
-) {
-  return axes.every(([a, b, c, d]) => {
-    const projected = (a * (x0 + x1) + b * (y0 + y1) + c * (z0 + z1)) * 0.5 + d;
-    const reach =
-      (Math.abs(a) * (x1 - x0) + Math.abs(b) * (y1 - y0) + Math.abs(c) * (z1 - z0)) * 0.5;
-    return Math.abs(projected) <= 1 + reach;
-  });
+export function streetShadowIntersectsBounds(axes: readonly (readonly number[])[], bounds: Bounds) {
+  // Reuse the doubled centre and extent on all axes. Both the renderer
+  // and the streaming worker test this volume for every potential caster.
+  const x = bounds[0] + bounds[3],
+    y = bounds[1] + bounds[4],
+    z = bounds[2] + bounds[5];
+  const dx = bounds[3] - bounds[0],
+    dy = bounds[4] - bounds[1],
+    dz = bounds[5] - bounds[2];
+  for (let i = 0; i < axes.length; i++) {
+    const axis = axes[i],
+      a = axis[0],
+      b = axis[1],
+      c = axis[2];
+    const projected = (a * x + b * y + c * z) * 0.5 + axis[3];
+    const reach = (Math.abs(a) * dx + Math.abs(b) * dy + Math.abs(c) * dz) * 0.5;
+    if (!(Math.abs(projected) <= 1 + reach)) return false;
+  }
+  return true;
 }
 
 export function streetShadowCenter(
@@ -110,11 +119,14 @@ export class StreetShadows {
 
   private readonly unit: number;
   private size: number;
+  private interactive = false;
+  private refreshDeferred = false;
 
   constructor(
     private readonly gl: WebGL2RenderingContext | null,
     private readonly distant = false,
-    textureLimit = gl?.getParameter(gl.MAX_TEXTURE_SIZE) ?? streetBudgets.nearShadowSize,
+    private readonly textureLimit = gl?.getParameter(gl.MAX_TEXTURE_SIZE) ??
+      streetBudgets.nearShadowSize,
     private readonly projection: "detail" | "overhead" | undefined = undefined,
   ) {
     this.unit = distant ? streetDistantShadowUnit : streetShadowUnit;
@@ -124,6 +136,23 @@ export class StreetShadows {
         : distant
           ? streetShadowMap.distantSize
           : Math.min(streetBudgets.nearShadowSize, textureLimit);
+  }
+
+  // A live quality change must also restore full-resolution shadow maps.
+  setInteractive(enabled: boolean) {
+    if (this.gl || this.distant || this.projection === "detail" || this.interactive === enabled)
+      return;
+    this.interactive = enabled;
+    const size =
+      this.projection === "overhead"
+        ? enabled
+          ? streetOverheadOcclusion.interactiveSize
+          : streetLocalShadow.textureSize
+        : enabled
+          ? streetShadowMap.interactiveSize
+          : streetBudgets.nearShadowSize;
+    this.size = Math.min(this.textureLimit, size);
+    this.invalidate();
   }
 
   bindSampler(location: WebGLUniformLocation | null) {
@@ -159,6 +188,7 @@ export class StreetShadows {
     ) => void,
     recenterInFlight = false,
     foregroundAngle?: number,
+    deferRefresh = false,
   ) {
     const { gl } = this;
     const enabled = gl ? uniform(this.distant ? "sunDistantShadows" : "sunShadows") : null;
@@ -177,7 +207,9 @@ export class StreetShadows {
     const previousExtent = this.frame?.extent ?? streetShadowMap.groundExtentMeters;
     const extent = this.projection
       ? this.projection === "overhead"
-        ? streetOverheadOcclusion.halfExtentMeters
+        ? this.interactive
+          ? streetOverheadOcclusion.interactiveHalfExtentMeters
+          : streetOverheadOcclusion.halfExtentMeters
         : streetLocalShadow.halfExtentMeters
       : this.distant
         ? 630
@@ -215,15 +247,19 @@ export class StreetShadows {
     };
     if (gl) gl.activeTexture(gl.TEXTURE0 + this.unit);
     const elapsed = now - this.paintedAt;
-    const updateInterval = this.projection
+    const updateInterval = this.interactive
       ? settled
-        ? streetLocalShadow.stillUpdateMilliseconds
-        : streetLocalShadow.movingUpdateMilliseconds
-      : this.distant
-        ? 750
-        : settled
-          ? 120
-          : 340;
+        ? streetShadowMap.interactiveStillMilliseconds
+        : streetShadowMap.interactiveMovingMilliseconds
+      : this.projection
+        ? settled
+          ? streetLocalShadow.stillUpdateMilliseconds
+          : streetLocalShadow.movingUpdateMilliseconds
+        : this.distant
+          ? 750
+          : settled
+            ? 120
+            : 340;
     const prior = this.frame;
     const changed = key !== this.key || revision !== this.revision;
     const drift = prior
@@ -237,15 +273,18 @@ export class StreetShadows {
       !prior || prior.extent !== extent || dot(prior.sun, sun) < 0.99998 || drift > extent * 0.2;
     // A matrix snapped 8 m ahead may differ without affecting the visible
     // footprint. During flight, preserve the cached projection across steps.
-    const reproject = settled ? key !== this.key : drift > extent * 0.09;
+    const reproject = settled
+      ? key !== this.key
+      : drift > extent * (this.interactive ? streetShadowMap.interactiveDriftFraction : 0.09);
     const pending = changed && (reproject || revision !== this.revision || jump);
     // Refresh distant shadows when flight leaves the cached projection's reuse range.
     const refreshFlightCoverage = recenterInFlight && jump;
-    if (
+    const due =
       pending &&
       (!this.distant || settled || refreshFlightCoverage) &&
-      (jump || elapsed >= updateInterval || (!this.distant && settled && reproject))
-    ) {
+      (jump || elapsed >= updateInterval || (!this.distant && settled && reproject));
+    this.refreshDeferred = due && deferRefresh && !jump && !this.refreshDeferred;
+    if (due && !this.refreshDeferred) {
       const length = Math.hypot(sun[0], sun[1]);
       const right: Vec = length > 1e-5 ? [-sun[1] / length, sun[0] / length, 0] : [1, 0, 0];
       const up: Vec = [

@@ -2,6 +2,10 @@
 export const streetShadowReceiverWorkerInputBytes = 8 * 1024 * 1024;
 
 export const streetShadowMap = {
+  interactiveSize: 1536,
+  interactiveStillMilliseconds: 410,
+  interactiveMovingMilliseconds: 840,
+  interactiveDriftFraction: 0.15,
   nearDefaultSize: 2048,
   nearHighSize: 3072,
   distantSize: 1024,
@@ -18,6 +22,8 @@ export const streetShadowMap = {
 
 export const streetOverheadOcclusion = {
   direction: [0, 0, 1],
+  interactiveSize: 1024,
+  interactiveHalfExtentMeters: 64,
   halfExtentMeters: 140,
   sideOffsetMeters: 1.5,
   separationStartMeters: 0.5,
