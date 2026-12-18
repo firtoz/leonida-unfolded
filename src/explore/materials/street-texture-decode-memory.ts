@@ -282,27 +282,48 @@ export async function bc7MaskSlice(
 export async function decodeBc7Level(
   level: NonNullable<Awaited<ReturnType<typeof readPoolBc16>>>,
 ): Promise<Image> {
-  const side = streetTerrainBlocks.decoderSide;
+  const { decoderSide: side, side: block, blockBytes } = streetTerrainBlocks;
   const { width, height, blocks } = level;
   if (width <= side && height <= side) return decodePoolColor(level, 7);
-  const rgba = new Uint8ClampedArray(width * height * 4),
-    pitch = Math.ceil(width / 4) * 16;
-  for (let y = 0; y < height; y += side)
-    for (let x = 0; x < width; x += side) {
-      const w = Math.min(side, width - x),
-        h = Math.min(side, height - y);
-      const stride = Math.ceil(w / 4) * 16,
-        rows = Math.ceil(h / 4);
-      const tile = new Uint8Array(stride * rows);
-      for (let row = 0; row < rows; row++) {
-        const offset = (y / 4 + row) * pitch + (x / 4) * 16;
-        tile.set(blocks.subarray(offset, offset + stride), row * stride);
+  const wasm = await getColorDecoder();
+  const trace = textureDecodeTrace ?? streetWorkerActivityTrace;
+  const endDecode = trace?.enabled
+    ? trace("Decode BC pixels", `BC7 · ${width}×${height}`)
+    : undefined;
+  try {
+    // Fill the decoder's input directly. Copy each decoded row into the
+    // final image before another tile can overwrite the shared scratch.
+    const memory = new Uint8Array(wasm.memory.buffer);
+    const input = wasm.input(),
+      output = wasm.output();
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    const pitch = Math.ceil(width / block) * blockBytes.bc7;
+    for (let y = 0; y < height; y += side)
+      for (let x = 0; x < width; x += side) {
+        const w = Math.min(side, width - x),
+          h = Math.min(side, height - y);
+        const columns = Math.ceil(w / block),
+          rows = Math.ceil(h / block);
+        const stride = columns * blockBytes.bc7;
+        const first = (y / block) * pitch + (x / block) * blockBytes.bc7;
+        // A short source previously left zeroes in the temporary tile.
+        if (first + (rows - 1) * pitch + stride > blocks.length)
+          memory.fill(0, input, input + stride * rows);
+        for (let row = 0; row < rows; row++) {
+          const offset = first + row * pitch;
+          memory.set(blocks.subarray(offset, offset + stride), input + row * stride);
+        }
+        const paddedWidth = columns * block;
+        wasm.decode_bc7(paddedWidth, rows * block);
+        for (let row = 0; row < h; row++) {
+          const offset = output + row * paddedWidth * 4;
+          rgba.set(memory.subarray(offset, offset + w * 4), ((y + row) * width + x) * 4);
+        }
       }
-      const image = await decodePoolColor({ width: w, height: h, blocks: tile }, 7);
-      for (let row = 0; row < h; row++)
-        rgba.set(image.rgba.subarray(row * w * 4, (row + 1) * w * 4), ((y + row) * width + x) * 4);
-    }
-  return { width, height, rgba };
+    return { width, height, rgba };
+  } finally {
+    endDecode?.();
+  }
 }
 
 export function decodePoolBc5({

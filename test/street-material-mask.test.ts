@@ -8,6 +8,7 @@ import {
 import {
   bc7MaskSlice,
   decodeBc7Level,
+  decodePoolColor,
 } from "../src/explore/materials/street-texture-decode-memory";
 import { StreetTextures } from "../src/explore/materials/street-textures.disk";
 import { compressedMaterialFormats } from "../src/explore/streaming/street-capacity";
@@ -161,6 +162,68 @@ test("mask scratch batches preserve every green value and ignore padded pixels",
       expect(await bc7MaskSlice(level)).toBe(decodedMaskSlice(await decodeBc7Level(level)));
       expect(await bc7MaskSlice(level, 15)).toBeNull();
     }
+  } finally {
+    restore();
+  }
+});
+
+test("large BC7 levels match independently decoded strips across both tile edges", async () => {
+  const restore = useWasmDecoder();
+  try {
+    for (const [width, height] of [
+      [517, 527],
+      [3, 1025],
+      [1027, 2],
+    ]) {
+      const columns = Math.ceil(width / 4),
+        rows = Math.ceil(height / 4);
+      const blocks = new Uint8Array(columns * rows * 16);
+      for (let i = 0; i < blocks.length; i++)
+        blocks[i] = i % 16 === 0 ? 64 : (i * 37 + (i >> 4) + (i >> 9)) & 255;
+      const image = await decodeBc7Level({ width, height, blocks });
+      expect(image.rgba.length).toBe(width * height * 4);
+      // Reshape a row of blocks as smaller independent strips. Use a
+      // different width so no strip boundary matches the large tile boundary.
+      for (let row = 0; row < rows; row++) {
+        for (let col = 0; col < columns; col += 73) {
+          const first = (row * columns + col) * 16;
+          const count = Math.min(73, columns - col);
+          const w = Math.min(width - col * 4, count * 4);
+          const h = Math.min(height - row * 4, 4);
+          const strip = await decodePoolColor(
+            {
+              width: w,
+              height: h,
+              blocks: blocks.subarray(first, first + count * 16),
+            },
+            7,
+          );
+          for (let y = 0; y < h; y++) {
+            const offset = ((row * 4 + y) * width + col * 4) * 4;
+            const decoded = image.rgba.subarray(offset, offset + w * 4);
+            expect(decoded.every((value, i) => value === strip.rgba[y * w * 4 + i])).toBeTrue();
+          }
+        }
+      }
+    }
+  } finally {
+    restore();
+  }
+});
+
+test("a truncated final BC7 tile cannot reuse bytes from a previous decode", async () => {
+  const restore = useWasmDecoder();
+  try {
+    const width = 516,
+      height = 8;
+    const blocks = new Uint8Array(width * height);
+    for (let i = 0; i < blocks.length; i += 16) blocks.set(chain().levels[0].blocks, i);
+    const short = blocks.subarray(0, blocks.length - 16);
+    const padded = blocks.slice();
+    padded.fill(0, short.length);
+    const a = await decodeBc7Level({ width, height, blocks: short });
+    const b = await decodeBc7Level({ width, height, blocks: padded });
+    expect(a.rgba.every((byte, i) => byte === b.rgba[i])).toBeTrue();
   } finally {
     restore();
   }
