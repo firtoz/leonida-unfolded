@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   buildStreetOceanShoreline,
+  connectedShoreSamples,
   type OverviewShoreCuts,
 } from "../src/explore/water/street-ocean-shoreline";
 import type { StreetChunk } from "../src/explore/assets/street-mesh";
@@ -16,6 +17,52 @@ const coarse = {
 };
 const left = { origin: [0, 0, 0] as [number, number, number], x0: 0, x1: 1, y0: 0, y1: 1 };
 const right = { origin: [3, 0, 0] as [number, number, number], x0: 1, x1: 2, y0: 0, y1: 1 };
+
+test("fine shoreline spans match a four-neighbour flood through inlets and holes", () => {
+  let seed = 17;
+  function random() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed >>> 24;
+  }
+  for (const width of [1, 2, 7, 29, 107]) {
+    for (const height of [1, 3, 16, 51]) {
+      const raw = Uint16Array.from({ length: width * height }, () => random() || 0xffff);
+      const seeds = Uint8Array.from(raw, () => Number(random() < 12));
+      for (const cutoff of [0, 12, 70, 128, 167.5, 215, 256]) {
+        const expected = new Uint8Array(raw.length);
+        const queue: number[] = [];
+        function add(i: number) {
+          if (!expected[i] && raw[i] < cutoff) {
+            expected[i] = 1;
+            queue.push(i);
+          }
+        }
+        for (let i = 0; i < raw.length; i++) if (seeds[i]) add(i);
+        for (let n = 0; n < queue.length; n++) {
+          const i = queue[n];
+          if (i % width) add(i - 1);
+          if (i % width < width - 1) add(i + 1);
+          if (i >= width) add(i - width);
+          if (i + width < raw.length) add(i + width);
+        }
+        expect(
+          connectedShoreSamples(raw, width, cutoff, (x, y) => Boolean(seeds[y * width + x])),
+        ).toEqual(expected);
+      }
+    }
+  }
+});
+
+test("open water only needs a single successful seed", () => {
+  const raw = new Uint16Array(200 * 300);
+  let queries = 0;
+  const connected = connectedShoreSamples(raw, 200, 1, () => {
+    queries++;
+    return true;
+  });
+  expect(connected.every((value) => value === 1)).toBeTrue();
+  expect(queries).toBe(1);
+});
 
 function nativeTile(column: number, rows: readonly number[]) {
   return {

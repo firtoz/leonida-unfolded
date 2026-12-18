@@ -78,6 +78,54 @@ function clip(points: Point[], distance: (point: Point) => number) {
   return result;
 }
 
+// A seed connects its entire four-neighbour component. Discover that
+// component before testing more seeds, so open water needs very few
+// coarse-depth queries and no full-grid queue of individual pixel indices.
+export function connectedShoreSamples(
+  raw: Uint16Array,
+  width: number,
+  cutoff: number,
+  isOcean: (x: number, y: number) => boolean,
+) {
+  const connected = new Uint8Array(raw.length);
+  const spans: number[] = [];
+  function mark(i: number) {
+    // Each visit marks the whole uninterrupted wet span. Another visit
+    // therefore starts in a different span, even across a narrow inlet.
+    const row = i - (i % width);
+    let start = i,
+      end = i + 1;
+    while (start > row && raw[start - 1] < cutoff) start--;
+    while (end < row + width && raw[end] < cutoff) end++;
+    connected.fill(1, start, end);
+    spans.push(start, end);
+    return end;
+  }
+  function visit(start: number, end: number) {
+    for (let i = start; i < end;) {
+      if (!connected[i] && raw[i] < cutoff) i = mark(i);
+      else i++;
+    }
+  }
+  for (let i = 0; i < raw.length;) {
+    // Skip dry land without touching the connectivity bitmap.
+    while (i < raw.length && raw[i] >= cutoff) i++;
+    if (i === raw.length) break;
+    if (connected[i] || !isOcean(i % width, Math.floor(i / width))) {
+      i++;
+      continue;
+    }
+    i = mark(i);
+    while (spans.length) {
+      const end = spans.pop()!,
+        start = spans.pop()!;
+      if (start >= width) visit(start - width, end - width);
+      if (end <= raw.length - width) visit(start + width, end + width);
+    }
+  }
+  return connected;
+}
+
 function connectFineShoreline(
   tiles: StreetWaterHeightTile[],
   coarse: CoarseOcean,
@@ -104,31 +152,12 @@ function connectFineShoreline(
   }
   const centerWest = west + stepX * 0.5;
   const centerNorth = north - stepY * 0.5;
-  const connected = new Uint8Array(raw.length);
-  const queue = new Uint32Array(raw.length);
-  let read = 0,
-    write = 0;
-  function mark(i: number) {
-    if (connected[i] || raw[i] >= cutoff) return;
-    connected[i] = 1;
-    queue[write++] = i;
-  }
-  for (let y = 0; y < height; y++)
-    for (let x = 0; x < width; x++) {
-      const i = y * width + x;
-      if (
-        raw[i] < cutoff &&
-        coarseDepthAt(coarse, centerWest + x * stepX, centerNorth - y * stepY) > 0
-      )
-        mark(i);
-    }
-  while (read < write) {
-    const i = queue[read++];
-    if (i % width > 0) mark(i - 1);
-    if (i % width < width - 1) mark(i + 1);
-    if (i >= width) mark(i - width);
-    if (i + width < raw.length) mark(i + width);
-  }
+  const connected = connectedShoreSamples(
+    raw,
+    width,
+    cutoff,
+    (x, y) => coarseDepthAt(coarse, centerWest + x * stepX, centerNorth - y * stepY) > 0,
+  );
   return {
     raw,
     connected,
