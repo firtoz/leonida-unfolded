@@ -244,6 +244,11 @@ export const streetWebgpuFramePacing = {
   targetMilliseconds: 1000 / 40,
   idleMilliseconds: 1000 / 60,
   displayToleranceMilliseconds: 1.5,
+  // Leave time for the worker to release its canvas before composition.
+  canvasLeadMilliseconds: 2,
+  minimumRefreshMilliseconds: 1000 / 360,
+  refreshToleranceFraction: 0.1,
+  sameRefreshFraction: 0.5,
   refreshMilliseconds: 180,
   streamingMilliseconds: 75,
   stationaryMilliseconds: 240,

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { motionSettleTime } from "../src/explore/view/street-view-frame-config";
 import { streetViewFrameHot } from "../src/explore/view/street-view-frame.hot";
+import { StreetWorkerFrameClock } from "../src/explore/view/street-worker-frame-clock.hot";
 import { streetWebgpuFramePacing } from "../src/explore/webgpu/street-webgpu-constants";
 import { paceStreetTextureSelection } from "../src/explore/world/street-texture-plan-timing.hot";
 import type { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
@@ -109,6 +110,31 @@ test("an idle GPU wake preserves only real invalidations received before or duri
     expect(rendered).toBeTrue();
     expect(worker.nextAnimationFrame).toBe(0);
     expect(worker.sceneDirty).toBe(change !== "none");
+  }
+});
+
+test("a timer without a render leaves the display callback eligible", () => {
+  for (const reason of ["idle", "full", "empty"] as const) {
+    const { view } = blockedView();
+    const worker = Object.assign(view, {
+      sceneDirty: reason !== "idle",
+      nextAnimationFrame: 40,
+      reducedMotion: { matches: false },
+      canvasSize: [0, 0],
+      workerFrameClock: new StreetWorkerFrameClock(),
+      workerResolution: { scale: 1, wait() {} },
+      cancelWaterTimer() {},
+      publishFrameHud() {},
+      world: {
+        ...view.world,
+        webgpuPreview: { interactiveWorker: true, selectionBudget: { streaming: () => false } },
+        deferNativeFrame: () => reason === "full",
+      },
+    });
+    worker.workerFrameClock.animation(0, 0);
+    streetViewFrameHot.render.call(worker, 15, true);
+    expect(worker.workerFrameClock.animation(16.7, 17)).toBeTrue();
+    if (reason === "full") expect(worker.sceneDirty).toBeTrue();
   }
 });
 

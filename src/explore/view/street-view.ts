@@ -12,6 +12,7 @@ import type { StreetWebgpuQualityOptions } from "../webgpu/street-webgpu-quality
 import { streetShadowMap } from "../lighting/street-shadow-constants";
 import { releaseStreetScene } from "../webgpu/street-webgpu-retained-scene.hot";
 import { StreetWebgpuResolution } from "../webgpu/street-webgpu-resolution.hot";
+import { StreetWorkerFrameClock } from "./street-worker-frame-clock.hot";
 import { StreetEdgeAA } from "../webgl/street-edge-aa";
 import { install as installOpaque, disposeOpaque } from "../webgl/street-opaque-program";
 import { rendererReview } from "../inspection/street-renderer-review";
@@ -115,6 +116,7 @@ export class StreetView {
   rollerTarget?: string;
   frame = 0;
   workerFrameWake = 0;
+  readonly workerFrameClock = new StreetWorkerFrameClock();
   paused = false;
   windowBlurred = false;
   deferredTextures: Parameters<StreetWorld["installTexture"]>[] = [];
@@ -1058,6 +1060,7 @@ export class StreetView {
     if (preview?.retainedScene) releaseStreetScene(preview);
     this.nextAnimationFrame = 0;
     this.workerResolution.reset();
+    this.workerFrameClock.reset();
     this.keys.clear();
     this.dragPosition = undefined;
     this.lastSpace = -Infinity;

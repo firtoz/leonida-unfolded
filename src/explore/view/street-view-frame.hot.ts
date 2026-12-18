@@ -64,7 +64,7 @@ export interface StreetViewFrameHotMethods {
   scheduleWaterFrame(): void;
   animateWater(visible: boolean, now: number, tick: boolean): void;
   moveVertical(dt: number): boolean;
-  render(now: number): void;
+  render(now: number, fromTimer?: boolean): void;
 }
 
 export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView> = {
@@ -232,15 +232,28 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
       this.frame = requestAnimationFrame((now) => this.render(now));
       return;
     }
+    const clock = this.world?.webgpuPreview?.pacedWorker ? this.workerFrameClock : undefined;
     this.frame = requestAnimationFrame((now) => {
       clearTimeout(this.workerFrameWake);
       this.workerFrameWake = 0;
-      this.render(Math.max(now, this.time));
+      if (!clock) {
+        this.render(Math.max(now, this.time));
+        return;
+      }
+      const time = performance.now();
+      if (clock.animation(now, time)) this.render(time);
+      else {
+        this.frame = 0;
+        this.draw(false);
+      }
     });
-    this.workerFrameWake = streetTimers.setTimeout(() => {
-      this.cancelRenderFrame();
-      this.render(performance.now());
-    }, streetWebgpuWorkerFrameWakeMilliseconds);
+    this.workerFrameWake = streetTimers.setTimeout(
+      () => {
+        this.cancelRenderFrame();
+        this.render(performance.now(), true);
+      },
+      clock ? clock.delay(performance.now()) : streetWebgpuWorkerFrameWakeMilliseconds,
+    );
   },
 
   cancelRenderFrame() {
@@ -330,7 +343,7 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
     return this.airborne;
   },
 
-  render(now: number) {
+  render(now: number, fromTimer = false) {
     this.frame = 0;
     if (this.paused || this.backgrounded) return;
     this.uploadDeferredTextures();
@@ -452,6 +465,9 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
     }
     const [cssWidth, cssHeight] = this.canvasSize;
     if (paced) {
+      // A timer that found no work, no viewport or a full queue didn't
+      // render. Keep the following display callback eligible in those cases.
+      if (fromTimer && cssWidth && cssHeight) this.workerFrameClock.timerFrame(now);
       // Only idle frames advance the idle clock. Streaming can draw at twice
       // that rate and would otherwise accumulate seconds of skipped frames.
       const next = this.nextAnimationFrame + streetWebgpuFramePacing.idleMilliseconds;
