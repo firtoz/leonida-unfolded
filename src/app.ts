@@ -1172,6 +1172,13 @@ function handle(event: Event) {
       streetCloudAssets = event.assets;
       street?.setNativeClouds(event.assets);
       break;
+    case "streetWaterSample":
+      if (street && streetStatusIsWebgpu) street.sampleWaterTiles(event.port);
+      else {
+        event.port.postMessage(undefined);
+        event.port.close();
+      }
+      break;
     case "streetWaterOptics":
       streetWaterOptics = event.optics;
       street?.setWaterOptics(streetWaterOptics);
@@ -3861,6 +3868,7 @@ function updateStreetLighting() {
       nativeClouds: street.supportsNativeClouds ? true : undefined,
       plantMotion: streetStatusIsWebgpu ? true : undefined,
       terrainNoise: streetStatusIsWebgpu ? true : undefined,
+      sampleWaterTiles: streetStatusIsWebgpu ? true : undefined,
     });
   }
 }

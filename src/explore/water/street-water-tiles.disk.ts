@@ -4,10 +4,15 @@ import { readCarvedZlib } from "../index/street-index-scan";
 import { linearBc16 } from "../../textures/texture";
 import type { StreetWaterOptics } from "./street-water-optics";
 import { waterTileGraphicsBytes } from "./street-water-resource";
-import { streetWaterOpticsRegion } from "./street-water-constants";
+import {
+  streetWaterOpticsRegion,
+  streetWaterSampleTimeoutMilliseconds,
+  waterFingerprintChannels,
+} from "./street-water-constants";
 import {
   type WaterTileSource,
   type Resource,
+  type WaterFingerprintInput,
   mapBytes,
   tileSide,
   type StreetWaterTileIndex,
@@ -61,11 +66,38 @@ async function readTile(archive: Archive, signedOffset: number) {
     : { extinction: second, scattering: first };
 }
 
+// Keep the archive worker's copies for the existing fallback. Only a port
+// crosses the UI thread. The compressed maps go directly to the renderer.
+export function requestWaterFingerprints(
+  inputs: WaterFingerprintInput[],
+  dispatch: (port: MessagePort) => void,
+) {
+  return new Promise<Float32Array[] | undefined>((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    const finish = (data?: Float32Array[]) => {
+      clearTimeout(timer);
+      port1.close();
+      resolve(data);
+    };
+    const timer = setTimeout(finish, streetWaterSampleTimeoutMilliseconds);
+    port1.onmessage = ({ data }: MessageEvent<Float32Array[] | undefined>) => finish(data);
+    port1.onmessageerror = () => finish();
+    try {
+      dispatch(port2);
+      port1.postMessage(inputs);
+    } catch {
+      port2.close();
+      finish();
+    }
+  });
+}
+
 export async function buildStreetWaterTileIndex(
   archive: Archive,
   optics: StreetWaterOptics,
   current: () => boolean,
   list: WaterTileSource,
+  sample?: (port: MessagePort) => void,
 ): Promise<StreetWaterTileIndex | undefined> {
   const { bounds, tileSize } = optics;
   if (!tileSize || typeof OffscreenCanvas === "undefined") return;
@@ -105,21 +137,30 @@ export async function buildStreetWaterTileIndex(
     placeTile(tile.scattering, probeScattering, probeColumns, col, row);
   }
   if (!current() || picks.length < 6) return;
-  const measured = fingerprints([
+  const inputs = [
     { source: optics.extinction, columns, rows },
     { source: optics.scattering, columns, rows },
     { source: { width, height, bytes: probeExtinction }, columns: probeColumns, rows: probeRows },
     { source: { width, height, bytes: probeScattering }, columns: probeColumns, rows: probeRows },
-  ]);
+  ];
+  const sampled = sample && (await requestWaterFingerprints(inputs, sample));
+  if (!current()) return;
+  const measured = sampled ?? fingerprints(inputs);
   if (!measured) return;
   const [extinction, scattering, probeExt, probeScatter] = measured;
   const matches: Match[] = [];
   for (const [i, ordinal] of picks.entries()) {
+    const probe = i * waterFingerprintChannels;
     let best = Infinity,
       second = Infinity,
       cell = 0;
     for (let candidate = 0; candidate < cells; candidate++) {
-      const distance = channelsDistance(probeExt, i * 48, extinction, candidate * 48);
+      const distance = channelsDistance(
+        probeExt,
+        probe,
+        extinction,
+        candidate * waterFingerprintChannels,
+      );
       if (distance < best) {
         second = best;
         best = distance;
@@ -129,7 +170,7 @@ export async function buildStreetWaterTileIndex(
     if (
       best < 0.16 &&
       second > best * 2.4 &&
-      channelsDistance(probeScatter, i * 48, scattering, cell * 48) < 0.16
+      channelsDistance(probeScatter, probe, scattering, cell * waterFingerprintChannels) < 0.16
     )
       matches.push({ ordinal, cell });
   }

@@ -10,6 +10,7 @@ import { createTextureFeedbackPipeline } from "../src/explore/webgpu/street-webg
 import { createTerrainScatterPipeline } from "../src/explore/webgpu/street-webgpu-terrain-scatter";
 import { createOceanPipelines } from "../src/explore/webgpu/street-webgpu-ocean";
 import { createWaterSelectionPipeline } from "../src/explore/webgpu/street-webgpu-water-selection";
+import { createWaterFingerprintPipeline } from "../src/explore/webgpu/street-webgpu-water-fingerprints";
 import { createTerrainLipPipeline } from "../src/explore/webgpu/street-webgpu-terrain-lips";
 import { StreetWebgpuMeshMap } from "../src/explore/webgpu/street-webgpu-mesh-map";
 import { StreetWebgpuSolidDepth } from "../src/explore/webgpu/street-webgpu-occlusion";
@@ -138,6 +139,7 @@ await createTextureFeedbackPipeline(device);
 await createTerrainScatterPipeline(device);
 await createOceanPipelines(device);
 await createWaterSelectionPipeline(device);
+await createWaterFingerprintPipeline(device);
 await createTerrainLipPipeline(device);
 void new StreetFrameInspectorTextureReader(device)["pipeline"](false, "bgra8unorm");
 

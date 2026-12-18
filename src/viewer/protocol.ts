@@ -62,6 +62,7 @@ export type Request =
       nativeClouds?: true;
       plantMotion?: true;
       terrainNoise?: true;
+      sampleWaterTiles?: true;
     }
   | { kind: "imagery" }
   | { kind: "mapLayer"; name: LayerName }
@@ -181,6 +182,7 @@ export type Event =
   | { kind: "streetTerrainNoise"; noise: Uint8Array<ArrayBuffer> }
   | { kind: "streetPlantMotion"; motion: Uint8Array<ArrayBuffer> }
   | { kind: "streetCloudAssets"; assets: StreetCloudAssets }
+  | { kind: "streetWaterSample"; port: MessagePort }
   | { kind: "streetWaterOptics"; optics: StreetWaterOptics }
   | { kind: "streetWaterTileRegion"; optics?: StreetWaterOptics }
   | { kind: "streetWaterMaterials"; materials: StreetWaterMaterials }

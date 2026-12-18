@@ -37,6 +37,7 @@ export const streetRenderCommands = [
   "setPlantMotion",
   "setTerrainNoise",
   "setNativeClouds",
+  "sampleWaterTiles",
   "setWaterOptics",
   "setWaterTileRegion",
   "setWaterMaterials",

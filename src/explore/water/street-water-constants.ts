@@ -35,6 +35,10 @@ export const streetOceanShorelineCache = {
 // Supply the original elevation grid as a second LOD only for dense tiles.
 export const streetCoarseCoast = { minimumTriangles: 16 * 1024, sampleStride: 8 } as const;
 export const streetWaterOpticsRegion = { radiusTiles: 2, retainedRegions: 2 } as const;
+// A 4 × 4 grid of RGB triplets for each tile in both optics maps.
+export const waterFingerprintChannels = 4 * 4 * 3;
+// A renderer change can close the far end of a pending one-shot request.
+export const streetWaterSampleTimeoutMilliseconds = 3500;
 export const streetWaterAnimation = {
   framesPerSecond: 30,
   settledNativeFramesPerSecond: 20,

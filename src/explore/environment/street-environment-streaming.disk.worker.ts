@@ -39,6 +39,7 @@ export function createStreetEnvironmentStreaming(
     | {
         source: Parameters<typeof buildStreetWaterTileIndex>[0];
         members: Parameters<typeof buildStreetWaterTileIndex>[3];
+        sample?: Parameters<typeof buildStreetWaterTileIndex>[4];
         optics?: NonNullable<Awaited<ReturnType<typeof loadStreetWaterOptics>>>;
         index?: NonNullable<Awaited<ReturnType<typeof buildStreetWaterTileIndex>>>;
         cell?: string;
@@ -60,7 +61,14 @@ export function createStreetEnvironmentStreaming(
         const saved = await cache?.get("waterIndex", id);
         if (!current()) return;
         tiles.index =
-          saved ?? (await buildStreetWaterTileIndex(tiles.source, optics, current, tiles.members));
+          saved ??
+          (await buildStreetWaterTileIndex(
+            tiles.source,
+            optics,
+            current,
+            tiles.members,
+            tiles.sample,
+          ));
         if (!current() || !tiles.index) return;
         if (!saved) cache?.put("waterIndex", id, tiles.index, tiles.index.offsets.byteLength);
         streamWaterTiles();
@@ -231,7 +239,14 @@ export function createStreetEnvironmentStreaming(
               const optics = await loadStreetWaterOptics(read, grids);
               if (!optics || scene.files() !== currentFiles) return;
               if (optics.tileSize)
-                waterTiles = { source, members: tiles, optics: structuredClone(optics) };
+                waterTiles = {
+                  source,
+                  members: tiles,
+                  optics: structuredClone(optics),
+                  sample: request.sampleWaterTiles
+                    ? (port) => send({ kind: "streetWaterSample", port }, [port])
+                    : undefined,
+                };
               send({ kind: "streetWaterOptics", optics }, [
                 optics.scattering.bytes.buffer,
                 optics.extinction.bytes.buffer,

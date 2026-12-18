@@ -41,6 +41,7 @@ import type { StreetConditions } from "../lighting/street-conditions";
 import { streetLighting } from "../lighting/street-lighting";
 import type { StreetEnvironment } from "../environment/street-environment";
 import type { StreetWaterOptics } from "../water/street-water-optics";
+import { sampleStreetWaterTiles } from "../webgpu/street-webgpu-water-fingerprints";
 import type { StreetWaterMaterials } from "../water/street-water-materials";
 import type { StreetWaterHeightCoverage } from "../water/street-inland-water";
 import { StreetOceanWaves } from "../water/street-ocean-waves";
@@ -1198,6 +1199,10 @@ export class StreetView {
       this.sky?.invalidate();
       this.draw();
     }
+  }
+
+  sampleWaterTiles(port: MessagePort) {
+    sampleStreetWaterTiles(this.world?.webgpuPreview?.device, port);
   }
 
   setWaterOptics(optics: StreetWaterOptics) {
