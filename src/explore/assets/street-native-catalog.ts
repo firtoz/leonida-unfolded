@@ -86,7 +86,8 @@ function handoffCollisionMember(member: StreetArchiveMember): StreetArchiveMembe
   return { type, offset, end, mountBase, collisionBounds, systemBytes, chunks, pageChunks };
 }
 
-const catalogMemberTypes: ReadonlySet<number> = new Set([2, 3, 4, 6, 0x0b, 0x49, 0x4a]);
+const pauseMapMemberTypes: ReadonlySet<number> = new Set([0x49, 0x4a]);
+const catalogMemberTypes: ReadonlySet<number> = new Set([2, 3, 4, 6, 0x0b, ...pauseMapMemberTypes]);
 const packedImpostorDrawableKey = BigInt("0x" + drawableNameKey("ip_slod_imposter"));
 const nativeGroundCover = /^veg_(?:hedge|debris)_.*(?<!_uw)(?<!_water)(?<!_imposter)$/i;
 // Floating leaf batches have ordinary cutout geometry at their authored water-surface pivots.
@@ -339,7 +340,7 @@ export class StreetNativeCatalog {
     return readNativeTerrainMaterial(this.directory, mounts.values(), name);
   }
 
-  private async register() {
+  private async register(types = catalogMemberTypes, active?: () => boolean) {
     const common = this.common && new Archive("common.rpf", this.common, this.readArchive);
     const mounts = common ? [...(await this.directory.levelMounts(common)).mounts.values()] : [];
     const canopyMount = mounts.find(
@@ -350,7 +351,7 @@ export class StreetNativeCatalog {
     const collisionSources = this.registrationCollision;
     for await (const members of this.directory.catalogMembers(
       common,
-      catalogMemberTypes,
+      types,
       collisionSources
         ? (mount, members) => {
             if (worldCollisionMount(mount))
@@ -360,6 +361,7 @@ export class StreetNativeCatalog {
           }
         : undefined,
     )) {
+      if (active && !active()) return;
       for (const member of members) {
         if (member.type === 0x49 && (member.entityBounds || member.streamingBounds))
           this.maps.push(member);
@@ -801,23 +803,47 @@ export class StreetNativeCatalog {
     return active() ? assets : [];
   }
 
-  async queryPauseMapEntries(active: () => boolean): Promise<PauseMapEntry[]> {
-    await this.prepare();
+  // Keep the partial index private. Explore still needs a complete catalog
+  // with drawable aliases, spatial members and collision information.
+  static async queryPauseMapEntries(
+    file: Blob,
+    executable: Blob,
+    common: Blob,
+    active: () => boolean,
+  ): Promise<PauseMapEntry[]> {
     if (!active()) return [];
-    // Entry coloring only needs portal metadata. Leave room geometry, props,
-    // and collision to the street viewer's local interior queries.
+    const catalog = new StreetNativeCatalog(file, executable, common);
+    await catalog.register(pauseMapMemberTypes, active);
+    return catalog.readPauseMapEntries(active);
+  }
+
+  private async readPauseMapEntries(active: () => boolean): Promise<PauseMapEntry[]> {
+    if (!active()) return [];
+    // Only a declared pack can refer to an interior in another mount. Resolve
+    // pack order later, for maps that actually contain interior instances.
+    const names = new Set<number>();
+    for (const base of this.interiorMounts)
+      for (const name of this.packs.get(base)?.keys() ?? []) names.add(name);
     const candidates = this.maps.filter(
       (map) =>
         map.interiorSpatial ||
         this.interiorMounts.has(map.mountBase) ||
-        this.interiorPacksFor(map).some((pack) => this.interiorMounts.has(pack.mountBase)),
+        (map.archetypePack && names.has(map.archetypePack)) ||
+        map.archetypeDependencies?.some((name) => names.has(name)),
     );
+    this.maps.length = 0;
     const maps = new Map(candidates.map((map) => [map.offset, map]));
     const placements = new Map<number, StreetInteriorInstance[]>();
-    await this.directory.readMembers(candidates, "sample", active, (pages, data) => {
-      const instances = readStreetInteriorInstances(data);
-      if (instances.length) placements.set(pages[0][0], instances);
-    });
+    await this.directory.readMembers(
+      candidates,
+      "sample",
+      active,
+      (pages, data) => {
+        const instances = readStreetInteriorInstances(data);
+        if (instances.length) placements.set(pages[0][0], instances);
+      },
+      { readAhead: true },
+    );
     const entries: PauseMapEntry[] = [];
     for (const [offset, instances] of placements) {
       const map = maps.get(offset);
@@ -826,7 +852,7 @@ export class StreetNativeCatalog {
       for (const instance of instances)
         for (const pack of packs) {
           if (!active()) return [];
-          const definition = (await this.loadInteriorPack(pack)).find(
+          const definition = (await this.loadInteriorPack(pack, "entrances")).find(
             (row) => row.key === instance.key && row.name === instance.hash,
           );
           if (!definition) continue;
@@ -1469,14 +1495,21 @@ export class StreetNativeCatalog {
     ];
   }
 
-  private loadInteriorPack(pack: StreetArchiveMember) {
+  private loadInteriorPack(
+    pack: StreetArchiveMember,
+    purpose: "explore" | "entrances" = "explore",
+  ) {
     let saved = this.interiorDefinitions.get(pack.offset);
     if (!saved) {
       saved = this.directory
         .readSystem(pack)
         .then((bytes) => {
           const data = view(bytes);
-          if (!this.definitions.has(pack.offset) && !this.pendingDefinitions.has(pack.offset))
+          if (
+            purpose === "explore" &&
+            !this.definitions.has(pack.offset) &&
+            !this.pendingDefinitions.has(pack.offset)
+          )
             this.definitions.set(pack.offset, readDrawableAliases(data, true));
           return readStreetInteriors(data);
         })
