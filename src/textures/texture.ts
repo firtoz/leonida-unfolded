@@ -119,7 +119,12 @@ export function bc1(
   const rgba = new Uint8ClampedArray(width * height * 4);
   const columns = Math.ceil(width / 4),
     rows = Math.ceil(height / 4);
-  const palette = new Uint8Array(12);
+  // Read and write through the same native byte order. Each lookup
+  // copies RGBA together without assumptions about host endianness.
+  const pixels = new Uint32Array(rgba.buffer);
+  const palette = new Uint8Array(16);
+  const colors = new Uint32Array(palette.buffer);
+  palette[3] = palette[7] = palette[11] = 255;
   for (let by = 0; by < rows; by++)
     for (let bx = 0; bx < columns; bx++) {
       const at = blockOffset(bx + originX, by + originY, columns, 8);
@@ -127,22 +132,24 @@ export function bc1(
         c1 = input.getUint16(at + 2, true),
         mask = input.getUint32(at + 4, true);
       unpack565(c0, palette, 0);
-      unpack565(c1, palette, 3);
+      unpack565(c1, palette, 4);
       for (let c = 0; c < 3; c++) {
         const a = palette[c],
-          b = palette[c + 3];
-        palette[c + 6] = c0 > c1 ? (2 * a + b) / 3 : (a + b) / 2;
-        palette[c + 9] = c0 > c1 ? (a + 2 * b) / 3 : 0;
+          b = palette[c + 4];
+        palette[c + 8] = c0 > c1 ? (2 * a + b) / 3 : (a + b) / 2;
+        palette[c + 12] = c0 > c1 ? (a + 2 * b) / 3 : 0;
       }
-      for (let y = 0; y < 4 && by * 4 + y < height; y++)
-        for (let x = 0; x < 4 && bx * 4 + x < width; x++) {
-          const from = 3 * ((mask >>> (2 * (y * 4 + x))) & 3);
-          const to = ((by * 4 + y) * width + bx * 4 + x) * 4;
-          rgba[to] = palette[from];
-          rgba[to + 1] = palette[from + 1];
-          rgba[to + 2] = palette[from + 2];
-          rgba[to + 3] = keepAlpha && c0 <= c1 && from === 9 ? 0 : 255;
-        }
+      palette[15] = keepAlpha && c0 <= c1 ? 0 : 255;
+      const endY = Math.min(4, height - by * 4);
+      const endX = Math.min(4, width - bx * 4);
+      for (let y = 0; y < endY; y++) {
+        const offset = (by * 4 + y) * width + bx * 4;
+        const row = mask >>> (y * 8);
+        pixels[offset] = colors[row & 3];
+        if (endX > 1) pixels[offset + 1] = colors[(row >>> 2) & 3];
+        if (endX > 2) pixels[offset + 2] = colors[(row >>> 4) & 3];
+        if (endX > 3) pixels[offset + 3] = colors[(row >>> 6) & 3];
+      }
     }
   return { width, height, rgba };
 }

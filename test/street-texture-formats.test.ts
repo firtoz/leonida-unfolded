@@ -12,6 +12,39 @@ import { readStreetCube } from "../src/explore/environment/street-cube-texture";
 import { compressedMaterialFormats } from "../src/explore/streaming/street-capacity";
 import { terrainHeightPrefix } from "../src/explore/terrain/street-terrain-material";
 
+test("BC1 preserves palettes, edge blocks and optional transparency at a tiled offset", () => {
+  const tiled = new Uint8Array(4096 + 13).subarray(13);
+  const input = view(tiled);
+  const red565 = 0xf800,
+    blue565 = 0x001f;
+  function write(x: number, y: number, a: number, b: number, indices: number) {
+    const at = blockOffset(3 + x, 1 + y, 2, 8);
+    input.setUint16(at, a, true);
+    input.setUint16(at + 2, b, true);
+    input.setUint32(at + 4, indices, true);
+  }
+  // Alternate four- and three-color blocks, with reversed rows and a
+  // final row and column that stop partway through the block.
+  write(0, 0, red565, blue565, 0x001b00e4);
+  write(1, 0, blue565, red565, 0xffffffff);
+  write(0, 1, blue565, red565, 0x1b);
+  write(1, 1, red565, blue565, 0x39);
+  const redPixel = [255, 0, 0, 255],
+    bluePixel = [0, 0, 255, 255];
+  const warm = [170, 0, 85, 255],
+    cool = [85, 0, 170, 255];
+  for (const keepAlpha of [false, true]) {
+    const { rgba } = bc1(tiled, 7, 5, keepAlpha, 3, 1);
+    const black = [0, 0, 0, keepAlpha ? 0 : 255];
+    const row = (y: number) => Array.from(rgba.subarray(y * 7 * 4, (y + 1) * 7 * 4));
+    expect(row(0)).toEqual([redPixel, bluePixel, warm, cool, black, black, black].flat());
+    expect(row(2)).toEqual([cool, warm, bluePixel, redPixel, black, black, black].flat());
+    expect(row(4)).toEqual(
+      [black, [127, 0, 127, 255], redPixel, bluePixel, bluePixel, warm, cool].flat(),
+    );
+  }
+});
+
 test("RDS5 and ETPF join to a real swizzled BC1 mip", async () => {
   const texture = new Uint8Array(8192),
     mipColors = view(texture);
