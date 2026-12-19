@@ -3,6 +3,7 @@ import { zlibSync } from "fflate";
 import { Archive } from "../src/archives/archive.disk";
 import { unpackRanges, view } from "../src/archives/archive";
 import { drawableNameKey } from "../src/explore/assets/street-drawable-identity";
+import { joinDrawablePages } from "../src/explore/assets/street-drawable-resource.disk";
 import { readDrawableAliases } from "../src/explore/assets/street-archetypes";
 import { StreetWorld } from "../src/explore/world/street-world";
 import { streetCapacity } from "../src/explore/streaming/street-capacity";
@@ -214,6 +215,60 @@ test("directory graphics reads stop before the next compressed member", async ()
     expect(result).toEqual({ pages: [page], end });
     expect(archive.bytesRead).toBe(end);
   }
+});
+
+test("directory pages share their final allocation and stop before a different resource", async () => {
+  const first = Uint8Array.from({ length: 196607 }, (_, i) => i * 17 + 3);
+  const second = new Uint8Array(8209).fill(53);
+  const following = new Uint8Array(80);
+  view(following).setUint32(16, 0x50524430, true);
+  following[20] = 0x7a;
+  const stored = [first, second, following].map((page) => {
+    const compressed = zlibSync(page);
+    const bytes = new Uint8Array(Math.ceil(compressed.length / 16) * 16);
+    bytes.set(compressed);
+    return bytes;
+  });
+  const file = new Blob(stored);
+  const chunks = stored.map((page) => page.length);
+  const { pages, end } = await indexedGraphicsPages(new Archive("fixture", file), 0, {
+    chunks,
+    end: file.size,
+  });
+  expect(end).toBe(chunks[0] + chunks[1]);
+  expect(pages).toEqual([first, second]);
+  expect(pages[1].buffer).toBe(pages[0].buffer);
+  expect(pages[1].byteOffset).toBe(first.length);
+  const received = structuredClone(pages, { transfer: [pages[0].buffer as ArrayBuffer] });
+  const result = joinDrawablePages(received);
+  expect(result.buffer).toBe(received[0].buffer);
+  expect(result.subarray(0, first.length)).toEqual(first);
+  expect(result.subarray(first.length)).toEqual(second);
+});
+
+test("only exact contiguous drawable pages reuse the backing buffer", () => {
+  const data = Uint8Array.of(1, 2, 3, 4, 5, 6);
+  const first = data.subarray(0, 2);
+  const middle = data.subarray(2, 4);
+  const last = data.subarray(4);
+  expect(joinDrawablePages([data])).toBe(data);
+  expect(joinDrawablePages([first, middle, last]).buffer).toBe(data.buffer);
+  for (const pages of [
+    [middle],
+    [middle, last],
+    [first, last],
+    [last, first, middle],
+    [first, middle, first],
+    [first, middle, last, Uint8Array.of(7)],
+    [first, middle.slice(), last],
+  ]) {
+    const result = joinDrawablePages(pages);
+    expect(result.buffer).not.toBe(data.buffer);
+    expect(result.byteOffset).toBe(0);
+    expect(result.buffer.byteLength).toBe(result.length);
+    expect([...result]).toEqual(pages.flatMap((page) => [...page]));
+  }
+  expect(joinDrawablePages([]).length).toBe(0);
 });
 
 test("navigation floor bridges enclosed level gaps without extending into open space", () => {

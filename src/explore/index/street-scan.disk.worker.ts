@@ -266,10 +266,9 @@ worker.onmessage = ({
     const end = beginExploreWorkerJob("Read mesh graphics", data.job);
     void indexedGraphicsPages(archive, data.offset, data.range)
       .then(({ pages, end }) => {
-        worker.postMessage(
-          { job: data.job, pages, end } satisfies GraphicsReply,
-          pages.map((page) => page.buffer as ArrayBuffer),
-        );
+        worker.postMessage({ job: data.job, pages, end } satisfies GraphicsReply, [
+          ...new Set(pages.map((page) => page.buffer as ArrayBuffer)),
+        ]);
       })
       .catch((error) =>
         worker.postMessage({

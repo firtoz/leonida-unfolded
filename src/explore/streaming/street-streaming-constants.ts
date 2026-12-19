@@ -9,6 +9,7 @@ export const streetSkylineMasts = {
 } as const;
 
 export const streetGeometryStreaming = {
+  prdHeaderBytes: 0x50,
   // At top speed, replacing a request on each 64 m boundary gives the
   // worker only 32 ms before even an overview batch becomes obsolete.
   flightRegionIntervalMilliseconds: 320,

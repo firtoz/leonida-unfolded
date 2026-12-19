@@ -131,7 +131,7 @@ export function readCarvedZlib(input: Uint8Array, decodedLimit = maxPage) {
 
 function prd(data: DataView) {
   return (
-    data.byteLength >= 0x50 &&
+    data.byteLength >= streetGeometryStreaming.prdHeaderBytes &&
     data.getUint32(0x10, true) === 0x50524430 &&
     data.getUint8(0x14) === 0x7a
   );
@@ -400,7 +400,15 @@ export async function readIndexedGraphics(
     throw new Error("Missing indexed graphics pages.");
   return ranges;
 }
-async function decodeAlignedGraphicsPage(bytes: Uint8Array<ArrayBuffer>) {
+type DecodedGraphicsPage = {
+  chunks: Uint8Array[];
+  size: number;
+  stored: number;
+};
+
+async function decodeAlignedGraphicsPage(
+  bytes: Uint8Array<ArrayBuffer>,
+): Promise<DecodedGraphicsPage | undefined> {
   if (typeof DecompressionStream === "undefined" || !zlibHeader(bytes, 0)) return;
   // At most fifteen padding bytes follow a directory chunk. If its checksum
   // also ends in zero, the ordinary decoder will locate the exact boundary.
@@ -429,14 +437,44 @@ async function decodeAlignedGraphicsPage(bytes: Uint8Array<ArrayBuffer>) {
   } catch {
     return;
   }
-  if (chunks.length === 1) return { bytes: chunks[0], stored: end };
-  const data = new Uint8Array(size);
+  return { chunks, size, stored: end };
+}
+
+// The root checks inspect at most a PRD header. The stream may split
+// even this prefix across several chunks.
+function graphicsHeader({ chunks, size }: DecodedGraphicsPage) {
+  const count = Math.min(size, streetGeometryStreaming.prdHeaderBytes);
+  if (chunks[0] && chunks[0].length >= count) return chunks[0];
+  const header = new Uint8Array(count);
   let offset = 0;
   for (const chunk of chunks) {
-    data.set(chunk, offset);
-    offset += chunk.length;
+    const part = chunk.subarray(0, count - offset);
+    header.set(part, offset);
+    offset += part.length;
+    if (offset === count) break;
   }
-  return { bytes: data, stored: end };
+  return header;
+}
+
+// Keep page boundaries for model validation, but place the decoded chunks
+// in their final graphics allocation once instead of joining each page first.
+function appendGraphicsPages(pages: Uint8Array[], pending: DecodedGraphicsPage[], size: number) {
+  if (!pending.length) return;
+  const first = pending[0];
+  if (pending.length === 1 && first.chunks.length === 1) {
+    pages.push(first.chunks[0]);
+    return;
+  }
+  const storage = new Uint8Array(size);
+  let offset = 0;
+  for (const page of pending) {
+    const start = offset;
+    for (const chunk of page.chunks) {
+      storage.set(chunk, offset);
+      offset += chunk.length;
+    }
+    pages.push(storage.subarray(start, offset));
+  }
 }
 
 export async function indexedGraphicsPages(
@@ -454,19 +492,33 @@ export async function indexedGraphicsPages(
       end += length;
     }
     end = offset;
+    const pending: DecodedGraphicsPage[] = [];
+    let size = 0;
     for await (const { offset: at, bytes } of readResources(archive, ranges)) {
-      const page =
-        (await decodeAlignedGraphicsPage(bytes)) ?? readCarvedZlib(bytes, maxGraphicsPage);
-      if (
-        !page ||
-        align(page.stored) !== bytes.length ||
-        prd(view(page.bytes)) ||
-        newRoot(page.bytes, at)
-      )
-        break;
-      pages.push(page.bytes);
+      let page = await decodeAlignedGraphicsPage(bytes);
+      if (!page) {
+        const recovered = readCarvedZlib(bytes, maxGraphicsPage);
+        if (!recovered) break;
+        page = {
+          chunks: [recovered.bytes],
+          size: recovered.bytes.length,
+          stored: recovered.stored,
+        };
+      }
+      if (align(page.stored) !== bytes.length) break;
+      const header = graphicsHeader(page);
+      if (prd(view(header)) || newRoot(header, at)) break;
+      // Bound each combined allocation by the existing single-page limit.
+      if (size + page.size > maxGraphicsPage) {
+        appendGraphicsPages(pages, pending, size);
+        pending.length = 0;
+        size = 0;
+      }
+      pending.push(page);
+      size += page.size;
       end = at + bytes.length;
     }
+    appendGraphicsPages(pages, pending, size);
     if (pages.length) return { pages, end };
   }
   const ranges = await readIndexedGraphics(
