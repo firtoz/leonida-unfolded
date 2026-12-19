@@ -3143,7 +3143,7 @@ function startStreetView(
 }
 
 async function openStreetWebgpuPreview(
-  destination: StreetDestination | undefined,
+  destination: StreetEntry | undefined,
   attempt: number,
   automatic: boolean,
 ) {
@@ -3221,6 +3221,8 @@ async function openStreetWebgpuPreview(
     worldEntry &&
     karstYaw === undefined
   ) {
+    if (!destination?.frameSize && !rendererReview.active)
+      send({ kind: "streetPrepareWorld", entry: [worldEntry[0], worldEntry[1]] });
     const onStartup = startup.begin("Render worker", {
       label: "Starting the render worker",
       detail: "Loading the WebGPU renderer",

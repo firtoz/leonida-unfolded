@@ -99,6 +99,7 @@ import { streetBudgets } from "./street-capacity";
 import { openArchives, type ImportState } from "../../map/recover";
 import type { Event, Request } from "../../viewer/protocol";
 import { loadStreetOcean } from "../water/street-ocean";
+import { StreetEntryOverview, streetRegionOverview } from "./street-entry-overview.worker";
 import { readStreetOverviewAlbedo } from "../terrain/street-overview-albedo.disk";
 import { loadStreetPauseMapWater } from "../water/street-pause-map-water.disk";
 import { openStreetWaterHeightAtlas } from "../water/street-water-height-atlas.disk";
@@ -276,6 +277,44 @@ export function createStreetWorker(
     trace,
   );
 
+  const initialOverview = new StreetEntryOverview(async (live, coarse) => {
+    const archive = state?.archives.get("levels.rpf");
+    if (!archive) return;
+    const { archives } = await openArchives(
+      files,
+      (path) => path === "common.rpf" || path === "textures.rpf",
+      false,
+      false,
+    );
+    if (state?.archives.get("levels.rpf") !== archive) return;
+    const common = archives.get("common.rpf"),
+      textures = archives.get("textures.rpf");
+    if (!common || !textures) return;
+    const preparer = nativeArchivePreparer();
+    const coastalHeight = preparer
+      ?.then((prepare) => openStreetWaterHeightAtlas(common, archive, prepare))
+      .catch(() => undefined);
+    const dataFile = files["data.rpf"];
+    const albedo =
+      dataFile &&
+      preparer
+        ?.then((prepare) =>
+          readStreetOverviewAlbedo(new Archive("data.rpf", dataFile), textures, prepare),
+        )
+        .catch(() => undefined);
+    const levels = live ? (await environmentStreaming.readEnvironment())?.oceanLevels : undefined;
+    const heights = levels?.map((level) => level.meters) ?? [];
+    return loadStreetOcean(
+      common,
+      textures,
+      coastalHeight,
+      albedo,
+      Math.max(0, ...heights),
+      Math.min(0, ...heights),
+      coarse ? streetCoarseCoast.minimumTriangles : undefined,
+    );
+  });
+
   function prepareTerrainPageSector(archive: Archive, point: readonly [number, number]) {
     if (!materials) return;
     const name = terrainSectorName(point);
@@ -297,8 +336,6 @@ export function createStreetWorker(
   let signFont: Promise<StreetSignFont | undefined> | undefined;
   let navigation: Promise<StreetNavCatalog | undefined> | undefined;
   let oceanLevelMeters = 0;
-  let dynamicOcean = false;
-  let ocean: Promise<Awaited<ReturnType<typeof loadStreetOcean>> | undefined> | undefined;
   let pauseMapWater:
     | Promise<Awaited<ReturnType<typeof loadStreetPauseMapWater>> | undefined>
     | undefined;
@@ -1508,6 +1545,7 @@ export function createStreetWorker(
         archives = { ...archives, archives: new Map(archives.archives).set(base.path, combined) };
       }
       state = archives;
+      initialOverview.reset();
       horizon.clear();
       residentStructures.clear();
       closeGraphics?.();
@@ -1519,7 +1557,6 @@ export function createStreetWorker(
       materials = new StreetMaterialLoader(files, assetCache, undefined, undefined, trace);
       signFont = undefined;
       navigation = undefined;
-      ocean = undefined;
       pauseMapWater = undefined;
       environmentStreaming.reset();
       floors = new StreetNavFloor();
@@ -1582,6 +1619,7 @@ export function createStreetWorker(
     },
     handle(request: Request) {
       if (request.kind === "streetIndexFile") {
+        initialOverview.take();
         cancelPreparedEntry();
         files[indexFileName] = request.file;
         attachIndex(request.file, true);
@@ -1758,6 +1796,10 @@ export function createStreetWorker(
         const archive = state?.archives.get("levels.rpf");
         const native =
           archive && !files[indexFileName] ? ensureNativeCatalog(archive.file) : undefined;
+        if (request.entry && archive && !lastRegion && !files[indexFileName]) {
+          // Build the same initial tiles while the render worker starts.
+          void initialOverview.prepare(request.entry).catch(() => {});
+        }
         if (request.collision && archive) {
           void openTerrainCatalog(archive)
             ?.prepareCollision()
@@ -1845,6 +1887,7 @@ export function createStreetWorker(
         return true;
       }
       if (request.kind === "cancelStreetRegion") {
+        initialOverview.take();
         streetRegionSerial = Math.max(streetRegionSerial, request.serial);
         terrainViewListeners.clear();
         notifyGeometryAdmission();
@@ -3029,6 +3072,7 @@ export function createStreetWorker(
         return true;
       }
       if (request.kind === "streetRegion") {
+        const opening = initialOverview.take();
         const archive = state?.archives.get("levels.rpf"),
           serial = request.serial;
         if (!archive) return true;
@@ -3258,62 +3302,13 @@ export function createStreetWorker(
         };
         void (async () => {
           oceanLevelMeters = request.oceanLevelMeters ?? 0;
-          const live = !!request.screenStreaming;
-          if (live !== dynamicOcean) {
-            ocean = undefined;
-            dynamicOcean = live;
-          }
           const sea = request.karst
             ? undefined
-            : (ocean ??= openArchives(
-                files,
-                (path) => path === "common.rpf" || path === "textures.rpf",
-                false,
-                false,
-              )
-                .then(async ({ archives }) => {
-                  const common = archives.get("common.rpf"),
-                    textures = archives.get("textures.rpf");
-                  if (!common || !textures) return;
-                  const preparer = nativeArchivePreparer();
-                  const coastalHeight = preparer
-                    ?.then((prepare) => openStreetWaterHeightAtlas(common, archive, prepare))
-                    .catch(() => undefined);
-                  const dataFile = files["data.rpf"];
-                  const albedo =
-                    dataFile &&
-                    preparer
-                      ?.then((prepare) =>
-                        readStreetOverviewAlbedo(
-                          new Archive("data.rpf", dataFile),
-                          textures,
-                          prepare,
-                        ),
-                      )
-                      .catch(() => undefined);
-                  const levels = live
-                    ? (await environmentStreaming.readEnvironment())?.oceanLevels
-                    : undefined;
-                  const heights = levels?.map((level) => level.meters) ?? [];
-                  return loadStreetOcean(
-                    common,
-                    textures,
-                    coastalHeight,
-                    albedo,
-                    Math.max(0, ...heights),
-                    Math.min(0, ...heights),
-                    request.renderOrigin ? streetCoarseCoast.minimumTriangles : undefined,
-                  );
-                })
-                .catch(() => undefined));
+            : initialOverview.open(!!request.screenStreaming, !!request.renderOrigin);
           const overviewTask = sea
             ?.then(async (surface) => {
               if (!surface || !active()) return [];
-              const overview = surface.terrain(request.point, loaded);
-              const water = surface.water(request.point, loaded);
-              const seabed = surface.seabed(request.point, loaded);
-              overview.meshes.push(...water.meshes, ...seabed.meshes);
-              overview.wanted.push(...water.wanted, ...seabed.wanted);
+              const overview = streetRegionOverview(surface, request.point, loaded, opening);
               if (overview.meshes.length) {
                 for (const mesh of overview.meshes) loaded.add(mesh.id);
                 sendStreetRegion({ kind: "streetRegionBatch", serial, meshes: overview.meshes });

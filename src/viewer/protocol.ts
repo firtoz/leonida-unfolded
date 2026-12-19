@@ -72,7 +72,7 @@ export type Request =
   | { kind: "rank"; serial: number; neighbors: MatchSide[]; points: SketchPoint[] }
   | { kind: "cancelRank" }
   | { kind: "nativeMap" }
-  | { kind: "streetPrepareWorld"; collision?: true }
+  | { kind: "streetPrepareWorld"; collision?: true; entry?: readonly [number, number] }
   | { kind: "streetSpawnProbe"; serial: number; point: readonly [number, number]; hint?: number }
   | { kind: "streetPrepareEntry"; point: readonly [number, number] | null }
   | { kind: "streetOceanLevel"; meters: number }
