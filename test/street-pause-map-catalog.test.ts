@@ -51,6 +51,7 @@ test("the pause map finds direct and cross-mount interiors in map order", async 
       expect(members).toEqual(expected);
       expect(scope).toBe("sample");
       expect(options?.readAhead).toBeTrue();
+      expect(options?.nativeInflate).toBeTrue();
       return { maps: [], models: [], vegetation: [], bytes: 0 };
     },
   );

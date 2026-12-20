@@ -20,6 +20,8 @@ export const streetGeometryStreaming = {
   geometryBypassesPerHead: 2,
   geometryBypassMaximumWaitMilliseconds: 12,
   catalogModelHeaderWindowsInFlight: 3,
+  // Check output size between bounded slices of compressed input.
+  compressedPageSliceBytes: 32 * 1024,
   nearbyCatalogRadius: 110,
   catalogWindowScale: 2,
   foregroundCatalogRadiusMeters: 40,

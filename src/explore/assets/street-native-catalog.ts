@@ -844,7 +844,7 @@ export class StreetNativeCatalog {
         const instances = readStreetInteriorInstances(data);
         if (instances.length) placements.set(pages[0][0], instances);
       },
-      { readAhead: true },
+      { readAhead: true, nativeInflate: true },
     );
     return this.projectPauseMapEntries(maps, placements, active);
   }
@@ -1530,7 +1530,7 @@ export class StreetNativeCatalog {
 
   private readInteriorPack(pack: StreetArchiveMember, purpose: "explore" | "entrances") {
     return this.directory
-      .readSystem(pack)
+      .readSystem(pack, { nativeInflate: purpose === "entrances" })
       .then((bytes) => {
         const data = view(bytes);
         if (

@@ -6,8 +6,10 @@ import { openRpf9Preparer, rpf9ExecutableName } from "../../archives/rpf9-prepar
 import {
   indexSegmentSize,
   readCarvedZlib,
+  readAlignedZlib,
   scanStreetSegment,
   type ScanScope,
+  type StreetReadOptions,
   type StreetMemberRange,
   type VisitIndexedMap,
 } from "../index/street-index-scan";
@@ -257,7 +259,7 @@ export class StreetRpf9 {
     scope: ScanScope,
     active: () => boolean,
     visitMap?: VisitIndexedMap,
-    options?: { readAhead?: boolean; onMemberComplete?: (offset: number) => void },
+    options?: StreetReadOptions,
   ) {
     return scanStreetSegment(
       this.archive,
@@ -266,16 +268,21 @@ export class StreetRpf9 {
       scope,
       members.sort((a, b) => a.offset - b.offset),
       visitMap,
-      options?.readAhead,
-      options?.onMemberComplete,
+      options,
     );
   }
 
-  async readSystem(member: StreetArchiveMember) {
-    return (await this.readSystemPages(member)).bytes;
+  async readSystem(
+    member: StreetArchiveMember,
+    options?: Pick<StreetReadOptions, "nativeInflate">,
+  ) {
+    return (await this.readSystemPages(member, options)).bytes;
   }
 
-  async readSystemPages(member: StreetArchiveMember) {
+  async readSystemPages(
+    member: StreetArchiveMember,
+    options?: Pick<StreetReadOptions, "nativeInflate">,
+  ) {
     const { systemBytes, chunks, pageChunks } = member;
     const maxBytes = 32 * 1024 * 1024;
     const span = member.end - member.offset;
@@ -323,9 +330,12 @@ export class StreetRpf9 {
       const input = contents
         ? contents.subarray(from, stored === undefined ? undefined : from + stored)
         : await this.archive.read(at, stored!);
+      const limit = Math.min(systemBytes - cursor, entry?.decoded ?? Infinity);
       const page = entry?.raw
         ? { bytes: input, stored: input.length }
-        : readCarvedZlib(input, Math.min(systemBytes - cursor, entry?.decoded ?? Infinity));
+        : options?.nativeInflate && stored === input.length
+          ? await readAlignedZlib(input, limit)
+          : readCarvedZlib(input, limit);
       if (!page || !page.bytes.length) break;
       const padded = entry?.raw ? page.stored : Math.ceil(page.stored / 16) * 16;
       if (
