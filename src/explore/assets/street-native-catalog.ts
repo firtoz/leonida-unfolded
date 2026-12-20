@@ -11,6 +11,7 @@ import {
   streetAsset,
   type IndexedPlacement,
 } from "../index/street-index-placement";
+import { StreetCatalogMapWindow } from "./street-catalog-map-window";
 import { StreetRpf9, type StreetArchiveMember } from "./street-rpf9";
 import { structureBounds, type StreetAsset, type StreetChunk } from "./street-mesh";
 import type {
@@ -280,6 +281,7 @@ export class StreetNativeCatalog {
   private registrationCollision?: StreetArchiveMember[];
   private readonly collisionIds = new Map<number, string[]>();
   private readonly maps: StreetArchiveMember[] = [];
+  private readonly nearbyMaps = new StreetCatalogMapWindow(this.maps);
   private readonly drawables = new Map<bigint, StreetArchiveMember[]>();
   private readonly canopyDrawables = new Map<bigint, StreetArchiveMember>();
   private readonly canopyModels = new Map<bigint, VegetationModel>();
@@ -522,7 +524,7 @@ export class StreetNativeCatalog {
     const began = performance.now();
     await this.prepare();
     const registrationMs = performance.now() - began;
-    const scenes = this.maps.filter((member) => {
+    const scenes = this.nearbyMaps.filter(point, radius, (member) => {
       const box = member.entityBounds ?? member.streamingBounds!;
       return vegetationDistance(...point, box[0], box[1], box[3], box[4]) <= radius;
     });
@@ -870,7 +872,9 @@ export class StreetNativeCatalog {
   ) {
     await this.prepare();
     const before = this.archive.bytesRead;
-    const scenes = this.maps.filter(
+    const scenes = this.nearbyMaps.filter(
+      eye,
+      radius,
       (member) =>
         streetDistance(member.entityBounds ?? member.streamingBounds!, eye) <= radius ** 2,
     );
@@ -1115,7 +1119,10 @@ export class StreetNativeCatalog {
     const trace = streetWorkerActivityTrace?.enabled ? streetWorkerActivityTrace : undefined;
     const endRegistration = trace?.("Wait for vegetation catalog", "Nearby vegetation");
     await this.prepare().finally(endRegistration);
-    const candidates = this.maps.filter(
+    const radius = (grassOnly ? grassQueryRadius : canopyQueryRadius) + 1;
+    const candidates = this.nearbyMaps.filter(
+      point,
+      radius,
       ({ mapFlags, entityBounds }) =>
         !!((mapFlags ?? 0) & 0x400) &&
         !!entityBounds &&
@@ -1125,8 +1132,7 @@ export class StreetNativeCatalog {
           entityBounds[1],
           entityBounds[3],
           entityBounds[4],
-        ) <=
-          (grassOnly ? grassQueryRadius : canopyQueryRadius) + 1,
+        ) <= radius,
     );
     const endMaps = trace?.("Read vegetation map metadata", String(candidates.length) + " maps");
     return this.readVegetation(

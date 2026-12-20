@@ -21,6 +21,7 @@ export const streetGeometryStreaming = {
   geometryBypassMaximumWaitMilliseconds: 12,
   catalogModelHeaderWindowsInFlight: 3,
   nearbyCatalogRadius: 110,
+  catalogWindowScale: 2,
   foregroundCatalogRadiusMeters: 40,
   foregroundCatalogCheckMilliseconds: 100,
   foregroundCatalogMapLimit: 16,
