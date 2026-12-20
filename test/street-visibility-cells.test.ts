@@ -9,7 +9,11 @@ import {
   streetWebgpuFramePacing,
   streetWebgpuSelectionBudget,
 } from "../src/explore/webgpu/street-webgpu-constants";
-import { streetShadowFloor } from "../src/explore/world/street-world-preparation.hot";
+import {
+  streetSelectionCoversTurn,
+  streetSelectionView,
+  streetShadowFloor,
+} from "../src/explore/world/street-world-preparation.hot";
 import { StreetSelectionBudget } from "../src/explore/webgpu/street-webgpu-selection-budget.hot";
 import { streetModelDistanceScale } from "../src/explore/webgpu/street-webgpu-quality";
 import type { InteriorScene } from "../src/explore/world/street-interior";
@@ -252,6 +256,38 @@ test("a turning worker selects ground and packed trees in the same margin as nea
   const padded = streetFrustum(camera, streetWebgpuFramePacing.frustumMargin);
   const plan = scene.visibleChunks(camera, padded, true, true);
   expect(plan.visible.map((c) => c.mesh.id).sort()).toEqual(["base", "object", "trees"]);
+});
+
+test("a prepared turn keeps the same frustum for chunks and spans on reversal", () => {
+  const scene = world();
+  const margin = streetWebgpuFramePacing.frustumMargin;
+  const prepared = { ...camera, yaw: -0.03, selectionYaw: 0.075 };
+  const submitted = { ...camera, selectionYaw: 0.105 };
+  const reversed = { ...camera, yaw: -0.04 };
+  const first = streetFrustum(streetSelectionView(prepared), margin);
+  const second = streetFrustum(streetSelectionView(submitted), margin);
+  const edge: Bounds = [10, -10.25, 10, 10, -10.25, 10];
+  scene.install(null, [mesh("edge", edge)]);
+  const plan = scene.visibleChunks(prepared, first, true, true);
+  plan.prepared = true;
+  const reused = scene.visibleChunks(submitted, second, true, true);
+  expect(reused).toBe(plan);
+  expect(streetSelectionCoversTurn(reused.camera, reversed)).toBeTrue();
+  expect(streetFrustum(reversed)(edge)).toBeTrue();
+  expect(second(edge)).toBeFalse();
+  expect(reused.frustum(edge)).toBeTrue();
+  expect(reused.visible.map((c) => c.mesh.id)).toContain("edge");
+});
+
+test("a wider moving frustum invalidates a narrow plan at the same pose", () => {
+  const scene = world();
+  const edge: Bounds = [10, -11, 10, 10, -11, 10];
+  scene.install(null, [mesh("edge", edge)]);
+  const still = scene.visibleChunks(camera, streetFrustum(camera), true);
+  const padded = streetFrustum(camera, streetWebgpuFramePacing.frustumMargin);
+  const moving = scene.visibleChunks(camera, padded, true, true);
+  expect(still.visible).toBeEmpty();
+  expect(moving.visible.map((c) => c.mesh.id)).toContain("edge");
 });
 
 test("high flight keeps the ocean horizon aligned with distant terrain", () => {

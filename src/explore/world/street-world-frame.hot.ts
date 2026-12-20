@@ -161,6 +161,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       } = camera;
     if (
       prior &&
+      prior.frustum.margin === inView.margin &&
       prior.interactiveRange === interactiveRange &&
       Boolean(prior.canopyTiles) === cullCanopies &&
       prior.preciseBridgeCoverage === preciseBridgeCoverage &&
@@ -231,7 +232,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
     this.frame++;
     const { eye, aspect, yaw, pitch, fov = defaultStreetFov } = camera,
       [x, y, z] = eye,
-      inView = streetFrustum(
+      requested = streetFrustum(
         streetSelectionView(camera),
         moving && this.webgpuPreview?.pacedWorker ? streetWebgpuFramePacing.frustumMargin : 1,
       );
@@ -317,7 +318,10 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       this.rollerOutsideView(camera)
         ? streetGarageDepthOwners.flatMap((id) => this.chunks.get(id) ?? [])
         : undefined;
-    const visibility = this.visibleChunks(camera, inView, hasStencil, moving);
+    const visibility = this.visibleChunks(camera, requested, hasStencil, moving);
+    // A prepared view may be centred on an earlier prediction. Cull spans
+    // in the same frustum that selected the chunks and bounds later replay.
+    const inView = visibility.frustum;
     const focusViewUnchanged = sameStreetOcclusionView(camera, this.focusView);
     this.focusView = camera;
     const focusProof = this.focusCutoutProof;

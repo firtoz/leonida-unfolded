@@ -1043,6 +1043,7 @@ export function selectStreetVisibility(
   }
   const indoorFoliage = indoorRooms.length === 1 ? indoorRooms[0] : undefined;
   const plan: VisibilityPlan = {
+    frustum: inView,
     camera,
     interactiveRange,
     indoorFoliage,

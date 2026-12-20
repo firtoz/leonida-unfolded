@@ -8,7 +8,7 @@ import type { Bounds } from "../../map/native-spatial";
 import type { StreetBlockTexture, TerrainLayers } from "../terrain/street-terrain-material";
 import type { RoadLayers } from "../materials/street-road-material";
 import { matchPlacedCanopyOrdinals } from "../foliage/street-vegetation";
-import type { StreetStreamView } from "../streaming/street-priority";
+import type { streetFrustum, StreetStreamView } from "../streaming/street-priority";
 import { streetLodVariant } from "./street-lod";
 import type { IndoorFoliageRoom } from "../foliage/street-indoor-foliage";
 import { visibilityPlacement } from "./street-world-placement";
@@ -129,6 +129,7 @@ export type CenterSurfaceHit = {
   depth: number;
 };
 export type VisibilityPlan = {
+  frustum: ReturnType<typeof streetFrustum>;
   prepared?: boolean;
   interactiveRange?: StreetInteractiveRange;
   camera: StreetStreamView;
