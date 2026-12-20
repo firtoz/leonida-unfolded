@@ -727,6 +727,11 @@ function samplePacked({ width, height, rgba }: Image, u: number, v: number, chan
   return top + (bottom - top) * (y - iy);
 }
 
+// These scratch arrays keep their shape across all texels of a terrain page.
+function clearTerrainSample(sample: number[]) {
+  sample[0] = sample[1] = sample[2] = 0;
+}
+
 function addColor(
   { width, height, rgba }: Image,
   u: number,
@@ -777,7 +782,7 @@ function mixLocalMask(
       residual[p] = vertexResidual;
       continue;
     }
-    sample.fill(0);
+    clearTerrainSample(sample);
     addColor(
       image,
       uv?.[p * 2] ?? attributes[at],
@@ -1031,8 +1036,8 @@ function resolveSectorMaterials(
 ) {
   const { material, tintMap, correctionMap } = layers;
   const { native, tint, correction, rowColor, normal } = scratch;
-  native.fill(0);
-  normal.fill(0);
+  clearTerrainSample(native);
+  normal[0] = normal[1] = 0;
   let sampledTint = false,
     pageAlpha = 0;
   for (let i = 0; i < ids.length; i++) {
@@ -1054,8 +1059,8 @@ function resolveSectorMaterials(
       continue;
     }
     if (!sampledTint) {
-      tint.fill(0);
-      correction.fill(0);
+      clearTerrainSample(tint);
+      clearTerrainSample(correction);
       addColor(
         tintMap,
         u * (508 / 512) + 2 / 512,
@@ -1078,7 +1083,7 @@ function resolveSectorMaterials(
       sampledTint = true;
     }
     const { tintAmount, tintGain, correctionAmount, correctionGain } = row.tint;
-    rowColor.fill(0);
+    clearTerrainSample(rowColor);
     addSectorColor(item.color, rowU, rowV, 1, rowColor);
     mixTint(
       rowColor,
@@ -1761,7 +1766,7 @@ export function shadeComposedTerrainPixels(
       if (source.requireSector) return null;
       sharpen(local, localPowers, 0);
     }
-    base.fill(0);
+    clearTerrainSample(base);
     let nx = 0,
       ny = 0,
       nz = 0;
@@ -1778,7 +1783,7 @@ export function shadeComposedTerrainPixels(
       if (detailNormal && normalStrength) {
         const map = normalMaps[i];
         if (map) {
-          rowNormal.fill(0);
+          clearTerrainSample(rowNormal);
           addColor(map, u, v, 1, rowNormal, unorm);
           const x = (2 * rowNormal[0] - 1) * normalStrength[i],
             y = (2 * rowNormal[1] - 1) * normalStrength[i];
@@ -1810,7 +1815,7 @@ export function shadeComposedTerrainPixels(
         } else nz += localWeight;
       }
       if (colors && tintScale && (i < 3 || localSector)) {
-        rowColor.fill(0);
+        clearTerrainSample(rowColor);
         addColor(localColors[i], u, v, 1, rowColor);
         const alpha = samplePacked(localHeights[i], u, v, 3);
         const sectorAmount = localSector?.amount[i] ?? 0;
@@ -1824,7 +1829,7 @@ export function shadeComposedTerrainPixels(
         );
         if (localSector && localTintImage && sectorAmount > 0) {
           if (!sampledLocalTint) {
-            localTintSample.fill(0);
+            clearTerrainSample(localTintSample);
             const edge = 0.5 / 512;
             const u =
               tintUV?.[p * 2] ??
