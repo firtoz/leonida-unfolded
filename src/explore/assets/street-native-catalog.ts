@@ -846,6 +846,18 @@ export class StreetNativeCatalog {
       },
       { readAhead: true },
     );
+    return this.projectPauseMapEntries(maps, placements, active);
+  }
+
+  private async projectPauseMapEntries(
+    maps: ReadonlyMap<number, StreetArchiveMember>,
+    placements: ReadonlyMap<number, StreetInteriorInstance[]>,
+    active: () => boolean,
+  ): Promise<PauseMapEntry[]> {
+    // Keep the full parser's validation, but let the many object placements and
+    // entity sets go as soon as each pack has supplied its entrance geometry.
+    type Entrance = Pick<StreetInterior, "key" | "name" | "rooms" | "portals">;
+    const entrances = new Map<number, Entrance[]>();
     const entries: PauseMapEntry[] = [];
     for (const [offset, instances] of placements) {
       const map = maps.get(offset);
@@ -854,7 +866,13 @@ export class StreetNativeCatalog {
       for (const instance of instances)
         for (const pack of packs) {
           if (!active()) return [];
-          const definition = (await this.loadInteriorPack(pack, "entrances")).find(
+          let list = entrances.get(pack.offset);
+          if (!list) {
+            const rows = await this.readInteriorPack(pack, "entrances");
+            list = rows.map(({ key, name, rooms, portals }) => ({ key, name, rooms, portals }));
+            entrances.set(pack.offset, list);
+          }
+          const definition = list.find(
             (row) => row.key === instance.key && row.name === instance.hash,
           );
           if (!definition) continue;
@@ -1501,28 +1519,29 @@ export class StreetNativeCatalog {
     ];
   }
 
-  private loadInteriorPack(
-    pack: StreetArchiveMember,
-    purpose: "explore" | "entrances" = "explore",
-  ) {
+  private loadInteriorPack(pack: StreetArchiveMember) {
     let saved = this.interiorDefinitions.get(pack.offset);
     if (!saved) {
-      saved = this.directory
-        .readSystem(pack)
-        .then((bytes) => {
-          const data = view(bytes);
-          if (
-            purpose === "explore" &&
-            !this.definitions.has(pack.offset) &&
-            !this.pendingDefinitions.has(pack.offset)
-          )
-            this.definitions.set(pack.offset, readDrawableAliases(data, true));
-          return readStreetInteriors(data);
-        })
-        .catch(() => []);
+      saved = this.readInteriorPack(pack, "explore");
       this.interiorDefinitions.set(pack.offset, saved);
     }
     return saved;
+  }
+
+  private readInteriorPack(pack: StreetArchiveMember, purpose: "explore" | "entrances") {
+    return this.directory
+      .readSystem(pack)
+      .then((bytes) => {
+        const data = view(bytes);
+        if (
+          purpose === "explore" &&
+          !this.definitions.has(pack.offset) &&
+          !this.pendingDefinitions.has(pack.offset)
+        )
+          this.definitions.set(pack.offset, readDrawableAliases(data, true));
+        return readStreetInteriors(data);
+      })
+      .catch(() => []);
   }
 
   private loadInteriorRoomVolumes(map: StreetArchiveMember, instance: StreetInteriorInstance) {

@@ -17,13 +17,8 @@ test("pause-map entry probes follow exterior portals and the interior placement"
     [0, 3, 2],
     [0, 1, 2],
   ];
-  const definitions: StreetInterior = {
-    key: 1n,
-    name: 1,
-    bounds: [0, 0, 0, 4, 8, 3],
+  const definitions: Pick<StreetInterior, "rooms" | "portals"> = {
     rooms,
-    entities: [],
-    sets: [],
     portals: [
       { from: 0, to: 1, flags: 0, corners, entities: [] },
       { from: 1, to: 2, flags: 0, corners, entities: [] },

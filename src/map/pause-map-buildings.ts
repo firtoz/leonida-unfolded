@@ -14,7 +14,10 @@ import { placementMatrix, type Placement } from "../explore/assets/street-placem
 
 export type PauseMapEntry = readonly [x: number, y: number, z: number];
 
-export function pauseMapEntries(definition: StreetInterior, placement: Placement): PauseMapEntry[] {
+export function pauseMapEntries(
+  definition: Pick<StreetInterior, "rooms" | "portals">,
+  placement: Placement,
+): PauseMapEntry[] {
   const [a, b, c, d, e, f, g, h, k, x, y, z] = placementMatrix(placement, [0, 0, 0]);
   const rooms = new Set<number>();
   const world = (u: number, v: number, w: number): PauseMapEntry => [
