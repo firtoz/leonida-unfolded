@@ -71,6 +71,7 @@ import { hiddenExteriorFoliage, visibleIndoorFoliage } from "../foliage/street-i
 import type { Chunk, VisibilityPlan, Resident, InstanceRange } from "./street-world-types";
 import {
   streetFrameDrawOrder,
+  streetOpeningWaterLimit,
   streetFrameMeshes,
   streetSkylineBackdrop,
   streetSkylineCandidates,
@@ -1176,6 +1177,10 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       if (enabled) legacyGl?.enable(legacyGl.CULL_FACE);
       else legacyGl?.disable(legacyGl.CULL_FACE);
     };
+    const waterLimit =
+      preview?.pacedWorker && this.loading && stencil && !drawLegacyOpaque
+        ? streetOpeningWaterLimit(visible, this.cache, streetBudgets.uploadCount)
+        : streetBudgets.uploadCount;
     let uploadTime = 0,
       visibleCount = 0,
       visibleBytes = 0;
@@ -1576,7 +1581,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       let gpu = this.cache.get(chunk);
       if (!gpu) {
         if (
-          uploads >= streetBudgets.uploadCount ||
+          uploads >= (kind === "water" ? waterLimit : streetBudgets.uploadCount) ||
           (uploads && uploadTime >= streetBudgets.uploadMilliseconds)
         ) {
           settling = true;

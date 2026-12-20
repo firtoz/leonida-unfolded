@@ -267,6 +267,7 @@ export const streetWebgpuFramePacing = {
   frustumMargin: 1.3,
   preparedTravelMeters: 2.5,
   preparedTurnRadians: 0.09,
+  openingTerrainUploads: 4,
   movingTextureUploadBytes: 2 * 1024 * 1024,
   movingGeometryUploadBytes: 4 * 1024 * 1024,
   meshTransferSliceBytes: 1024 * 1024,

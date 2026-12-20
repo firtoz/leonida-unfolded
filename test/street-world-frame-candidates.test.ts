@@ -8,6 +8,7 @@ import type { Chunk } from "../src/explore/world/street-world-types";
 import {
   streetFrameMeshes,
   streetFrameDrawOrder,
+  streetOpeningWaterLimit,
   streetSkylineBackdrop,
   streetSkylineCandidates,
 } from "../src/explore/world/street-world-frame-candidates.hot";
@@ -26,6 +27,37 @@ function member(id: string, x: number, modelName?: string): Chunk {
     fallbackAtlasKeys: modelName ? [id] : undefined,
   } as Chunk;
 }
+
+test("the opening water budget makes room only for visible overview land", () => {
+  const water = member("ocean:0,0", 0);
+  const floor = member("seabed:0,0", 0);
+  floor.mesh.overview = true;
+  const coast = member("overview:0,0", 0);
+  coast.mesh.overview = true;
+  const resident = new Map<Chunk, boolean>();
+  expect(streetOpeningWaterLimit([], resident, 16)).toBe(16);
+  expect(streetOpeningWaterLimit([water, floor], resident, 16)).toBe(16);
+  expect(streetOpeningWaterLimit([water, floor, coast], resident, 16)).toBe(15);
+  resident.set(water, true);
+  expect(streetOpeningWaterLimit([coast, floor, water], resident, 16)).toBe(15);
+  resident.set(coast, true);
+  expect(streetOpeningWaterLimit([coast, floor, water], resident, 16)).toBe(16);
+});
+
+test("the first batch still admits water with a small upload budget", () => {
+  const land = Array.from({ length: 9 }, (_, i) => {
+    const chunk = member(`overview:${i},0`, i);
+    chunk.mesh.overview = true;
+    return chunk;
+  });
+  const resident = new Map<Chunk, boolean>();
+  expect(streetOpeningWaterLimit(land, resident, 16)).toBe(12);
+  expect(streetOpeningWaterLimit(land, resident, 8)).toBe(4);
+  expect(streetOpeningWaterLimit(land, resident, 3)).toBe(2);
+  expect(streetOpeningWaterLimit(land, resident, 1)).toBe(1);
+  for (const chunk of land.slice(0, 8)) resident.set(chunk, true);
+  expect(streetOpeningWaterLimit(land, resident, 8)).toBe(8);
+});
 
 test("a bridge may become drawable or hidden during a held view", () => {
   const visible = Array.from({ length: 5 }, (_, i) => member(String(i), i));
