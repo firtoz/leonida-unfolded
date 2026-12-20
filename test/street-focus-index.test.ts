@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { StreetFocusTriangleRange } from "../src/explore/streaming/street-focus-index";
 import { streetCenterSurface } from "../src/explore/streaming/street-priority";
 import { streetStreamingFocus } from "../src/explore/streaming/street-streaming-constants";
+import { streetCameraClipDepths } from "../src/explore/view/street-camera-projection.hot";
+import { streetNearPlane } from "../src/explore/world/street-grid";
 import { StreetWorld } from "../src/explore/world/street-world";
 import type { StreetDrawSpan } from "../src/explore/world/street-world-types";
 
@@ -85,6 +87,31 @@ test("focus triangle ranges preserve depth under scaled, sheared and mirrored po
   expect(index.depth(cameraRay.affinePose(affine, 0)!, Infinity)).toBe(4);
 });
 
+test("flat focus trees visit every leaf of uneven spans and skip incomplete triangles", () => {
+  const leaf = streetStreamingFocus.triangleLeafSize;
+  for (const size of [leaf * 3, leaf * 4 + 1, leaf * 7 - 1, leaf * 11 + 7]) {
+    const faces = [panel(0.5, -10, 10)];
+    for (let i = 0; i < size; i++) {
+      const y = (Math.floor(i / leaf) - 5) * 2;
+      faces.push(panel(20 + (i % leaf), y - 0.9, y + 0.9));
+    }
+    faces.push(panel(1, -10, 10));
+    const { vertices, indices } = geometry(faces);
+    const words = Uint32Array.from(indices);
+    const length = size * 3 + 2;
+    const index = new StreetFocusTriangleRange(vertices, words, 3, length);
+    index.depth(streetCenterSurface(view), Infinity);
+    for (let group = 0; group < Math.ceil(size / leaf); group++) {
+      const yaw = Math.atan2((group - 5) * 2, 20);
+      const ray = streetCenterSurface({ ...view, yaw });
+      const expected = ray.depth(vertices, words, 3, length, Infinity);
+      expect(expected).toBeFinite();
+      expect(index.depth(ray, Infinity)).toBe(expected);
+      expect(index.depth(ray, 10)).toBe(10);
+    }
+  }
+});
+
 test("center focus skips masked spans and preserves the opaque span index across placements", () => {
   const world = new StreetWorld(
     null,
@@ -122,4 +149,38 @@ test("center focus skips masked spans and preserves the opaque span index across
     expect(result?.depth).toBe(instanced ? 6 : 4);
     expect(world.closestCenterSurface(candidates, ray, 0)).toBe(result);
   }
+});
+
+test("a partial cutout match keeps the centre and a settled readback restores the other hits", () => {
+  const world = new StreetWorld(
+    null,
+    [0, 0, 0],
+    () => {},
+    () => {},
+  );
+  const span = { first: 0, count: 3, texture: "leaves", cutout: true };
+  const chunk = world.locate({
+    id: "screen",
+    kind: "prop",
+    origin: [0, 0, 0],
+    ...geometry([panel(2, -10, 10)]),
+    bounds: [2, -10, -1, 2, 10, 1],
+    appearance: { uv: new Float32Array(6), spans: [span] },
+  });
+  const depth = streetCameraClipDepths(view).scale - streetNearPlane / 2;
+  const tiles = {
+    width: 801,
+    height: 801,
+    columns: 1,
+    values: new Float32Array(1),
+    focus: new Float32Array(streetStreamingFocus.surfaceSamples.length).fill(depth),
+  };
+  const draws = new Map([[chunk, [{ first: 0, count: 3 }]]]);
+  const partial = world.matchFocusCutouts(view, [chunk], draws, tiles, true);
+  expect(partial[0]?.span).toBe(span);
+  expect(partial.filter(Boolean)).toHaveLength(1);
+  const complete = world.matchFocusCutouts(view, [chunk], draws, tiles, false);
+  expect(complete[0]?.span).toBe(span);
+  expect(complete[1]?.span).toBe(span);
+  expect(complete[2]?.span).toBe(span);
 });

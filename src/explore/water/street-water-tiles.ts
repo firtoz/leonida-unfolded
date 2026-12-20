@@ -1,6 +1,7 @@
 import { makeProgram } from "../../map/view-gl";
 import type { OpticsSurface, StreetWaterOptics } from "./street-water-optics";
 import type { WaterTileDictionary } from "./street-water-resource";
+import { waterFingerprintChannels } from "./street-water-constants";
 
 export const tileSide = 128;
 export const mapBytes = tileSide * tileSide;
@@ -12,6 +13,7 @@ export type StreetWaterTileIndex = {
   offsets: Float64Array;
 };
 export type Match = { ordinal: number; cell: number };
+export type WaterFingerprintInput = { source: OpticsSurface; columns: number; rows: number };
 
 export function inferWaterTileOrder(
   resources: readonly Resource[],
@@ -68,18 +70,18 @@ export function inferWaterTileOrder(
 
 export function channelsDistance(a: Float32Array, ia: number, b: Float32Array, ib: number) {
   let sum = 0;
-  for (let c = 0; c < 48; c++) sum += (a[ia + c] - b[ib + c]) ** 2;
-  return Math.sqrt(sum / 48);
+  for (let c = 0; c < waterFingerprintChannels; c++) sum += (a[ia + c] - b[ib + c]) ** 2;
+  return Math.sqrt(sum / waterFingerprintChannels);
 }
 
 function features(pixels: Float32Array, columns: number, rows: number) {
-  const output = new Float32Array(columns * rows * 48);
+  const output = new Float32Array(columns * rows * waterFingerprintChannels);
   for (let row = 0; row < rows; row++)
     for (let col = 0; col < columns; col++)
       for (let y = 0; y < 4; y++)
         for (let x = 0; x < 4; x++) {
           const source = ((row * 4 + y) * columns * 4 + col * 4 + x) * 4;
-          const target = (row * columns + col) * 48 + (y * 4 + x) * 3;
+          const target = (row * columns + col) * waterFingerprintChannels + (y * 4 + x) * 3;
           output.set(pixels.subarray(source, source + 3), target);
         }
   return output;
@@ -105,7 +107,7 @@ void main(){
   color=vec4(sum/16.0,1.0);
 }`;
 
-export function fingerprints(inputs: { source: OpticsSurface; columns: number; rows: number }[]) {
+export function fingerprints(inputs: WaterFingerprintInput[]) {
   if (typeof OffscreenCanvas === "undefined") return;
   const gl = new OffscreenCanvas(1, 1).getContext("webgl2", { antialias: false, depth: false });
   if (!gl) return;

@@ -13,6 +13,8 @@ import {
   planSeabedGeometryBatch,
 } from "../src/explore/webgpu/street-webgpu-terrain-batch.hot";
 import { streetWebgpuGeometryHot } from "../src/explore/webgpu/street-webgpu-geometry.hot";
+import type { GeometryAdmission } from "../src/explore/webgpu/street-webgpu-geometry-admission.hot";
+import type { GpuGeometry } from "../src/explore/webgpu/street-webgpu-resources";
 import { StreetWebgpuVertexPacker } from "../src/explore/webgpu/street-webgpu-vertex-packing";
 
 test("small terrain meshes retain separate blend, water and normal channels across adjacent vertices", () => {
@@ -334,6 +336,33 @@ test("mixed vertex uploads share aligned lanes, skip cancelled jobs and retain e
     packer.flushBaseBatch(encode);
     assert.equal(writes.length, 3); // Only metadata for the all-default stream.
     assert.deepEqual(dispatches, [3 * groupCount, groupCount]);
+    // A large road shares the base mesh's resident index buffer. Its ticket
+    // stages only the road inputs, and a pending admission cannot dispatch.
+    const large = config.minimumRoadVertices;
+    limits.maxComputeWorkgroupsPerDimension = Math.ceil(large / config.workgroupSize);
+    const roadUV = new Float32Array(large * 2);
+    const roadMesh = { road: { uv: roadUV } } as StreetChunk;
+    const geometry = {} as GpuGeometry;
+    let ready = false;
+    const take: GeometryAdmission["take"] = (key, _frame, descriptors, transfers) => {
+      assert.equal(key, geometry);
+      assert.equal(descriptors.length, 3);
+      assert.equal(transfers?.length, 1);
+      assert.equal(transfers?.[0].lanes[0], roadUV);
+      return ready ? descriptors.map((d) => device.createBuffer(d) as GPUBuffer) : null;
+    };
+    const request = {
+      admission: { take } as GeometryAdmission,
+      road: geometry,
+      staged: true,
+      frame: 1,
+    };
+    assert.equal(packer.encodeRoad(encode, roadMesh, large, request), null);
+    assert.equal(dispatches.length, 2);
+    ready = true;
+    assert.ok(packer.encodeRoad(encode, roadMesh, large, request));
+    assert.equal(dispatches.length, 3);
+    assert.equal(writes.length, 4); // Dispatch parameters alone.
     packer.dispose();
   } finally {
     if (previous) Object.defineProperty(globalThis, "GPUBufferUsage", previous);

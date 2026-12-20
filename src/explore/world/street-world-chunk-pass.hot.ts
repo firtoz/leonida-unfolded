@@ -303,8 +303,11 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
       !gpu.instances &&
       eye.every((value, axis) => value >= chunk.bounds[axis] && value <= chunk.bounds[axis + 3]);
     const road = chunk.mesh.kind === "road";
+    // A base and its neighbour are peers even when only one has a loaded
+    // detail mesh. Their ordering can change while a region is streaming.
+    const terrainSurface = fallback || !chunk.mesh.replaces ? "terrainFallback" : "terrain";
     const nativeSurface: StreetWebgpuSurface =
-      ground || fallback ? (fallback ? "terrainFallback" : "terrain") : road ? "road" : "object";
+      ground || fallback ? terrainSurface : road ? "road" : "object";
     const previewOpaque =
       preview && !insideProxy && !lodFill && !aggregate && !read && !write ? preview : undefined;
     const previewChunk =
@@ -601,7 +604,14 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
             );
         } else if (
           current &&
-          compactGround?.drawTerrainRanges(chunk.mesh, indexRanges, current, singleSided, projected)
+          compactGround?.drawTerrainRanges(
+            chunk.mesh,
+            indexRanges,
+            current,
+            singleSided,
+            projected,
+            terrainSurface,
+          )
         ) {
           if (trackNativeDetail) nativeDetailIndices += count;
           drawnOpaque = true;
@@ -1159,7 +1169,9 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
             }
           }
         }
-        if (roomState && span.room && !span.overlay) {
+        // A WebGPU room uses its own bind group. Only the legacy path has
+        // a roomState uniform. Keep ordinary glass while the group loads.
+        roomMaterial: if (span.room && !span.overlay && (previewChunk || roomState)) {
           const cube = this.terrainTextures.get(streetInteriorCubePrefix + span.room.colorCube);
           const projection = this.terrainTextures.get(
             terrainTexturePrefix + "diffuse:" + span.room.projected,
@@ -1195,6 +1207,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
               }
               continue;
             }
+            if (!roomState) break roomMaterial;
             legacyGl?.activeTexture(legacyGl.TEXTURE0 + streetRoomCubeUnit);
             legacyGl?.bindTexture(legacyGl.TEXTURE_CUBE_MAP, cube?.webgl ?? null);
             legacyGl?.uniform1i(roomHasProjection, Number(Boolean(projection)));

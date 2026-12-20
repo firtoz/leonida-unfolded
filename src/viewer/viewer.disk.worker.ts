@@ -693,9 +693,7 @@ worker.onmessage = (event: MessageEvent<Request>) => {
       executable && common
         ? import("../explore/assets/street-native-catalog")
             .then(({ StreetNativeCatalog }) =>
-              new StreetNativeCatalog(archive.file, executable, common).queryPauseMapEntries(
-                active,
-              ),
+              StreetNativeCatalog.queryPauseMapEntries(archive.file, executable, common, active),
             )
             .catch(() => undefined)
         : undefined;

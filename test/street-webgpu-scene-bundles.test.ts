@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { StreetOpaqueBlock } from "../src/explore/webgpu/street-webgpu-resources";
 import {
   StreetSceneBundles,
+  StreetRecordedPass,
   type StreetScenePass,
 } from "../src/explore/webgpu/street-webgpu-scene-bundles.hot";
 import type { StreetOpaqueSelection } from "../src/explore/webgpu/street-webgpu-opaque-selection.hot";
@@ -136,6 +137,53 @@ function bind(pass: StreetScenePass) {
   pass.setVertexBuffer(0, ordinary.buffer);
   pass.setIndexBuffer(ordinary.buffer, "uint32");
 }
+
+test("a recorded scene includes new, shortened and restencilled runs and the sky", () => {
+  const device = { createRenderBundleEncoder: () => new Trace() } as unknown as GPUDevice;
+  const batches = new StreetSceneBundles(device, "bgra8unorm");
+  const snapshots: { scene: StreetRecordedPass; expected: unknown[][] }[] = [];
+  for (const count of [5, 1, 1, 6]) {
+    const scene = new StreetRecordedPass();
+    const trace = new Trace();
+    const pass = batches.begin(trace as unknown as GPURenderPassEncoder, undefined, scene);
+    bind(pass);
+    pass.setStencilReference(4);
+    for (let i = 0; i < count; i++) pass.drawIndexed(6, 2, i * 6);
+    pass.setStencilReference(32);
+    pass.setIndexBuffer(alternate.buffer, "uint16");
+    pass.drawIndexedIndirect(ordinary.buffer, 20);
+    pass.setStencilReference(0);
+    pass.setPipeline(sky.pipeline);
+    pass.setBindGroup(0, sky.group);
+    pass.draw(3);
+    pass.end();
+    expect(trace.draws).toHaveLength(count + 2);
+    // Sky consumes just its own pipeline, camera and vertex count.
+    const last = trace.draws.at(-1)!;
+    expect([last[0], last[1], (last[2] as GPUBindGroup[])[0], last[6]]).toEqual([
+      0,
+      sky.pipeline,
+      sky.group,
+      3,
+    ]);
+    snapshots.push({ scene, expected: trace.draws });
+  }
+  for (const { scene, expected } of snapshots) {
+    const replay = new Trace();
+    scene.draw(replay as unknown as GPURenderPassEncoder);
+    expect(replay.ended).toBeTrue();
+    expect(replay.draws.slice(0, -1)).toEqual(expected.slice(0, -1));
+    expect(replay.draws.at(-1)).toEqual([
+      0,
+      sky.pipeline,
+      [sky.group],
+      [],
+      undefined,
+      undefined,
+      3,
+    ]);
+  }
+});
 
 test("scene bundles preserve draw order across stencil, sky and command block boundaries", () => {
   const run = setup();

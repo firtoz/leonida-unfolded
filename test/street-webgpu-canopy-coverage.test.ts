@@ -21,6 +21,7 @@ test("packed cards use authored projection spans and preserve regular TreeInfo c
       mesh: () => ({}),
       ensurePropGeometry: () => true,
       canopyShape: () => undefined,
+      canopyPipeline: {},
       canopyParameters: new Map(),
       device: {
         createBuffer: () => ({}),

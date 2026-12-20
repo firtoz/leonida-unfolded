@@ -1,21 +1,33 @@
 import type { StreetChunk } from "../assets/street-mesh";
-import { streetWebgpuGeometryUploadBytesPerFrame } from "./street-webgpu-constants";
+import type { GpuGeometry } from "./street-webgpu-resources";
+import {
+  streetWebgpuFramePacing,
+  streetWebgpuGeometryUploadBytesPerFrame,
+} from "./street-webgpu-constants";
 
 type Ticket = { frame: number; bytes: number; buffers: GPUBuffer[]; ready: boolean };
+type Transfer = {
+  buffer: number;
+  lanes: readonly (ArrayBufferView<ArrayBuffer> | undefined)[];
+};
+// Base uploads are keyed by their source mesh. Road lanes belong to a
+// specific allocation of that mesh and expire with it on eviction.
+type Source = StreetChunk | GpuGeometry;
 export type MeshRequest = {
   admission: GeometryAdmission;
-  mesh: StreetChunk;
   frame: number;
   indices?: GPUBuffer;
-};
+  staged?: boolean;
+} & ({ mesh: StreetChunk; road?: never } | { mesh?: never; road: GpuGeometry });
 
 // Reserve the full compute job before issuing any writes or binding its output.
 // A failed createBuffer can return an invalid object before the scope settles.
 export class GeometryAdmission {
-  private tickets = new Map<StreetChunk, Ticket>();
-  private blocked = new Map<StreetChunk, number>();
+  private tickets = new Map<Source, Ticket>();
+  private blocked = new Map<Source, number>();
   private lastFrame = 0;
-  reservedBytes(mesh: StreetChunk) {
+  private transfers = Promise.resolve();
+  reservedBytes(mesh: Source) {
     return this.tickets.get(mesh)?.bytes ?? 0;
   }
 
@@ -31,7 +43,7 @@ export class GeometryAdmission {
     private fail: (error: unknown) => void,
   ) {}
 
-  take(mesh: StreetChunk, frame: number, descriptors: GPUBufferDescriptor[]) {
+  take(mesh: Source, frame: number, descriptors: GPUBufferDescriptor[], transfers?: Transfer[]) {
     const ticket = this.tickets.get(mesh);
     if (ticket) {
       ticket.frame = frame;
@@ -49,13 +61,19 @@ export class GeometryAdmission {
     const next: Ticket = { frame, bytes, buffers: [], ready: false };
     this.tickets.set(mesh, next);
     this.pending += bytes;
-    void this.allocate(mesh, next, descriptors).catch((error) => {
+    void this.allocate(mesh, next, descriptors, transfers).catch((error) => {
+      if (this.tickets.get(mesh) === next) this.remove(mesh, next, true);
       if (!this.closed) this.fail(error);
     });
     return null;
   }
 
-  private async allocate(mesh: StreetChunk, ticket: Ticket, descriptors: GPUBufferDescriptor[]) {
+  private async allocate(
+    mesh: Source,
+    ticket: Ticket,
+    descriptors: GPUBufferDescriptor[],
+    transfers?: Transfer[],
+  ) {
     const { device } = this;
     device.pushErrorScope("out-of-memory");
     let raised: unknown;
@@ -71,12 +89,57 @@ export class GeometryAdmission {
       if (!(error instanceof GPUOutOfMemoryError)) throw error;
       this.blocked.set(mesh, ticket.frame);
       if (await this.recover(ticket.bytes)) this.blocked.delete(mesh);
-    } else if (ticket.frame < this.lastFrame) this.remove(mesh, ticket, true);
-    else ticket.ready = true;
+    } else {
+      if (transfers && ticket.frame >= this.lastFrame) {
+        // Serialise large copies across meshes. Publish nothing until the
+        // whole set of lanes and the index buffer have been queue-written.
+        const task = this.transfers.then(() => this.transfer(ticket, transfers));
+        this.transfers = task.catch(() => {});
+        await task;
+        if (this.tickets.get(mesh) !== ticket) return;
+      }
+      if (ticket.frame < this.lastFrame) this.remove(mesh, ticket, true);
+      else ticket.ready = true;
+    }
     if (!this.closed) this.wake();
   }
 
-  private remove(mesh: StreetChunk, ticket: Ticket, destroy: boolean) {
+  private async transfer(ticket: Ticket, transfers: readonly Transfer[]) {
+    const word = Uint32Array.BYTES_PER_ELEMENT;
+    let remaining = 0;
+    for (const { buffer, lanes } of transfers) {
+      const target = ticket.buffers[buffer];
+      let offset = 0;
+      for (const lane of lanes) {
+        if (!lane) continue;
+        for (let i = 0; i < lane.byteLength;) {
+          if (!remaining) {
+            // Give camera input and the next display tick a chance to run.
+            await new Promise<void>((resolve) => setTimeout(resolve, 0));
+            if (this.closed || ticket.frame < this.lastFrame) return;
+            remaining = streetWebgpuFramePacing.meshTransferSliceBytes;
+          }
+          const size = Math.min(lane.byteLength - i, remaining);
+          const aligned = size - (size % word);
+          const start = lane.byteOffset + i;
+          if (aligned) this.device.queue.writeBuffer(target, offset, lane.buffer, start, aligned);
+          offset += aligned;
+          remaining -= aligned;
+          i += aligned;
+          if (aligned === size) continue;
+          // Packing and odd 16-bit index counts require a zero-padded word.
+          const tail = new Uint8Array(word);
+          tail.set(new Uint8Array(lane.buffer, start + aligned, size - aligned));
+          this.device.queue.writeBuffer(target, offset, tail);
+          i += size - aligned;
+          offset += word;
+          remaining -= word;
+        }
+      }
+    }
+  }
+
+  private remove(mesh: Source, ticket: Ticket, destroy: boolean) {
     this.tickets.delete(mesh);
     this.pending -= ticket.bytes;
     if (destroy) for (const buffer of ticket.buffers) buffer.destroy();

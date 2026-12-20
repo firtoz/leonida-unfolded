@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { emptyBounds, extendBounds, type Bounds } from "../src/map/native-spatial";
 import type { StreetChunk } from "../src/explore/assets/street-mesh";
+import { packStreetTiles } from "../src/explore/streaming/street-local-geometry";
 import { streetFocusPriority, streetFrustum } from "../src/explore/streaming/street-priority";
 import { streetAffineInstanceLayout } from "../src/explore/world/street-instance-layout";
 import { prepareStreetChunkPainter } from "../src/explore/world/street-world-chunk-pass.hot";
@@ -34,6 +35,41 @@ function packed(id: string, offset: number): StreetChunk {
     indices: new Uint16Array(),
   };
 }
+
+test("transferred canopies keep authored bounds, local cells and identical placements", () => {
+  const world = new StreetWorld(
+    null,
+    [64, -96, 7],
+    () => {},
+    () => {},
+  );
+  Object.defineProperty(world, "usesNativeRenderer", { value: true });
+  const source = packed("trees", 0.0000001);
+  source.geometryKey = "canopy";
+  const tiles = source.instances!.tiles!;
+  const transfer = () => {
+    let packet = structuredClone(source);
+    packet.instances!.tileData = packStreetTiles(tiles);
+    packet.instances!.tiles = undefined;
+    for (let hop = 0; hop < 2; hop++) {
+      const data = packet.instances!.tileData!;
+      packet = structuredClone(packet, { transfer: [data.buffer, packet.instances!.poses.buffer] });
+      expect(data.byteLength).toBe(0);
+    }
+    return packet;
+  };
+  world.install(null, [transfer()], undefined, "vegetation");
+  const installed = world.chunks.get(source.id)!;
+  expect(installed.mesh.instances!.tileData).toBeUndefined();
+  expect(installed.mesh.instances!.tiles).toEqual(tiles);
+  expect(installed.tiles![0].bounds[0]).toBe(tiles[0].bounds[0] - world.origin[0]);
+  expect(installed.visibilityTiles).toEqual(packStreetTiles(installed.tiles!));
+  world.install(null, [transfer()], undefined, "vegetation");
+  expect(world.chunks.get(source.id)).toBe(installed);
+  tiles[0].bounds[0] -= 0.0000001;
+  world.install(null, [transfer()], undefined, "vegetation");
+  expect(world.chunks.get(source.id)).not.toBe(installed);
+});
 
 test("packed foliage cells preserve exact draw ranges and independent texture priorities", () => {
   const world = new StreetWorld(

@@ -20,6 +20,7 @@ import {
   sameTerrainCellInput,
   terrainBatchMatches,
   terrainCellIndexCount,
+  terrainVertexRange,
   uploadTerrainCellBatch,
   type StreetTerrainBatchInput,
   type StreetTerrainCellBatch,
@@ -201,7 +202,7 @@ export interface StreetWebgpuTerrainPassesHotMethods {
     texture: StreetTextureHandle,
     singleSided: boolean,
     projected: boolean,
-    surface?: "terrain" | "fill",
+    surface?: "terrain" | "terrainFallback" | "fill",
   ): boolean;
   packTerrainIndices(
     geometry: GpuGeometry,
@@ -1024,14 +1025,16 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
     const materialStride = batch.roadTable
       ? unifiedTerrain.vertexStrideBytes
       : terrainBatchLayout.materialStrideBytes;
-    const count = vertices.size / vertexStride;
+    const slice = terrainVertexRange(input);
+    if (!slice) return false;
+    const { first, count } = slice;
     const offset = batch.vertexCount;
     const atlasOffset = batch.atlasOriginCount * streetWebgpuAtlasOriginFloats;
     const atlasByteOffset = atlasOffset * Float32Array.BYTES_PER_ELEMENT;
     const atlasBytes = input.atlasIndex
       ? streetWebgpuAtlasOriginFloats * Float32Array.BYTES_PER_ELEMENT
       : 0;
-    const geometryBytes = vertices.size + count * materialStride + atlasBytes;
+    const geometryBytes = count * (vertexStride + materialStride) + atlasBytes;
     if (
       (offset + count) * vertexStride > batch.vertices.size ||
       atlasByteOffset + atlasBytes > batch.atlasOrigins.size ||
@@ -1083,8 +1086,14 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       metadata[i + 1] = material;
     }
     this.device.queue.writeBuffer(batch.materials, offset * materialStride, metadata);
-    encoder.copyBufferToBuffer(vertices, 0, batch.vertices, offset * vertexStride, vertices.size);
-    batch.vertexBlocks.push({ input, material, offset, first: 0, count });
+    encoder.copyBufferToBuffer(
+      vertices,
+      first * vertexStride,
+      batch.vertices,
+      offset * vertexStride,
+      count * vertexStride,
+    );
+    batch.vertexBlocks.push({ input, material, offset, first, count });
     batch.vertexCount += count;
     this.geometryUploadBytes += geometryBytes;
     return true;
@@ -1109,6 +1118,9 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       plan.roadRows.size *
         (streetWebgpuLayeredMaterialFloats + unifiedTerrain.tableSlotWords) *
         Float32Array.BYTES_PER_ELEMENT;
+    // Batch construction is optional. Keep large selections on the existing
+    // individual draws instead of mapping an oversized buffer in one frame.
+    if (this.pacedWorker && baseGeometryBytes > streetWebgpuGeometryUploadBytesPerFrame) return;
     const geometryLimit =
       this.residency.geometryBytes -
       streetWebgpuCompanionBytes(this.residency, plan.textureBytes - (previous?.textureBytes ?? 0));
@@ -1135,6 +1147,8 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       terrainStreaming.spareIndexBytes +
       extraAtlasFloats * Float32Array.BYTES_PER_ELEMENT;
     const reserveGeometry =
+      (!this.pacedWorker ||
+        baseGeometryBytes + extraGeometry <= terrainTable.maxGeometryBuildBytes) &&
       Math.max(
         plan.vertexBytes + extraVertices * stride,
         plan.materialBytes + extraVertices * materialStride,
@@ -1293,7 +1307,7 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
     texture: StreetTextureHandle,
     singleSided: boolean,
     projected: boolean,
-    surface: "terrain" | "fill" = "terrain",
+    surface: "terrain" | "terrainFallback" | "fill" = "terrain",
   ) {
     return this.draw(
       mesh,
@@ -1701,6 +1715,7 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       ? this.overviewGroup(mesh, geometry, coveredCells)
       : this.fallback.group;
     const pipeline = this.portalIndex ? this.portalPipeline(base) : base;
+    if (!pipeline) return false;
     this.bindInteriorClip(pass, this.portalIndex);
     if (pipeline !== this.pipeline) {
       pass.setPipeline(pipeline);

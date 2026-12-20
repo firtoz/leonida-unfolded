@@ -3,6 +3,13 @@ export const streetTerrainTileSize = 128;
 export const detailCellSize = 8;
 // Broad-phase spacing for tile groups. Individual tile bounds still decide each cut.
 export const packedVisibilityCellMeters = 256;
+// Reuse nearby chunks across steps, with a tighter window for individual
+// triangles. Both include the entire query, even on a long movement segment.
+export const streetCollisionWindow = {
+  chunkPaddingMeters: 8,
+  facePaddingMeters: 1.5,
+  cachedMeshes: 24,
+} as const;
 export const oceanRadius = 3600;
 export const overviewTerrainRadius = 3200;
 export const flightTerrainRadius = 840;

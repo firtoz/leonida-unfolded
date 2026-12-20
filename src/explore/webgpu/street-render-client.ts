@@ -332,6 +332,9 @@ export async function mountStreetRenderWorker(
     };
     const local = {
       ...streetRenderEnvironment(invoke, signal),
+      sampleWaterTiles(port: MessagePort) {
+        send({ kind: "call", method: "sampleWaterTiles", args: [port] }, [port]);
+      },
       dispose,
       savePose: () => pose,
       destination: () => destination,

@@ -23,11 +23,18 @@ export type StreetStreamView = {
   roll?: number;
   eye: readonly [number, number, number];
   yaw: number;
+  // Heading of the padded visibility frustum only. Rendering, input,
+  // collision and streaming always use the camera's actual orientation.
+  selectionYaw?: number;
   pitch: number;
   aspect: number;
   pixelHeight?: number;
   fov?: number;
   farPlane?: number;
+  // A flight can start or pause above rooftops before it has any speed.
+  flying?: boolean;
+  // Metres per second, only while translating horizontally in flight.
+  flightSpeed?: number;
   flightTerrain?: boolean;
   distantCanopy?: boolean;
 };
@@ -120,6 +127,7 @@ export function streetFrustum(
   };
   const visible = (bounds: Bounds, horizon = streetHorizon) => visibleTile(bounds, horizon, 0);
   return Object.assign(visible, {
+    margin,
     planes,
     visibleTile,
     contains(bounds: Bounds) {
@@ -143,9 +151,9 @@ export function streetTerrainRange(view: StreetStreamView) {
   return view.flightTerrain ? flightTerrainRadius : streetHorizon;
 }
 
-export function streetTerrainFrustum(view: StreetStreamView) {
+export function streetTerrainFrustum(view: StreetStreamView, margin = 1) {
   const { far, near } = streetCameraClipDepths(view);
-  const intersects = streetFrustum(view, 1, far, near);
+  const intersects = streetFrustum(view, margin, far, near);
   const detailRange = streetTerrainRange(view);
   return (bounds: Bounds, overview = false) =>
     intersects(bounds, overview ? overviewTerrainRadius : detailRange);
@@ -506,12 +514,17 @@ export function streetCenterSurface(
 
 function streetSurfaceRay(eye: StreetStreamView["eye"], direction: StreetStreamView["eye"]) {
   const [dx, dy, dz] = direction;
-  const boundsEntry = (bounds: Bounds, limit: number, minimum = streetNearPlane) => {
+  const boundsEntry = (
+    bounds: Bounds | Float64Array,
+    limit: number,
+    minimum = streetNearPlane,
+    offset = 0,
+  ) => {
     let near = minimum;
     let far = limit;
     for (let axis = 0; axis < 3; axis++) {
-      const start = bounds[axis] - eye[axis];
-      const end = bounds[axis + 3] - eye[axis];
+      const start = bounds[offset + axis] - eye[axis];
+      const end = bounds[offset + axis + 3] - eye[axis];
       const step = direction[axis];
       if (step === 0) {
         if (start > 0 || end < 0) return;

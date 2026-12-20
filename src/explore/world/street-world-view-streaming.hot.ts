@@ -1,15 +1,35 @@
 import { garageStreamingViewBoundaryChanged } from "../streaming/street-garage-streaming";
 import { rendererReview } from "../inspection/street-renderer-review";
-import { flightTerrainAltitude } from "./street-grid";
+import { flightTerrainAltitude, flightTerrainRadius } from "./street-grid";
 import { vegetationUpdateSize } from "../foliage/street-vegetation";
 import {
   streetDistance,
+  streetHorizon,
   streetRegionSize,
   streetViewChanged,
   type StreetStreamView,
 } from "../streaming/street-priority";
 import { type StreetWorld } from "./street-world";
+import { streetGeometryStreaming } from "../streaming/street-streaming-constants";
 import { chunkSize } from "./street-world-render-inputs.hot";
+
+// Begin the outer terrain request when the street horizon is seen at
+// the same angle as the outer edge at normal flight altitude. This gives
+// the disk worker time to fill in the next band during an ascent.
+const flightApproachAltitude = (flightTerrainAltitude * streetHorizon) / flightTerrainRadius;
+const terrainDescentMargin = 8;
+
+// Crossing a corner can cancel two nearby queries in quick succession.
+// Give the worker up to one cell of travel to deliver the previous batch.
+function vegetationInterval(speed: number) {
+  return Math.max(
+    streetGeometryStreaming.flightVegetationIntervalMilliseconds,
+    Math.min(
+      streetGeometryStreaming.flightVegetationMaxIntervalMilliseconds,
+      (vegetationUpdateSize * 1000) / speed,
+    ),
+  );
+}
 
 export interface StreetWorldViewStreamingMethods {
   update(
@@ -18,11 +38,19 @@ export interface StreetWorldViewStreamingMethods {
     refresh?: boolean,
     camera?: StreetStreamView,
     moving?: boolean,
+    now?: number,
   ): void;
 }
 
 export const streetWorldViewStreaming: StreetWorldViewStreamingMethods & ThisType<StreetWorld> = {
-  update(x: number, y: number, refresh = false, camera?: StreetStreamView, moving = false) {
+  update(
+    x: number,
+    y: number,
+    refresh = false,
+    camera?: StreetStreamView,
+    moving = false,
+    now = performance.now(),
+  ) {
     const point = [this.origin[0] + x, this.origin[1] + y] as const;
     const navKey = point.map((value) => Math.floor(value / chunkSize)).join(",");
     if (this.showNavigation && (refresh || navKey !== this.navigationRegion)) {
@@ -32,7 +60,8 @@ export const streetWorldViewStreaming: StreetWorldViewStreamingMethods & ThisTyp
     const priorCanopy = this.distantCanopy;
     if (camera) {
       const altitude = camera.eye[2] + this.origin[2];
-      this.flightTerrain = altitude >= flightTerrainAltitude - (this.flightTerrain ? 8 : 0);
+      const threshold = camera.flying ? flightApproachAltitude : flightTerrainAltitude;
+      this.flightTerrain = altitude >= threshold - (this.flightTerrain ? terrainDescentMargin : 0);
       this.distantCanopy = true;
     }
     const key =
@@ -40,8 +69,15 @@ export const streetWorldViewStreaming: StreetWorldViewStreamingMethods & ThisTyp
       (this.flightTerrain ? ":flight" : "");
     const vegetationCell = point.map((value) => Math.floor(value / vegetationUpdateSize));
     const vegetationKey = vegetationCell.join(",") + (this.distantCanopy ? ":extended" : "");
+    // Preserve the last requested keys until we can actually replace the
+    // requests. The latest cell is sent immediately on stopping or refresh.
+    const speed = moving && this.webgpuPreview?.pacedWorker ? camera?.flightSpeed : undefined;
+    const regionChanged = key !== this.region && (!speed || now >= this.nextFlightRegion);
+    // Recompute on a speed change so acceleration can release a new query.
     const vegetationCellChanged = Boolean(
-      this.requestVegetation && vegetationKey !== this.vegetationRegion,
+      this.requestVegetation &&
+      vegetationKey !== this.vegetationRegion &&
+      (!speed || now >= this.lastVegetationRequest + vegetationInterval(speed)),
     );
     const depth = this.streamDepthCamera;
     const depthInvalidated = Boolean(
@@ -59,7 +95,7 @@ export const streetWorldViewStreaming: StreetWorldViewStreamingMethods & ThisTyp
             depth.pixelHeight !== camera.pixelHeight))),
     );
     if (depthInvalidated) this.invalidateStreamingDepth();
-    if (refresh || key !== this.region) this.garageDeparture.reset();
+    if (refresh || regionChanged) this.garageDeparture.reset();
     const garageDeparted =
       camera &&
       this.webgpuPreview &&
@@ -90,7 +126,7 @@ export const streetWorldViewStreaming: StreetWorldViewStreamingMethods & ThisTyp
         depthInvalidated ||
         garageBoundaryChanged ||
         garageDeparted ||
-        key !== this.region ||
+        regionChanged ||
         priorCanopy !== this.distantCanopy ||
         canopyViewChanged ||
         vegetationCellChanged ||
@@ -122,7 +158,8 @@ export const streetWorldViewStreaming: StreetWorldViewStreamingMethods & ThisTyp
         distantCanopy: this.distantCanopy,
       });
     }
-    if (refresh || key !== this.region) {
+    if (refresh || regionChanged) {
+      this.nextFlightRegion = now + streetGeometryStreaming.flightRegionIntervalMilliseconds;
       this.region = key;
       this.loading = true;
       this.error = "";
@@ -149,6 +186,7 @@ export const streetWorldViewStreaming: StreetWorldViewStreamingMethods & ThisTyp
       this.requestVegetation &&
       (refresh || vegetationCellChanged || (canopyViewChanged && (!lookOnly || !moving)))
     ) {
+      this.lastVegetationRequest = now;
       this.vegetationRegion = vegetationKey;
       this.canopyView = this.distantCanopy ? (camera ?? previous) : undefined;
       const [left, bottom] = vegetationCell.map((value) => (value + 0.5) * vegetationUpdateSize);

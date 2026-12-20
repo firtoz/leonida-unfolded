@@ -1,4 +1,4 @@
-import { streetGeometryStreaming } from "./street-streaming-constants";
+import { streetFlightPreview, streetGeometryStreaming } from "./street-streaming-constants";
 import {
   streetPipelineClock,
   streetWorkerActivityTrace,
@@ -28,7 +28,7 @@ import {
 import { indexedDrawableBlocks } from "../assets/street-drawable-resource.disk";
 import { placedVertex } from "../assets/street-drawable-vertices";
 
-export const structureRadius = 450,
+export const structureRadius = streetGeometryStreaming.structureRadius,
   foliageRadius = 180;
 const propDetailRadius = 160;
 
@@ -37,6 +37,7 @@ export function nearbyStructures(
   y: number,
   additional: StreetAsset[],
   withMaterials: boolean,
+  flight = false,
 ) {
   const nearby: { asset: StreetAsset; distance: number }[] = [];
   const seen = new Set<string>();
@@ -65,10 +66,19 @@ export function nearbyStructures(
     const right = bounds?.[3] ?? left + (grouped ? instanceCellSize : 0);
     const top = bounds?.[4] ?? bottom + (grouped ? instanceCellSize : 0);
     const distance = Math.hypot(Math.max(0, left - x, x - right), Math.max(0, bottom - y, y - top));
-    if (
-      distance <=
-      (foliage || asset.batchStreams ? foliageRadius : bridge ? bridgeHorizon : structureRadius)
-    ) {
+    const district =
+      flight &&
+      asset.kind === "skyline" &&
+      (asset.placementLod?.level ?? 0) > streetFlightPreview.firstLevel;
+    const radius =
+      foliage || asset.batchStreams
+        ? foliageRadius
+        : bridge
+          ? bridgeHorizon
+          : district
+            ? streetFlightPreview.districtRadius
+            : structureRadius;
+    if (distance <= radius) {
       seen.add(identity);
       if (asset.indexed && asset.placement && !asset.batchStreams) {
         const { position, rotation, scale } = asset.placement;

@@ -4,7 +4,8 @@ import {
 } from "../materials/street-material-constants";
 import { placementMatrix, placementNormalMatrix, type Placement } from "./street-placement";
 import { systemReference } from "./street-drawable-pointers";
-import { octahedralDirection, packedNormal } from "./street-packed-normal";
+import { streetNormalChannels, streetPlacedNormals } from "./street-drawable-constants";
+import { octahedralDirection, packedNormal, xyzNormal } from "./street-packed-normal";
 import type { Vec3 } from "./street-mesh-types";
 
 export function materialUVCoordinates(
@@ -53,12 +54,17 @@ export function hasTerrainSectorWeight(
   return false;
 }
 
-function packedNormalOffset(gpu: DataView, vertex: number, count: number) {
+function packedNormalOffset(
+  gpu: DataView,
+  vertex: number,
+  count: number,
+  format: number = streetNormalChannels.octahedral,
+) {
   const channel = gpu.getUint32(vertex + 8, true),
     offset = vertex + 2 * (channel >>> 8);
   if (
     gpu.getUint32(vertex, true) !== 0x4042 ||
-    (channel & 255) !== 0x21 ||
+    (channel & 255) !== format ||
     offset !== vertex + 0x80 + 8 * count ||
     offset + 4 * count > gpu.byteLength
   )
@@ -88,8 +94,20 @@ export function placedNormalWords(
   return new Uint32Array(gpu.buffer, gpu.byteOffset + offset, count);
 }
 
-export function normalStream(gpu: DataView, vertex: number, count: number, placement: Placement) {
-  const offset = packedNormalOffset(gpu, vertex, count);
+export function normalStream(
+  gpu: DataView,
+  vertex: number,
+  count: number,
+  placement: Placement,
+  allowXYZ = false,
+) {
+  const xyz = allowXYZ && gpu.getUint8(vertex + 8) === streetNormalChannels.xyz;
+  const offset = packedNormalOffset(
+    gpu,
+    vertex,
+    count,
+    xyz ? streetNormalChannels.xyz : streetNormalChannels.octahedral,
+  );
   if (offset === undefined) return;
   // The normal uses the inverse transpose of the position's scale and rotation.
   const [a, b, c, d, e, f, g, h, k] = placementNormalMatrix(placement);
@@ -101,17 +119,18 @@ export function normalStream(gpu: DataView, vertex: number, count: number, place
     n2 = 0;
   for (let i = 0, at = 0; i < count; i++, at += 3) {
     const packed = gpu.getUint32(offset + i * 4, true);
-    const normal = packed & (packed >>> 31 ? 0x800fffff : 0xffff);
+    const normal = xyz ? packed : packed & (packed >>> 31 ? 0x800fffff : 0xffff);
     if (normal !== previous) {
       previous = normal;
-      packedNormal(packed, direction);
+      if (xyz) xyzNormal(packed, direction);
+      else packedNormal(packed, direction);
       const x = direction[0],
         y = direction[1],
         z = direction[2];
       const nx = a * x + b * y + c * z,
         ny = d * x + e * y + f * z,
         nz = g * x + h * y + k * z;
-      const factor = 32767 / Math.sqrt(nx * nx + ny * ny + nz * nz);
+      const factor = streetPlacedNormals.signedScale / Math.sqrt(nx * nx + ny * ny + nz * nz);
       n0 = Math.round(nx * factor);
       n1 = Math.round(ny * factor);
       n2 = Math.round(nz * factor);

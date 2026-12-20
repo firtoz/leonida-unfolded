@@ -3,7 +3,11 @@ import type { StreetFrameOverlay } from "./street-world-frame-types";
 import { streetRendererTrace } from "../inspection/street-pipeline-trace";
 import { streetMeshLodEconomy, streetModelDistanceScale } from "../webgpu/street-webgpu-quality";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
-import { streetWebgpuCanopyResidency } from "../webgpu/street-webgpu-constants";
+import {
+  streetWebgpuCanopyResidency,
+  streetWebgpuFramePacing,
+  streetWebgpuInteractiveRanges,
+} from "../webgpu/street-webgpu-constants";
 import { streetRigidInstanceLayout } from "./street-instance-layout";
 import {
   aggregateReceiver,
@@ -37,7 +41,10 @@ import { flightTerrainRadius } from "./street-grid";
 import { preferAuthoredWater } from "../water/street-pause-map-water.hot";
 import { roadSurfacePrefix } from "../materials/street-road-material";
 import { uncoveredVegetationRanges } from "../foliage/street-vegetation";
-import { streetTexturePlanTiming } from "./street-texture-plan-timing.hot";
+import {
+  paceStreetTextureSelection,
+  streetTexturePlanTiming,
+} from "./street-texture-plan-timing.hot";
 import {
   streetDistance,
   streetScreenProjector,
@@ -65,7 +72,9 @@ import { hiddenExteriorFoliage, visibleIndoorFoliage } from "../foliage/street-i
 import type { Chunk, VisibilityPlan, Resident, InstanceRange } from "./street-world-types";
 import {
   streetFrameDrawOrder,
+  streetOpeningWaterLimit,
   streetFrameMeshes,
+  coveredSkylineSlopes,
   streetSkylineBackdrop,
   streetSkylineCandidates,
 } from "./street-world-frame-candidates.hot";
@@ -76,9 +85,15 @@ import {
   distantShadowCaster,
   propLayerTextures,
 } from "./street-world-render-inputs.hot";
-import { distantTerrainMeters, drawDistantTerrainCell } from "./street-world-terrain-lod.hot";
+import {
+  distantTerrainMeters,
+  drawDistantTerrainCell,
+  hasStreetTerrainBase,
+  hasStreetTerrainOverview,
+} from "./street-world-terrain-lod.hot";
 import { prepareStreetChunkPainter } from "./street-world-chunk-pass.hot";
 import { finishStreetWorldFrame } from "./street-world-composite.hot";
+import { streetSelectionView, takePreparedVisibility } from "./street-world-preparation.hot";
 
 export interface StreetWorldFrameHotMethods {
   visibleChunks(
@@ -132,6 +147,13 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       !preview.meshDebugDraws,
     );
     const preciseBridgeCoverage = hasStencil && this.webgpuPreview?.preciseBridgeCoverage === true;
+    const interactiveRange =
+      preview?.pacedWorker &&
+      !preview.inspection?.active &&
+      !preview.meshDebugDraws &&
+      !preview.terrainDebugDraws
+        ? preview.selectionBudget.range(moving, this.chunkRevision)
+        : undefined;
     const prior = this.visibilityPlan,
       {
         eye: [x, y, z],
@@ -142,18 +164,23 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       } = camera;
     if (
       prior &&
+      prior.frustum.margin === inView.margin &&
+      prior.interactiveRange === interactiveRange &&
       Boolean(prior.canopyTiles) === cullCanopies &&
       prior.preciseBridgeCoverage === preciseBridgeCoverage &&
       prior.flightTerrain === this.flightTerrain &&
-      prior.camera.yaw === yaw &&
-      prior.camera.pitch === pitch &&
-      (prior.camera.roll ?? 0) === (camera.roll ?? 0) &&
-      prior.camera.aspect === aspect &&
-      prior.camera.fov === fov &&
-      prior.camera.farPlane === camera.farPlane &&
-      prior.camera.eye[0] === x &&
-      prior.camera.eye[1] === y &&
-      prior.camera.eye[2] === z
+      ((moving && takePreparedVisibility(prior, camera)) ||
+        (prior.camera.yaw === yaw &&
+          prior.camera.selectionYaw === camera.selectionYaw &&
+          prior.camera.pitch === pitch &&
+          (prior.camera.roll ?? 0) === (camera.roll ?? 0) &&
+          prior.camera.aspect === aspect &&
+          prior.camera.fov === fov &&
+          prior.camera.pixelHeight === camera.pixelHeight &&
+          prior.camera.farPlane === camera.farPlane &&
+          prior.camera.eye[0] === x &&
+          prior.camera.eye[1] === y &&
+          prior.camera.eye[2] === z))
     )
       return prior;
     const { plan, interiorCamera } = selectStreetVisibility(
@@ -163,6 +190,9 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       preciseBridgeCoverage,
       {
         detail: this.webgpuPreview,
+        interactiveRange,
+        terrainBaseReady: (chunk) => hasStreetTerrainBase(this, chunk),
+        terrainOverviewReady: (chunk) => hasStreetTerrainOverview(this, chunk),
         origin: this.origin,
         flightTerrain: this.flightTerrain,
         pass: ++this.visibilityPass,
@@ -205,7 +235,10 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
     this.frame++;
     const { eye, aspect, yaw, pitch, fov = defaultStreetFov } = camera,
       [x, y, z] = eye,
-      inView = streetFrustum(camera);
+      requested = streetFrustum(
+        streetSelectionView(camera),
+        moving && this.webgpuPreview?.pacedWorker ? streetWebgpuFramePacing.frustumMargin : 1,
+      );
     const { gl } = this;
     const nativeRenderer = this.usesNativeRenderer;
     const legacyGl = nativeRenderer ? undefined : gl;
@@ -288,7 +321,10 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       this.rollerOutsideView(camera)
         ? streetGarageDepthOwners.flatMap((id) => this.chunks.get(id) ?? [])
         : undefined;
-    const visibility = this.visibleChunks(camera, inView, hasStencil, moving);
+    const visibility = this.visibleChunks(camera, requested, hasStencil, moving);
+    // A prepared view may be centred on an earlier prediction. Cull spans
+    // in the same frustum that selected the chunks and bounds later replay.
+    const inView = visibility.frustum;
     const focusViewUnchanged = sameStreetOcclusionView(camera, this.focusView);
     this.focusView = camera;
     const focusProof = this.focusCutoutProof;
@@ -643,18 +679,26 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         count = Math.min(count, previewFootprint.directFootprintIndices - first);
         if (count <= 0) return;
       }
+      const coarse =
+        preview?.pacedWorker &&
+        preview.selectionBudget.overloaded &&
+        !first &&
+        count === chunk.mesh.indices.length
+          ? chunk.mesh.coarseCoast
+          : undefined;
       water.push({
         gpu,
-        mesh: chunk.mesh,
+        mesh: coarse ?? chunk.mesh,
         first,
-        count,
+        count: coarse?.indices.length ?? count,
         ranges,
         ocean: chunk.mesh.id.startsWith("ocean:"),
         directWaterPreview,
         bounds: chunk.bounds,
         clip: interiorClips?.get(chunk),
         coveredByOpaqueDepth:
-          (waterDepthProof &&
+          (!coarse &&
+            waterDepthProof &&
             waterOccludes?.(
               streetWaterReflectionReceiverBounds(chunk.bounds, waterWaveStrength),
             )) ??
@@ -751,6 +795,9 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
     const cameraOcclusion = occluded?.size ? occluded : undefined;
     // A solid proof validated later in the frame cannot trim this texture plan.
     const centerCutout = this.focusCutoutProof?.hits[0]?.span;
+    const paced = paceStreetTextureSelection(this);
+    const deferEdgeSamples =
+      nativeRenderer && (moving || Boolean(paced && this.loading)) && previous !== undefined;
     const { interval: planInterval, due } = streetTexturePlanTiming(
       this,
       camera,
@@ -759,8 +806,9 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       readyParents,
       cameraOcclusion,
       centerCutout,
+      deferEdgeSamples,
     );
-    if (due) {
+    if (due || this.pendingTexturePlan) {
       const preload = streetFrustum(camera, 1.18);
       const approaching = this.usesNativeRenderer
         ? []
@@ -770,9 +818,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
               !inView(bounds) &&
               preload(bounds),
           );
-      const endTexturePlan = streetRendererTrace?.("Plan visible textures", "Visible scene");
-      const deferEdgeSamples = nativeRenderer && moving && previous !== undefined;
-      this.prepareTextures(
+      const input: Parameters<StreetWorld["prepareTextures"]> = [
         [
           ...visible.filter(
             (chunk) =>
@@ -789,9 +835,8 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         deferEdgeSamples,
         garageTextureHidden,
         cameraOcclusion,
-      );
-      endTexturePlan?.();
-      this.textureView = {
+      ];
+      const view: NonNullable<StreetWorld["textureView"]> = {
         centerCutout,
         deferredEdgeSamples: deferEdgeSamples || undefined,
         x,
@@ -808,6 +853,17 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         cameraOcclusion,
       };
       this.textureSelectionDirty = false;
+      // Fall through to the synchronous path if the camera outran the last
+      // plan. Even continuous rapid turns must make progress on materials.
+      if (paced && previous && !this.pendingTexturePlan && !garageTextureHidden) {
+        this.pendingTexturePlan = { input, view, revision: this.chunkRevision };
+      } else {
+        this.pendingTexturePlan = undefined;
+        const endTexturePlan = streetRendererTrace?.("Plan visible textures", "Visible scene");
+        this.prepareTextures(...input);
+        endTexturePlan?.();
+        this.textureView = view;
+      }
     }
     this.requestPlannedTextures();
     // Give visible ground and the closest foreground materials a refinement
@@ -1045,6 +1101,9 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         validGarageDepth?.nearShadows?.receiverRevision === this.chunkRevision
         ? validGarageDepth.nearShadows.proof
         : undefined,
+      visibility.interiorProjection,
+      // A prepared plan can have a different eye, pitch and heading.
+      visibility.camera,
     );
     if (gl && rendererReview.opaque) beginOpaque(gl);
     // Draw distances are stable within the visibility plan. Bridge residency
@@ -1120,6 +1179,10 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       if (enabled) legacyGl?.enable(legacyGl.CULL_FACE);
       else legacyGl?.disable(legacyGl.CULL_FACE);
     };
+    const waterLimit =
+      preview?.pacedWorker && this.loading && stencil && !drawLegacyOpaque
+        ? streetOpeningWaterLimit(visible, this.cache, streetBudgets.uploadCount)
+        : streetBudgets.uploadCount;
     let uploadTime = 0,
       visibleCount = 0,
       visibleBytes = 0;
@@ -1520,7 +1583,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
       let gpu = this.cache.get(chunk);
       if (!gpu) {
         if (
-          uploads >= streetBudgets.uploadCount ||
+          uploads >= (kind === "water" ? waterLimit : streetBudgets.uploadCount) ||
           (uploads && uploadTime >= streetBudgets.uploadMilliseconds)
         ) {
           settling = true;
@@ -1664,8 +1727,36 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         read = coverage?.read ?? 0,
         write = coverage?.write ?? 0;
       const skylineState = skylineMesh
-        ? streetSkylineStencil(surface, lodFill, fallback, read, write, stencil)
+        ? streetSkylineStencil(
+            surface,
+            lodFill,
+            fallback,
+            read,
+            write,
+            stencil,
+            Boolean(
+              drawNativeSkyline &&
+              !drawLegacyOpaque &&
+              chunk.drawDistance > streetWebgpuInteractiveRanges[0].object.near ** 2,
+            ),
+          )
         : undefined;
+      if (
+        drawNativeSkyline &&
+        skylineState &&
+        aggregate &&
+        !lodFill &&
+        !drawLegacyOpaque &&
+        !nativeSkyline.filtersInspectedScene &&
+        chunk.skylineSlopes &&
+        visibility.skylineBuildings
+      )
+        skylineState.coveredTriangles = coveredSkylineSlopes(
+          chunk.skylineSlopes,
+          visibility.skylineBuildings,
+          this.cache,
+          this.frame,
+        );
       if (
         drawNativeSkyline &&
         skylineState &&

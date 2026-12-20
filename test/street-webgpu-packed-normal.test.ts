@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
-import { normalStream, placedNormalWords } from "../src/explore/assets/street-drawable-vertices";
+import {
+  normalStream,
+  placedNormalWords,
+  terrainTangentStream,
+} from "../src/explore/assets/street-drawable-vertices";
 import {
   collectPlacedNormals,
   expandPlacedNormals,
@@ -49,6 +53,34 @@ test("only aligned identity normal streams can defer decoding until upload", () 
     placedNormalWords(gpu, 0, count, { ...identity, linear: [1, 0, 0, 0, 1, 0, 0, 0, 1] }),
     undefined,
   );
+});
+
+test("skyline XYZ normals keep all three components and stay out of octahedral streams", () => {
+  const n = 5;
+  const gpu = stream(n);
+  const words = placedNormalWords(gpu, 0, n, identity)!;
+  assert.deepEqual(normalStream(gpu, 0, n, identity, true), normalStream(gpu, 0, n, identity));
+  gpu.setUint8(8, 0x27);
+  const xyz = (x: number, y: number, z: number) => x | (y << 10) | (z << 20);
+  words.set([
+    xyz(512, 512, 1023),
+    xyz(512, 512, 0),
+    xyz(512, 512, 0) | 0xc0000000,
+    xyz(1023, 512, 512),
+    xyz(873, 512, 873),
+  ]);
+  assert.equal(placedNormalWords(gpu, 0, n, identity), undefined);
+  assert.equal(terrainTangentStream(gpu, 0, n, identity), undefined);
+  assert.equal(normalStream(gpu, 0, n, identity), undefined);
+  assert.equal(normalStream(gpu, 0, n - 1, identity, true), undefined);
+  const normals = normalStream(gpu, 0, n, { ...identity, scale: [1, 2] }, true)!;
+  assert.deepEqual(
+    [...normals.slice(0, 12)],
+    [64, 64, 32767, 64, 64, -32767, 64, 64, -32767, 32767, 32, 16],
+  );
+  assert.ok(Math.abs(normals[12] - 2 * normals[14]) <= 1);
+  gpu.setUint8(8, 0x28);
+  assert.equal(normalStream(gpu, 0, n, identity, true), undefined);
 });
 
 test("the compact stream owns its bytes and mixed shape ranges retain decoded normals", () => {

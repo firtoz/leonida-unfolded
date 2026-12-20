@@ -88,3 +88,68 @@ test("terrain pages wrap color and packed heights through both edges at negative
     );
   }
 });
+
+test("adjacent terrain samples keep independent colours and normals across inactive layers", () => {
+  const pixel = (r: number, g: number, b: number) => ({
+    base: { width: 1, height: 1, rgba: new Uint8ClampedArray([r, g, b, 255]) },
+    blend: 0,
+  });
+  const row = {
+    sx: 1,
+    sy: 1,
+    ox: 0,
+    oy: 0,
+    selector: 1,
+    gain: 1,
+    bias: 0,
+    strength: 1,
+    normalGain: 1,
+    pageAlphaGain: 1,
+    surfaceGain: 1,
+    tint: undefined,
+    relief: undefined,
+    color: "c",
+    normal: "n",
+    height: "h",
+  };
+  const height = pixel(0, 0, 255);
+  const page: PreparedSectorPage = {
+    source: {
+      control: { id: "strip", sector: { origin: [0, 0] } },
+      bounds: [0, 0, 3, 1],
+      sectorOnly: true,
+    },
+    inputs: {
+      index: {
+        width: 3,
+        height: 1,
+        rgba: new Uint8ClampedArray([0, 255, 255, 255, 255, 1, 255, 255, 0, 255, 255, 255]),
+      },
+      weightMap: {
+        width: 3,
+        height: 1,
+        rgba: new Uint8ClampedArray([255, 0, 0, 0, 0, 255, 0, 0, 255, 0, 0, 0]),
+      },
+      sector: { rows: [row, row], index: "i", weights: "w", tint: "t", correction: "c" },
+    },
+    layers: {
+      material: new Map([
+        [0, { color: pixel(255, 0, 0), height, normal: pixel(31, 196, 0) }],
+        [1, { color: pixel(0, 0, 255), height, normal: pixel(215, 26, 0) }],
+      ]),
+      authoredPage: true,
+      tintMap: undefined,
+      correctionMap: undefined,
+      hasTint: false,
+    },
+    needed: new Set([0, 1]),
+    u: Float64Array.of(1 / 6, 1 / 2, 5 / 6),
+    v: Float64Array.of(1 / 2),
+  };
+  const result = shadeSectorTerrainPage(page);
+  assert.ok(result);
+  assert.deepEqual([...result.rgba], [255, 0, 0, 255, 0, 0, 255, 255, 255, 0, 0, 255]);
+  assert.deepEqual([...result.detailNormal!], [31, 196, 215, 26, 31, 196]);
+  page.layers.material.delete(1);
+  assert.equal(shadeSectorTerrainPage(page), null);
+});

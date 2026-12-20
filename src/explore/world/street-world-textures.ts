@@ -164,6 +164,7 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
     this.shadowRevision++;
     this.reflectionMaterials++;
     this.textureView = undefined;
+    this.pendingTexturePlan = undefined;
     for (const texture of this.textures.values()) if (texture) this.deleteMaterialTexture(texture);
     for (const texture of this.closeTextures.values())
       if (texture) this.deleteMaterialTexture(texture);

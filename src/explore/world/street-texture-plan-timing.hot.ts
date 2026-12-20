@@ -9,6 +9,15 @@ type PlanState = Pick<
   "usesNativeRenderer" | "loading" | "textureView" | "textureSelectionDirty"
 >;
 
+export function paceStreetTextureSelection({
+  webgpuPreview,
+  streamingDebug,
+}: Pick<StreetWorld, "webgpuPreview" | "streamingDebug">) {
+  return Boolean(
+    webgpuPreview?.pacedWorker && !webgpuPreview.inspection?.active && !streamingDebug,
+  );
+}
+
 function sameParents(a: ReadonlySet<Chunk>, b: ReadonlySet<Chunk>) {
   if (a.size !== b.size) return false;
   for (const parent of a) if (!b.has(parent)) return false;
@@ -25,6 +34,7 @@ export function streetTexturePlanTiming(
   readyParents: ReadonlySet<Chunk>,
   cameraOcclusion: ReadonlySet<Chunk> | undefined,
   centerCutout: StreetDrawSpan | undefined,
+  deferEdgeSamples = moving,
 ) {
   const previous = world.textureView;
   const warm = world.usesNativeRenderer && !world.loading;
@@ -43,7 +53,7 @@ export function streetTexturePlanTiming(
   const turn = Math.abs(previous.yaw - yaw) + Math.abs(previous.pitch - pitch);
   if (
     (centerCutout && centerCutout !== previous.centerCutout) ||
-    (!moving && previous.deferredEdgeSamples) ||
+    (!deferEdgeSamples && previous.deferredEdgeSamples) ||
     camera.aspect !== previous.aspect ||
     (camera.roll ?? 0) !== (previous.roll ?? 0) ||
     camera.pixelHeight !== previous.pixelHeight ||

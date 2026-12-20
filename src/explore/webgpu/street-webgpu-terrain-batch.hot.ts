@@ -1,6 +1,5 @@
 import type { StreetChunk } from "../assets/street-mesh";
-import { terrainIndexExtent } from "../terrain/street-terrain-index-bounds";
-import { sameTerrainIndexRange } from "./street-webgpu-terrain-indices.hot";
+import { sameTerrainIndexRange, terrainRangeExtent } from "./street-webgpu-terrain-indices.hot";
 import {
   streetWebgpuTerrainCellBatch as layout,
   streetWebgpuOverviewBatch as overviewBatch,
@@ -74,11 +73,25 @@ export function terrainCellIndexCount(input: StreetTerrainBatchInput) {
   return count;
 }
 
+// Each material needs its own per-vertex metadata. Base terrain can have
+// hundreds of materials sharing one large vertex buffer, just like decals.
+export function terrainVertexRange(input: StreetTerrainBatchInput) {
+  let first = Infinity;
+  let last = -1;
+  for (const range of input.ranges) {
+    const { low, high } = terrainRangeExtent(input.mesh, range);
+    first = Math.min(first, low);
+    last = Math.max(last, high);
+  }
+  if (first <= last && (last + 1) * streetWebgpuVertexLayout.strideBytes <= input.vertices.size)
+    return { first, count: last - first + 1 };
+}
+
 export function planTerrainCellBatch(
   inputs: readonly StreetTerrainBatchInput[],
   mode: "terrain" | "orderedMesh" = "terrain",
 ) {
-  const compactVertices = mode === "orderedMesh";
+  const ordered = mode === "orderedMesh";
   const arrays: TextureArrayPlan[] = [];
   const roadRows = new Map<StreetTerrainRoadRow, number>();
   const roadViews: GPUTextureView[] = [];
@@ -96,7 +109,7 @@ export function planTerrainCellBatch(
     const { texture, mip, vertices, atlasIndex } = input;
     if (
       input.singleSided !== inputs[0].singleSided ||
-      !batchTextureFormat(texture.format, compactVertices) ||
+      !batchTextureFormat(texture.format, ordered) ||
       !(texture.usage & GPUTextureUsage.COPY_SRC) ||
       !(vertices.usage & GPUBufferUsage.COPY_SRC)
     )
@@ -117,7 +130,7 @@ export function planTerrainCellBatch(
         array.format === texture.format,
     );
     if (group < 0) {
-      if (arrays.length === (compactVertices ? orderedMesh.textureBanks : 2)) return;
+      if (arrays.length === (ordered ? orderedMesh.textureBanks : 2)) return;
       group = arrays.length;
       arrays.push({ width, height, mips, format: texture.format, sources: [] });
     }
@@ -129,7 +142,7 @@ export function planTerrainCellBatch(
       layer = array.sources.length;
       array.sources.push({ texture, mip });
     }
-    const bank = compactVertices ? group << orderedMesh.bankShift : group ? layout.arrayFlag : 0;
+    const bank = ordered ? group << orderedMesh.bankShift : group ? layout.arrayFlag : 0;
     let material = (layer << layout.layerShift) | bank;
     if (input.road) {
       let row = roadRows.get(input.road);
@@ -140,20 +153,9 @@ export function planTerrainCellBatch(
       }
       material |= row << unified.materialShift;
     }
-    let first = 0;
-    let count = vertices.size / streetWebgpuVertexLayout.strideBytes;
-    if (input.road || compactVertices) {
-      first = count;
-      let last = 0;
-      // Projected layers often use small spans of a much larger terrain cell.
-      for (const range of input.ranges)
-        for (let i = range.first; i < range.first + range.count; i++) {
-          const index = input.mesh.indices[i];
-          first = Math.min(first, index);
-          last = Math.max(last, index);
-        }
-      count = last - first + 1;
-    }
+    const slice = terrainVertexRange(input);
+    if (!slice) return;
+    const { first, count } = slice;
     let block = vertexBlocks.find(
       (row) =>
         row.input.vertices === vertices &&
@@ -233,17 +235,18 @@ export function residentTerrainBlock(
       source.singleSided !== input.singleSided
     )
       return false;
-    if (!input.road) return true;
-    // A layered block has a compact vertex slice. Check newly visible ranges
-    // against it before remapping their indices.
+    // A new visibility selection can extend beyond the original slice.
     if (input.ranges === source.ranges) return true;
+    if (!block.first && block.count * streetWebgpuVertexLayout.strideBytes === input.vertices.size)
+      return true;
     const end = block.first + block.count;
-    return input.ranges.every(({ first, count }) => {
+    return input.ranges.every((range) => {
       const { indices, terrainIndexBounds } = input.mesh;
       if (terrainIndexBounds) {
-        const { low, high } = terrainIndexExtent(indices, first, count, terrainIndexBounds);
+        const { low, high } = terrainRangeExtent(input.mesh, range);
         return low >= block.first && high < end;
       }
+      const { first, count } = range;
       for (let i = first; i < first + count; i++) {
         const index = indices[i];
         if (index < block.first || index >= end) return false;

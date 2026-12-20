@@ -73,6 +73,17 @@ function adler(bytes: Uint8Array) {
   return ((weighted << 16) | sum) >>> 0;
 }
 
+function joinPageChunks(chunks: Uint8Array[], length: number) {
+  if (chunks.length === 1) return chunks[0];
+  const bytes = new Uint8Array(length);
+  let at = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, at);
+    at += chunk.length;
+  }
+  return bytes;
+}
+
 function carvedZlibReader(decodedLimit: number) {
   const chunks: Uint8Array[] = [];
   let length = 0,
@@ -104,15 +115,7 @@ function carvedZlibReader(decodedLimit: number) {
           from = end;
         }
         if (trailer === undefined || trailer + 4 > input.length) return;
-        let bytes = chunks[0];
-        if (chunks.length !== 1) {
-          bytes = new Uint8Array(length);
-          let at = 0;
-          for (const chunk of chunks) {
-            bytes.set(chunk, at);
-            at += chunk.length;
-          }
-        }
+        const bytes = joinPageChunks(chunks, length);
         if (view(input).getUint32(trailer) !== adler(bytes)) {
           failed = true;
           return;
@@ -131,7 +134,7 @@ export function readCarvedZlib(input: Uint8Array, decodedLimit = maxPage) {
 
 function prd(data: DataView) {
   return (
-    data.byteLength >= 0x50 &&
+    data.byteLength >= streetGeometryStreaming.prdHeaderBytes &&
     data.getUint32(0x10, true) === 0x50524430 &&
     data.getUint8(0x14) === 0x7a
   );
@@ -400,27 +403,50 @@ export async function readIndexedGraphics(
     throw new Error("Missing indexed graphics pages.");
   return ranges;
 }
-async function decodeAlignedGraphicsPage(bytes: Uint8Array<ArrayBuffer>) {
-  if (typeof DecompressionStream === "undefined" || !zlibHeader(bytes, 0)) return;
+type DecodedPage = {
+  chunks: Uint8Array[];
+  size: number;
+  stored: number;
+};
+
+async function decodeAlignedPage(
+  bytes: Uint8Array<ArrayBuffer>,
+  limit: number,
+  sliceBytes?: number,
+): Promise<DecodedPage | undefined> {
+  if (typeof DecompressionStream === "undefined" || bytes.length < 7 || !zlibHeader(bytes, 0))
+    return;
   // At most fifteen padding bytes follow a directory chunk. If its checksum
   // also ends in zero, the ordinary decoder will locate the exact boundary.
   let end = bytes.length;
   while (end > bytes.length - 15 && bytes[end - 1] === 0) end--;
   const chunks: Uint8Array<ArrayBuffer>[] = [];
-  let size = 0;
+  let size = 0,
+    offset = 0;
   try {
-    const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
-      start(controller) {
-        controller.enqueue(bytes.subarray(0, end));
-        controller.close();
-      },
-    });
+    const stream = new ReadableStream<Uint8Array<ArrayBuffer>>(
+      sliceBytes
+        ? {
+            pull(controller) {
+              const next = Math.min(end, offset + sliceBytes);
+              controller.enqueue(bytes.subarray(offset, next));
+              offset = next;
+              if (offset === end) controller.close();
+            },
+          }
+        : {
+            start(controller) {
+              controller.enqueue(bytes.subarray(0, end));
+              controller.close();
+            },
+          },
+    );
     const reader = stream.pipeThrough(new DecompressionStream("deflate")).getReader();
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       size += value.length;
-      if (size > maxGraphicsPage) {
+      if (size > limit) {
         await reader.cancel();
         return;
       }
@@ -429,14 +455,62 @@ async function decodeAlignedGraphicsPage(bytes: Uint8Array<ArrayBuffer>) {
   } catch {
     return;
   }
-  if (chunks.length === 1) return { bytes: chunks[0], stored: end };
-  const data = new Uint8Array(size);
+  return { chunks, size, stored: end };
+}
+
+// Pass only a complete directory chunk. Keep the original trailer check and
+// exact length, including when a trailing zero looks like alignment padding.
+export async function readAlignedZlib(input: Uint8Array<ArrayBuffer>, limit = maxPage) {
+  if (input.length % 16 === 0) {
+    const page = await decodeAlignedPage(
+      input,
+      limit,
+      streetGeometryStreaming.compressedPageSliceBytes,
+    );
+    if (page) {
+      const bytes = joinPageChunks(page.chunks, page.size);
+      if (view(input).getUint32(page.stored - 4) === adler(bytes))
+        return { bytes, stored: page.stored };
+    }
+  }
+  return readCarvedZlib(input, limit);
+}
+
+// The root checks inspect at most a PRD header. The stream may split
+// even this prefix across several chunks.
+function graphicsHeader({ chunks, size }: DecodedPage) {
+  const count = Math.min(size, streetGeometryStreaming.prdHeaderBytes);
+  if (chunks[0] && chunks[0].length >= count) return chunks[0];
+  const header = new Uint8Array(count);
   let offset = 0;
   for (const chunk of chunks) {
-    data.set(chunk, offset);
-    offset += chunk.length;
+    const part = chunk.subarray(0, count - offset);
+    header.set(part, offset);
+    offset += part.length;
+    if (offset === count) break;
   }
-  return { bytes: data, stored: end };
+  return header;
+}
+
+// Keep page boundaries for model validation, but place the decoded chunks
+// in their final graphics allocation once instead of joining each page first.
+function appendGraphicsPages(pages: Uint8Array[], pending: DecodedPage[], size: number) {
+  if (!pending.length) return;
+  const first = pending[0];
+  if (pending.length === 1 && first.chunks.length === 1) {
+    pages.push(first.chunks[0]);
+    return;
+  }
+  const storage = new Uint8Array(size);
+  let offset = 0;
+  for (const page of pending) {
+    const start = offset;
+    for (const chunk of page.chunks) {
+      storage.set(chunk, offset);
+      offset += chunk.length;
+    }
+    pages.push(storage.subarray(start, offset));
+  }
 }
 
 export async function indexedGraphicsPages(
@@ -454,19 +528,33 @@ export async function indexedGraphicsPages(
       end += length;
     }
     end = offset;
+    const pending: DecodedPage[] = [];
+    let size = 0;
     for await (const { offset: at, bytes } of readResources(archive, ranges)) {
-      const page =
-        (await decodeAlignedGraphicsPage(bytes)) ?? readCarvedZlib(bytes, maxGraphicsPage);
-      if (
-        !page ||
-        align(page.stored) !== bytes.length ||
-        prd(view(page.bytes)) ||
-        newRoot(page.bytes, at)
-      )
-        break;
-      pages.push(page.bytes);
+      let page = await decodeAlignedPage(bytes, maxGraphicsPage);
+      if (!page) {
+        const recovered = readCarvedZlib(bytes, maxGraphicsPage);
+        if (!recovered) break;
+        page = {
+          chunks: [recovered.bytes],
+          size: recovered.bytes.length,
+          stored: recovered.stored,
+        };
+      }
+      if (align(page.stored) !== bytes.length) break;
+      const header = graphicsHeader(page);
+      if (prd(view(header)) || newRoot(header, at)) break;
+      // Bound each combined allocation by the existing single-page limit.
+      if (size + page.size > maxGraphicsPage) {
+        appendGraphicsPages(pages, pending, size);
+        pending.length = 0;
+        size = 0;
+      }
+      pending.push(page);
+      size += page.size;
       end = at + bytes.length;
     }
+    appendGraphicsPages(pages, pending, size);
     if (pages.length) return { pages, end };
   }
   const ranges = await readIndexedGraphics(
@@ -545,7 +633,7 @@ async function* readMemberWindows(
 
   const pending: {
     window: MemberWindow;
-    read: Promise<{ bytes: Uint8Array } | { error: unknown }>;
+    read: Promise<{ bytes: Uint8Array<ArrayBuffer> } | { error: unknown }>;
   }[] = [];
   const fill = () => {
     while (pending.length < streetGeometryStreaming.catalogModelHeaderWindowsInFlight && active()) {
@@ -575,6 +663,13 @@ async function* readMemberWindows(
   }
 }
 
+export type StreetReadOptions = {
+  readAhead?: boolean;
+  onMemberComplete?: (offset: number) => void;
+  // Opt in for bulk work outside the interactive streaming path.
+  nativeInflate?: boolean;
+};
+
 export async function scanStreetSegment(
   archive: Archive,
   segment: number,
@@ -582,14 +677,13 @@ export async function scanStreetSegment(
   scope: ScanScope = "full",
   members?: readonly StreetMemberRange[],
   visitMap?: VisitIndexedMap,
-  readAhead = false,
-  onMemberComplete?: (offset: number) => void,
+  { readAhead = false, onMemberComplete, nativeInflate }: StreetReadOptions = {},
 ): Promise<ScanSegment> {
   const before = archive.bytesRead;
   const start = segment * indexSegmentSize,
     end = Math.min(archive.file.size, start + indexSegmentSize);
   const result: ScanSegment = { maps: [], vegetation: [], models: [], bytes: 0 };
-  let window: Uint8Array = new Uint8Array(),
+  let window: Uint8Array<ArrayBuffer> = new Uint8Array(),
     windowStart = -1,
     windowView = view(window);
   let member: StreetMemberRange | undefined;
@@ -616,7 +710,10 @@ export async function scanStreetSegment(
     if (i < 0 || i + 2 > window.length)
       input = await archive.read(at, Math.min(stored ?? 65536, limit));
     if (!zlibHeader(input, 0)) return;
-    let decoded = readCarvedZlib(input);
+    let decoded =
+      nativeInflate && stored === input.length
+        ? await readAlignedZlib(input)
+        : readCarvedZlib(input);
     if (!decoded && input.length < limit) decoded = readCarvedZlib(await archive.read(at, limit));
     return decoded && { range: [at, decoded.stored, decoded.bytes.length], bytes: decoded.bytes };
   }

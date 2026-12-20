@@ -103,7 +103,9 @@ fn sampleRoom(v:RoomVertex) -> vec4<f32> {
   let projected=textureSample(roomProjection,baseSampler,uv);
   let alpha=select(0.0,clamp(projected.a/max(room.state.w,1e-6),0.0,1.0),
     room.flags.x>0.0&&abs(middle.y)<.5&&abs(middle.z)<.5);
-  let valid=room.state.y>0.0&&v.dimensions.b<=0.0&&all(rawExtent>vec3(0.0))&&farHit>=max(0.0,nearHit);
+  // The blue vertex channel varies across windows with the same valid
+  // anchor and extent. Reject invalid boxes and missed rays directly.
+  let valid=room.state.y>0.0&&all(rawExtent>vec3(0.0))&&farHit>=max(0.0,nearHit);
   var result=mix(color,projected.rgb,alpha);
   if(room.absorption.w>0.0){
     result=glassRoomColor(v,color,projected.rgb,alpha,(farHit-nearHit)/max(1e-7,length(localRay)),scale*room.state.z,eyeRay);
@@ -112,7 +114,11 @@ fn sampleRoom(v:RoomVertex) -> vec4<f32> {
 }
 @fragment fn fragmentRoom(v:RoomVertex) -> @location(0) vec4<f32> {
   let sampled=textureSample(diffuse,baseSampler,v.uv);
-  let interior=sampleRoom(v);
+  let roomSample=sampleRoom(v);
+  // Layered glass composes the exterior itself. On simple panes the
+  // diffuse alpha covers the projected room with a sunlit curtain.
+  let curtain=select(0.0,sampled.a,room.absorption.w<=0.0 && surfaceMaterial.flags.x!=0u);
+  let interior=vec4f(roomSample.rgb,roomSample.a*(1.0-curtain));
   let surface=Vertex(v.position,v.uv,v.world,v.normal,v.tint,v.material,0u,vec4(0.0,0.0,0.0,1.0),vec4f(v.anchor,v.size),v.bitangent,v.dimensions,vec4f(v.uv,0.0,0.0),
     vec4(v.tangent,0.0),vec4(v.bitangent,0.0),vec4f(0.0,1.0,0.0,0.0),1.0);
   return shadeSurfaceWithRoom(surface,sampled,surfaceMaterial.flags.x!=0u,false,vec3(0.0),false,interior,false,unresolvedPlant,dryGround);

@@ -65,7 +65,7 @@ export const streetWorldNavigationHot: StreetWorldNavigationHotMethods & ThisTyp
     descending: boolean,
   ) {
     return findFloor(
-      this.chunks.values(),
+      this.collision.nearby(this, x, y).floors,
       this.collision,
       this.karstWalk,
       (mesh) => this.superseded(mesh),
@@ -79,7 +79,7 @@ export const streetWorldNavigationHot: StreetWorldNavigationHotMethods & ThisTyp
 
   ceiling(x: number, y: number, from: number, to: number) {
     return ceiling(
-      this.chunks.values(),
+      this.collision.nearby(this, x, y).items,
       this.collision,
       (mesh) => this.superseded(mesh),
       x,
@@ -123,6 +123,15 @@ export const streetWorldNavigationHot: StreetWorldNavigationHotMethods & ThisTyp
   },
 
   blocked(x: number, y: number, nx: number, ny: number, z: number) {
-    return blocked(this.chunks, this.collision, this.karstWalk, x, y, nx, ny, z);
+    return blocked(
+      this.collision.nearby(this, x, y, nx, ny).items,
+      this.collision,
+      this.karstWalk,
+      x,
+      y,
+      nx,
+      ny,
+      z,
+    );
   },
 };

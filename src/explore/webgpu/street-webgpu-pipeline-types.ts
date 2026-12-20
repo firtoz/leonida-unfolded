@@ -1,13 +1,14 @@
 import type { StreetTerrainBatchInput } from "./street-webgpu-terrain-batch.hot";
+import type { StreetPipelineResolver } from "./street-webgpu-pipeline-variants";
 import { StreetWebgpuTextureTable } from "./street-webgpu-bindless";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import type { StreetCanopyFocusShape } from "../foliage/street-canopy-focus";
 import {
+  aggregateReceiver,
   groundReceiver,
   objectReceiver,
   surfaceReceiver,
   surfaceStencil,
-  terrainCoverage,
   terrainReceiver,
   type StreetSkylineStencil,
 } from "../world/street-stencil-constants";
@@ -27,17 +28,28 @@ export type SurfaceState = {
   frontOnlyDecal?: boolean;
   topology?: GPUPrimitiveTopology;
 };
+// The aggregate pass follows the terrain passes. Until then its bit can
+// distinguish detailed terrain from base tiles. Both tiers still mark
+// terrain coverage for sector proxies and ground coverage for decals.
+const detailCoverage = aggregateReceiver;
+
 export const surfacesByKind = {
   object: { reference: objectReceiver, writeMask: surfaceReceiver },
   navigation: { reference: 0, writeMask: 0, topology: "line-list" },
   road: { groundSurface: true, reference: groundReceiver, writeMask: surfaceReceiver },
-  terrain: { groundSurface: true, reference: terrainReceiver, writeMask: surfaceStencil },
+  terrain: {
+    groundSurface: true,
+    reference: terrainReceiver | detailCoverage,
+    writeMask: surfaceStencil,
+  },
   terrainFallback: {
     groundSurface: true,
     reference: terrainReceiver,
-    readMask: terrainCoverage,
+    // Resolve overlapping base triangles by depth, including the vertical
+    // skirts along cell boundaries. Only detail can veto a nearer base.
+    readMask: detailCoverage,
     writeMask: surfaceStencil,
-    compare: "not-equal",
+    compare: "equal",
   },
   fill: {
     reference: 0,
@@ -86,14 +98,14 @@ export type SkylinePipeline = (
   state: StreetSkylineStencil,
   singleSided: boolean,
   cutout: boolean,
-) => GPURenderPipeline;
+) => GPURenderPipeline | undefined;
 export type FoliageEdgePass =
   (typeof streetWebgpuFoliageEdgePass)[keyof typeof streetWebgpuFoliageEdgePass];
 export type FoliageEdgePipeline = (
   base: GPURenderPipeline,
   pass: FoliageEdgePass,
-) => GPURenderPipeline;
-export type SurfacePipeline = GPURenderPipeline | (() => GPURenderPipeline);
+) => GPURenderPipeline | undefined;
+export type SurfacePipeline = GPURenderPipeline | StreetPipelineResolver;
 export type SurfacePipelines = ReadonlyMap<StreetWebgpuSurface, SurfacePipeline[]>;
 export type BindlessOpaque = {
   textures: StreetWebgpuTextureTable;

@@ -20,6 +20,7 @@ import { expandPlacedNormals } from "../assets/street-packed-normal";
 import {
   streetWebgpuDecalVertexLayout,
   streetWebgpuGeometryUploadBytesPerFrame,
+  streetWebgpuFramePacing,
   streetWebgpuInstancePreparation as preparationLimits,
   streetWebgpuPlacedDecalGeometryHeadroomBytes,
   streetWebgpuAtlasOriginFloats,
@@ -62,7 +63,11 @@ export interface StreetWebgpuGeometryHotMethods {
   bindInteriorClip(pass: StreetScenePass, index: number): void;
   atlasIndex(mesh: StreetChunk): number;
   setPlacedDecalSources(sources: ReadonlySet<string>): void;
-  geometryRoom(bytes: number, placedDecal?: boolean, pendingMesh?: StreetChunk): boolean;
+  geometryRoom(
+    bytes: number,
+    placedDecal?: boolean,
+    pendingMesh?: StreetChunk | GpuGeometry,
+  ): boolean;
   accountGeometryUpload(geometry: GpuGeometry, bytes: number, placedDecal?: boolean): void;
   mesh(mesh: StreetChunk, allowMissingUv: boolean, placedDecal?: boolean): GpuGeometry | undefined;
   uploadMeshGeometry(
@@ -238,17 +243,15 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     this.placedDecalSources = sources;
   },
 
-  geometryRoom(bytes: number, placedDecal = false, pendingMesh?: StreetChunk) {
+  geometryRoom(bytes: number, placedDecal = false, pendingMesh?: StreetChunk | GpuGeometry) {
     const reserved =
       !placedDecal && this.placedDecalSources.size
         ? Math.max(0, streetWebgpuPlacedDecalGeometryHeadroomBytes - this.placedDecalGeometryBytes)
         : 0;
     if (this.pressure?.recovery) return false;
     // A scoped mesh allocation already occupies its place in the shared target.
-    const adopting =
-      this.residency.sharedBytes !== undefined && pendingMesh
-        ? (this.geometryAdmission?.reservedBytes(pendingMesh) ?? 0)
-        : 0;
+    const pending = pendingMesh ? (this.geometryAdmission?.reservedBytes(pendingMesh) ?? 0) : 0;
+    const adopting = this.residency.sharedBytes !== undefined ? pending : 0;
     const allowed = this.residency.geometryBytes + Math.min(bytes, adopting);
     const limit =
       this.pressure && Number.isFinite(this.pressure.limit)
@@ -262,7 +265,16 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     }
     if (
       this.geometryUploadBytes &&
-      this.geometryUploadBytes + bytes > streetWebgpuGeometryUploadBytesPerFrame
+      // Don't expire an in-progress copy when a smaller mesh drew first.
+      !(
+        pending &&
+        this.interactiveWorker &&
+        bytes > streetWebgpuFramePacing.meshTransferSliceBytes
+      ) &&
+      this.geometryUploadBytes + bytes >
+        (this.pacedWorker && this.skyMotion?.moving
+          ? streetWebgpuFramePacing.movingGeometryUploadBytes
+          : streetWebgpuGeometryUploadBytesPerFrame)
     ) {
       this.deferredUpload = true;
       if (this.drawingShadowGeometry) this.shadowGeometryUploadDeferred = true;
@@ -310,7 +322,12 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     const endMesh = streetRendererTrace?.("Pack and upload mesh", mesh.id);
     const { device } = this;
     const request: MeshRequest | undefined = this.geometryAdmission
-      ? { admission: this.geometryAdmission, mesh, frame: this.frame }
+      ? {
+          admission: this.geometryAdmission,
+          mesh,
+          frame: this.frame,
+          staged: this.interactiveWorker && bytes > streetWebgpuFramePacing.meshTransferSliceBytes,
+        }
       : undefined;
     const computeVertices = this.vertexPacker.encodeBase(
       () => (this.mipEncoder ??= device.createCommandEncoder({ label: "Explore uploads" })),
@@ -346,14 +363,17 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
           (mesh.kind === "terrain" ? GPUBufferUsage.COPY_SRC | terrainIndexStorageUsage() : 0),
         mappedAtCreation: !writeIndices,
       });
-    if (request?.indices && indexData.byteLength !== indexBytes) {
-      const padded = new Uint8Array(indexBytes);
-      padded.set(indexData);
-      device.queue.writeBuffer(indices, 0, padded);
-    } else if (request?.indices || writeIndices) device.queue.writeBuffer(indices, 0, indexData);
-    else {
-      new Uint8Array(indices.getMappedRange()).set(indexData);
-      indices.unmap();
+    // A staged ticket includes a completed, aligned index upload.
+    if (!request?.indices || !request.staged) {
+      if (request?.indices && indexData.byteLength !== indexBytes) {
+        const padded = new Uint8Array(indexBytes);
+        padded.set(indexData);
+        device.queue.writeBuffer(indices, 0, padded);
+      } else if (request?.indices || writeIndices) device.queue.writeBuffer(indices, 0, indexData);
+      else {
+        new Uint8Array(indices.getMappedRange()).set(indexData);
+        indices.unmap();
+      }
     }
     const geometry: GpuGeometry = {
       vertices,
@@ -901,7 +921,10 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     if (!variants) return;
     const index = Number(singleSided) + 2 * Number(cutout);
     const variant = variants[index];
-    return typeof variant === "function" ? (variants[index] = variant()) : variant;
+    if (typeof variant !== "function") return variant;
+    const pipeline = variant();
+    if (pipeline) variants[index] = pipeline;
+    return pipeline;
   },
 
   ensureDecalGeometry(geometry: GpuGeometry, mesh: StreetChunk, placedDecal = false) {
@@ -949,12 +972,19 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     } = streetWebgpuRoadVertexLayout;
     const count = mesh.vertices.length / 4,
       bytes = count * strideBytes;
-    if (!this.geometryRoom(bytes)) return false;
+    if (!this.geometryRoom(bytes, false, geometry)) return false;
+    const staged = this.interactiveWorker && bytes > streetWebgpuFramePacing.meshTransferSliceBytes;
     const packedBuffer = this.vertexPacker.encodeRoad(
       () => (this.mipEncoder ??= this.device.createCommandEncoder({ label: "Explore uploads" })),
       mesh,
       count,
+      staged
+        ? { admission: this.geometryAdmission, frame: this.frame, road: geometry, staged }
+        : undefined,
     );
+    // Admission wakes the renderer when the transfer or recovery completes.
+    // A blocked request has no work to poll on the following frame.
+    if (packedBuffer === null) return false;
     if (packedBuffer) {
       geometry.road = packedBuffer;
       this.accountGeometryUpload(geometry, bytes);

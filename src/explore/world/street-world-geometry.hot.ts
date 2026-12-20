@@ -5,6 +5,7 @@ import type { StreetChunk } from "../assets/street-mesh";
 import { expandPlacedNormals } from "../assets/street-packed-normal";
 import { streetDistance, streetFrustum, type StreetStreamView } from "../streaming/street-priority";
 import { streetBudgets } from "../streaming/street-capacity";
+import { streetWebgpuFramePacing } from "../webgpu/street-webgpu-constants";
 import type { Chunk, Resident, InstanceRange } from "./street-world-types";
 import { type StreetWorld } from "./street-world";
 import {
@@ -405,6 +406,35 @@ export const streetWorldGeometryHot: StreetWorldGeometryHotMethods & ThisType<St
     const offscreen = [...this.cache]
       .filter(([, gpu]) => gpu.frame !== this.frame)
       .sort(([, a], [, b]) => a.frame - b.frame);
+    // Starting to move can shrink the visible set by hundreds of meshes in a
+    // single selection. Keep recently hidden buffers across the transition.
+    // Custom budgets and allocation recovery retain their existing limits.
+    const preview = this.webgpuPreview;
+    if (
+      preview?.pacedWorker &&
+      this.meshBytes <= bytes &&
+      preview.residency.geometryBytes === Infinity &&
+      !preview.pressure.failures
+    ) {
+      let remaining: number = streetWebgpuFramePacing.recentMeshBytes;
+      let slots: number = streetWebgpuFramePacing.recentMeshes;
+      const excess = Math.min(offscreen.length, this.cache.size - count);
+      for (let i = excess - 1; i >= 0; i--) {
+        const [chunk, gpu] = offscreen[i];
+        const coarse = chunk.mesh.coarseCoast;
+        const allocated =
+          (preview.geometry.get(chunk.mesh)?.bytes ?? 0) +
+          (coarse ? (preview.geometry.get(coarse)?.bytes ?? 0) : 0);
+        if (slots && allocated && allocated <= remaining) {
+          remaining -= allocated;
+          slots--;
+          continue;
+        }
+        this.release(gpu);
+        this.cache.delete(chunk);
+      }
+      return;
+    }
     for (const [chunk, gpu] of offscreen) {
       this.release(gpu);
       this.cache.delete(chunk);
@@ -467,6 +497,7 @@ export const streetWorldGeometryHot: StreetWorldGeometryHotMethods & ThisType<St
       }
     }
     this.webgpuPreview?.deleteGeometry(gpu.mesh);
+    if (gpu.mesh.coarseCoast) this.webgpuPreview?.deleteGeometry(gpu.mesh.coarseCoast);
     this.gl?.deleteVertexArray(gpu.vao);
     if (!gpu.shared || !--gpu.shared.references) {
       this.gl?.deleteBuffer(gpu.vertices);

@@ -108,6 +108,28 @@ test("skyline detail leaves unresolved pixels to its parent while requesting a c
   expect(calls[4][0]).toBe(fallback);
 });
 
+test("a covered skyline slope splits only the material spans it intersects", () => {
+  const { gpu, mesh, handle, calls, original } = residentDraw("skyline", 1);
+  const state = streetSkylineStencil(aggregateReceiver, false, false, 0, 0, true);
+  gpu.skylinePipeline = () => ({});
+  gpu.useTextureInput = () => true;
+  gpu.atlasIndex = () => 7;
+  state.coveredTriangles = [0, 9, 12, 18, 21, 36];
+  const draw = (first: number, count: number) =>
+    gpu.drawSkyline(mesh, first, count, handle, false, false, true, state);
+  expect(draw(3, 18)).toBeTrue();
+  expect(draw(21, 3)).toBeTrue();
+  expect(draw(24, 12)).toBeTrue();
+  expect(calls).toEqual([
+    [original, 6, 1, 3, 0, 7],
+    [original, 3, 1, 15, 0, 7],
+    [original, 12, 1, 24, 0, 7],
+  ]);
+  state.coveredTriangles = undefined;
+  expect(draw(3, 18)).toBeTrue();
+  expect(calls.at(-1)).toEqual([original, 18, 1, 3, 0, 7]);
+});
+
 test("queued terrain fallback retains the original subrange and material", () => {
   const { gpu, mesh, handle, calls, original } = residentDraw("terrain", 1);
   gpu.pendingTerrain = { draws: [] };

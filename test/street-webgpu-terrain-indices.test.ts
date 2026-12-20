@@ -12,12 +12,17 @@ import type {
   ResidentTerrainBatch,
   ResidentTerrainTable,
 } from "../src/explore/webgpu/street-webgpu-resources";
-import { residentTerrainBlock } from "../src/explore/webgpu/street-webgpu-terrain-batch.hot";
+import {
+  packTerrainBatchIndices,
+  planTerrainCellBatch,
+  residentTerrainBlock,
+} from "../src/explore/webgpu/street-webgpu-terrain-batch.hot";
 import type {
   StreetTerrainBatchInput,
   StreetTerrainIndexRange,
 } from "../src/explore/webgpu/street-webgpu-terrain-batch.hot";
 import { streetWebgpuTerrainPassesHot as terrain } from "../src/explore/webgpu/street-webgpu-terrain-passes.hot";
+import { terrainRangeExtent } from "../src/explore/webgpu/street-webgpu-terrain-indices.hot";
 import {
   planTerrainTable,
   type TerrainTableInput,
@@ -25,6 +30,11 @@ import {
 
 function withBufferUsage(run: () => void) {
   const original = Object.getOwnPropertyDescriptor(globalThis, "GPUBufferUsage");
+  const texture = Object.getOwnPropertyDescriptor(globalThis, "GPUTextureUsage");
+  Object.defineProperty(globalThis, "GPUTextureUsage", {
+    configurable: true,
+    value: { COPY_SRC: 1, COPY_DST: 2 },
+  });
   Object.defineProperty(globalThis, "GPUBufferUsage", {
     configurable: true,
     value: { COPY_SRC: 1, COPY_DST: 2, VERTEX: 4, INDEX: 8, STORAGE: 16 },
@@ -32,6 +42,8 @@ function withBufferUsage(run: () => void) {
   try {
     run();
   } finally {
+    if (texture) Object.defineProperty(globalThis, "GPUTextureUsage", texture);
+    else Reflect.deleteProperty(globalThis, "GPUTextureUsage");
     if (original) Object.defineProperty(globalThis, "GPUBufferUsage", original);
     else Reflect.deleteProperty(globalThis, "GPUBufferUsage");
   }
@@ -270,6 +282,109 @@ test("table and cell batches patch just the changed middle and validate dirty bl
   const admitted = { input: cells[0], material: 0, offset: 9, first: 0, count: 3 };
   batch.vertexBlocks.push(admitted);
   assert.equal(residentTerrainBlock(batch.vertexBlocks, cells[0]), admitted);
+});
+
+test("terrain extent reuse distinguishes span length and replacement index buffers", () => {
+  const mesh = {
+    indices: new Uint16Array([6, 5, 7, 2, 5, 11]),
+    terrainIndexBounds: new Uint32Array(),
+  } as StreetChunk;
+  const part = { first: 0, count: 3 };
+  const extent = terrainRangeExtent(mesh, part);
+  assert.deepEqual(extent, { count: 3, low: 5, high: 7 });
+  assert.equal(terrainRangeExtent(mesh, { ...part }), extent);
+  assert.deepEqual(terrainRangeExtent(mesh, { first: 0, count: 6 }), {
+    count: 6,
+    low: 2,
+    high: 11,
+  });
+  assert.deepEqual(terrainRangeExtent(mesh, part), extent);
+  const replacement = { ...mesh, indices: new Uint32Array([8, 9, 10]) };
+  assert.deepEqual(terrainRangeExtent(replacement, part), { count: 3, low: 8, high: 10 });
+});
+
+test("base terrain batches copy and remap only each material's vertex interval", () => {
+  withBufferUsage(() => {
+    const { buffer, device, submit } = recordingDevice();
+    const mesh = {
+      indices: new Uint16Array([200, 202, 201, 4, 6, 5, 203, 201, 200]),
+    } as StreetChunk;
+    const source = buffer(300 * vertex.strideBytes, GPUBufferUsage.COPY_SRC);
+    source.bytes.fill(10, 4 * vertex.strideBytes, 7 * vertex.strideBytes);
+    const texture = {
+      width: 32,
+      height: 32,
+      mipLevelCount: 1,
+      format: "rgba8unorm",
+      usage: GPUTextureUsage.COPY_SRC,
+    } as GPUTexture;
+    const input: StreetTerrainBatchInput = {
+      mesh,
+      vertices: source,
+      texture,
+      mip: 0,
+      atlasIndex: 0,
+      singleSided: false,
+      ranges: [
+        { first: 0, count: 3 },
+        { first: 6, count: 3 },
+      ],
+    };
+    const next = { ...input, ranges: [{ first: 3, count: 3 }] };
+    const plan = planTerrainCellBatch([input, { ...next, texture: { ...texture } as GPUTexture }]);
+    assert.ok(plan);
+    assert.equal(plan.vertexBytes, 7 * vertex.strideBytes);
+    const indices = new Uint32Array(plan.indexCount);
+    packTerrainBatchIndices(indices, plan.draws);
+    assert.deepEqual([...indices], [0, 2, 1, 3, 1, 0, 4, 6, 5]);
+    assert.equal(residentTerrainBlock(plan.vertexBlocks, next), undefined);
+    assert.equal(
+      residentTerrainBlock(plan.vertexBlocks, {
+        ...input,
+        ranges: input.ranges.slice(1),
+      }),
+      plan.vertexBlocks[0],
+    );
+
+    // The same material becomes visible in another part of the source mesh.
+    const vertices = buffer(plan.vertexBytes, GPUBufferUsage.COPY_DST);
+    const batch = {
+      inputs: [input],
+      vertexBlocks: [plan.vertexBlocks[0]],
+      vertexCount: 4,
+      vertices,
+      textures: [{ ...texture, depthOrArrayLayers: 1 }],
+      arraySources: [[{ texture, mip: 0 }]],
+      atlasOriginCount: 0,
+      atlasOrigins: buffer(0),
+      materials: buffer(plan.materialBytes),
+    } as unknown as ResidentTerrainBatch;
+    const state = {
+      device,
+      geometryUploadBytes: 0,
+      textureUploadBytes: 0,
+      vertexPacker: { flushBaseBatch() {} },
+    };
+    assert.equal(residentTerrainBlock(batch.vertexBlocks, next), undefined);
+    assert.equal(
+      terrain.appendTerrainCellBlock.call(state, batch, {
+        ...next,
+        kind: "batch",
+        handle: {},
+      } as Parameters<typeof terrain.appendTerrainCellBlock>[1]),
+      true,
+    );
+    submit();
+    assert.equal(batch.vertexCount, 7);
+    assert.equal(residentTerrainBlock(batch.vertexBlocks, next)?.first, 4);
+    assert.ok(vertices.bytes.subarray(4 * vertex.strideBytes).every((value) => value === 10));
+    assert.equal(
+      planTerrainCellBatch([
+        { ...input, vertices: buffer(vertex.strideBytes, GPUBufferUsage.COPY_SRC) },
+      ]),
+      undefined,
+    );
+  });
 });
 
 test("a material miss keeps the next resident run available exactly once during movement", () => {

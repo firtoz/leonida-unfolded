@@ -4,6 +4,8 @@ import { streetTerrainLodEconomy } from "../src/explore/webgpu/street-webgpu-qua
 import {
   distantTerrainMeters,
   drawDistantTerrainCell,
+  hasStreetTerrainBase,
+  hasStreetTerrainOverview,
 } from "../src/explore/world/street-world-terrain-lod.hot";
 import { StreetWorld } from "../src/explore/world/street-world";
 import type { StreetChunk } from "../src/explore/assets/street-mesh";
@@ -76,6 +78,55 @@ function scene() {
   };
 }
 
+test("far base and detail cells need a recent overview draw, including neighbouring raster edges", () => {
+  const { world, base, detail } = scene();
+  base.mesh.id = "0,0";
+  detail.mesh.id = "0,0:detail";
+  const overview = world.locate({
+    ...base.mesh,
+    id: "overview:0,0",
+    overview: true,
+    bounds: [1, 0, 0, 513, 512, 4],
+  });
+  const adjacent = world.locate({
+    ...base.mesh,
+    id: "overview:-1,0",
+    overview: true,
+    bounds: [-511, 0, 0, 1, 512, 4],
+  });
+  for (const tile of [overview, adjacent]) {
+    world.chunks.set(tile.mesh.id, tile);
+    world.cache.set(tile, world.upload(tile));
+  }
+  expect(hasStreetTerrainOverview(world, base)).toBeFalse();
+  world.cache.get(overview)!.overviewDrawFrame = world.frame - 1;
+  expect(hasStreetTerrainOverview(world, base)).toBeFalse();
+  world.cache.get(adjacent)!.overviewDrawFrame = world.frame;
+  expect(hasStreetTerrainOverview(world, base)).toBeTrue();
+  expect(hasStreetTerrainOverview(world, detail)).toBeTrue();
+  expect(hasStreetTerrainOverview(world, overview)).toBeFalse();
+  world.frame++;
+  expect(hasStreetTerrainOverview(world, detail)).toBeFalse();
+});
+
+test("interactive distance cuts need recent opaque coverage of the entire terrain cell", () => {
+  const { world, base, detail, resident } = scene();
+  const ready = () => hasStreetTerrainBase(world, detail);
+  expect(ready()).toBeTrue();
+  expect(hasStreetTerrainBase(world, base)).toBeFalse();
+  world.frame++;
+  expect(ready()).toBeFalse();
+  resident.opaqueCoverageFrame = world.frame;
+  expect(ready()).toBeTrue();
+  expect(hasStreetTerrainBase(world, { ...detail, bounds: [-0.0001, 0, 0, 8, 8, 0] })).toBeTrue();
+  expect(hasStreetTerrainBase(world, { ...detail, bounds: [0, 0, 0, 8, 8.01, 0] })).toBeFalse();
+  expect(hasStreetTerrainBase(world, { ...detail, bounds: [-1, 0, 0, 8, 8, 0] })).toBeFalse();
+  world.cache.delete(base);
+  expect(ready()).toBeFalse();
+  world.chunks.clear();
+  expect(ready()).toBeFalse();
+});
+
 test("full terrain detail follows zoom, resolution, quality settings and the far band", () => {
   const limit = distantTerrainMeters({ quality: {} }, 1080, 74);
   expect(limit).toBe(streetTerrainLodEconomy.minimumMeters);
@@ -117,7 +168,7 @@ test("distant terrain switches with overlap only after a resident base draw succ
   distance(minimumMeters + entryMarginMeters);
   expect(draw()).toBeTrue();
   expect(calls).toEqual([
-    [base.mesh, 0, 3, false, "terrain", { secondary: "second" }, primary, secondary],
+    [base.mesh, 0, 3, false, "terrainFallback", { secondary: "second" }, primary, secondary],
   ]);
   expect(resident.distantTerrainFrame).toBe(world.frame);
   world.frame++;

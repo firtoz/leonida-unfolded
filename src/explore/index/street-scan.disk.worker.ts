@@ -229,7 +229,7 @@ worker.onmessage = ({
       const active = () => (data.wide ? wideCatalogQuery : catalogQuery) === data.id;
       const query =
         data.altitude === undefined
-          ? catalog.query(data.point, data.radius, active)
+          ? catalog.query(data.point, data.radius, active, true, data.flightPreview)
           : catalog.queryHorizon([...data.point, data.altitude], data.radius, active);
       void query
         .then((result) => {
@@ -266,10 +266,9 @@ worker.onmessage = ({
     const end = beginExploreWorkerJob("Read mesh graphics", data.job);
     void indexedGraphicsPages(archive, data.offset, data.range)
       .then(({ pages, end }) => {
-        worker.postMessage(
-          { job: data.job, pages, end } satisfies GraphicsReply,
-          pages.map((page) => page.buffer as ArrayBuffer),
-        );
+        worker.postMessage({ job: data.job, pages, end } satisfies GraphicsReply, [
+          ...new Set(pages.map((page) => page.buffer as ArrayBuffer)),
+        ]);
       })
       .catch((error) =>
         worker.postMessage({

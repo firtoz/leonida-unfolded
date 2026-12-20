@@ -118,6 +118,17 @@ export const streetWebgpuWaterPassHot: StreetWebgpuWaterPassHotMethods &
       draws,
       (texture, count, layer) => this.encodeTextureMips(texture, count, layer, encoder),
     );
+    if (this.retainedScene)
+      this.retainedScene.water = {
+        draws: submitted.draws,
+        commands: new WeakMap(),
+        refraction,
+        requireBottom,
+        seaLevel,
+        oceanPhase,
+        reflection,
+        shadowGroup: frame.shadowGroup,
+      };
     this.pass = submitted.pass;
     if (this.sceneDraws)
       for (const { packet } of submitted.draws)

@@ -472,14 +472,14 @@ export function readRoomMaterial(
   appearance: AppearanceBuilder,
   placement: Placement,
   normals: Int16Array,
+  roomControl: number,
 ): StreetRoomMaterial | undefined {
   if (placement.linear || placement.scale[0] !== placement.scale[1]) return;
   const table = systemReference(data, binding + 8, 8),
     constants = table < 0 ? -1 : systemReference(data, table, 0x274);
   if (constants < 0) return;
   const f = (offset: number) => data.getFloat32(constants + offset, true);
-  // The verified material uses the authored room dimensions and straight view ray.
-  if (f(0x16c) !== 1 || f(0x18c) !== 1) return;
+  if (f(0x16c) !== roomControl || f(0x18c) !== 1) return;
   const parameters = [f(0x148), Math.round(f(0x14c)), f(0x15c), f(0x164)] as const;
   if (!parameters.every(Number.isFinite) || parameters[1] <= 0 || parameters[3] <= 0) return;
   const colorCube = reflectedColorBinding(data, binding, 0x17d3b5c2);

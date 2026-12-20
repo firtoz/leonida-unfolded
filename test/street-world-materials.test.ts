@@ -9,7 +9,15 @@ import {
   type Bounds,
 } from "../src/map/native-spatial";
 import { StreetWorld } from "../src/explore/world/street-world";
-import { terrainNormalPrefix } from "../src/explore/terrain/street-terrain-material";
+import {
+  terrainNormalPrefix,
+  terrainTexturePrefix,
+} from "../src/explore/terrain/street-terrain-material";
+import { streetInteriorCubePrefix } from "../src/explore/environment/street-cube-texture";
+import {
+  streetWebgpuRoomRecovery,
+  streetWebgpuSkylineAtlas,
+} from "../src/explore/webgpu/street-webgpu-constants";
 import { streetBudgets } from "../src/explore/streaming/street-capacity";
 import {
   streetFrustum,
@@ -139,6 +147,118 @@ test("approaching an interior prepares nearby colors before extra normal maps", 
   expect(world.nativeEarlyReloadWanted.has(normal)).toBe(false);
   prepare(0);
   expect(world.nativeEarlyReloadWanted.size).toBe(0);
+});
+
+test("window variants share one early interior slot, even with a missing projection", () => {
+  const world = new StreetWorld(
+    null,
+    [0, 0, 0],
+    () => {},
+    () => {},
+  );
+  const { visibleGroups, visibleCubes } = streetWebgpuRoomRecovery;
+  const panel = (name: string, colorCube: string, x: number): StreetChunk => ({
+    id: name,
+    kind: "structure",
+    origin: [x, 0, 0],
+    bounds: [0, -1, -1, 0, 1, 1],
+    vertices: new Float32Array([0, -1, -1, 0, 0, 1, -1, 0, 0, 0, 1, 0]),
+    indices: new Uint16Array([0, 1, 2]),
+    appearance: {
+      uv: new Float32Array(6),
+      spans: [
+        {
+          first: 0,
+          count: 3,
+          texture: name,
+          room: { colorCube, projected: name, parameters: [0, 1, 1, 1] },
+        },
+      ],
+    },
+  });
+  world.install(null, [
+    ...Array.from({ length: visibleGroups + 1 }, (_, i) => panel("curtain" + i, "shared", 10)),
+    ...Array.from({ length: visibleCubes }, (_, i) => panel("window" + i, "room" + i, 15 + i)),
+  ]);
+  Object.assign(world, {
+    roomTexturesSupported: true,
+    webgpuPreview: {
+      residency: { textureBytes: Infinity },
+      setGroundTextureDemand() {},
+      setPlacedDecalSources() {},
+      setSurfaceSourceKeys() {},
+    },
+  });
+  world.closestCenterSurface = () => null;
+  const camera: StreetStreamView = { eye: [0, 0, 0], yaw: 0, pitch: 0, aspect: 1 };
+  const projection = terrainTexturePrefix + "diffuse:window0";
+  world.terrainMissing.add(projection);
+  world.prepareTextures([...world.chunks.values()], camera, streetFrustum(camera), [], false);
+  const cubes = [...world.nativeEarlyReloadWanted].filter((id) =>
+    id.startsWith(streetInteriorCubePrefix),
+  );
+  expect(cubes).toHaveLength(visibleCubes);
+  expect(cubes).toContain(streetInteriorCubePrefix + "shared");
+  expect(cubes).toContain(streetInteriorCubePrefix + "room0");
+  expect(cubes).not.toContain(streetInteriorCubePrefix + "room" + (visibleCubes - 1));
+  expect(world.terrainWanted.has(streetInteriorCubePrefix + "room0")).toBe(true);
+  expect(world.terrainWanted.has(projection)).toBe(false);
+  expect(world.nativeEarlyReloadWanted.has(terrainTexturePrefix + "diffuse:window1")).toBe(false);
+});
+
+test("a flight promotes a bounded set of visible sector and nearby skyline sources", () => {
+  const world = new StreetWorld(
+    null,
+    [0, 0, 0],
+    () => {},
+    () => {},
+  );
+  const camera: StreetStreamView = { eye: [0, 0, 0], yaw: 0, pitch: 0, aspect: 1 };
+  const panel = (id: string, x: number, modelName = id): StreetChunk => ({
+    id,
+    modelName,
+    kind: "skyline",
+    origin: [x, 0, 0],
+    bounds: [0, -8, -8, 0, 8, 8],
+    vertices: new Float32Array([0, -8, -8, 0, 0, 8, -8, 0, 0, 0, 8, 0]),
+    indices: new Uint16Array([0, 1, 2]),
+    appearance: {
+      uv: new Float32Array(6),
+      spans: [{ first: 0, count: 3, texture: id }],
+    },
+  });
+  const { earlyGroups } = streetWebgpuSkylineAtlas;
+  world.install(null, [
+    panel("sign", 100),
+    panel("distant", 300),
+    panel("behind", -80, "n1_w1_slod4"),
+    ...Array.from({ length: earlyGroups }, (_, i) =>
+      panel("sector" + i, 450 + i * 20, "n1_w1_slod4"),
+    ),
+  ]);
+  Object.assign(world, {
+    webgpuPreview: {
+      residency: { textureBytes: Infinity },
+      acceptsStreamingSources: true,
+      setGroundTextureDemand() {},
+      setPlacedDecalSources() {},
+      setSurfaceSourceKeys() {},
+    },
+  });
+  world.closestCenterSurface = () => null;
+  const early = (aerial: boolean) => {
+    world.flightTerrain = aerial;
+    world.prepareTextures([...world.chunks.values()], camera, streetFrustum(camera), [], false);
+    return [...world.nativeEarlyReloadWanted];
+  };
+  const picked = early(true);
+  expect(picked).toHaveLength(earlyGroups);
+  expect(picked).toContain("sign");
+  expect(picked).toContain("sector0");
+  expect(picked).not.toContain("sector" + (earlyGroups - 1));
+  expect(picked).not.toContain("distant");
+  expect(picked).not.toContain("behind");
+  expect(early(false)).toEqual([]);
 });
 
 test("a visible sign texture stays selected as larger structures stream in", () => {

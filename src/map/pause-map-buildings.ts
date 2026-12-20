@@ -14,7 +14,10 @@ import { placementMatrix, type Placement } from "../explore/assets/street-placem
 
 export type PauseMapEntry = readonly [x: number, y: number, z: number];
 
-export function pauseMapEntries(definition: StreetInterior, placement: Placement): PauseMapEntry[] {
+export function pauseMapEntries(
+  definition: Pick<StreetInterior, "rooms" | "portals">,
+  placement: Placement,
+): PauseMapEntry[] {
   const [a, b, c, d, e, f, g, h, k, x, y, z] = placementMatrix(placement, [0, 0, 0]);
   const rooms = new Set<number>();
   const world = (u: number, v: number, w: number): PauseMapEntry => [
@@ -58,26 +61,31 @@ export function shadePauseMapEntries(
   onVertex?: (part: NativePart, index: number) => void,
 ) {
   const cell = pauseMapEntryMatching.cellMeters / CELL;
-  const bins = new Map<string, number[]>();
+  const bins = new Map<number, Map<number, number[]>>();
   const probes = entries.map(([x, y, z]) => [x / CELL, -y / CELL, z / CELL] as const);
   probes.forEach(([x, y], index) => {
-    const key = `${Math.floor(x / cell)},${Math.floor(y / cell)}`;
-    const bucket = bins.get(key);
+    const column = Math.floor(x / cell),
+      row = Math.floor(y / cell);
+    let rows = bins.get(column);
+    if (!rows) bins.set(column, (rows = new Map()));
+    const bucket = rows.get(row);
     if (bucket) bucket.push(index);
-    else bins.set(key, [index]);
+    else rows.set(row, [index]);
   });
+  function* probesInCells(left: number, top: number, right: number, bottom: number) {
+    for (let x = Math.floor(left / cell); x <= Math.floor(right / cell); x++) {
+      const column = bins.get(x);
+      if (!column) continue;
+      for (let y = Math.floor(top / cell); y <= Math.floor(bottom / cell); y++) {
+        const ids = column.get(y);
+        if (ids) yield* ids;
+      }
+    }
+  }
   const roofs = new Map<number, { part: NativePart; vertex: number; height: number }>();
   for (const part of parts) {
     if (part.name !== pauseMapBuildingMaterial) continue;
     const [left, top, , right, bottom] = part.bounds;
-    const nearby: number[] = [];
-    for (let x = Math.floor(left / cell); x <= Math.floor(right / cell); x++)
-      for (let y = Math.floor(top / cell); y <= Math.floor(bottom / cell); y++)
-        for (const id of bins.get(`${x},${y}`) ?? []) {
-          const [u, v] = probes[id];
-          if (u >= left && u <= right && v >= top && v <= bottom) nearby.push(id);
-        }
-    if (!nearby.length) continue;
     const { vertices, indices } = part;
     for (let i = 0; i < indices.length; i += 3) {
       const a = indices[i] * 4,
@@ -91,9 +99,16 @@ export function shadePauseMapEntries(
         cy = vertices[c + 1] - y,
         area = bx * cy - by * cx;
       if (!area) continue;
-      for (const id of nearby) {
-        const [u, v, z] = probes[id],
-          dx = u - x,
+      // Preserve the order of probes and the tie break between equal roofs.
+      // A triangle can cover only probes in cells touched by its bounds.
+      const lowX = Math.max(left, Math.min(x, vertices[b], vertices[c]));
+      const highX = Math.min(right, Math.max(x, vertices[b], vertices[c]));
+      const lowY = Math.max(top, Math.min(y, vertices[b + 1], vertices[c + 1]));
+      const highY = Math.min(bottom, Math.max(y, vertices[b + 1], vertices[c + 1]));
+      for (const id of probesInCells(lowX, lowY, highX, highY)) {
+        const [u, v, z] = probes[id];
+        if (u < left || u > right || v < top || v > bottom) continue;
+        const dx = u - x,
           dy = v - y;
         const s = (dx * cy - dy * cx) / area,
           t = (bx * dy - by * dx) / area;

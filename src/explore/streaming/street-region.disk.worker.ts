@@ -840,17 +840,19 @@ export async function loadStreetRegion(
   const [regionX, regionY] = [x, y].map(
     (value) => Math.floor(value / streetRegionSize) * streetRegionSize,
   );
+  const structureView = getCamera?.();
   const structures = structureBatches(
     nearbyStructures(
       x,
       y,
       extras.filter((asset) => asset.kind !== "terrain"),
       withMaterials,
+      structureView?.flying && structureView.flightTerrain,
     ),
     x,
     y,
     cached,
-    geometryStreaming ? getCamera?.() : undefined,
+    geometryStreaming ? structureView : undefined,
   ).filter(([id, batch]) => {
     if (cached.has(id)) return true;
     return batch.some((asset) => {
@@ -1354,12 +1356,14 @@ export async function loadStreetRegion(
           ? `:instance-bounds-v${streetMeshCacheVersions.instanceBounds}`
           : "";
       const normalSchema =
-        withMaterials && asset.kind === "prop" && batchShapes.has(id)
-          ? `:placed-normals-v${streetMeshCacheVersions.placedNormals}`
-          : "";
+        withMaterials && asset.kind === "skyline"
+          ? `:skyline-normals-v${streetMeshCacheVersions.skylineNormals}`
+          : withMaterials && asset.kind === "prop" && batchShapes.has(id)
+            ? `:placed-normals-v${streetMeshCacheVersions.placedNormals}`
+            : "";
       const kind = asset.kind ?? "structure";
       const version =
-        withMaterials && (kind === "structure" || kind === "prop")
+        withMaterials && (kind === "structure" || kind === "prop" || aggregate)
           ? streetMeshCacheVersions.materialObject
           : streetMeshCacheVersions.object;
       const rollerSchema = rollerDrawable.test(asset.name)

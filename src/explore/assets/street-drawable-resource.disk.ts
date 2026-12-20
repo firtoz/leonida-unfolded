@@ -130,17 +130,7 @@ export function indexedDrawableBlocks(archive: Archive, model: DrawableReference
       const tail = await indexedRawMeshletTail(archive, end, metadata, model, lengthBeforeTail);
       if (tail) pages.push(tail);
     }
-    const raw =
-      pages.length === 1
-        ? pages[0]
-        : new Uint8Array(pages.reduce((sum, page) => sum + page.length, 0));
-    if (pages.length !== 1) {
-      let at = 0;
-      for (const page of pages) {
-        raw.set(page, at);
-        at += page.length;
-      }
-    }
+    const raw = joinDrawablePages(pages);
     const size = metadata.byteLength + raw.byteLength;
     store.sizes.set(sourceOffset, size);
     store.bytes += size;
@@ -161,6 +151,27 @@ export function indexedDrawableBlocks(archive: Archive, model: DrawableReference
   });
   store.entries.set(sourceOffset, read);
   return read;
+}
+
+export function joinDrawablePages(pages: readonly Uint8Array[]) {
+  const buffer = pages[0]?.buffer;
+  let size = 0;
+  let contiguous = true;
+  for (const page of pages) {
+    if (page.buffer !== buffer || page.byteOffset !== size) contiguous = false;
+    size += page.length;
+  }
+  // A removed system prefix, uncached stream or an appended raw meshlet
+  // tail can break contiguity. Keep the drawable's exact byte extent.
+  if (contiguous && buffer && size === buffer.byteLength)
+    return pages.length === 1 ? pages[0] : new Uint8Array(buffer);
+  const raw = new Uint8Array(size);
+  let offset = 0;
+  for (const page of pages) {
+    raw.set(page, offset);
+    offset += page.length;
+  }
+  return raw;
 }
 
 async function indexedRawMeshletTail(

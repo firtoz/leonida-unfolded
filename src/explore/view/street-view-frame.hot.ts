@@ -2,7 +2,17 @@ import { drawStreetWebglSky } from "../webgl/street-webgl-sky.hot";
 import { drawStreetMinimap } from "./street-view-minimap.hot";
 import { StreetViewShadowPass } from "./street-view-shadow-pass";
 import { streetRendererTrace } from "../inspection/street-pipeline-trace";
-import { streetWebgpuWorkerFrameWakeMilliseconds } from "../webgpu/street-webgpu-constants";
+import {
+  streetWebgpuFramePacing,
+  streetWebgpuResolution,
+  streetWebgpuWorkerFrameWakeMilliseconds,
+} from "../webgpu/street-webgpu-constants";
+import {
+  canRetainStreetScene,
+  redrawStreetScene,
+  streetTurnSelectionYaw,
+} from "../webgpu/street-webgpu-retained-scene.hot";
+import { prepareStreetSelection, streetShadowFloor } from "../world/street-world-preparation.hot";
 import { streetControlPosition } from "./street-controls";
 import { streetRunSpeedMultiplier } from "./street-movement-constants";
 import { streetLocalShadow, streetOverheadOcclusion } from "../lighting/street-shadow-constants";
@@ -45,6 +55,7 @@ export interface StreetViewFrameHotMethods {
   ): void;
   uploadImagery(): void;
   drawHud(): void;
+  publishFrameHud(now: number, throttle: boolean): void;
   readonly hidden: boolean;
   draw(sceneChanged?: boolean): void;
   cancelRenderFrame(): void;
@@ -53,7 +64,7 @@ export interface StreetViewFrameHotMethods {
   scheduleWaterFrame(): void;
   animateWater(visible: boolean, now: number, tick: boolean): void;
   moveVertical(dt: number): boolean;
-  render(now: number): void;
+  render(now: number, fromTimer?: boolean): void;
 }
 
 export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView> = {
@@ -221,15 +232,28 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
       this.frame = requestAnimationFrame((now) => this.render(now));
       return;
     }
+    const clock = this.world?.webgpuPreview?.pacedWorker ? this.workerFrameClock : undefined;
     this.frame = requestAnimationFrame((now) => {
       clearTimeout(this.workerFrameWake);
       this.workerFrameWake = 0;
-      this.render(Math.max(now, this.time));
+      if (!clock) {
+        this.render(Math.max(now, this.time));
+        return;
+      }
+      const time = performance.now();
+      if (clock.animation(now, time)) this.render(time);
+      else {
+        this.frame = 0;
+        this.draw(false);
+      }
     });
-    this.workerFrameWake = streetTimers.setTimeout(() => {
-      this.cancelRenderFrame();
-      this.render(performance.now());
-    }, streetWebgpuWorkerFrameWakeMilliseconds);
+    this.workerFrameWake = streetTimers.setTimeout(
+      () => {
+        this.cancelRenderFrame();
+        this.render(performance.now(), true);
+      },
+      clock ? clock.delay(performance.now()) : streetWebgpuWorkerFrameWakeMilliseconds,
+    );
   },
 
   cancelRenderFrame() {
@@ -319,7 +343,7 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
     return this.airborne;
   },
 
-  render(now: number) {
+  render(now: number, fromTimer = false) {
     this.frame = 0;
     if (this.paused || this.backgrounded) return;
     this.uploadDeferredTextures();
@@ -331,7 +355,10 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
     const pressed = (a: string) => Number(keys.has(a));
     const turn = pressed("ArrowLeft") - pressed("ArrowRight"),
       tilt = pressed("ArrowUp") - pressed("ArrowDown");
-    this.yaw += turn * dt * 1.65;
+    const keyTurn = turn * dt * 1.65;
+    const inputTurn = keyTurn + this.pointerTurn;
+    this.pointerTurn = 0;
+    this.yaw += keyTurn;
     this.pitch = clamp(this.pitch + tilt * dt * 1.15, -maximumStreetPitch, maximumStreetPitch);
     const f = pressed("KeyW") - pressed("KeyS"),
       side = pressed("KeyD") - pressed("KeyA");
@@ -383,11 +410,26 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
     const waterAnimating =
       Number.isFinite(this.nextWaterFrame) && !this.reducedMotion.matches && !this.hidden;
     const waterTick = waterAnimating && now + 0.25 >= this.nextWaterFrame;
-    const redraw = sceneChanged || waterTick;
+    const preview = this.world?.webgpuPreview;
+    const paced =
+      preview?.interactiveWorker &&
+      !this.fixedFrameSize &&
+      !this.inspectionCameraLock &&
+      !this.reducedMotion.matches &&
+      !preview.inspection?.active;
+    if (preview) preview.pacedWorker = Boolean(paced);
+    const activeFrame =
+      sceneChanged ||
+      waterTick ||
+      (paced && (this.world?.loading || preview.selectionBudget.streaming(now)));
+    const redraw =
+      activeFrame ||
+      (paced &&
+        now + streetWebgpuFramePacing.displayToleranceMilliseconds >= this.nextAnimationFrame);
     this.sceneDirty = false;
     this.moving = moving;
     const repeat = Boolean(f || side || up || turn || tilt || movingVertically);
-    if (repeat) this.draw(false);
+    if (repeat || paced) this.draw(false);
     else if (moving && !this.motionTimer)
       this.motionTimer = streetTimers.setTimeout(() => {
         this.motionTimer = 0;
@@ -407,26 +449,50 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
         // as the GPU frees a slot, coalescing any input received meanwhile.
         if (this.paused || this.backgrounded || this.events.signal.aborted) return;
         this.cancelRenderFrame();
-        this.sceneDirty = true;
+        // A queue slot makes the pending frame due. Only actual scene or
+        // camera changes should shorten the lifetime of an idle selection.
+        if (paced) this.nextAnimationFrame = 0;
+        else this.sceneDirty = true;
         this.render(performance.now());
       })
     ) {
       // Compare the next attempt with the last submitted pose. A GPU wait
       // can exceed the settling interval while this move is still unseen.
+      if (paced) this.workerResolution.wait(performance.now());
       if (cameraMoved) this.lastCamera = previous;
       this.sceneDirty ||= sceneChanged;
       return;
     }
     const [cssWidth, cssHeight] = this.canvasSize;
+    if (paced) {
+      // A timer that found no work, no viewport or a full queue didn't
+      // render. Keep the following display callback eligible in those cases.
+      if (fromTimer && cssWidth && cssHeight) this.workerFrameClock.timerFrame(now);
+      // Only idle frames advance the idle clock. Streaming can draw at twice
+      // that rate and would otherwise accumulate seconds of skipped frames.
+      const next = this.nextAnimationFrame + streetWebgpuFramePacing.idleMilliseconds;
+      this.nextAnimationFrame =
+        next > now && !activeFrame ? next : now + streetWebgpuFramePacing.idleMilliseconds;
+      this.cancelWaterTimer();
+      this.nextWaterFrame = Infinity;
+    }
     let ratio = Math.min(2, (this.workerHost ? this.pixelRatio : devicePixelRatio) || 1);
     const legacy = gl;
     const movingScale = legacy
       ? (this.frameBudget?.update(now, Boolean(this.world && moving)) ?? 1)
       : 1;
-    if (this.world && moving)
+    if (paced && cssWidth && cssHeight) {
+      const area = cssWidth * cssHeight;
+      const native = Math.min(ratio, Math.sqrt(movingPixelBudget / area));
+      const minimum = Math.min(native, Math.sqrt(streetWebgpuResolution.minimumPixels / area));
+      const scale = this.workerResolution.frame(performance.now(), preview.framesInFlight);
+      ratio = Math.max(minimum, native * scale);
+    } else if (this.world && moving)
       ratio = Math.min(ratio, Math.sqrt(movingPixelBudget / (cssWidth * cssHeight))) * movingScale;
     const w = this.fixedFrameSize?.[0] ?? Math.round(cssWidth * ratio),
       h = this.fixedFrameSize?.[1] ?? Math.round(cssHeight * ratio);
+    if (preview)
+      preview.selectionBudget.overloaded = Boolean(paced && this.workerResolution.overloaded);
     if (
       canvas &&
       legacy &&
@@ -453,16 +519,6 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
         return;
       }
     }
-    let chunks = 0,
-      textured = 0,
-      groundDraws = 0,
-      detailDraws = 0,
-      navigationDraws = 0,
-      roadDraws = 0,
-      roadDecals = 0,
-      terrainDraws = 0,
-      vegetationDraws = 0,
-      settling = false;
     if (w && h) {
       const eye = [this.x, this.y, this.z + 1.62] as const;
       const farPlane = streetProjectionFarPlane(
@@ -480,6 +536,19 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
         fov: this.fov,
         farPlane,
       };
+      if (paced && this.flying) {
+        camera.flying = true;
+        if (f || side) camera.flightSpeed = this.flightSpeed;
+      }
+      if (
+        paced &&
+        moving &&
+        inputTurn &&
+        !preview.retainedScene?.interiorProjection &&
+        !this.world?.visibilityPlan?.interiorClipEdges?.length &&
+        canRetainStreetScene(preview)
+      )
+        camera.selectionYaw = streetTurnSelectionYaw(camera, inputTurn, dt);
       const door = this.world?.rollerButton(camera);
       this.rollerTarget = door?.id;
       this.workerRoller = door;
@@ -553,6 +622,26 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
         : (now / 1000) * (this.lighting?.rippleSpeed ?? 1);
       this.world?.setCanopyEnvironment(this.environment);
       this.world?.setNativeWaterTime(waterTime);
+      if (
+        paced &&
+        this.world &&
+        !doorMoving &&
+        redrawStreetScene(
+          preview,
+          camera,
+          w,
+          h,
+          this.lighting,
+          moving,
+          this.world.loading,
+          this.world.oceanWaves,
+          sceneChanged,
+        )
+      ) {
+        this.publishFrameHud(now, true);
+        prepareStreetSelection(this.world, preview.retainedScene!, camera, moving);
+        return;
+      }
       if (legacy) {
         gl.uniform1f(this.locations("nearPlane"), this.world ? streetNearPlane : 0.045);
         gl.uniform1f(this.locations("inverseHalfFarPlane"), this.world ? 2 / farPlane : 1 / 240);
@@ -585,7 +674,15 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
         gl.uniform1i(this.locations("aerialUsesOverview"), Number(this.aerialUsesOverview));
       }
       if (this.world) {
-        const scheduleShadows = legacy || this.world.presentsNativeShadows;
+        const selectionStarted = paced ? performance.now() : 0;
+        const scheduleShadows =
+          legacy || (this.world.presentsNativeShadows && !preview?.selectionBudget.overloaded);
+        const compactShadows = paced;
+        if (preview) {
+          this.shadows.setInteractive(Boolean(compactShadows));
+          this.overheadOcclusion?.setInteractive(Boolean(compactShadows));
+        }
+        const distant = compactShadows ? undefined : this.distantShadows;
         if (scheduleShadows && this.world.takeGarageShadowFallback()) this.shadows.invalidate();
         const revision = this.world.shadowRevision;
         if (legacy) {
@@ -608,15 +705,17 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
             probe.y = this.y;
             probe.z = this.z;
             probe.revision = this.world.chunkRevision;
-            probe.height = this.world.floorBelow(this.x, this.y, camera.eye[2]);
+            probe.height = compactShadows
+              ? streetShadowFloor(this.world, this.x, this.y, this.z)
+              : this.world.floorBelow(this.x, this.y, camera.eye[2]);
           }
           // The seafloor can be well below the surface of the ocean.
           if (probe.height !== null)
             altitude = Math.max(0, Math.min(altitude, this.z - probe.height));
         }
         const distantDelay =
-          scheduleShadows && this.lighting && this.distantShadows
-            ? this.distantShadows.update(
+          scheduleShadows && this.lighting && distant
+            ? distant.update(
                 camera.eye,
                 this.mesh.origin,
                 this.lighting.sunDirection,
@@ -632,6 +731,7 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
                 this.world.usesNativeRenderer && this.flying && moving && !this.world.loading,
               )
             : undefined;
+        let paintedNear = false;
         const shadowDelay =
           scheduleShadows && this.lighting
             ? this.shadows.update(
@@ -645,12 +745,21 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
                 this.yaw,
                 altitude,
                 this.locations,
-                (center, inside, axes, target) =>
-                  this.paintShadowCascade(center, inside, axes, !moving, target, camera),
+                (center, inside, axes, target) => {
+                  paintedNear = true;
+                  this.paintShadowCascade(center, inside, axes, !moving, target, camera);
+                },
               )
             : undefined;
+        // Keep the chosen close shadow and terrain edge settings when the
+        // view settles. Traversing the extra casters during a stream or turn
+        // can take longer than a frame, even at reduced render resolution.
         const detail =
-          altitude < streetLocalShadow.maxAltitudeMeters ? this.detailShadows : undefined;
+          altitude < streetLocalShadow.maxAltitudeMeters &&
+          (!compactShadows ||
+            (!moving && !this.world.loading && !preview.selectionBudget.streaming(now)))
+            ? this.detailShadows
+            : undefined;
         const detailDelay =
           scheduleShadows && this.lighting && detail
             ? detail.update(
@@ -687,13 +796,18 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
                 this.locations,
                 (center, inside, axes, target) =>
                   this.paintShadowCascade(center, inside, axes, !moving, target, camera),
+                false,
+                undefined,
+                // Spread the two caster traversals over different selections.
+                // The shadow map still updates immediately on a camera jump.
+                compactShadows && paintedNear,
               )
             : undefined;
         const light = this.lighting;
         const shadowSamplesComplete =
           !light ||
           (scheduleShadows &&
-            [this.shadows, this.distantShadows, detail].every(
+            [this.shadows, distant, detail].every(
               (pass) =>
                 !pass ||
                 !pass.mayCast(light.sunDirection, light.sunlight[0], altitude) ||
@@ -701,8 +815,8 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
             ) &&
             (!overhead || overhead.sample !== undefined));
         this.world.setShadowSampling(
-          this.lighting ? this.shadows.sample : undefined,
-          this.lighting ? this.distantShadows?.sample : undefined,
+          this.lighting && scheduleShadows ? this.shadows.sample : undefined,
+          this.lighting && scheduleShadows ? distant?.sample : undefined,
           this.lighting && scheduleShadows ? detail?.sample : undefined,
           this.lighting && scheduleShadows ? overhead?.sample : undefined,
           shadowSamplesComplete,
@@ -743,16 +857,16 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
             camera,
             this.world.terrainStreamingDebugView()?.pages ?? [],
           );
-        chunks = result.draws;
-        textured = result.textured;
-        groundDraws = result.groundDraws;
-        detailDraws = result.detailDraws;
-        navigationDraws = result.navigationDraws;
-        roadDraws = result.roadDraws;
-        roadDecals = result.roadDecals;
-        settling = result.settling;
-        vegetationDraws = result.vegetationDraws;
-        terrainDraws = result.terrainDraws;
+        if (paced) {
+          const finished = performance.now();
+          preview.selectionBudget.record(
+            finished - selectionStarted,
+            preview.geometryUploadBytes + preview.textureUploadBytes,
+            finished,
+          );
+        }
+        this.lastFrameStats = result;
+        if (result.settling) this.draw();
         const delay = Math.min(
           distantDelay ?? Infinity,
           shadowDelay ?? Infinity,
@@ -771,7 +885,7 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
             },
             Number.isFinite(delay) ? delay + 1 : 135,
           );
-        this.animateWater(result.animateWater, now, waterTick && !sceneChanged);
+        if (!paced) this.animateWater(result.animateWater, now, waterTick && !sceneChanged);
         if (result.textureDelay === undefined) {
           if (this.texturePlanTimer) clearTimeout(this.texturePlanTimer);
           this.texturePlanTimer = 0;
@@ -796,11 +910,25 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
       if (timed) this.frameBudget?.end();
       this.hud?.fps.frame(now);
     }
-    if (settling) this.draw();
-    if (moving && now < this.nextHud) return;
+    this.publishFrameHud(now, moving);
+  },
+
+  publishFrameHud(now, throttle) {
+    if (throttle && now < this.nextHud) return;
     this.nextHud = now + 100;
     this.drawHud();
     this.paintTerrainDebug();
+    const {
+      draws: chunks = 0,
+      textured,
+      roadDraws,
+      roadDecals,
+      vegetationDraws,
+      terrainDraws,
+      groundDraws,
+      detailDraws,
+      navigationDraws,
+    } = this.lastFrameStats ?? {};
     const [ox, oy, oz] = this.mesh.origin;
     const status =
       this.world && !this.hasFloor && !this.flying && !this.airborne

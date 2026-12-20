@@ -220,9 +220,11 @@ export type StreetChunk = StreetMesh & {
   visualOnly?: true;
   foregroundPreview?: true;
   overview?: true;
+  coarseCoast?: StreetChunk;
   aggregate?: true;
   indexedTerrain?: "supplement" | "replacement";
   terrainIndexBounds?: Uint32Array<ArrayBuffer>;
+  localGeometry?: import("../streaming/street-local-geometry").StreetLocalGeometry;
   textureDemand?: import("../streaming/street-texture-demand").StreetTextureDemand;
   appearance?: Appearance;
   normals?: Int16Array<ArrayBuffer>;
@@ -241,6 +243,8 @@ export type StreetChunk = StreetMesh & {
     ids?: string[];
     affine?: true;
     tiles?: InstanceTile[];
+    // Transfer representation of tiles, consumed before scene installation.
+    tileData?: Float64Array<ArrayBuffer>;
     ordinals?: Uint16Array<ArrayBuffer>;
     tintSelectors?: Uint8Array<ArrayBuffer>;
     propLayerControls?: Uint8Array<ArrayBuffer>;

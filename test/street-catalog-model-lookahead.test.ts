@@ -17,7 +17,7 @@ test("lookahead reads ahead while preserving every ordered model and range", asy
     return { offset, end, chunks: [end - offset] };
   });
   const read = (archive: Archive, ahead = false) =>
-    scanStreetSegment(archive, 0, () => true, "full", members, undefined, ahead);
+    scanStreetSegment(archive, 0, () => true, "full", members, undefined, { readAhead: ahead });
   const file = new Blob([bytes]);
   const expected = await read(new Archive("sequential", file));
   expect(expected.models.map(({ name }) => name)).toEqual(

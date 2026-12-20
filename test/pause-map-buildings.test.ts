@@ -17,13 +17,8 @@ test("pause-map entry probes follow exterior portals and the interior placement"
     [0, 3, 2],
     [0, 1, 2],
   ];
-  const definitions: StreetInterior = {
-    key: 1n,
-    name: 1,
-    bounds: [0, 0, 0, 4, 8, 3],
+  const definitions: Pick<StreetInterior, "rooms" | "portals"> = {
     rooms,
-    entities: [],
-    sets: [],
     portals: [
       { from: 0, to: 1, flags: 0, corners, entities: [] },
       { from: 1, to: 2, flags: 0, corners, entities: [] },
@@ -64,4 +59,54 @@ test("pause-map coloring applies to the complete matching building and leaves ad
       i < 4 ? pauseMapBuildingPalette.exteriorEntry : pauseMapBuildingPalette.ordinary;
     expect([...colors.subarray(i * 16 + 12, i * 16 + 16)]).toEqual([...expected, 2]);
   }
+});
+
+test("roof matching includes grid edges and keeps the first roof at equal height", () => {
+  const roof = (x: number, y: number, width: number, height: number): NativePart => ({
+    name: "buildings_std",
+    vertices: new Float32Array(
+      [x, y, height, 0, x + width, y, height, 0, x, y + width, height, 0].map((v) => v / CELL),
+    ),
+    indices: new Uint32Array([0, 1, 2]),
+    spans: [{ first: 0, count: 3 }],
+    bounds: [
+      x / CELL,
+      y / CELL,
+      height / CELL,
+      (x + width) / CELL,
+      (y + width) / CELL,
+      height / CELL,
+    ],
+  });
+  const first = roof(-128, -64, 192, 5);
+  const sameHeight = roof(-128, -64, 192, 5);
+  const adjacent = roof(64, 0, 64, 8);
+  const higher = roof(-70, -10, 48, 10);
+  const parts = [first, sameHeight, adjacent, higher];
+  const order: number[] = [];
+  const count = shadePauseMapEntries(
+    parts,
+    [
+      [64, 64, 0],
+      [-128, -128, 0],
+      [64, 0, 0],
+      [-64, 0, 0],
+      [-64, 0, 0],
+    ],
+    (part, index) => order.push(parts.indexOf(part) * 3 + index),
+  );
+  expect(count).toBe(3);
+  expect(order).toEqual([0, 1, 2, 9, 10, 11, 6, 7, 8]);
+});
+
+test("roof probes outside the part bounds stay excluded within a shared cell", () => {
+  const part: NativePart = {
+    name: "buildings_std",
+    vertices: new Float32Array([0, 0, 2, 0, 30, 0, 2, 0, 0, 30, 2, 0].map((v) => v / CELL)),
+    indices: new Uint32Array([0, 1, 2]),
+    spans: [{ first: 0, count: 3 }],
+    bounds: [0, 0, 2 / CELL, 8 / CELL, 8 / CELL, 2 / CELL],
+  };
+  expect(shadePauseMapEntries([part], [[9, -1, 0]])).toBe(0);
+  expect(shadePauseMapEntries([part], [[8, -1, 0]])).toBe(1);
 });

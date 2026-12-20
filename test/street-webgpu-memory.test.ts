@@ -11,6 +11,79 @@ import { ResidencyPressure } from "../src/explore/webgpu/street-webgpu-pressure"
 import type { StreetWebgpuPreview } from "../src/explore/webgpu/street-webgpu-preview";
 import type { StreetChunk } from "../src/explore/assets/street-mesh";
 import { StreetWebgpuTextureAdmission } from "../src/explore/webgpu/street-webgpu-texture-admission";
+import { streetWebgpuFramePacing } from "../src/explore/webgpu/street-webgpu-constants";
+import { streetWorldGeometryHot } from "../src/explore/world/street-world-geometry.hot";
+import { streetBudgets } from "../src/explore/streaming/street-capacity";
+
+test("recent meshes survive distance changes within byte, count and pressure limits", () => {
+  const { recentMeshBytes, recentMeshes } = streetWebgpuFramePacing;
+  const extra = recentMeshes + 2;
+  const total = streetBudgets.residentMeshes + extra + 1;
+  function trim(bytes: number, geometryBytes = Infinity, failures = 0) {
+    const chunks = Array.from({ length: total }, (_, i) => ({ mesh: { id: String(i) } }));
+    const geometry = new Map(chunks.map(({ mesh }) => [mesh, { bytes }]));
+    const cache = new Map(chunks.map((chunk, frame) => [chunk, { frame }]));
+    const state = {
+      webgpuPreview: {
+        pacedWorker: true,
+        geometry,
+        residency: { geometryBytes },
+        pressure: { failures },
+      },
+      frame: total - 1,
+      meshBytes: 0,
+      cache,
+      release() {},
+    };
+    streetWorldGeometryHot.trimMeshCache.call(state, 1, 0);
+    expect(cache.has(chunks.at(-1)!)).toBeTrue();
+    expect(cache.has(chunks[0])).toBeFalse();
+    return [...cache.keys()].map(({ mesh }) => Number(mesh.id));
+  }
+  expect(trim(1)[0]).toBe(extra - recentMeshes);
+  expect(trim(recentMeshBytes)[0]).toBe(extra - 1);
+  expect(trim(recentMeshBytes + 1)[0]).toBe(extra);
+  expect(trim(1, recentMeshBytes)[0]).toBe(extra);
+  expect(trim(1, Infinity, 1)[0]).toBe(extra);
+});
+
+test("retired scene resources stay valid until release and invalidate the scene at the byte limit", () => {
+  let destroyed = 0;
+  const device = {
+    createTexture() {},
+    createBuffer({ size }: GPUBufferDescriptor) {
+      return {
+        size,
+        destroy() {
+          destroyed++;
+        },
+      };
+    },
+  } as unknown as GPUDevice;
+  ExploreMemory.install(device);
+  const live = exploreMemory(device)!;
+  const retire = (size: number) => {
+    const buffer = device.createBuffer({ size, usage: 1 });
+    buffer.destroy();
+    buffer.destroy();
+  };
+  live.retainScene();
+  retire(512);
+  expect(destroyed).toBe(0);
+  expect(live.total).toBe(512);
+  live.releaseScene();
+  live.releaseScene();
+  expect(destroyed).toBe(1);
+  expect(live.total).toBe(0);
+  live.retainScene();
+  retire(512);
+  retire(streetWebgpuFramePacing.maximumRetiredBytes);
+  expect(live.sceneRetained).toBeFalse();
+  expect(destroyed).toBe(3);
+  expect(live.total).toBe(0);
+  retire(32);
+  expect(destroyed).toBe(4);
+});
 
 test("memory counts compressed mip tails, array layers, 3D mips and multisampled targets", () => {
   const info = {
@@ -104,6 +177,68 @@ test("unconfirmed packing buffers never escape, including a late failure after a
   await settle();
   expect([destroyed, wakes, admission.pending]).toEqual([4, 2, 0]);
 });
+test("large uploads yield between slices and publish only after aligned indices and lanes are ready", async () => {
+  const size = streetWebgpuFramePacing.meshTransferSliceBytes;
+  const writes: number[] = [];
+  const buffers: Uint8Array[] = [];
+  let destroyed = 0;
+  const mesh = {} as StreetChunk;
+  const device = {
+    pushErrorScope() {},
+    popErrorScope: async () => null,
+    createBuffer({ size }: GPUBufferDescriptor) {
+      const data = new Uint8Array(size);
+      buffers.push(data);
+      return {
+        data,
+        destroy() {
+          destroyed++;
+        },
+      };
+    },
+    queue: {
+      writeBuffer(
+        target: { data: Uint8Array },
+        offset: number,
+        source: ArrayBuffer | Uint8Array,
+        start?: number,
+        length?: number,
+      ) {
+        const bytes = source instanceof Uint8Array ? source : new Uint8Array(source, start, length);
+        writes.push(bytes.byteLength);
+        target.data.set(bytes, offset);
+      },
+    },
+  } as unknown as GPUDevice;
+  const descriptors = [
+    { size: size + 8, usage: 1 },
+    { size: 8, usage: 1 },
+  ];
+  const input = new Uint8Array(size + 9).fill(23);
+  const requests = [
+    { buffer: 0, lanes: [undefined, input.subarray(4, size + 5), new Uint8Array([9, 8])] },
+    { buffer: 1, lanes: [new Uint16Array([2, 3, 4])] },
+  ];
+  const ready = Promise.withResolvers<void>();
+  const gate = new GeometryAdmission(device, async () => false, ready.resolve, ready.reject);
+  expect(gate.take(mesh, 1, descriptors, requests)).toBeNull();
+  expect(writes).toHaveLength(0);
+  await ready.promise;
+  expect(gate.pending).toBe(size + 16);
+  expect(writes).toEqual([size, 4, 4, 4, 4]);
+  expect([...buffers[0].slice(size - 1)]).toEqual([23, 23, 0, 0, 0, 9, 8, 0, 0]);
+  expect([...new Uint16Array(buffers[1].buffer)]).toEqual([2, 3, 4, 0]);
+  expect(gate.take(mesh, 2, descriptors, requests)?.length).toBe(2);
+  expect(gate.pending).toBe(0);
+  expect(destroyed).toBe(0);
+  expect(gate.take(mesh, 3, descriptors, requests)).toBeNull();
+  await Promise.resolve();
+  gate.dispose();
+  await settle();
+  expect(destroyed).toBe(2);
+  expect(writes).toHaveLength(5);
+});
+
 test("pressure protects this frame and frees the farthest inactive mesh before touching textures", async () => {
   const mesh = (x: number) => ({ origin: [x, 0, 0], bounds: [0, 0, 0, 1, 1, 1] });
   const near = mesh(1),

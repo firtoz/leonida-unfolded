@@ -152,6 +152,30 @@ class SceneDraw {
 
 const emptyDraw = new SceneDraw();
 
+// Stencil is dynamic render pass state. Keep its changes in draw order,
+// including the reset when the opaque pass resumes after a depth sample.
+export class StreetRecordedPass {
+  private readonly groups: { reference: number; bundles: GPURenderBundle[] }[] = [];
+
+  get empty() {
+    return this.groups.length === 0;
+  }
+
+  append(reference: number, bundles: GPURenderBundle[]) {
+    const last = this.groups.at(-1);
+    if (last?.reference === reference) last.bundles.push(...bundles);
+    else this.groups.push({ reference, bundles: bundles.slice() });
+  }
+
+  draw(pass: GPURenderPassEncoder) {
+    for (const group of this.groups) {
+      pass.setStencilReference(group.reference);
+      pass.executeBundles(group.bundles);
+    }
+    pass.end();
+  }
+}
+
 class SceneRun {
   readonly draws: SceneDraw[] = [];
   bundle?: GPURenderBundle;
@@ -209,13 +233,19 @@ export class StreetSceneBundles implements StreetScenePass {
   }
 
   private selection?: StreetOpaqueSelection;
+  private recording?: StreetRecordedPass;
 
   get selectsOpaque() {
     return Boolean(this.selection);
   }
 
-  begin(pass: GPURenderPassEncoder, selection?: StreetOpaqueSelection) {
+  begin(
+    pass: GPURenderPassEncoder,
+    selection?: StreetOpaqueSelection,
+    recording?: StreetRecordedPass,
+  ) {
     this.selection = selection;
+    this.recording = recording;
     this.pass = pass;
     this.frame++;
     this.reference = 0;
@@ -308,7 +338,10 @@ export class StreetSceneBundles implements StreetScenePass {
       const candidate = this.runs.get(indices);
       if (
         !this.current ||
-        this.drawIndex >= streetWebgpuSceneBundle.targetDraws ||
+        this.drawIndex >=
+          (this.recording
+            ? streetWebgpuSceneBundle.retainedDraws
+            : streetWebgpuSceneBundle.targetDraws) ||
         (candidate && candidate.draws.length >= streetWebgpuSceneBundle.minimumDraws)
       ) {
         if (this.current) this.flush();
@@ -330,6 +363,13 @@ export class StreetSceneBundles implements StreetScenePass {
     const pass = this.pass!;
     // The sky pass supplies its own bindings after the final opaque block.
     this.state.block = undefined;
+    if (this.recording) {
+      const encoder = this.device.createRenderBundleEncoder(this.descriptor);
+      encoder.setPipeline(this.state.pipeline!);
+      encoder.setBindGroup(0, this.state.camera!);
+      encoder.draw(count);
+      this.recording.append(this.reference, [encoder.finish()]);
+    }
     this.state.bind(pass, this.previous);
     pass.draw(count);
     this.previous = undefined;
@@ -340,19 +380,17 @@ export class StreetSceneBundles implements StreetScenePass {
     const run = this.current!;
     const length = this.drawIndex;
     const pass = this.pass!;
-    // Submit changed or short runs directly. Only record a bundle once
-    // the same commands have been observed in successive passes.
-    if (
-      this.changed ||
-      length !== run.draws.length ||
-      length < streetWebgpuSceneBundle.minimumDraws
-    ) {
+    // A retained pass must include short and changed runs on its first
+    // frame. Otherwise wait for a second identical use before recording.
+    const changed = this.changed || length !== run.draws.length;
+    if (!this.recording && (changed || length < streetWebgpuSceneBundle.minimumDraws)) {
       this.submit();
       run.draws.length = length;
       run.bundle = undefined;
       this.previous = run.encode(pass, this.previous);
     } else {
-      if (!run.bundle) {
+      if (!run.bundle || changed) {
+        run.draws.length = length;
         const encoder = this.device.createRenderBundleEncoder(this.descriptor);
         run.encode(encoder);
         run.bundle = encoder.finish();
@@ -367,6 +405,7 @@ export class StreetSceneBundles implements StreetScenePass {
   private submit() {
     if (this.pending.length) {
       // Executing bundles clears the native pipeline and resource bindings.
+      this.recording?.append(this.reference, this.pending);
       this.pass!.executeBundles(this.pending);
       this.pending.length = 0;
       this.previous = undefined;
@@ -383,6 +422,7 @@ export class StreetSceneBundles implements StreetScenePass {
     this.pass!.end();
     this.selection?.finish();
     this.selection = undefined;
+    this.recording = undefined;
     this.pass = undefined;
     this.previous = undefined;
     this.priorIndices = undefined;

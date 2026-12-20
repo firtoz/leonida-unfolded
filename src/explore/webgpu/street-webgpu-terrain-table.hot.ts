@@ -1,5 +1,5 @@
 import type { StreetChunk } from "../assets/street-mesh";
-import { terrainIndexExtent } from "../terrain/street-terrain-index-bounds";
+import { terrainRangeExtent } from "./street-webgpu-terrain-indices.hot";
 import { terrainIndexStorageUsage } from "./street-webgpu-terrain-scatter";
 import {
   streetWebgpuAtlasOriginFloats,
@@ -58,24 +58,6 @@ function textureExtent(bank: Bank, mip: number) {
   return [bank.width, bank.height].map(
     (size) => Math.ceil(Math.max(1, size >> mip) / block) * block,
   );
-}
-
-const rangeExtents = new WeakMap<
-  StreetChunk,
-  Map<number, { count: number; low: number; high: number }>
->();
-
-function terrainRangeExtent({ mesh, first, count }: TerrainTableInput) {
-  let extents = rangeExtents.get(mesh);
-  if (!extents) rangeExtents.set(mesh, (extents = new Map()));
-  const cached = extents.get(first);
-  if (cached?.count === count) return cached;
-  const extent = {
-    count,
-    ...terrainIndexExtent(mesh.indices, first, count, mesh.terrainIndexBounds),
-  };
-  extents.set(first, extent);
-  return extent;
 }
 
 export function sameTerrainTableInput(a: TerrainTableInput, b: TerrainTableInput) {
@@ -212,7 +194,7 @@ export function planTerrainTable(
       materialBlocks.set(key, block);
       blocks.push(block);
     }
-    const extent = terrainRangeExtent(input);
+    const extent = terrainRangeExtent(input.mesh, input);
     block.low = Math.min(block.low, extent.low);
     block.high = Math.max(block.high, extent.high);
     draws.push({ input, block });
@@ -448,7 +430,7 @@ export function terrainTableIndexBlocks(
       input.singleSided,
     );
     if (!block || block.input.mesh !== input.mesh || block.input.road !== input.road) return;
-    const { low, high } = terrainRangeExtent(input);
+    const { low, high } = terrainRangeExtent(input.mesh, input);
     if (low < block.low || high > block.high) return;
     selected.push(block);
     next += input.count;

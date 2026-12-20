@@ -18,6 +18,16 @@ export const plantLevelSettings = {
   fadeByteMaximum: 255,
 } as const;
 
+// Keep the authored instance set. Smaller groups let WebGPU reject expensive
+// offscreen trees and rocks without splitting lightweight atlas batches.
+export const vegetationTileMeters = {
+  grass: 8,
+  distantGrass: 24,
+  woody: 32,
+  detailedWoody: 6,
+} as const;
+export const detailedWoodyMinimumIndices = 600;
+
 // One workgroup classifies a batch and packs its levels in source order.
 // The resident and compact affine buffers are each bounded to 8 MiB.
 export const plantLevelSelection = {

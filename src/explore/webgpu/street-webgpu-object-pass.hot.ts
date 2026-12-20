@@ -63,13 +63,33 @@ import type {
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
 
 // Staged once per draw. Each resident buffer keeps its own last upload.
+// Preserve the original index buffer and material spans. Adjacent covered
+// triangles naturally form a single gap, including at a span boundary.
+function drawExposedSkyline(
+  pass: Pick<StreetScenePass, "drawIndexed">,
+  first: number,
+  count: number,
+  instance: number,
+  covered: readonly number[],
+) {
+  const end = first + count;
+  let start = first;
+  for (const at of covered) {
+    if (at >= end) break;
+    if (at < start) continue;
+    if (at > start) pass.drawIndexed(at - start, 1, start, 0, instance);
+    start = at + 3;
+  }
+  if (start < end) pass.drawIndexed(end - start, 1, start, 0, instance);
+}
+
 const canopyValues = new Float32Array(streetCanopyParameterFloats);
 function sameCanopyValues(previous: Float32Array) {
   for (let i = 0; i < canopyValues.length; i++) if (previous[i] !== canopyValues[i]) return false;
   return true;
 }
 
-type FoliageEdgeCapture = { paint?: (stage: FoliageEdgePass) => void };
+type FoliageEdgeCapture = { paint?: (stage: FoliageEdgePass) => void; cutout?: boolean };
 
 // The core and translucent edge use the same resolved input for this frame.
 // Keep the bindings and instance selection, but fetch the current render pass
@@ -96,7 +116,9 @@ function resolvedFoliageEdge(
     const pass = preview.pass;
     if (!pass) return;
     preview.bindInteriorClip(pass, 0);
-    preview.bindDrawGeometry(pass, preview.foliageEdgePipeline(pipeline, stage), geometry);
+    const variant = preview.foliageEdgePipeline(pipeline, stage);
+    if (!variant) return;
+    preview.bindDrawGeometry(pass, variant, geometry);
     preview.bindAuxiliaryVertexBuffer(pass, 1, buffer);
     if (tangents) preview.bindAuxiliaryVertexBuffer(pass, 2, tangents);
     if (tint) preview.bindAuxiliaryVertexBuffer(pass, tangents ? 3 : 2, tint);
@@ -1022,13 +1044,32 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
           ? this.decalColorGroup(material, alternate, subtleWear)
           : material.group;
     if (coverageWrite) base = this.bridgeCoveragePipeline(base, coverageWrite);
-    const pipeline = usesTable
+    if (!base) return false;
+    let pipeline = usesTable
       ? bindless!.pipelines[Number(singleSided)]
       : this.portalIndex
         ? this.portalPipeline(base)
         : foliagePass !== streetWebgpuFoliageEdgePass.cutout
           ? this.foliageEdgePipeline(base, foliagePass)
           : base;
+    if (
+      edge &&
+      foliagePass === streetWebgpuFoliageEdgePass.core &&
+      this.streamedPipelines?.onReady
+    ) {
+      // Keep the opaque alpha test until the matching color and depth
+      // variants are resident, so a blade never loses just its edge.
+      const color = this.foliageEdgePipeline(base, streetWebgpuFoliageEdgePass.edge);
+      const history =
+        this.quality.antialiasing === "temporal"
+          ? this.foliageEdgePipeline(base, streetWebgpuFoliageEdgePass.historyDepth)
+          : base;
+      if (!pipeline || !color || !history) {
+        pipeline = base;
+        edge.cutout = true;
+      }
+    }
+    if (!pipeline) return false;
     const packedIndices =
       terrainRanges &&
       this.packTerrainIndices(
@@ -1162,7 +1203,13 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
         poses && prop?.ranges && !packedPoses && !plant ? prop.ranges.length : 1;
     }
     if (poses) {
-      if (edge && instances.affine && !this.meshDebugDraws && !this.inspection?.active) {
+      if (
+        edge &&
+        !edge.cutout &&
+        instances.affine &&
+        !this.meshDebugDraws &&
+        !this.inspection?.active
+      ) {
         edge.paint = resolvedFoliageEdge(
           this,
           base,
@@ -1198,7 +1245,9 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       pass.drawIndexed(count, 1, 0, 0, atlasIndex);
       pass.setIndexBuffer(geometry.indices, geometry.indexFormat);
     } else {
-      pass.drawIndexed(count, 1, first, 0, slot ?? atlasIndex);
+      if (skyline?.coveredTriangles)
+        drawExposedSkyline(pass, first, count, slot ?? atlasIndex, skyline.coveredTriangles);
+      else pass.drawIndexed(count, 1, first, 0, slot ?? atlasIndex);
       if (
         this.solidFrame &&
         !mesh.instances &&
@@ -1565,6 +1614,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
         : undefined;
     const basePipeline = indirect || remap ? this.canopyRemap!.pipeline : this.canopyPipeline;
     const pipeline = this.portalIndex ? this.portalPipeline(basePipeline) : basePipeline;
+    if (!pipeline) return false;
     if (this.pipeline !== pipeline) {
       pass.setPipeline(pipeline);
       this.pipeline = pipeline;
@@ -1775,6 +1825,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       )
     )
       return false;
+    if (edge.cutout) return true;
 
     const { bounds, origin } = mesh;
     const eye = frame.camera.eye;

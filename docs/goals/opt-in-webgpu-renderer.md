@@ -9,6 +9,7 @@ Explore defaults to **Auto**. It selects WebGPU when the browser provides a hard
 - [Renderer and material coverage](webgpu/initial-renderer.md)
 - [Scene ownership and visibility](webgpu/native-scene-and-visibility.md)
 - [Streaming and GPU preparation](webgpu/streaming-and-compute.md)
+- [Interactive worker frame pacing and regression checks](webgpu/frame-pacing.md)
 - [Neptune visual replay](webgpu/neptune-fidelity.md)
 - [Road and shadow replay methodology](webgpu/road-and-shadow-replays.md)
 - [Reference matching and impostors](webgpu/visual-matching-and-impostors.md)

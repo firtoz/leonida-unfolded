@@ -666,6 +666,10 @@ function stopNativeMapWorker() {
 function setPauseMapHidden(hidden: boolean) {
   board?.setSuspended(hidden);
   terrain?.setSuspended(hidden);
+  if (!hidden && board && workspace.hidden && fpsInputReady) {
+    workspace.hidden = false;
+    fitMap();
+  }
   if (hidden) {
     images?.startFrame();
     requestRoofs(null);
@@ -978,8 +982,11 @@ function handle(event: Event) {
         if (typeof n === "number" && Number.isFinite(n))
           board.opacity[name] = Math.min(100, Math.max(0, n));
       }
+      const link = linkedView && files["levels.rpf"] && fpsInputReady ? linkedView : null;
+      if (link) mapXYZ.value = exploreParameters.get("view")!;
+      const direct = link && readStreetDestination(mapXYZ);
       landing.hidden = true;
-      workspace.hidden = false;
+      workspace.hidden = Boolean(direct);
       setSidebarOpen(sidebarPreferences.open ?? !compactMap.matches);
       initializeLayers();
       updateWarnings();
@@ -988,17 +995,19 @@ function handle(event: Event) {
       get("counts").textContent = "Satellite tiles load on demand";
       get("progress-panel").hidden = true;
       if (board.opacity.native) raisePauseMap();
+      if (link && direct) {
+        // Keep the CPU map data for Explore imagery, but leave layout,
+        // shader creation and map buffer uploads until the first map visit.
+        pendingSnapshot = null;
+        openLinkedStreet(link);
+        break;
+      }
       fitMap();
       syncProjection();
       canvas.focus({ preventScroll: true });
       if (files["levels.rpf"]) startStreetWorker();
-      if (linkedView && files["levels.rpf"] && fpsInputReady) {
-        mapXYZ.value = exploreParameters.get("view")!;
-        if (readStreetDestination(mapXYZ)) {
-          pendingSnapshot = null;
-          openLinkedStreet(linkedView);
-        } else notice("The linked Explore view is outside this map.");
-      } else if (import.meta.hot) restoreViewer();
+      if (link) notice("The linked Explore view is outside this map.");
+      else if (import.meta.hot) restoreViewer();
       break;
     }
     case "imageryReady": {
@@ -1162,6 +1171,13 @@ function handle(event: Event) {
     case "streetCloudAssets":
       streetCloudAssets = event.assets;
       street?.setNativeClouds(event.assets);
+      break;
+    case "streetWaterSample":
+      if (street && streetStatusIsWebgpu) street.sampleWaterTiles(event.port);
+      else {
+        event.port.postMessage(undefined);
+        event.port.close();
+      }
       break;
     case "streetWaterOptics":
       streetWaterOptics = event.optics;
@@ -1758,7 +1774,6 @@ function syncProjection(force = false) {
   if (!board || streetDialog.open) return;
   const tilt = Number(terrainTilt.value),
     native = Boolean(board.opacity.native);
-  pauseMapBuildingLegend.hidden = !(native && nativeReady && nativeScene?.entryBuildings);
   const projected = force || raised || tilt > 0 || Boolean(terrain?.angle) || native;
   if (projected) {
     if (!terrain) {
@@ -1812,6 +1827,7 @@ function syncProjection(force = false) {
     board.x = terrain.center[0] - canvas.clientWidth / (2 * board.scale);
     board.y = terrain.center[1] - canvas.clientHeight / (2 * board.scale);
   }
+  pauseMapBuildingLegend.hidden = !(native && nativeReady && nativeScene?.entryBuildings);
   board.projected = projected;
   terrainCanvas.hidden = !projected;
   canvas.classList.toggle("projected", projected);
@@ -2645,6 +2661,7 @@ function streetViewSource(
         known,
         karst: karstYaw !== undefined ? true : undefined,
         screenStreaming: native ? true : undefined,
+        renderOrigin: native && worldEntry ? worldEntry : undefined,
         oceanLevelMeters: native ? oceanLevelMeters : undefined,
         preferReadyGeometry: readyGeometryToggle.checked ? true : undefined,
         garageStreaming: native && rendererReview.garageStreaming ? true : undefined,
@@ -3126,7 +3143,7 @@ function startStreetView(
 }
 
 async function openStreetWebgpuPreview(
-  destination: StreetDestination | undefined,
+  destination: StreetEntry | undefined,
   attempt: number,
   automatic: boolean,
 ) {
@@ -3204,6 +3221,8 @@ async function openStreetWebgpuPreview(
     worldEntry &&
     karstYaw === undefined
   ) {
+    if (!destination?.frameSize && !rendererReview.active)
+      send({ kind: "streetPrepareWorld", entry: [worldEntry[0], worldEntry[1]] });
     const onStartup = startup.begin("Render worker", {
       label: "Starting the render worker",
       detail: "Loading the WebGPU renderer",
@@ -3851,6 +3870,7 @@ function updateStreetLighting() {
       nativeClouds: street.supportsNativeClouds ? true : undefined,
       plantMotion: streetStatusIsWebgpu ? true : undefined,
       terrainNoise: streetStatusIsWebgpu ? true : undefined,
+      sampleWaterTiles: streetStatusIsWebgpu ? true : undefined,
     });
   }
 }

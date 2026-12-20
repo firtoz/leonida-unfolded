@@ -57,7 +57,7 @@ export function skylineMastPlan(assets: StreetAsset[], point: readonly number[])
               !part.id ||
               !part.placement ||
               !aligned(part.placement.position, pivot) ||
-              !/_crane_tower_(?:base|section|collar)_\w+$/i.test(part.name)
+              !mast.support.test(part.name)
             )
               return [];
             const b = structureBounds(part);

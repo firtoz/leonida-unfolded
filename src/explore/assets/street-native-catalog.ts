@@ -11,6 +11,7 @@ import {
   streetAsset,
   type IndexedPlacement,
 } from "../index/street-index-placement";
+import { StreetCatalogMapWindow } from "./street-catalog-map-window";
 import { StreetRpf9, type StreetArchiveMember } from "./street-rpf9";
 import { structureBounds, type StreetAsset, type StreetChunk } from "./street-mesh";
 import type {
@@ -72,6 +73,7 @@ import { decodeStaticCollision } from "../world/street-collision";
 import { pauseMapEntries, type PauseMapEntry } from "../../map/pause-map-buildings";
 import { streetWorkerActivityTrace } from "../inspection/street-pipeline-trace";
 import {
+  streetFlightPreview,
   streetGeometryStreaming,
   streetSkylineMasts,
 } from "../streaming/street-streaming-constants";
@@ -86,7 +88,8 @@ function handoffCollisionMember(member: StreetArchiveMember): StreetArchiveMembe
   return { type, offset, end, mountBase, collisionBounds, systemBytes, chunks, pageChunks };
 }
 
-const catalogMemberTypes: ReadonlySet<number> = new Set([2, 3, 4, 6, 0x0b, 0x49, 0x4a]);
+const pauseMapMemberTypes: ReadonlySet<number> = new Set([0x49, 0x4a]);
+const catalogMemberTypes: ReadonlySet<number> = new Set([2, 3, 4, 6, 0x0b, ...pauseMapMemberTypes]);
 const packedImpostorDrawableKey = BigInt("0x" + drawableNameKey("ip_slod_imposter"));
 const nativeGroundCover = /^veg_(?:hedge|debris)_.*(?<!_uw)(?<!_water)(?<!_imposter)$/i;
 // Floating leaf batches have ordinary cutout geometry at their authored water-surface pivots.
@@ -117,6 +120,7 @@ export type NativeCatalogQuery = {
   radius: number;
   altitude?: number;
   wide?: true;
+  flightPreview?: true;
 };
 export type NativeCatalogCancel = { catalog: "cancel" };
 export type NativeCatalogCancelNear = { catalog: "cancelNear"; id: number };
@@ -279,6 +283,7 @@ export class StreetNativeCatalog {
   private registrationCollision?: StreetArchiveMember[];
   private readonly collisionIds = new Map<number, string[]>();
   private readonly maps: StreetArchiveMember[] = [];
+  private readonly nearbyMaps = new StreetCatalogMapWindow(this.maps);
   private readonly drawables = new Map<bigint, StreetArchiveMember[]>();
   private readonly canopyDrawables = new Map<bigint, StreetArchiveMember>();
   private readonly canopyModels = new Map<bigint, VegetationModel>();
@@ -339,7 +344,7 @@ export class StreetNativeCatalog {
     return readNativeTerrainMaterial(this.directory, mounts.values(), name);
   }
 
-  private async register() {
+  private async register(types = catalogMemberTypes, active?: () => boolean) {
     const common = this.common && new Archive("common.rpf", this.common, this.readArchive);
     const mounts = common ? [...(await this.directory.levelMounts(common)).mounts.values()] : [];
     const canopyMount = mounts.find(
@@ -350,7 +355,7 @@ export class StreetNativeCatalog {
     const collisionSources = this.registrationCollision;
     for await (const members of this.directory.catalogMembers(
       common,
-      catalogMemberTypes,
+      types,
       collisionSources
         ? (mount, members) => {
             if (worldCollisionMount(mount))
@@ -360,6 +365,7 @@ export class StreetNativeCatalog {
           }
         : undefined,
     )) {
+      if (active && !active()) return;
       for (const member of members) {
         if (member.type === 0x49 && (member.entityBounds || member.streamingBounds))
           this.maps.push(member);
@@ -516,11 +522,12 @@ export class StreetNativeCatalog {
     radius: number,
     active: () => boolean,
     includeAffineCanopies = true,
+    flightPreview = false,
   ) {
     const began = performance.now();
     await this.prepare();
     const registrationMs = performance.now() - began;
-    const scenes = this.maps.filter((member) => {
+    const scenes = this.nearbyMaps.filter(point, radius, (member) => {
       const box = member.entityBounds ?? member.streamingBounds!;
       return vegetationDistance(...point, box[0], box[1], box[3], box[4]) <= radius;
     });
@@ -550,12 +557,79 @@ export class StreetNativeCatalog {
       direct,
       active,
     );
-    const [result, props] = await Promise.all([
+    // Reuse the near query's completed map reads. The full placement pass
+    // still owns the wider area and may take several seconds to catch up.
+    const preview =
+      flightPreview && radius === streetGeometryStreaming.nearbyCatalogRadius
+        ? direct.then(() => this.flightStructures(point, active)).catch(() => [])
+        : undefined;
+    const [result, props, shells] = await Promise.all([
       direct,
       endCanopies ? canopies.finally(endCanopies) : canopies,
+      preview,
     ]);
+    if (shells?.length && active()) result.assets.push(...shells);
     if (props.length) result.assets.push(...props);
     return { ...result, bytes: this.archive.bytesRead - before, registrationMs };
+  }
+
+  private async flightStructures(point: readonly [number, number], active: () => boolean) {
+    if (!active()) return [];
+    const { structureRadius, nearbyCatalogRadius } = streetGeometryStreaming;
+    const {
+      mapClass,
+      maximumMaps,
+      districtRadius,
+      minimumDistrictSpan,
+      firstLevel,
+      firstLevelChildren,
+      waterSector,
+    } = streetFlightPreview;
+    const distanceToMap = (map: StreetArchiveMember) => {
+      const box = map.entityBounds ?? map.streamingBounds;
+      return box ? vegetationDistance(...point, box[0], box[1], box[3], box[4]) : Infinity;
+    };
+    const maps = this.nearbyMaps.filter(point, districtRadius, (map) => {
+      if (map.mapClass !== mapClass) return false;
+      const box = map.entityBounds ?? map.streamingBounds;
+      if (!box) return false;
+      const distance = distanceToMap(map);
+      return (
+        distance <= structureRadius ||
+        (distance <= districtRadius &&
+          Math.max(box[3] - box[0], box[4] - box[1]) >= minimumDistrictSpan)
+      );
+    });
+    if (!maps.length) return [];
+    if (maps.length > maximumMaps) maps.sort((a, b) => distanceToMap(a) - distanceToMap(b));
+    const { assets } = await this.resolve(
+      maps.slice(0, maximumMaps),
+      (row) => {
+        const lod = row.placementLod;
+        if (
+          !lod ||
+          lod.level < firstLevel ||
+          (lod.level === firstLevel && lod.children > firstLevelChildren)
+        )
+          return false;
+        const [x, y] = row.placement.position;
+        const distance = Math.hypot(x - point[0], y - point[1]);
+        return (
+          distance > nearbyCatalogRadius &&
+          distance <= (lod.level > firstLevel ? districtRadius : structureRadius)
+        );
+      },
+      active,
+      districtRadius,
+      this.drawables,
+      this.packs,
+      false,
+      true,
+    );
+    return assets.filter(
+      (asset) =>
+        asset.kind === "skyline" || (asset.kind === "water" && waterSector.test(asset.name)),
+    );
   }
 
   async streamForeground(
@@ -801,23 +875,59 @@ export class StreetNativeCatalog {
     return active() ? assets : [];
   }
 
-  async queryPauseMapEntries(active: () => boolean): Promise<PauseMapEntry[]> {
-    await this.prepare();
+  // Keep the partial index private. Explore still needs a complete catalog
+  // with drawable aliases, spatial members and collision information.
+  static async queryPauseMapEntries(
+    file: Blob,
+    executable: Blob,
+    common: Blob,
+    active: () => boolean,
+  ): Promise<PauseMapEntry[]> {
     if (!active()) return [];
-    // Entry coloring only needs portal metadata. Leave room geometry, props,
-    // and collision to the street viewer's local interior queries.
+    const catalog = new StreetNativeCatalog(file, executable, common);
+    await catalog.register(pauseMapMemberTypes, active);
+    return catalog.readPauseMapEntries(active);
+  }
+
+  private async readPauseMapEntries(active: () => boolean): Promise<PauseMapEntry[]> {
+    if (!active()) return [];
+    // Only a declared pack can refer to an interior in another mount. Resolve
+    // pack order later, for maps that actually contain interior instances.
+    const names = new Set<number>();
+    for (const base of this.interiorMounts)
+      for (const name of this.packs.get(base)?.keys() ?? []) names.add(name);
     const candidates = this.maps.filter(
       (map) =>
         map.interiorSpatial ||
         this.interiorMounts.has(map.mountBase) ||
-        this.interiorPacksFor(map).some((pack) => this.interiorMounts.has(pack.mountBase)),
+        (map.archetypePack && names.has(map.archetypePack)) ||
+        map.archetypeDependencies?.some((name) => names.has(name)),
     );
+    this.maps.length = 0;
     const maps = new Map(candidates.map((map) => [map.offset, map]));
     const placements = new Map<number, StreetInteriorInstance[]>();
-    await this.directory.readMembers(candidates, "sample", active, (pages, data) => {
-      const instances = readStreetInteriorInstances(data);
-      if (instances.length) placements.set(pages[0][0], instances);
-    });
+    await this.directory.readMembers(
+      candidates,
+      "sample",
+      active,
+      (pages, data) => {
+        const instances = readStreetInteriorInstances(data);
+        if (instances.length) placements.set(pages[0][0], instances);
+      },
+      { readAhead: true, nativeInflate: true },
+    );
+    return this.projectPauseMapEntries(maps, placements, active);
+  }
+
+  private async projectPauseMapEntries(
+    maps: ReadonlyMap<number, StreetArchiveMember>,
+    placements: ReadonlyMap<number, StreetInteriorInstance[]>,
+    active: () => boolean,
+  ): Promise<PauseMapEntry[]> {
+    // Keep the full parser's validation, but let the many object placements and
+    // entity sets go as soon as each pack has supplied its entrance geometry.
+    type Entrance = Pick<StreetInterior, "key" | "name" | "rooms" | "portals">;
+    const entrances = new Map<number, Entrance[]>();
     const entries: PauseMapEntry[] = [];
     for (const [offset, instances] of placements) {
       const map = maps.get(offset);
@@ -826,7 +936,13 @@ export class StreetNativeCatalog {
       for (const instance of instances)
         for (const pack of packs) {
           if (!active()) return [];
-          const definition = (await this.loadInteriorPack(pack)).find(
+          let list = entrances.get(pack.offset);
+          if (!list) {
+            const rows = await this.readInteriorPack(pack, "entrances");
+            list = rows.map(({ key, name, rooms, portals }) => ({ key, name, rooms, portals }));
+            entrances.set(pack.offset, list);
+          }
+          const definition = list.find(
             (row) => row.key === instance.key && row.name === instance.hash,
           );
           if (!definition) continue;
@@ -844,7 +960,9 @@ export class StreetNativeCatalog {
   ) {
     await this.prepare();
     const before = this.archive.bytesRead;
-    const scenes = this.maps.filter(
+    const scenes = this.nearbyMaps.filter(
+      eye,
+      radius,
       (member) =>
         streetDistance(member.entityBounds ?? member.streamingBounds!, eye) <= radius ** 2,
     );
@@ -1089,7 +1207,10 @@ export class StreetNativeCatalog {
     const trace = streetWorkerActivityTrace?.enabled ? streetWorkerActivityTrace : undefined;
     const endRegistration = trace?.("Wait for vegetation catalog", "Nearby vegetation");
     await this.prepare().finally(endRegistration);
-    const candidates = this.maps.filter(
+    const radius = (grassOnly ? grassQueryRadius : canopyQueryRadius) + 1;
+    const candidates = this.nearbyMaps.filter(
+      point,
+      radius,
       ({ mapFlags, entityBounds }) =>
         !!((mapFlags ?? 0) & 0x400) &&
         !!entityBounds &&
@@ -1099,8 +1220,7 @@ export class StreetNativeCatalog {
           entityBounds[1],
           entityBounds[3],
           entityBounds[4],
-        ) <=
-          (grassOnly ? grassQueryRadius : canopyQueryRadius) + 1,
+        ) <= radius,
     );
     const endMaps = trace?.("Read vegetation map metadata", String(candidates.length) + " maps");
     return this.readVegetation(
@@ -1472,18 +1592,26 @@ export class StreetNativeCatalog {
   private loadInteriorPack(pack: StreetArchiveMember) {
     let saved = this.interiorDefinitions.get(pack.offset);
     if (!saved) {
-      saved = this.directory
-        .readSystem(pack)
-        .then((bytes) => {
-          const data = view(bytes);
-          if (!this.definitions.has(pack.offset) && !this.pendingDefinitions.has(pack.offset))
-            this.definitions.set(pack.offset, readDrawableAliases(data, true));
-          return readStreetInteriors(data);
-        })
-        .catch(() => []);
+      saved = this.readInteriorPack(pack, "explore");
       this.interiorDefinitions.set(pack.offset, saved);
     }
     return saved;
+  }
+
+  private readInteriorPack(pack: StreetArchiveMember, purpose: "explore" | "entrances") {
+    return this.directory
+      .readSystem(pack, { nativeInflate: purpose === "entrances" })
+      .then((bytes) => {
+        const data = view(bytes);
+        if (
+          purpose === "explore" &&
+          !this.definitions.has(pack.offset) &&
+          !this.pendingDefinitions.has(pack.offset)
+        )
+          this.definitions.set(pack.offset, readDrawableAliases(data, true));
+        return readStreetInteriors(data);
+      })
+      .catch(() => []);
   }
 
   private loadInteriorRoomVolumes(map: StreetArchiveMember, instance: StreetInteriorInstance) {

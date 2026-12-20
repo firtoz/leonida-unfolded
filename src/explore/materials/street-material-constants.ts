@@ -1,4 +1,9 @@
-export const roomMaterialEffect = 0x281e9287;
+// The two room effects share the projection and vertex layout. Validate
+// the control at 0x16c against the matching effect before using either.
+export const roomMaterialControls: ReadonlyMap<number, number> = new Map([
+  [0x281e9287, 1],
+  [0x4dbcaecb, 0.5],
+]);
 export const vertexBlendedGroundEffect = 0x61e09df7;
 export const vertexBlendedUv3GroundEffect = 0x0ad54cb9;
 export const parallaxUv3GroundEffect = 0x27e5c49d;
@@ -178,6 +183,7 @@ export const retroDecalEffect = 0x0b3ca885; // standard_2lyr_retroreflection_dec
 export const immersedDecalEffect = 0x4431c5c3;
 export const layeredSurfaceDecals = new Set([immersedDecalEffect, 0xb637d50d]);
 export const standardAlphaEffect = 0xe3ba3129;
+export const exteriorGlassMaterial = 77;
 export const exteriorGlassEffects = new Set([0x298c4c0f, 0x653582a4, standardAlphaEffect]);
 export const luminousSurfaceEffects = new Set([0xfaec4fc8, 0x3a09c775, 0x3bc8ac60, 0x60643f2e]);
 export const dirtEffect = 0x512937b5; // standard_dirt

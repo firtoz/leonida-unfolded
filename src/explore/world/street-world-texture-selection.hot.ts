@@ -1,5 +1,6 @@
 import { streetWebgpuFixedTextureBudget } from "../webgpu/street-webgpu-cache-budget";
 import { streetTextureOrder, streetTexturePriority } from "./street-texture-priority.hot";
+import { paceStreetTextureSelection } from "./street-texture-plan-timing.hot";
 import { StreetMaterialMap } from "./street-world-material-map.hot";
 import { streetImposterBandGeometry } from "../foliage/street-imposter-constants";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
@@ -25,7 +26,7 @@ import { streetCameraClipDepths } from "../view/street-camera-projection.hot";
 import { sameStreetOcclusionView, type StreetDepthTiles } from "../webgpu/street-webgpu-occlusion";
 import { rendererReview } from "../inspection/street-renderer-review";
 import { streetInteriorCubePrefix } from "../environment/street-cube-texture";
-import { streetNearPlane } from "./street-grid";
+import { streetNearPlane, streetTerrainTileSize } from "./street-grid";
 import type { Bounds } from "../../map/native-spatial";
 import {
   authoredDiffusePrefix,
@@ -56,7 +57,7 @@ import {
   type StreetStreamView,
 } from "../streaming/street-priority";
 import { closeMaterialPrefix, streetBudgets } from "../streaming/street-capacity";
-import { lowSkylineHorizon } from "./street-lod";
+import { lowSkylineHorizon, terrainSectorLod } from "./street-lod";
 import { waterHeightCoverageKey } from "../water/street-inland-water";
 import { nativeCanopyAtlasPrefix } from "../foliage/street-canopy-atlas";
 import type {
@@ -101,6 +102,7 @@ export interface StreetWorldTextureSelectionHotMethods {
     visible: readonly Chunk[],
     rendered: ReadonlyMap<Chunk, StreetFocusCutoutDraw[]>,
     { width, height, focus }: StreetDepthTiles,
+    centerOnly: boolean,
     occluded?: ReadonlySet<Chunk>,
   ): (CenterSurfaceHit | undefined)[];
   prepareTextures(
@@ -257,6 +259,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     visible: readonly Chunk[],
     rendered: ReadonlyMap<Chunk, StreetFocusCutoutDraw[]>,
     { width, height, focus }: StreetDepthTiles,
+    centerOnly: boolean,
     occluded?: ReadonlySet<Chunk>,
   ) {
     if (!focus?.length || !rendered.size) return [];
@@ -267,6 +270,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     this.textureProjector(camera);
     const candidates = this.centerSurfaceCandidates(visible, occluded);
     return surfaceSamples.map(([x, y], sample) => {
+      if (centerOnly && sample !== 0) return;
       const depth = focus[sample];
       if (!(depth >= 0 && depth < 1)) return;
       const ndcX = (2 * (pixel(width, x) + 0.5)) / width - 1;
@@ -403,15 +407,17 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
             index,
           ) ?? undefined);
     };
-    const centerHits = Array.from({ length: centerSurfaceSamples }, (_, index) =>
-      traceSample(index),
-    );
+    // Keep the centre ray during streaming and travel. A full plan after
+    // settling refreshes the peripheral samples from the new view.
+    const centerOnly = deferEdgeSamples && paceStreetTextureSelection(this);
+    const centerCount = centerOnly ? 1 : centerSurfaceSamples;
+    const centerHits = Array.from({ length: centerCount }, (_, index) => traceSample(index));
     const edgeCount = samples.length - centerSurfaceSamples;
     if (!deferEdgeSamples) {
       this.edgeFocusCursor = 0;
       for (let index = 0; index < edgeCount; index++)
         this.edgeFocusHits[index] = traceSample(centerSurfaceSamples + index);
-    } else {
+    } else if (!centerOnly) {
       const deadline = performance.now() + streetStreamingFocus.movingEdgeBudgetMilliseconds;
       for (let i = 0; i < streetStreamingFocus.movingEdgeSamplesPerPlan; i++) {
         const index = this.edgeFocusCursor;
@@ -421,6 +427,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       }
     }
     for (const [index, [screenX, screenY]] of samples.entries()) {
+      if (centerOnly && index >= centerCount) break;
       const hit =
         index < centerSurfaceSamples
           ? centerHits[index]
@@ -612,6 +619,8 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     const nativeSkylineScores = this.webgpuPreview?.acceptsStreamingSources
       ? new Map<string, number>()
       : undefined;
+    const aerialSkyline =
+      this.flightTerrain && nativeSkylineScores ? new Map<string, number>() : undefined;
     const nearbyProps: { range: number; surface: string; other: string[] }[] = [];
     const skylineMaterials = new Map<string, number>(),
       lowSkylineMaterials = new Map<string, number>(),
@@ -878,13 +887,17 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       if (kind === "skyline") {
         const selected =
           mesh.drawDistance === lowSkylineHorizon ? lowSkylineMaterials : skylineMaterials;
+        const sector = aerialSkyline && terrainSectorLod.test(mesh.modelName ?? "");
         for (const i of textureDemand?.skylineSpans ?? []) {
           const texture = mesh.appearance!.spans[i].texture!;
           if (this.textures.get(texture) === null) continue;
           const extent = spanBounds?.[i] ?? bounds;
           if (!onScreen(extent, horizon)) continue;
-          const score = materialScore(extent, streetDistance(extent, camera.eye), true);
+          const range = streetDistance(extent, camera.eye);
+          const score = materialScore(extent, range, true);
           selected.set(texture, Math.max(score, selected.get(texture) ?? 0));
+          if (aerialSkyline && (sector || range <= streetTerrainTileSize ** 2))
+            aerialSkyline.set(texture, Math.max(score, aerialSkyline.get(texture) ?? 0));
           // A skyline drawable can be the only authored shell for a large
           // object. Let its atlas compete with nearby opaque surfaces.
           if (selected === skylineMaterials)
@@ -1159,14 +1172,14 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
           if (typeof surfacePalette === "string") demandLayers([surfacePalette]);
           if (surfaceDecalBlend) demandLayers([surfaceDecalBlend.control, surfaceDecalBlend.dirt]);
           if (room && this.roomTexturesSupported) {
-            const ids = [
-              streetInteriorCubePrefix + room.colorCube,
-              terrainTexturePrefix + "diffuse:" + room.projected,
-            ];
+            // A failed projection must not disqualify a usable WebGPU cube.
+            const ids = [streetInteriorCubePrefix + room.colorCube];
+            const projection = terrainTexturePrefix + "diffuse:" + room.projected;
+            if (!nativeRoomGroups || !this.terrainMissing.has(projection)) ids.push(projection);
             demandLayers(ids);
             const glass = room.glass && roomGlassTextures(room.glass);
             if (glass) demandLayers(glass);
-            if (nativeRoomGroups) {
+            if (nativeRoomGroups && !this.terrainMissing.has(ids[0])) {
               const screen = projectedBounds(extent ?? bounds);
               if (screen) {
                 const [x0, y0, x1, y1] = screen;
@@ -1533,6 +1546,13 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     const skyline = textureOrder(skylineMaterials, skylineLimit, true);
     const lowSkyline = textureOrder(lowSkylineMaterials, this.loading ? 0 : 4, true);
     const nearestGround = textureOrder(nearbyGroundMaterials, 4);
+    // Keep the most exposed terrain sectors and nearby shells in the early
+    // upload set as well. Otherwise an atlas can be decoded but stay gray
+    // behind the rest of the skyline until the camera has flown past it.
+    const flightAtlases = aerialSkyline
+      ? textureOrder(aerialSkyline, streetWebgpuSkylineAtlas.earlyGroups, true)
+      : [];
+    for (const id of flightAtlases) nativeEarlySurfaceSources?.add(id);
     const interior = interiorInputs?.size
       ? textureOrder(interiorInputs, streetTexturePlanning.interiorApproachInputs)
       : [];
@@ -1543,6 +1563,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       ...base.slice(0, 4),
       ...nearestGround,
       ...base.slice(4, 8),
+      ...flightAtlases,
       ...interior.filter((id) => interiorInputs!.get(id)! < approachRange),
       ...props,
       ...(placedTreeColors?.size
@@ -1709,9 +1730,20 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
           sorted.sort((a, b) => b.area - a.area);
           ranked.push(...sorted.slice(0, limit));
         }
-        if (groups === nativeRoomGroups && !ranked.some((group) => group.glass)) {
-          const glass = sorted.find((group) => group.glass);
-          if (glass) ranked[ranked.length - 1] = glass;
+        if (groups === nativeRoomGroups) {
+          if (!ranked.some((group) => group.glass)) {
+            const glass = sorted.find((group) => group.glass);
+            if (glass) ranked[ranked.length - 1] = glass;
+          }
+          // One interior can have many curtain and glass variants. Recover
+          // distinct cubes by screen area even when those variants fill the
+          // budget for complete groups. Only the cube is required to draw.
+          const cubes = new Set(ranked.map(({ ids }) => ids[0]));
+          for (const { ids } of sorted) {
+            if (cubes.size >= streetWebgpuRoomRecovery.visibleCubes) break;
+            cubes.add(ids[0]);
+          }
+          for (const cube of cubes) nativeEarlySurfaceSources.add(cube);
         }
         if (groups === nativeLayeredExteriorDecals && !ranked.some((group) => group.instanced)) {
           const instanced = sorted.find((group) => group.instanced);

@@ -25,6 +25,8 @@ import {
   streetScreenMipSide,
 } from "../src/explore/streaming/street-priority";
 import { StreetWorld } from "../src/explore/world/street-world";
+import { prioritizeNearbyVegetation } from "../src/explore/foliage/street-vegetation-priority";
+import type { VegetationModel } from "../src/explore/foliage/street-vegetation";
 import { waitWithStreetGeometryFlush } from "../src/explore/assets/street-mesh";
 import { streetStreamingFocus } from "../src/explore/streaming/street-streaming-constants";
 import {
@@ -287,6 +289,62 @@ test("streaming focus favors the center at similar range and keeps much closer e
   expect(rank([25, -1, -1, 26, 1, 1])).toBeLessThan(rank([23, 13, -1, 24, 14, 1]));
   expect(rank([9, 6, -1, 10, 7, 1])).toBeLessThan(rank([25, -1, -1, 26, 1, 1]));
   expect(rank([20, -1, -1, 21, 40, 1])).toBe(400);
+});
+
+test("flight replaces visible canopy cards first without reordering ordinary vegetation", () => {
+  type Read = Parameters<typeof prioritizeNearbyVegetation>[0][number];
+  const tree: VegetationModel = {
+    name: "veg_tree_maple",
+    hash: 1,
+    system: 1,
+    streams: [],
+    bounds: [-2, -2, 0, 2, 2, 8],
+  };
+  const models = [tree, { ...tree, name: "veg_debris_leaves" }];
+  const make = (x: number, at = 1): Read => ({
+    batch: [0, at, 0, 1, 0, 100, x, -1, x + 1, 1, 80, 50, 7n, [-2, 5]],
+    source: {
+      batches: [],
+      system: [0, 1, 1],
+      graphics: [],
+      lods: new Map([
+        [
+          1,
+          {
+            ordinal: 0,
+            level: 0,
+            children: 0,
+            wholeBatch: false,
+            instanceSlots: false,
+            map: 1n,
+            parent: { map: 2n, instance: 0, ordinal: 1 },
+          },
+        ],
+      ]),
+    },
+    drawRadius: 100,
+  });
+  const ground = make(20);
+  ground.batch[4] = 1;
+  const debris = make(25);
+  debris.batch[0] = 1;
+  const unlinked = make(30, 2);
+  const ordinary = make(35);
+  ordinary.batch[12] = undefined;
+  const behind = make(-50);
+  const outside = make(140);
+  const close = make(60),
+    far = make(90);
+  const input = [far, behind, outside, unlinked, ordinary, close, ground, debris];
+  const expected = [ground, debris, unlinked, ordinary, close, far, outside, behind];
+  for (const flags of [{}, { flying: true }, { flightTerrain: true }]) {
+    const jobs = [...input];
+    prioritizeNearbyVegetation(jobs, models, { ...view, ...flags });
+    expect(jobs).toEqual(expected);
+  }
+  const flight = [...input];
+  prioritizeNearbyVegetation(flight, models, { ...view, flying: true, flightTerrain: true });
+  expect(flight).toEqual([close, far, ground, debris, unlinked, ordinary, outside, behind]);
 });
 
 test("the center ray can miss the triangles inside a covering bounds and find the visible surface behind them", () => {

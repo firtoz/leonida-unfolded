@@ -10,6 +10,9 @@ import {
 } from "./street-movement-constants";
 import type { StreetWebgpuQualityOptions } from "../webgpu/street-webgpu-quality";
 import { streetShadowMap } from "../lighting/street-shadow-constants";
+import { releaseStreetScene } from "../webgpu/street-webgpu-retained-scene.hot";
+import { StreetWebgpuResolution } from "../webgpu/street-webgpu-resolution.hot";
+import { StreetWorkerFrameClock } from "./street-worker-frame-clock.hot";
 import { StreetEdgeAA } from "../webgl/street-edge-aa";
 import { install as installOpaque, disposeOpaque } from "../webgl/street-opaque-program";
 import { rendererReview } from "../inspection/street-renderer-review";
@@ -39,6 +42,7 @@ import type { StreetConditions } from "../lighting/street-conditions";
 import { streetLighting } from "../lighting/street-lighting";
 import type { StreetEnvironment } from "../environment/street-environment";
 import type { StreetWaterOptics } from "../water/street-water-optics";
+import { sampleStreetWaterTiles } from "../webgpu/street-webgpu-water-fingerprints";
 import type { StreetWaterMaterials } from "../water/street-water-materials";
 import type { StreetWaterHeightCoverage } from "../water/street-inland-water";
 import { StreetOceanWaves } from "../water/street-ocean-waves";
@@ -112,6 +116,7 @@ export class StreetView {
   rollerTarget?: string;
   frame = 0;
   workerFrameWake = 0;
+  readonly workerFrameClock = new StreetWorkerFrameClock();
   paused = false;
   windowBlurred = false;
   deferredTextures: Parameters<StreetWorld["installTexture"]>[] = [];
@@ -122,6 +127,8 @@ export class StreetView {
   moving = false;
   motionTimer = 0;
   nextWaterFrame = Infinity;
+  nextAnimationFrame = 0;
+  readonly workerResolution = new StreetWebgpuResolution();
   waterTimer = 0;
   lighting: ReturnType<typeof streetLighting> | undefined;
   environment: StreetEnvironment | undefined;
@@ -129,6 +136,7 @@ export class StreetView {
   documentHidden = false;
   pixelRatio = 1;
   nextHud = 0;
+  lastFrameStats?: ReturnType<StreetWorld["paint"]>;
   fixedFrameSize?: readonly [number, number];
   cameraRoll = 0;
   canvasSize: readonly [number, number] = [0, 0];
@@ -138,6 +146,7 @@ export class StreetView {
   y = 0;
   z = 0;
   yaw = 0;
+  pointerTurn = 0;
   fov = defaultStreetFov;
   pitch = 0;
   flying = false;
@@ -427,6 +436,7 @@ export class StreetView {
     this.hasStreetInput = true;
     const { yaw, pitch } = this;
     this.yaw -= event.movementX * 0.003;
+    this.pointerTurn += this.yaw - yaw;
     this.pitch = clamp(
       this.pitch - event.movementY * 0.003,
       -maximumStreetPitch,
@@ -778,6 +788,7 @@ export class StreetView {
 
   reset(initialDestination?: StreetEntry) {
     this.inspectionCameraLock?.();
+    this.pointerTurn = 0;
     this.world?.resetInteriorCamera();
     this.flying = false;
     this.airborne = false;
@@ -1045,6 +1056,11 @@ export class StreetView {
   }
 
   stopFrame() {
+    const preview = this.world?.webgpuPreview;
+    if (preview?.retainedScene) releaseStreetScene(preview);
+    this.nextAnimationFrame = 0;
+    this.workerResolution.reset();
+    this.workerFrameClock.reset();
     this.keys.clear();
     this.dragPosition = undefined;
     this.lastSpace = -Infinity;
@@ -1186,6 +1202,10 @@ export class StreetView {
       this.sky?.invalidate();
       this.draw();
     }
+  }
+
+  sampleWaterTiles(port: MessagePort) {
+    sampleStreetWaterTiles(this.world?.webgpuPreview?.device, port);
   }
 
   setWaterOptics(optics: StreetWaterOptics) {
