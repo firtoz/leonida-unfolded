@@ -57,6 +57,7 @@ import {
   type StreetAsset,
   type StreetChunk,
 } from "../assets/street-mesh";
+import { prioritizeNearbyVegetation } from "../foliage/street-vegetation-priority";
 import {
   broadleafCanopyCandidates,
   canopyAtlasRadius,
@@ -207,20 +208,24 @@ type ResidentStreetStructure = {
 };
 
 export function residentStreetStructure(mesh: StreetChunk): ResidentStreetStructure | undefined {
+  // Authored water tiles are catalog placements too. The near query
+  // cannot retire a reservoir whose anchor is still in the wider query.
+  const inland = mesh.kind === "water" && mesh.inlandWater !== undefined;
   if (
     mesh.foregroundPreview ||
     mesh.vegetation !== undefined ||
     (mesh.kind !== "structure" &&
       mesh.kind !== "prop" &&
       mesh.kind !== "foliage" &&
-      mesh.kind !== "skyline")
+      mesh.kind !== "skyline" &&
+      !inland)
   )
     return;
   const [x, y, z] = mesh.origin,
     [left, bottom, low, right, top, high] = mesh.bounds;
   return {
     bounds: [left + x, bottom + y, low + z, right + x, top + y, high + z],
-    placement: mesh.kind === "structure" && !mesh.instances ? mesh.origin : undefined,
+    placement: (mesh.kind === "structure" || inland) && !mesh.instances ? mesh.origin : undefined,
     skylineHorizon: mesh.kind === "skyline" ? (mesh.drawDistance ?? skylineRadius) : undefined,
   };
 }
@@ -1376,6 +1381,14 @@ export function createStreetWorker(
         radius,
         altitude,
         wide: wide ? true : undefined,
+        flightPreview:
+          !wide &&
+          altitude === undefined &&
+          radius === nativeNearRadius &&
+          streamView?.flying &&
+          streamView.flightTerrain
+            ? true
+            : undefined,
       } satisfies NativeCatalogQuery);
     });
   }
@@ -2406,29 +2419,7 @@ export function createStreetWorker(
             const batchId = (job: (typeof batches)[number]) =>
               vegetationDrawId(job.source, job.batch, distant, job.atlas);
             const liveView = streamView;
-            if (!distant && liveView) {
-              const priority = streetLoadPriority(liveView);
-              const altitude = liveView.eye[2];
-              const ranks = new Map<(typeof batches)[number], number>();
-              for (const job of batches) {
-                const [model, , , , , , left, bottom, right, top, , , , vertical] = job.batch;
-                const shape = models[model]?.bounds;
-                const extent = shape ? Math.max(...shape.map(Math.abs)) : 0;
-                const [low, high] = vertical ?? [altitude, altitude];
-                ranks.set(
-                  job,
-                  priority([
-                    left - extent,
-                    bottom - extent,
-                    low - extent,
-                    right + extent,
-                    top + extent,
-                    high + extent,
-                  ]),
-                );
-              }
-              batches.sort((a, b) => ranks.get(a)! - ranks.get(b)!);
-            }
+            if (!distant && liveView) prioritizeNearbyVegetation(batches, models, liveView);
             let prewarm: typeof batches = [];
             if (prewarmRegion !== undefined) {
               if (

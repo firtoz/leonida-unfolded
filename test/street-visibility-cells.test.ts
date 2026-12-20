@@ -4,7 +4,10 @@ import type { StreetChunk } from "../src/explore/assets/street-mesh";
 import { streetFrustum, streetTerrainFrustum } from "../src/explore/streaming/street-priority";
 import { streetGeometryStreaming } from "../src/explore/streaming/street-streaming-constants";
 import { StreetWorld } from "../src/explore/world/street-world";
-import { streetAffineInstanceLayout } from "../src/explore/world/street-instance-layout";
+import {
+  streetAffineInstanceLayout,
+  streetRigidInstanceLayout,
+} from "../src/explore/world/street-instance-layout";
 import {
   streetWebgpuFramePacing,
   streetWebgpuSelectionBudget,
@@ -73,6 +76,56 @@ test("fast flight lets regions arrive, skips obsolete cells and immediately requ
   expect(vegetation.at(-1)).toBeGreaterThanOrEqual(800);
   fly(800, region + 85, 2000, true);
   expect(regions).toEqual([0, 640, 800, 800]);
+});
+
+test("diagonal flight gives the previous tree cell time to arrive and requests the latest cell", () => {
+  const scene = world();
+  const requests: number[][] = [];
+  Object.defineProperty(scene, "webgpuPreview", { value: { pacedWorker: true } });
+  scene.requestVegetation = ([x, y]) => requests.push([x, y]);
+  const move = (x: number, y: number, time: number, speed: number, moving = true) =>
+    scene.update(x, y, false, { ...camera, eye: [x, y, 10], flightSpeed: speed }, moving, time);
+  const limit = streetGeometryStreaming.flightVegetationMaxIntervalMilliseconds;
+  move(15, 11, 0, 24);
+  move(19, 15, 250, 24);
+  move(21, 17, limit - 1, 24);
+  expect(requests).toEqual([[8, 8]]);
+  move(22, 18, limit, 24);
+  expect(requests.at(-1)).toEqual([24, 24]);
+  // At 40 m/s the 16 m cell takes 400 ms to traverse.
+  move(33, 24, limit + 399, 40);
+  expect(requests).toHaveLength(2);
+  move(34, 25, limit + 400, 40);
+  expect(requests.at(-1)).toEqual([40, 24]);
+  // A speed change releases the next request before that deadline.
+  move(50, 31, limit + 600, 100);
+  expect(requests.at(-1)).toEqual([56, 24]);
+  move(51, 32, limit + 615, 100, false);
+  expect(requests).toEqual([
+    [8, 8],
+    [24, 24],
+    [40, 24],
+    [56, 24],
+    [56, 40],
+  ]);
+});
+
+test("a flight requests the next terrain band before crossing the skyline", () => {
+  const scene = world();
+  const requests: boolean[] = [];
+  scene.request = () => requests.push(scene.flightTerrain);
+  const move = (z: number, flying: boolean) =>
+    scene.update(0, 0, false, { ...camera, eye: [0, 0, z], flying });
+  move(20, false);
+  expect(scene.flightTerrain).toBeFalse();
+  move(20, true);
+  expect(scene.flightTerrain).toBeTrue();
+  move(18, true);
+  expect(scene.flightTerrain).toBeTrue();
+  move(10, true);
+  expect(scene.flightTerrain).toBeFalse();
+  move(52, false);
+  expect(requests).toEqual([false, true, false, true]);
 });
 
 test("the shadow floor follows streamed ground and roads but ignores buildings and overview tiles", () => {
@@ -231,6 +284,80 @@ test("the moving budget respects zoom, explicit high detail, navigation and sett
   expect(visible(false)).toEqual(["near", "nav"]);
 });
 
+test("a moving view keeps the crane supports with the coarse arm", () => {
+  const scene = world();
+  const budget = new StreetSelectionBudget();
+  const prop = (id: string, modelName: string, drawDistance = 180): StreetChunk => ({
+    ...mesh(id, [110, -3, 6, 116, 3, 16], "prop"),
+    instances: { poses: new Float32Array(streetRigidInstanceLayout.strideFloats) },
+    modelName,
+    drawDistance,
+  });
+  scene.install(null, [
+    prop("base", "prop_crane_tower_base_a"),
+    prop("mast", "prop_crane_tower_section_a"),
+    prop("joint", "prop_crane_tower_collar_b"),
+    prop("arm", "prop_crane_tower_boom_b_lod"),
+    prop("arm detail", "prop_crane_tower_boom_b"),
+    prop("outside authored range", "prop_crane_tower_section_b", 80),
+    prop("other", "prop_tower_base_a"),
+  ]);
+  Object.defineProperty(scene, "webgpuPreview", {
+    value: { pacedWorker: true, quality: {}, selectionBudget: budget },
+  });
+  const visible = () =>
+    scene
+      .visibleChunks(camera, streetFrustum(camera), true, true)
+      .visible.map(({ mesh }) => mesh.id);
+  budget.record(32);
+  budget.record(32);
+  expect(visible()).toEqual(["base", "mast", "joint", "arm"]);
+  budget.overloaded = true;
+  expect(visible()).toBeEmpty();
+});
+
+test("a large linked tree keeps its detailed tiles through the moving handoff", () => {
+  const scene = world();
+  const budget = new StreetSelectionBudget();
+  const tree = (id: string, x: number, fade: number, parent?: string): StreetChunk => {
+    const bounds: Bounds = [x, -1, 8, x + 2, 1, 12];
+    return {
+      ...mesh(id, bounds, "foliage"),
+      vegetation: fade + 20,
+      vegetationFadeStart: fade,
+      vegetationLod: { key: id, count: 1, level: 0, parent },
+      instances: {
+        affine: true,
+        poses: new Float32Array(streetAffineInstanceLayout.strideFloats),
+        tiles: [{ first: 0, count: 1, bounds }],
+      },
+    };
+  };
+  scene.install(null, [
+    tree("large", 81, 112, "card"),
+    tree("small", 40, 60, "small-card"),
+    tree("outside fade fraction", 86, 112, "card-2"),
+    tree("unlinked", 51, 112),
+    tree("distant", 90, 200, "far-card"),
+    { ...tree("palm", 112, 175, "fan"), modelName: "veg_tree_palm_sabal_lrg_01" },
+    { ...tree("short palm", 112, 100, "small-fan"), modelName: "veg_palm_sml" },
+    { ...tree("outside palm cap", 146, 175, "far-fan"), modelName: "veg_tree_palm_lrg" },
+    { ...tree("unlinked palm", 112, 175), modelName: "veg_tree_palm" },
+  ]);
+  Object.defineProperty(scene, "webgpuPreview", {
+    value: { pacedWorker: true, quality: {}, selectionBudget: budget },
+  });
+  const select = () => scene.visibleChunks(camera, streetFrustum(camera), true, true);
+  budget.record(32);
+  budget.record(32);
+  const plan = select();
+  expect(plan.visible.map((item) => item.mesh.id)).toEqual(["large", "palm"]);
+  expect(plan.instanceRanges.get(plan.visible[0])).toEqual([{ first: 0, count: 1 }]);
+  expect(plan.instanceRanges.get(plan.visible[1])).toEqual([{ first: 0, count: 1 }]);
+  budget.overloaded = true;
+  expect(select().visible).toBeEmpty();
+});
+
 test("a turning worker selects ground and packed trees in the same margin as nearby objects", () => {
   const scene = world();
   const bounds: Bounds = [25, 26, 9, 26, 27, 11];
@@ -343,6 +470,35 @@ test("high flight keeps cheap trees and building proxies below the camera, witho
   expect(visible(450).sort()).toEqual(["building parent", "district", "tree cards"]);
   budget.overloaded = true;
   expect(visible(450)).toEqual([]);
+});
+
+test("a low flight looking out over the city keeps building proxies without expanding street detail", () => {
+  const scene = world();
+  const budget = new StreetSelectionBudget();
+  const bounds: Bounds = [245, -20, 0, 280, 20, 35];
+  scene.install(null, [
+    {
+      ...mesh("block", bounds),
+      placementLod: { map: 2, ordinal: 1, level: 1, children: 4 },
+    },
+    mesh("detail", bounds),
+    mesh("street furniture", [240, 1, 0, 241, 2, 1], "prop"),
+    mesh("district", [450, -20, 0, 480, 20, 26], "skyline"),
+    mesh("distant", [2000, -20, 0, 2030, 20, 25], "skyline"),
+  ]);
+  Object.defineProperty(scene, "webgpuPreview", {
+    value: { pacedWorker: true, quality: {}, selectionBudget: budget },
+  });
+  const visible = (z: number, pitch: number) => {
+    const view = { ...camera, eye: [0, 0, z] as const, pitch, farPlane: 4000 };
+    return scene.visibleChunks(view, streetFrustum(view), true, true).visible.map((c) => c.mesh.id);
+  };
+  expect(visible(6, 0)).toEqual([]);
+  expect(visible(40, -0.1)).toEqual(["block", "district"]);
+  scene.flightTerrain = true;
+  expect(visible(67, -0.3)).toEqual(["block", "district"]);
+  budget.overloaded = true;
+  expect(visible(67, -0.3)).toEqual([]);
 });
 
 test("selection detail recovers only after sustained headroom", () => {

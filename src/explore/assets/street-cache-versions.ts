@@ -2,7 +2,7 @@
 export const streetMeshCacheVersions = {
   detailedTerrain: 95,
   overviewTerrain: 8,
-  materialObject: 72,
+  materialObject: 73,
   roadMaterial: 1,
   bridgeMaterial: 2,
   object: 35,
@@ -10,6 +10,7 @@ export const streetMeshCacheVersions = {
   instanceTint: 5,
   instanceBounds: 1,
   placedNormals: 1,
+  skylineNormals: 1,
   roller: 1,
   signFont: 2,
   affineCanopy: 2,
@@ -44,7 +45,7 @@ export const streetTextureCacheVersions = {
   sectorBlendPage: 1,
 } as const;
 
-export const streetProxyCacheVersions = { bridge: 4, horizon: 5 } as const;
+export const streetProxyCacheVersions = { bridge: 5, horizon: 7 } as const;
 
 export const streetIndexBundleHeader = {
   magic: "TAIDX001",

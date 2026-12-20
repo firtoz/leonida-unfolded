@@ -1,4 +1,6 @@
 export const streetSkylineMasts = {
+  support: /_crane_tower_(?:base|section|collar)_\w+$/i,
+  coarseArm: /_crane_tower_boom_\w+_lod\d*$/i,
   detailMapClass: 3,
   maximumMapSpanMeters: 256,
   maximumMaps: 64,
@@ -8,12 +10,31 @@ export const streetSkylineMasts = {
   maximumSections: 12,
 } as const;
 
+export const streetFlightPreview = {
+  mapClass: 6,
+  maximumMaps: 192,
+  // District centers can be beyond the structure radius while their
+  // buildings and streets extend into the visible neighborhood.
+  districtRadius: 900,
+  minimumDistrictSpan: 225,
+  firstLevel: 2,
+  // At the first aggregate level, prefer compact groups such as transit
+  // links. Dense blocks share surfaces with their district's coarser shell.
+  firstLevelChildren: 16,
+  // Water grouped by terrain sector can stand alone. Building pools
+  // need their supporting geometry to arrive first.
+  waterSector: /_[ns]\d+_[ew]\d+_slod\d+$/i,
+} as const;
+
 export const streetGeometryStreaming = {
   prdHeaderBytes: 0x50,
   // At top speed, replacing a request on each 64 m boundary gives the
   // worker only 32 ms before even an overview batch becomes obsolete.
   flightRegionIntervalMilliseconds: 320,
   flightVegetationIntervalMilliseconds: 175,
+  // Leave time for the first woody batches to arrive during a diagonal
+  // flight, but keep a slow cell crossing from holding up the next query.
+  flightVegetationMaxIntervalMilliseconds: 600,
   meshBatchMilliseconds: 90,
   foregroundImmediateMeshes: 5,
   geometryLookaheadJobs: 8,
@@ -23,6 +44,7 @@ export const streetGeometryStreaming = {
   // Check output size between bounded slices of compressed input.
   compressedPageSliceBytes: 32 * 1024,
   nearbyCatalogRadius: 110,
+  structureRadius: 450,
   catalogWindowScale: 2,
   foregroundCatalogRadiusMeters: 40,
   foregroundCatalogCheckMilliseconds: 100,

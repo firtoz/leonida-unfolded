@@ -26,6 +26,7 @@ export function streetSkylineStencil(
   read: number,
   write: number,
   stencil: boolean,
+  resolveDistantObjectsByDepth = false,
 ): StreetSkylineDraw {
   if (!stencil)
     return { reference: 0, readMask: 0, writeMask: 0, compare: "always", offset: !attachment };
@@ -42,8 +43,11 @@ export function streetSkylineStencil(
   if (surface === aggregateReceiver)
     return {
       reference: aggregateReceiver | write,
-      readMask: objectReceiver | read,
-      writeMask: aggregateReceiver | write,
+      // A distant facade can be in front of another building's wall.
+      // Respect the actual depth and linked child coverage there. Close
+      // proxies must still leave recessed balconies and windows open.
+      readMask: resolveDistantObjectsByDepth ? read : objectReceiver | read,
+      writeMask: aggregateReceiver | write | (resolveDistantObjectsByDepth ? surfaceReceiver : 0),
       compare: "equal",
       offset: true,
     };

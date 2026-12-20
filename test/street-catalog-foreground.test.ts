@@ -1,8 +1,13 @@
 import { expect, test } from "bun:test";
 import { skylineMastPlan } from "../src/explore/environment/street-horizon";
 import { aerialSkylineRadius, skylineRadius } from "../src/explore/world/street-grid";
-import { streetSkylineMasts } from "../src/explore/streaming/street-streaming-constants";
+import {
+  streetFlightPreview,
+  streetGeometryStreaming,
+  streetSkylineMasts,
+} from "../src/explore/streaming/street-streaming-constants";
 import { StreetNativeCatalog } from "../src/explore/assets/street-native-catalog";
+import { nearbyStructures } from "../src/explore/streaming/street-region-assets";
 import type { IndexedPlacement } from "../src/explore/index/street-index-placement";
 import type { StreetAsset } from "../src/explore/assets/street-mesh";
 import type { StreetArchiveMember } from "../src/explore/assets/street-rpf9";
@@ -99,6 +104,129 @@ test("optional mast reads are bounded and cannot discard the skyline", async () 
   expect(result.assets).toEqual([arm]);
   expect(additional).toBe(streetSkylineMasts.maximumMaps);
   expect(result.maps).toBe(additional);
+});
+
+test("flight preview fills the outer ring with shells and sector water without duplicating the near query", async () => {
+  const catalog = new StreetNativeCatalog(new Blob(), new Blob());
+  catalog["ready"] = Promise.resolve();
+  const { nearbyCatalogRadius: near, structureRadius: far } = streetGeometryStreaming;
+  const { firstLevel, firstLevelChildren, mapClass } = streetFlightPreview;
+  const map: StreetArchiveMember = {
+    type: 0x49,
+    offset: 0,
+    end: 64,
+    mountBase: 0,
+    mapClass,
+    entityBounds: [0, 0, 0, streetFlightPreview.districtRadius + 1, 20, 6],
+  };
+  catalog["maps"].push(map);
+  const rows: IndexedPlacement[] = [];
+  catalog["placements"].set(map.offset, rows);
+  function place(name: string, x: number, children = 3, level: number = firstLevel) {
+    const hash = rows.length + 1;
+    const offset = 128 * hash;
+    rows.push({
+      hash,
+      key: hash.toString(16),
+      at: hash,
+      range: [map.offset],
+      aggregate: true,
+      placement: { position: [x, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1] },
+      placementLod: { level, children, map: 1, ordinal: hash },
+    });
+    catalog["drawables"].set(BigInt(hash), [{ type: 2, offset, end: offset + 64, mountBase: 0 }]);
+    catalog["models"].set(offset, [
+      {
+        name,
+        hash,
+        system: 1,
+        streams: [[offset, 64, 96]],
+        bounds: [-64, -8, 0, 64, 8, 6],
+      },
+    ]);
+  }
+  place("inside", near);
+  place("transit", near + 1, firstLevelChildren);
+  place("block", near + 1, firstLevelChildren + 1);
+  place("district", far, firstLevelChildren + 1, firstLevel + 1);
+  place("beyond", far + 1);
+  place(
+    "outer_district",
+    streetFlightPreview.districtRadius,
+    firstLevelChildren + 1,
+    firstLevel + 1,
+  );
+  place("too_far", streetFlightPreview.districtRadius + 1, 3, firstLevel + 1);
+  place("fine", near + 1, 3, firstLevel - 1);
+  place("river_water_n01_w02_slod2", near + 1);
+  place("pool_water_slod2", near + 1);
+  place("prop_lamp", near + 1);
+  const query = async (radius: number, preview: boolean) =>
+    (await catalog.query([0, 0], radius, () => true, true, preview)).assets.map((a) => a.name);
+  expect(await query(near, false)).toEqual(["inside"]);
+  expect(await query(near, true)).toEqual([
+    "inside",
+    "transit",
+    "district",
+    "outer_district",
+    "river_water_n01_w02_slod2",
+  ]);
+  const outer = (await catalog.query([0, 0], near, () => true, true, true)).assets.find(
+    (asset) => asset.name === "outer_district",
+  )!;
+  expect(nearbyStructures(0, 0, [outer], true)).toHaveLength(0);
+  expect(nearbyStructures(0, 0, [outer], true, true)).toHaveLength(1);
+  expect(nearbyStructures(0, 0, [{ ...outer, kind: "structure" }], true, true)).toHaveLength(0);
+  expect(await query(far, true)).toEqual(await query(far, false));
+  expect(await query(near, false)).toEqual(["inside"]);
+});
+
+test("optional aerial maps are bounded and failure or cancellation preserves nearby placements", async () => {
+  const catalog = new StreetNativeCatalog(new Blob(), new Blob());
+  catalog["ready"] = Promise.resolve();
+  const { nearbyCatalogRadius: near, structureRadius: far } = streetGeometryStreaming;
+  const { mapClass, maximumMaps } = streetFlightPreview;
+  for (let i = 0; i < maximumMaps + 3; i++) {
+    // Put the most distant eligible map first and the nearest one last.
+    const x = i === 1 ? far + 1 : i === 2 ? far : i === maximumMaps + 2 ? near + 1 : near + 2;
+    catalog["maps"].push({
+      offset: i,
+      end: i + 1,
+      type: 0x49,
+      mountBase: 0,
+      mapClass: i ? mapClass : mapClass - 1,
+      entityBounds: [x, 0, 0, x + 10, 12, 6],
+    });
+  }
+  const nearby: StreetAsset = {
+    name: "near",
+    center: [0, 0],
+    instance: [],
+    streams: [],
+    system: 0,
+    at: 0,
+    hash: 1,
+  };
+  let active = true;
+  const reads: number[][] = [];
+  catalog["resolve"] = async (maps, _include, _current, radius) => {
+    if (radius === near) return { assets: [nearby], bytes: 0 };
+    reads.push(maps.map((m) => m.offset));
+    if (reads.length === 1) throw new Error("Missing optional scenery");
+    active = false;
+    return { assets: [{ ...nearby, kind: "skyline", name: "distant" }], bytes: 0 };
+  };
+  const load = () => catalog.query([0, 0], near, () => active, true, true);
+  expect((await load()).assets).toEqual([nearby]);
+  expect((await load()).assets).toEqual([nearby]);
+  expect(reads).toHaveLength(2);
+  for (const ids of reads) {
+    expect(ids).toHaveLength(maximumMaps);
+    expect(ids).not.toContain(0);
+    expect(ids).not.toContain(1);
+    expect(ids).not.toContain(2);
+    expect(ids[0]).toBe(maximumMaps + 2);
+  }
 });
 
 test("foreground publishes direct drawables as they register and keeps authored placement IDs", async () => {

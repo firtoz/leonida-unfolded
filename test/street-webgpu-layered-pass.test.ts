@@ -3,7 +3,7 @@ import { test } from "bun:test";
 import { streetWebgpuLayeredPassHot } from "../src/explore/webgpu/street-webgpu-layered-pass.hot";
 import type { StreetWebgpuTerrainInputs } from "../src/explore/webgpu/street-webgpu-terrain";
 import type { StreetTextureHandle } from "../src/explore/materials/street-texture-handle";
-import type { StreetChunk } from "../src/explore/assets/street-mesh";
+import type { StreetChunk, StreetRoomMaterial } from "../src/explore/assets/street-mesh";
 
 const material: StreetWebgpuTerrainInputs["material"] = {
   textures: [],
@@ -12,6 +12,98 @@ const material: StreetWebgpuTerrainInputs["material"] = {
   heightBias: [0, 0, 0, 0],
   powers: [1, 1, 1, 1],
 };
+
+test("a room stays visible while its curtain, projection and glass wait for upload", () => {
+  const usage = Object.getOwnPropertyDescriptor(globalThis, "GPUBufferUsage");
+  Object.defineProperty(globalThis, "GPUBufferUsage", {
+    configurable: true,
+    value: { UNIFORM: 1, COPY_DST: 2 },
+  });
+  try {
+    const input = () => ({ webgl: null });
+    const cube = input(),
+      projection = input(),
+      curtain = input();
+    const glass = Array.from({ length: 5 }, input);
+    const room: StreetRoomMaterial = {
+      colorCube: "interior",
+      projected: "furniture",
+      parameters: [1, 1, 0, 1],
+      glass: {
+        textures: ["base", "layer", "tint", "mask", "layerMask"],
+        density: [1, 2, 1],
+        absorption: [1, 1, 1, 8],
+      },
+    };
+    const resident = new Set<StreetTextureHandle>(glass.slice(1));
+    const uniforms: Float32Array[] = [];
+    const colors: unknown[] = [];
+    const fallback = { view: {} };
+    const preview = {
+      ...streetWebgpuLayeredPassHot,
+      frame: 1,
+      pass: {},
+      fallback,
+      device: {
+        createBuffer: () => ({}),
+        queue: {
+          writeBuffer: (_: unknown, _offset: number, data: Float32Array) => uniforms.push(data),
+        },
+        createBindGroup: () => ({}),
+      },
+      roomPipelines: new Set(["object"]),
+      roomMaterials: new WeakMap<StreetRoomMaterial, { views: object[] }>(),
+      useTextureInput: () => true,
+      textureForDraw: (key: StreetTextureHandle) => (resident.has(key) ? { view: key } : undefined),
+      prepareLodHandoffColor: (key: StreetTextureHandle) => resident.has(key),
+      draw(...args: unknown[]) {
+        colors.push(args[3]);
+        return true;
+      },
+    };
+    const draw = () =>
+      preview.drawRoom(
+        {} as StreetChunk,
+        0,
+        3,
+        false,
+        "object",
+        curtain,
+        room,
+        cube,
+        projection,
+        glass,
+      );
+    assert.equal(draw(), false);
+    resident.add(cube);
+    assert.ok(draw());
+    assert.equal(colors.at(-1), null);
+    assert.equal(uniforms[0][12], 0);
+    assert.equal(uniforms[0][11], 0);
+    assert.ok(
+      preview.roomMaterials
+        .get(room)!
+        .views.slice(1)
+        .every((view) => view === fallback.view),
+    );
+    resident.add(curtain);
+    assert.ok(draw());
+    assert.equal(colors.at(-1), curtain);
+    assert.equal(uniforms.length, 1);
+    resident.add(projection).add(glass[0]);
+    assert.ok(draw());
+    assert.equal(uniforms[1][12], 1);
+    assert.equal(uniforms[1][11], 8);
+    assert.equal(preview.roomMaterials.get(room)!.views[1], projection);
+    resident.delete(glass[3]);
+    assert.ok(draw());
+    assert.equal(uniforms[2][12], 1);
+    assert.equal(uniforms[2][11], 0);
+  } finally {
+    if (usage) Object.defineProperty(globalThis, "GPUBufferUsage", usage);
+    else Reflect.deleteProperty(globalThis, "GPUBufferUsage");
+  }
+});
 
 test("layered terrain reuses resident groups until a source, mip or inspection changes", () => {
   const colors = Array.from({ length: 4 }, () => ({ webgl: null }));

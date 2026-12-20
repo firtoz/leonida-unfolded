@@ -29,9 +29,11 @@ import { streetWebgpuProjection } from "../src/explore/view/street-camera-projec
 import { StreetView } from "../src/explore/view/street-view";
 import { streetLighting } from "../src/explore/lighting/street-lighting";
 import {
+  aggregateReceiver,
   objectReceiver,
   skylineCoverageBits,
   streetSkylineStencil,
+  surfaceReceiver,
 } from "../src/explore/world/street-stencil-constants";
 
 const tile = streetWebgpuOcclusion.tilePixels;
@@ -166,6 +168,22 @@ test("near skyline attachments leave detailed object and child coverage intact",
   expect(state.reference & state.readMask).toBe(objectReceiver);
   expect(state.readMask).toBe(objectReceiver | read);
   expect(state.writeMask & write).toBe(write);
+});
+
+test("distant blocks can cover a rear wall while retaining their own child mask", () => {
+  const [read, write] = skylineCoverageBits;
+  const state = (distant: boolean) =>
+    streetSkylineStencil(aggregateReceiver, false, false, read, write, true, distant);
+  const near = state(false);
+  const far = state(true);
+  expect(near.readMask).toBe(objectReceiver | read);
+  expect(far.compare).toBe("equal");
+  expect(far.readMask).toBe(read);
+  expect(far.reference & far.readMask).toBe(0);
+  expect(far.reference & write).toBe(write);
+  expect(far.writeMask & surfaceReceiver).toBe(surfaceReceiver);
+  expect(far.reference & surfaceReceiver).toBe(0);
+  expect(far.offset).toBeTrue();
 });
 
 test("far culling requires complete depth from the separate solid pass", () => {

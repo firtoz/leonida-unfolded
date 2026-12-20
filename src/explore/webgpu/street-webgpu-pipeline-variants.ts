@@ -1,6 +1,71 @@
 import { streetWebgpuFramePacing } from "./street-webgpu-constants";
+import type { SkylinePipeline } from "./street-webgpu-pipeline-types";
+import {
+  aggregateReceiver,
+  objectReceiver,
+  skylineCoverageBits,
+  streetSkylineStencil,
+  type StreetSkylineStencil,
+} from "../world/street-stencil-constants";
 
 export type StreetPipelineResolver = () => GPURenderPipeline | undefined;
+
+const branchMask = skylineCoverageBits.reduce<number>((bits, bit) => bits | bit, 0);
+
+function skylineKey(
+  state: StreetSkylineStencil,
+  singleSided: boolean,
+  cutout: boolean,
+  omitBranches = false,
+) {
+  const mask = omitBranches ? ~branchMask : ~0;
+  return `${state.compare}:${state.readMask & mask}:${state.writeMask & mask}:${state.offset}:${singleSided}:${cutout}`;
+}
+
+// A change of visible siblings can renumber the branch bits for a whole
+// district. A missing pipeline then drops even resident roofs and windows
+// for the lifetime of the retained scene. Keep the unlinked building
+// passes available while compiling the new assignments.
+export async function prepareSkylineVariants(
+  streamed: StreetPipelineVariants,
+  describe: (...args: Parameters<SkylinePipeline>) => GPURenderPipelineDescriptor,
+  compile?: (descriptor: GPURenderPipelineDescriptor) => Promise<GPURenderPipeline>,
+): Promise<SkylinePipeline> {
+  const variants = new Map<string, StreetPipelineResolver>();
+  if (compile) {
+    const work: Promise<void>[] = [];
+    for (const state of [
+      streetSkylineStencil(objectReceiver, false, false, 0, 0, true),
+      streetSkylineStencil(objectReceiver, true, false, 0, 0, true),
+      streetSkylineStencil(aggregateReceiver, false, false, 0, 0, true),
+      streetSkylineStencil(aggregateReceiver, false, false, 0, 0, true, true),
+    ]) {
+      for (const singleSided of [false, true])
+        for (const cutout of [false, true]) {
+          const key = skylineKey(state, singleSided, cutout);
+          work.push(
+            compile(describe(state, singleSided, cutout)).then((pipeline) => {
+              variants.set(key, () => pipeline);
+            }),
+          );
+        }
+    }
+    await Promise.all(work);
+  }
+  return (state, singleSided, cutout) => {
+    const key = skylineKey(state, singleSided, cutout);
+    let variant = variants.get(key);
+    if (!variant) {
+      const exact = streamed.create(describe(state, singleSided, cutout));
+      // Keep depth, sidedness, alpha and the ordinary surface tests.
+      // Never borrow a different branch's read or write bits.
+      const base = variants.get(skylineKey(state, singleSided, cutout, true));
+      variant = base ? () => exact() ?? base() : exact;
+      variants.set(key, variant);
+    }
+    return variant();
+  };
+}
 
 // A synchronous pipeline creation can block all following queue submissions
 // on the GPU process. Resolve streamed variants off the presentation path.

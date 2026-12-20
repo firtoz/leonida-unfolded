@@ -1,6 +1,7 @@
 import { streetPipelineClock, streetRendererTrace } from "../inspection/street-pipeline-trace";
 import { streetRigidInstanceLayout, streetTileVisibilityLayout } from "./street-instance-layout";
 import { skylineCoverageBits } from "./street-stencil-constants";
+import { streetSkylineMasts } from "../streaming/street-streaming-constants";
 import type { StreetWebgpuPreview } from "../webgpu/street-webgpu-preview";
 import {
   streetWebgpuAerialDetail,
@@ -13,10 +14,17 @@ import { streetProjection } from "../view/street-destination";
 import { streetSelectionView } from "./street-world-preparation.hot";
 import { interiorOpenings, StreetInteriorProjection } from "./street-interior-projection.hot";
 import type { InstanceTile, StreetChunk } from "../assets/street-mesh";
-import { aerialSkylineRadius, overviewTerrainRadius, streetTerrainTileSize } from "./street-grid";
+import {
+  aerialSkylineRadius,
+  flightTerrainAltitude,
+  flightTerrainRadius,
+  overviewTerrainRadius,
+  streetTerrainTileSize,
+} from "./street-grid";
 import type { Bounds } from "../../map/native-spatial";
 import {
   matchPlacedCanopyOrdinals,
+  palmCanopy,
   sameVegetationAffinesByOrdinal,
   uncoveredVegetationRanges,
 } from "../foliage/street-vegetation";
@@ -305,9 +313,42 @@ function interactiveRanges(chunk: Chunk, foliage: boolean) {
   if (kind === "navigation") return navigationRanges;
   if (kind === "road") return roadRanges;
   if (mesh.vegetationLod?.fallback || mesh.packedSlodCenter) return treeRanges;
-  if (foliage) return foliageRanges;
+  if (foliage) {
+    const maximum = streetWebgpuInteractiveRanges[0].foliage;
+    if (
+      !mesh.vegetationLod?.parent ||
+      !mesh.vegetationFadeStart ||
+      mesh.vegetationFadeStart <= maximum
+    )
+      return foliageRanges;
+    // A coarse card has only a small patch of its atlas per view. Delay
+    // that handoff for large trees, leaving the emergency limit alone.
+    const handoff =
+      mesh.modelName && palmCanopy(mesh.modelName)
+        ? Math.min(
+            maximum * streetWebgpuSelectionBudget.palmHandoffLimitScale,
+            mesh.vegetationFadeStart,
+          )
+        : Math.min(
+            maximum * streetWebgpuSelectionBudget.foliageHandoffLimitScale,
+            mesh.vegetationFadeStart * streetWebgpuSelectionBudget.foliageHandoffFraction,
+          );
+    return rangeLevels.map((level) =>
+      level === streetWebgpuOverloadRange ? level.foliage : Math.max(level.foliage, handoff),
+    );
+  }
   const extent = Math.max(bounds[3] - bounds[0], bounds[4] - bounds[1], bounds[5] - bounds[2]);
+  // A tower is several stacked props. The long arm can be inside the
+  // moving range while the narrow joints below it are culled. Keep the
+  // supports and coarse arm together without extending the detailed arm.
+  const mast =
+    chunk.rigidProp &&
+    mesh.modelName &&
+    (streetSkylineMasts.support.test(mesh.modelName) ||
+      streetSkylineMasts.coarseArm.test(mesh.modelName));
   return rangeLevels.map((level) => {
+    if (mast && level !== streetWebgpuOverloadRange)
+      return Math.min(mesh.drawDistance ?? Infinity, level.skyline.far);
     const range = kind === "skyline" ? level.skyline : level.object;
     return Math.min(range.far, Math.max(range.near, extent * range.extents));
   });
@@ -345,11 +386,9 @@ export function selectStreetVisibility(
   const bands = detail?.distanceQuality;
   const fixedMeshScale = detail?.meshLodScale ?? 1;
   const fixedFoliageScale = detail?.foliageLodScale ?? 1;
+  const projection = streetProjection(camera.fov);
   const zoom = interactiveRange
-    ? Math.max(
-        1,
-        streetProjection(camera.fov) / streetProjection(streetWebgpuSelectionBudget.zoomFov),
-      )
+    ? Math.max(1, projection / streetProjection(streetWebgpuSelectionBudget.zoomFov))
     : 1;
   // High quality extends the interactive range using the existing LOD
   // multiplier. Removing the limit entirely can leave the GPU vertex-bound
@@ -361,10 +400,24 @@ export function selectStreetVisibility(
   // A street-level sphere eventually misses the ground altogether in flight.
   // Only expand cheap proxies, and keep the authored range and frustum tests.
   const altitude = z + origin[2];
-  const footprint =
+  const underfoot =
     flightTerrain && interactiveRange
       ? (altitude - streetTerrainTileSize) * interactiveRange.aerialRadiusPerMeter
       : 0;
+  // On the way up, the horizon can already be visible well before the
+  // eye is a terrain cell above sea level. Grow the cheap skyline and
+  // canopy ranges towards the flight query radius without a step at takeoff.
+  const roll = camera.roll ?? 0;
+  const halfHeight = Math.abs(Math.cos(roll)) + camera.aspect * Math.abs(Math.sin(roll));
+  const horizon = Math.max(0, Math.min(1, 1 + (Math.tan(camera.pitch) * projection) / halfHeight));
+  const ahead =
+    interactiveRange && !emergency
+      ? Math.min(
+          interactiveRange.skyline.far,
+          (horizon * altitude * flightTerrainRadius) / flightTerrainAltitude,
+        )
+      : 0;
+  const footprint = Math.max(underfoot, ahead);
   const aerialRadius =
     interactiveRange && footprint > interactiveRange.canopy
       ? Math.min(overviewTerrainRadius, footprint) * zoom
@@ -452,6 +505,7 @@ export function selectStreetVisibility(
       const foliage = rangeScale === "vegetation" || rangeScale === "foliage";
       const scaled = foliage || (rangeScale === "mesh" && fixedMeshScale > 1);
       let distance: number | undefined;
+      let foliageRadius: number | undefined;
       // Moving views reject many small objects well inside the streaming
       // horizon. Check their range before evaluating LOD bands and planes.
       // Interiors still need camera tracking even outside the frustum.
@@ -459,6 +513,7 @@ export function selectStreetVisibility(
         const limits = (chunk.visibilityRanges ??= interactiveRanges(chunk, foliage));
         const range =
           limits[rangeIndex] * (foliage || mesh.vegetationLod?.fallback ? foliageZoom : meshZoom);
+        if (foliage) foliageRadius = range;
         if (kind === "water") {
           // In flight the ocean completes the gaps cut in the overview
           // terrain. Keep it out to the same horizon as that terrain.
@@ -644,7 +699,7 @@ export function selectStreetVisibility(
       if (interactiveRange && !interior && radius !== undefined) {
         if (mesh.packedSlodCenter || mesh.vegetationLod?.fallback)
           radius = Math.min(radius, canopyRadius);
-        else if (foliage) radius = Math.min(radius, interactiveRange.foliage * foliageZoom);
+        else if (foliageRadius !== undefined) radius = Math.min(radius, foliageRadius);
       }
       if (
         canopyTiles &&

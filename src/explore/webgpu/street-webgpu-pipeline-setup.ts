@@ -111,6 +111,7 @@ import {
 } from "./street-webgpu-pipeline-types";
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
 import {
+  prepareSkylineVariants,
   StreetPipelineVariants,
   type StreetPipelineResolver,
 } from "./street-webgpu-pipeline-variants";
@@ -1295,31 +1296,24 @@ ${bindings
       if (withCutout) variants.push(variant(false, true), variant(true, true));
       return variants;
     };
-    const skylineVariants = new Map<string, StreetPipelineResolver>();
-    const skylinePipeline: SkylinePipeline = (state, singleSided, cutout) => {
-      const key = `${state.compare}:${state.readMask}:${state.writeMask}:${state.offset}:${singleSided}:${cutout}`;
-      let variant = skylineVariants.get(key);
-      if (!variant) {
-        const descriptor = pipelineDescriptor(
-          state,
-          singleSided,
-          cutout,
-          undefined,
-          undefined,
-          state.offset,
-        );
-        if (state.offset)
-          descriptor.vertex = {
-            ...descriptor.vertex,
-            constants: {
-              ...descriptor.vertex.constants,
-              skylineDepthOffset: streetWebgpuSkylineDepthOffset,
-            },
-          };
-        variant = streamed.create(descriptor);
-        skylineVariants.set(key, variant);
-      }
-      return variant();
+    const describeSkyline = (...[state, singleSided, cutout]: Parameters<SkylinePipeline>) => {
+      const descriptor = pipelineDescriptor(
+        state,
+        singleSided,
+        cutout,
+        undefined,
+        undefined,
+        state.offset,
+      );
+      if (state.offset)
+        descriptor.vertex = {
+          ...descriptor.vertex,
+          constants: {
+            ...descriptor.vertex.constants,
+            skylineDepthOffset: streetWebgpuSkylineDepthOffset,
+          },
+        };
+      return descriptor;
     };
     const mipModule = device.createShaderModule({
       label: "Explore RGBA mip generation",
@@ -1478,6 +1472,7 @@ ${bindings
       vertexPacker,
       antialiasingPass,
       opaqueOcclusion,
+      skylinePipeline,
     ] = await scene.all([
       scene.track("surfaces", Promise.all(surfacePromises)),
       scene.track("roads", layeredPipelines([...roadSurfaces, "object"], "road")),
@@ -1577,6 +1572,14 @@ ${bindings
       scene.track("geometry", StreetWebgpuVertexPacker.create(device)),
       scene.track("antialiasing", StreetWebgpuAntialiasingPass.create(device, format)),
       scene.track("depth", StreetWebgpuOcclusion.create(device)),
+      scene.track(
+        "skyline",
+        prepareSkylineVariants(
+          streamed,
+          describeSkyline,
+          onPipelineReady ? compileSurface : undefined,
+        ),
+      ),
     ]);
     const pipelines = new Map<StreetWebgpuSurface, SurfacePipeline[]>(entries);
     const propPipelines = new Map<PropVertexMode, SurfacePipeline[]>([

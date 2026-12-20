@@ -41,6 +41,77 @@ test("repeated moderate backpressure drops resolution gradually and recovers aft
   expect(tick(300, 15, 9)).toBe(1);
 });
 
+test("a long stall and its tail cannot collapse the image at the normal floor", () => {
+  const tick = clock();
+  const { regularMinimumScale } = streetWebgpuResolution;
+  expect(tick(32, 25, 14)).toBe(regularMinimumScale);
+  tick(8, 16);
+  tick(1, 231, 219);
+  tick(1, 8);
+  expect(tick(1, 48, 42)).toBe(regularMinimumScale);
+  expect(tick(20, 16)).toBe(regularMinimumScale);
+});
+
+test("one blocked frame can span a whole window without proving saturation", () => {
+  const tick = clock();
+  const { sampleMilliseconds } = streetWebgpuResolution;
+  expect(tick(1, sampleMilliseconds + 25, sampleMilliseconds)).toBe(1);
+});
+
+test("a gradual step clears the prior queue's long wait", () => {
+  const tick = clock();
+  const { scales } = streetWebgpuResolution;
+  tick(14, 25, 14);
+  expect(tick(1, 85, 71)).toBe(scales[1]);
+  expect(tick(1, 85, 71)).toBe(scales[1]);
+});
+
+test("long CPU frames with a short queue wait are not three slow GPU drains", () => {
+  const tick = clock();
+  tick(1, 114, 76);
+  tick(1, 105, 12);
+  expect(tick(1, 60, 10)).toBe(1);
+  expect(tick(20, 64, 11)).toBe(1);
+});
+
+test("mixed upload stalls and smooth frames do not erode the ordinary floor", () => {
+  const tick = clock();
+  const { regularMinimumScale } = streetWebgpuResolution;
+  expect(tick(32, 25, 14)).toBe(regularMinimumScale);
+  // Ten of sixteen frames are late, but most of the time is outside the queue.
+  for (let window = 0; window < 8; window++) {
+    tick(6, 15);
+    expect(tick(10, 33, 14)).toBe(regularMinimumScale);
+  }
+  tick(1, 367, 294);
+  tick(1, 6, 1);
+  expect(tick(1, 158, 54)).toBe(regularMinimumScale);
+});
+
+test("only pressure continuing after a pixel reduction can cut geometry", () => {
+  const budget = new StreetWebgpuResolution();
+  budget.frame(0);
+  for (let i = 1; i <= 4; i++) {
+    budget.wait(85 * i - 71);
+    budget.frame(85 * i);
+    if (i === 2) expect(budget.scale).toBeLessThan(streetWebgpuResolution.regularMinimumScale);
+    expect(budget.overloaded).toBe(i === 4);
+  }
+  budget.reset();
+  expect(budget.overloaded).toBeFalse();
+});
+
+test("a severe pair takes one emergency step before further cuts require fresh evidence", () => {
+  const { scales, regularMinimumScale, severeStep } = streetWebgpuResolution;
+  const first = scales.indexOf(regularMinimumScale) + 1;
+  for (const prior of [0, 16, 32]) {
+    const tick = clock();
+    tick(prior, 25, 14);
+    expect(tick(2, 85, 71)).toBe(scales[first]);
+    expect(tick(2, 85, 71)).toBe(scales[first + severeStep]);
+  }
+});
+
 test("consecutive long waits recover quickly enough to handle a GPU clock drop", () => {
   const tick = clock();
   expect(tick(1, 110, 90)).toBe(1);
@@ -106,7 +177,9 @@ test("a throttled GPU meeting the idle cadence still needs room for full geometr
   // half the interval. Raising the pixel count here can stall the next frame.
   expect(tick(150, 17, 7)).toBe(reduced);
   expect(tick(150, 17, 0, 1)).toBe(reduced);
-  expect(tick(150, 16, 0)).toBe(streetWebgpuResolution.regularMinimumScale);
+  // Check the first recovery before another four normal sampling windows
+  // can raise the scale again.
+  expect(tick(125, 16, 0)).toBe(streetWebgpuResolution.regularMinimumScale);
   expect(tick(250, 16, 0)).toBe(1);
   tick(2, 85, 71);
   expect(tick(250, 28, 0)).toBe(1);

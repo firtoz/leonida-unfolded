@@ -73,6 +73,7 @@ import { decodeStaticCollision } from "../world/street-collision";
 import { pauseMapEntries, type PauseMapEntry } from "../../map/pause-map-buildings";
 import { streetWorkerActivityTrace } from "../inspection/street-pipeline-trace";
 import {
+  streetFlightPreview,
   streetGeometryStreaming,
   streetSkylineMasts,
 } from "../streaming/street-streaming-constants";
@@ -119,6 +120,7 @@ export type NativeCatalogQuery = {
   radius: number;
   altitude?: number;
   wide?: true;
+  flightPreview?: true;
 };
 export type NativeCatalogCancel = { catalog: "cancel" };
 export type NativeCatalogCancelNear = { catalog: "cancelNear"; id: number };
@@ -520,6 +522,7 @@ export class StreetNativeCatalog {
     radius: number,
     active: () => boolean,
     includeAffineCanopies = true,
+    flightPreview = false,
   ) {
     const began = performance.now();
     await this.prepare();
@@ -554,12 +557,79 @@ export class StreetNativeCatalog {
       direct,
       active,
     );
-    const [result, props] = await Promise.all([
+    // Reuse the near query's completed map reads. The full placement pass
+    // still owns the wider area and may take several seconds to catch up.
+    const preview =
+      flightPreview && radius === streetGeometryStreaming.nearbyCatalogRadius
+        ? direct.then(() => this.flightStructures(point, active)).catch(() => [])
+        : undefined;
+    const [result, props, shells] = await Promise.all([
       direct,
       endCanopies ? canopies.finally(endCanopies) : canopies,
+      preview,
     ]);
+    if (shells?.length && active()) result.assets.push(...shells);
     if (props.length) result.assets.push(...props);
     return { ...result, bytes: this.archive.bytesRead - before, registrationMs };
+  }
+
+  private async flightStructures(point: readonly [number, number], active: () => boolean) {
+    if (!active()) return [];
+    const { structureRadius, nearbyCatalogRadius } = streetGeometryStreaming;
+    const {
+      mapClass,
+      maximumMaps,
+      districtRadius,
+      minimumDistrictSpan,
+      firstLevel,
+      firstLevelChildren,
+      waterSector,
+    } = streetFlightPreview;
+    const distanceToMap = (map: StreetArchiveMember) => {
+      const box = map.entityBounds ?? map.streamingBounds;
+      return box ? vegetationDistance(...point, box[0], box[1], box[3], box[4]) : Infinity;
+    };
+    const maps = this.nearbyMaps.filter(point, districtRadius, (map) => {
+      if (map.mapClass !== mapClass) return false;
+      const box = map.entityBounds ?? map.streamingBounds;
+      if (!box) return false;
+      const distance = distanceToMap(map);
+      return (
+        distance <= structureRadius ||
+        (distance <= districtRadius &&
+          Math.max(box[3] - box[0], box[4] - box[1]) >= minimumDistrictSpan)
+      );
+    });
+    if (!maps.length) return [];
+    if (maps.length > maximumMaps) maps.sort((a, b) => distanceToMap(a) - distanceToMap(b));
+    const { assets } = await this.resolve(
+      maps.slice(0, maximumMaps),
+      (row) => {
+        const lod = row.placementLod;
+        if (
+          !lod ||
+          lod.level < firstLevel ||
+          (lod.level === firstLevel && lod.children > firstLevelChildren)
+        )
+          return false;
+        const [x, y] = row.placement.position;
+        const distance = Math.hypot(x - point[0], y - point[1]);
+        return (
+          distance > nearbyCatalogRadius &&
+          distance <= (lod.level > firstLevel ? districtRadius : structureRadius)
+        );
+      },
+      active,
+      districtRadius,
+      this.drawables,
+      this.packs,
+      false,
+      true,
+    );
+    return assets.filter(
+      (asset) =>
+        asset.kind === "skyline" || (asset.kind === "water" && waterSector.test(asset.name)),
+    );
   }
 
   async streamForeground(

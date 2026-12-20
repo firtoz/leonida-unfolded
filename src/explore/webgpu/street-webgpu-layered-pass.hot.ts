@@ -920,31 +920,36 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
     glass: StreetTextureHandle[] | undefined,
   ) {
     if (!this.pass || !this.roomPipelines.has(surface)) return false;
-    const handles = [cube, projection, ...(glass ?? new Array<undefined>(5))];
-    let ready = this.useTextureInput(primary);
-    for (const handle of handles) if (!this.useTextureInput(handle)) ready = false;
-    if (!ready) return false;
-    const views: GPUTextureView[] = [];
-    for (const handle of handles) {
-      const texture = handle ? this.textureForDraw(handle) : this.fallback;
-      if (!texture) return false;
-      if (handle) texture.surfaceFrame = this.frame;
-      views.push(texture.view);
-    }
+    // A decoded handle can still be waiting for a GPU upload. Only the
+    // cube is required. Keep the pane in the depth pass while its curtain
+    // and projection load, and switch the glass mask set as a unit.
+    const resolve = (handle: StreetTextureHandle | undefined) =>
+      handle && this.useTextureInput(handle) ? this.textureForDraw(handle) : undefined;
+    const room = resolve(cube);
+    const curtain = primary && this.prepareLodHandoffColor(primary) ? primary : null;
+    const image = resolve(projection);
+    const layers = glass?.map(resolve);
+    if (!room) return false;
+    const glassInputs = layers?.length === 5 && layers.every(Boolean) ? layers : undefined;
+    const hasGlass = Boolean(glassInputs);
+    const views = [room, image, ...(glassInputs ?? new Array<undefined>(5))].map((texture) => {
+      if (texture) texture.surfaceFrame = this.frame;
+      return (texture ?? this.fallback).view;
+    });
     let bound = this.roomMaterials.get(material);
     if (
       !bound ||
-      bound.projection !== Boolean(projection) ||
-      bound.glass !== Boolean(glass) ||
+      bound.projection !== Boolean(image) ||
+      bound.glass !== hasGlass ||
       !views.every((view, i) => view === bound!.views[i])
     ) {
       const uniform = new Float32Array(streetWebgpuRoomParameterFloats);
       uniform.set(material.parameters);
-      if (glass && material.glass) {
+      if (hasGlass && material.glass) {
         uniform.set(material.glass.density, 4);
         uniform.set(material.glass.absorption, 8);
       }
-      uniform[12] = Number(Boolean(projection));
+      uniform[12] = Number(Boolean(image));
       const buffer = this.device.createBuffer({
         size: uniform.byteLength,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -958,14 +963,14 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
           { binding: 8, resource: this.clampSampler },
         ],
       });
-      bound = { views, projection: Boolean(projection), glass: Boolean(glass), group };
+      bound = { views, projection: Boolean(image), glass: hasGlass, group };
       this.roomMaterials.set(material, bound);
     }
     return this.draw(
       mesh,
       first,
       count,
-      primary,
+      curtain,
       singleSided,
       false,
       surface,

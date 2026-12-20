@@ -157,7 +157,8 @@ export function drawDistantTerrainCell(
   const secondary = world.groundTextures.get(span.terrainLodDiffuse.secondary);
   if (!primary || !secondary || !preview.hasResidentModel(base.mesh, [primary, secondary]))
     return false;
-  // Draw the complete, authored base as opaque terrain. A declined draw leaves
+  // Use the same depth and coverage rules as the adjacent base cells even
+  // when submitting this one early. A declined draw leaves
   // the original detail and its coverage-stencil fallback in their normal order.
   if (
     !preview.drawTerrainLodDiffuse(
@@ -165,7 +166,7 @@ export function drawDistantTerrainCell(
       0,
       span.count,
       Boolean(span.singleSided),
-      "terrain",
+      "terrainFallback",
       span.terrainLodDiffuse,
       primary,
       secondary,

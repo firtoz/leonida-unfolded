@@ -430,6 +430,10 @@ export function canopyModel(model: VegetationModel | undefined) {
   );
 }
 
+export function palmCanopy(name: string) {
+  return /_palm(?:_|$)/i.test(name);
+}
+
 export function vegetationBatchId(source: VegetationLocator, batch: VegetationBatch) {
   return `vegetation:${source.system[0].toString(16)}-${batch[1].toString(16)}`;
 }
@@ -774,7 +778,7 @@ export function broadleafCanopyCandidates(
             return [];
         } else if (
           !canopyModel(plant) ||
-          /_palm(?:_|$)/i.test(plant.name) ||
+          palmCanopy(plant.name) ||
           distance < 96 ||
           distance > distantCanopyRadius
         )

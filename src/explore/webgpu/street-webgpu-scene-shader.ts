@@ -39,6 +39,7 @@ import { CELL } from "../../map/recover";
 import { overviewTerrainTileSize } from "../world/street-grid";
 import {
   unresolvedVehiclePaintMaterial,
+  exteriorGlassMaterial,
   unresolvedVehiclePaintSrgb,
   vehiclePropPaintNormal,
   streetDiffuseCutoutAlpha,
@@ -66,6 +67,7 @@ import {
 import {
   streetWebgpuBindless,
   streetGroundSunReflection,
+  streetWindowReflection,
   streetEnvironmentBrdf,
   streetSpecularAa,
   streetOutdoorContrast as outdoor,
@@ -366,7 +368,7 @@ fn fallbackColor(v: Vertex, n: vec3<f32>, distance: f32) -> vec3<f32> {
       let weight = 1.0 - smoothstep(8.0, 65.0, distance);
       return vec3(.53, .51, .39) + (grain(floor(v.world * 5.0)) - .5) * .12 * weight;
     }
-    case 77: { return vec3(.17, .22, .24); }
+    case ${exteriorGlassMaterial}: { return vec3(.17, .22, .24); }
     case 78: { return vec3(.48, .46, .43); }
     case ${nativePaletteMaterial}, ${nativeRegionTintMaterial}: { return srgbColor(v.tint.rgb); }
     case 2, 3, 6, 10: { return vec3(.40, .42, .43); }
@@ -720,7 +722,6 @@ fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: 
     }
     shade = mix(1.0, shade, .55);
   }
-  if(interior.a>0.0){base=srgbColor(interior.rgb);}
   var shaded = base * shade;
   if (frame.eye.w != 0.0) {
     n = select(n, normalOverride, dot(normalOverride, normalOverride) > 0.0);
@@ -816,7 +817,10 @@ fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: 
       var light = ambient + incidentSunlight * (max(0.0, incidence) * sunlit);
       if (alphaCutout && surfaceMaterial.vegetation.w != 0.0) {
         let backlight = max(0.0, -incidence) * smoothstep(${streetLeafBacklight.start}, ${streetLeafBacklight.end}, dot(-toward, sun));
-        light += incidentSunlight * vec3(${streetLeafBacklight.red}, 1.0, ${streetLeafBacklight.blue}) * (${streetLeafBacklight.strength} * backlight * sunlit);
+        // Thin leaves transmit diffuse light from the opposite hemisphere
+        // even when the direct sun is occluded.
+        let transmitted = unoccludedAmbientIrradiance(-n) + incidentSunlight * (backlight * sunlit);
+        light += transmitted * vec3(${streetLeafBacklight.red}, 1.0, ${streetLeafBacklight.blue}) * ${streetLeafBacklight.strength};
       }
       lit = albedo * light;
     }
@@ -829,6 +833,19 @@ fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: 
     if (groundSurface && !resolvedGround && textured && !alphaCutout && sunlit > 0.0) {
       let alpha=max(${streetGroundSunReflection.minimumAlpha},response.roughness*response.roughness);
       lit += incidentSunlight * sunlit * sunReflection(n, toward, frame.sunDirection.xyz, incidence, ${streetGroundSunReflection.reflectanceAtNormal}, alpha*alpha);
+    }
+    if (v.material == ${exteriorGlassMaterial}.0) {
+      // A room cube contains radiance. Only the exterior material and
+      // curtain receive the facade's sunlight and cast shadows.
+      if (interior.a > 0.) { lit = mix(lit, interior.rgb, interior.a); }
+      let bounce = reflect(-toward, n);
+      let fresnel = ${streetWindowReflection.reflectanceAtNormal}
+        + ${streetWindowReflection.grazingGain} * pow(1.0 - saturate(dot(n, toward)), 5.0);
+      let sky = linearColor(mix(frame.horizon.xyz, frame.zenith.xyz, sqrt(saturate(bounce.z))));
+      let skyWeight = smoothstep(${streetWindowReflection.horizonStart}, ${streetWindowReflection.horizonEnd}, bounce.z);
+      let environment = mix(unoccludedAmbientIrradiance(bounce), sky, skyWeight);
+      // Both faces of a thin pane reflect. Sum the internal bounces.
+      lit = mix(lit, environment, 2.0 * fresnel / (1.0 + fresnel));
     }
     if (v.material == 78.0 && textured && !layered) {
       let night = 1.0 - smoothstep(-.14, .22, frame.sunDirection.z);
@@ -851,7 +868,10 @@ fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: 
         let gain = 1.0 + ${outdoor.lowSunGroundGain} * (1.0 - highSun) * sunlit;
         scale = mix(1.0, response, highSun) * gain * occlusion;
       }
-      lit *= mix(1.0, scale, daylight);
+      // The canopy contrast curve describes sunlit detail. Applying it to
+      // shaded ambient light as well crushes the dark side of the crown.
+      let indirect = select(vec3f(0.), albedo * ambient, foliage);
+      lit = indirect + (lit - indirect) * mix(1.0, scale, daylight);
       if (foliage) {
         let luma = vec3f(.2126, .7152, .0722);
         let transmission = dot(albedo, luma);
@@ -867,6 +887,8 @@ fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: 
     shaded = displaySceneRadiance(lit);
     fogColor = mix(frame.horizon.xyz, frame.zenith.xyz, .15 * max(0.0, -toward.z));
     if (farMaterial) { fog = atmosphereHaze(distance, v.world.z); }
+  } else if (interior.a > 0.) {
+    shaded = mix(shaded, srgbColor(interior.rgb), interior.a);
   }
   if(interiorPortalEnabled&&!insideInteriorPortal(v.position.xy,frame.viewport.xy)){discard;}
   let opacity = sampled.a * v.bitangentAndOpacity.w * (1.0 - surfaceMaterial.normal.w);

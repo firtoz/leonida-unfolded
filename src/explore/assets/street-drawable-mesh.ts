@@ -13,7 +13,8 @@ import {
 import { streetInlandWater } from "../water/street-water-constants";
 import {
   projectedRoadEffect,
-  roomMaterialEffect,
+  roomMaterialControls,
+  streetSkylineMaterial,
   standardDecalEffect,
   layeredGroundEffect,
   staticTwoLayerEffect,
@@ -49,6 +50,7 @@ import {
   layeredSurfaceDecals,
   standardAlphaEffect,
   exteriorGlassEffects,
+  exteriorGlassMaterial,
   luminousSurfaceEffects,
   dirtEffect,
   pxmGroundDirtEffect,
@@ -294,9 +296,19 @@ export function appendDrawable(
       }
     }
     const waterPart = appearance?.mixedWater && authoredWaterEffects.has(effect);
+    const roomControl =
+      appearance &&
+      withColors &&
+      singleMaterial &&
+      ground === undefined &&
+      bucket === 0 &&
+      (material === 66 || material === streetSkylineMaterial.aggregate)
+        ? roomMaterialControls.get(effect)
+        : undefined;
     const surface =
-      material === 66 && ground === undefined && exteriorGlassEffects.has(effect)
-        ? 77
+      roomControl !== undefined ||
+      (material === 66 && ground === undefined && exteriorGlassEffects.has(effect))
+        ? exteriorGlassMaterial
         : material === 66 && ground === undefined && luminousSurfaceEffects.has(effect)
           ? 78
           : material + (singleMaterial ? 0 : piece);
@@ -356,7 +368,7 @@ export function appendDrawable(
         ground === undefined &&
         !hasRoadMaterials &&
         effect !== projectedRoadEffect &&
-        effect !== roomMaterialEffect &&
+        roomControl === undefined &&
         effect !== uv3LandscapeEffect &&
         !standaloneDpmGroundEffects.has(effect) &&
         !layeredGroundEffects.has(effect)
@@ -364,7 +376,15 @@ export function appendDrawable(
           : undefined;
       const normals = words
         ? undefined
-        : appearance.normals && normalStream(gpu, v, vertexCount, placement);
+        : appearance.normals &&
+          normalStream(
+            gpu,
+            v,
+            vertexCount,
+            placement,
+            material === streetSkylineMaterial.distant ||
+              material === streetSkylineMaterial.aggregate,
+          );
       if (words) appearance.placedNormals!.push({ first: base, words });
       if (normals) appearance.normals?.push({ first: base, values: normals });
       const hasNormals = Boolean(words || normals);
@@ -847,14 +867,10 @@ export function appendDrawable(
       }
       if (surfacePalette || (windDecal && primaryUV)) uv = primaryUV;
       const room =
-        (withColors &&
-          singleMaterial &&
+        (roomControl !== undefined &&
           material === 66 &&
-          ground === undefined &&
           texture &&
           normals &&
-          effect === roomMaterialEffect &&
-          bucket === 0 &&
           readRoomMaterial(
             data,
             gpu,
@@ -866,6 +882,7 @@ export function appendDrawable(
             appearance,
             placement,
             normals,
+            roomControl,
           )) ||
         undefined;
       const layeredPropDecal = effect === layeredPropDecalEffect && bucket === 130;

@@ -229,7 +229,7 @@ worker.onmessage = ({
       const active = () => (data.wide ? wideCatalogQuery : catalogQuery) === data.id;
       const query =
         data.altitude === undefined
-          ? catalog.query(data.point, data.radius, active)
+          ? catalog.query(data.point, data.radius, active, true, data.flightPreview)
           : catalog.queryHorizon([...data.point, data.altitude], data.radius, active);
       void query
         .then((result) => {

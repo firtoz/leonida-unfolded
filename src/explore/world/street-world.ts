@@ -250,7 +250,7 @@ export class StreetWorld {
   frame = 0;
   region = "";
   nextFlightRegion = -Infinity;
-  nextFlightVegetation = -Infinity;
+  lastVegetationRequest = -Infinity;
   readonly garageDeparture = new StreetGarageDeparture();
   navigationRegion = "";
   vegetationRegion = "";

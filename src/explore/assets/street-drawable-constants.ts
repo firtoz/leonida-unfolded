@@ -1,5 +1,7 @@
 export const streetTerrainMaterial = 65;
 
+export const streetNormalChannels = { octahedral: 0x21, xyz: 0x27 } as const;
+
 export const streetPlacedNormals = {
   minimumVertices: 512,
   shortBits: 8,

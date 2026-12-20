@@ -202,7 +202,7 @@ export interface StreetWebgpuTerrainPassesHotMethods {
     texture: StreetTextureHandle,
     singleSided: boolean,
     projected: boolean,
-    surface?: "terrain" | "fill",
+    surface?: "terrain" | "terrainFallback" | "fill",
   ): boolean;
   packTerrainIndices(
     geometry: GpuGeometry,
@@ -1307,7 +1307,7 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
     texture: StreetTextureHandle,
     singleSided: boolean,
     projected: boolean,
-    surface: "terrain" | "fill" = "terrain",
+    surface: "terrain" | "terrainFallback" | "fill" = "terrain",
   ) {
     return this.draw(
       mesh,

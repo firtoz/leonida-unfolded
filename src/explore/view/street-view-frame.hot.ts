@@ -492,9 +492,7 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
     const w = this.fixedFrameSize?.[0] ?? Math.round(cssWidth * ratio),
       h = this.fixedFrameSize?.[1] ?? Math.round(cssHeight * ratio);
     if (preview)
-      preview.selectionBudget.overloaded = Boolean(
-        paced && this.workerResolution.scale < streetWebgpuResolution.regularMinimumScale,
-      );
+      preview.selectionBudget.overloaded = Boolean(paced && this.workerResolution.overloaded);
     if (
       canvas &&
       legacy &&
@@ -538,7 +536,10 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
         fov: this.fov,
         farPlane,
       };
-      if (paced && this.flying && (f || side)) camera.flightSpeed = this.flightSpeed;
+      if (paced && this.flying) {
+        camera.flying = true;
+        if (f || side) camera.flightSpeed = this.flightSpeed;
+      }
       if (
         paced &&
         moving &&

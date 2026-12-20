@@ -168,7 +168,7 @@ test("distant terrain switches with overlap only after a resident base draw succ
   distance(minimumMeters + entryMarginMeters);
   expect(draw()).toBeTrue();
   expect(calls).toEqual([
-    [base.mesh, 0, 3, false, "terrain", { secondary: "second" }, primary, secondary],
+    [base.mesh, 0, 3, false, "terrainFallback", { secondary: "second" }, primary, secondary],
   ]);
   expect(resident.distantTerrainFrame).toBe(world.frame);
   world.frame++;

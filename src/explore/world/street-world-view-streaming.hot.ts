@@ -1,9 +1,10 @@
 import { garageStreamingViewBoundaryChanged } from "../streaming/street-garage-streaming";
 import { rendererReview } from "../inspection/street-renderer-review";
-import { flightTerrainAltitude } from "./street-grid";
+import { flightTerrainAltitude, flightTerrainRadius } from "./street-grid";
 import { vegetationUpdateSize } from "../foliage/street-vegetation";
 import {
   streetDistance,
+  streetHorizon,
   streetRegionSize,
   streetViewChanged,
   type StreetStreamView,
@@ -11,6 +12,24 @@ import {
 import { type StreetWorld } from "./street-world";
 import { streetGeometryStreaming } from "../streaming/street-streaming-constants";
 import { chunkSize } from "./street-world-render-inputs.hot";
+
+// Begin the outer terrain request when the street horizon is seen at
+// the same angle as the outer edge at normal flight altitude. This gives
+// the disk worker time to fill in the next band during an ascent.
+const flightApproachAltitude = (flightTerrainAltitude * streetHorizon) / flightTerrainRadius;
+const terrainDescentMargin = 8;
+
+// Crossing a corner can cancel two nearby queries in quick succession.
+// Give the worker up to one cell of travel to deliver the previous batch.
+function vegetationInterval(speed: number) {
+  return Math.max(
+    streetGeometryStreaming.flightVegetationIntervalMilliseconds,
+    Math.min(
+      streetGeometryStreaming.flightVegetationMaxIntervalMilliseconds,
+      (vegetationUpdateSize * 1000) / speed,
+    ),
+  );
+}
 
 export interface StreetWorldViewStreamingMethods {
   update(
@@ -41,7 +60,8 @@ export const streetWorldViewStreaming: StreetWorldViewStreamingMethods & ThisTyp
     const priorCanopy = this.distantCanopy;
     if (camera) {
       const altitude = camera.eye[2] + this.origin[2];
-      this.flightTerrain = altitude >= flightTerrainAltitude - (this.flightTerrain ? 8 : 0);
+      const threshold = camera.flying ? flightApproachAltitude : flightTerrainAltitude;
+      this.flightTerrain = altitude >= threshold - (this.flightTerrain ? terrainDescentMargin : 0);
       this.distantCanopy = true;
     }
     const key =
@@ -51,12 +71,13 @@ export const streetWorldViewStreaming: StreetWorldViewStreamingMethods & ThisTyp
     const vegetationKey = vegetationCell.join(",") + (this.distantCanopy ? ":extended" : "");
     // Preserve the last requested keys until we can actually replace the
     // requests. The latest cell is sent immediately on stopping or refresh.
-    const inFlight = moving && camera?.flightSpeed && this.webgpuPreview?.pacedWorker;
-    const regionChanged = key !== this.region && (!inFlight || now >= this.nextFlightRegion);
+    const speed = moving && this.webgpuPreview?.pacedWorker ? camera?.flightSpeed : undefined;
+    const regionChanged = key !== this.region && (!speed || now >= this.nextFlightRegion);
+    // Recompute on a speed change so acceleration can release a new query.
     const vegetationCellChanged = Boolean(
       this.requestVegetation &&
       vegetationKey !== this.vegetationRegion &&
-      (!inFlight || now >= this.nextFlightVegetation),
+      (!speed || now >= this.lastVegetationRequest + vegetationInterval(speed)),
     );
     const depth = this.streamDepthCamera;
     const depthInvalidated = Boolean(
@@ -165,8 +186,7 @@ export const streetWorldViewStreaming: StreetWorldViewStreamingMethods & ThisTyp
       this.requestVegetation &&
       (refresh || vegetationCellChanged || (canopyViewChanged && (!lookOnly || !moving)))
     ) {
-      this.nextFlightVegetation =
-        now + streetGeometryStreaming.flightVegetationIntervalMilliseconds;
+      this.lastVegetationRequest = now;
       this.vegetationRegion = vegetationKey;
       this.canopyView = this.distantCanopy ? (camera ?? previous) : undefined;
       const [left, bottom] = vegetationCell.map((value) => (value + 0.5) * vegetationUpdateSize);

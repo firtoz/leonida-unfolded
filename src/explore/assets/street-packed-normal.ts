@@ -15,6 +15,16 @@ export function octahedralDirection(x: number, y: number, out: Float64Array) {
 
 const longMask = (1 << encoding.longBits) - 1;
 const shortMask = (1 << encoding.shortBits) - 1;
+
+// Skyline meshes can store three unsigned 10-bit components mapped to
+// [-1, 1]. The upper two bits are independent of the normal direction.
+export function xyzNormal(packed: number, out: Float64Array) {
+  const half = longMask * 0.5;
+  out[0] = (packed & longMask) / half - 1;
+  out[1] = ((packed >>> encoding.longBits) & longMask) / half - 1;
+  out[2] = ((packed >>> (2 * encoding.longBits)) & longMask) / half - 1;
+}
+
 export function packedNormal(packed: number, out: Float64Array) {
   // The high bit selects a 10:10 normal plus tangent angle, or an 8:8
   // normal followed by a separate 7:7 octahedral tangent.

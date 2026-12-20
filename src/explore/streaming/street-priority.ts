@@ -31,6 +31,8 @@ export type StreetStreamView = {
   pixelHeight?: number;
   fov?: number;
   farPlane?: number;
+  // A flight can start or pause above rooftops before it has any speed.
+  flying?: boolean;
   // Metres per second, only while translating horizontally in flight.
   flightSpeed?: number;
   flightTerrain?: boolean;

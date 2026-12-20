@@ -6,6 +6,7 @@ import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import {
   streetWebgpuCanopyResidency,
   streetWebgpuFramePacing,
+  streetWebgpuInteractiveRanges,
 } from "../webgpu/street-webgpu-constants";
 import { streetRigidInstanceLayout } from "./street-instance-layout";
 import {
@@ -1725,7 +1726,19 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
         read = coverage?.read ?? 0,
         write = coverage?.write ?? 0;
       const skylineState = skylineMesh
-        ? streetSkylineStencil(surface, lodFill, fallback, read, write, stencil)
+        ? streetSkylineStencil(
+            surface,
+            lodFill,
+            fallback,
+            read,
+            write,
+            stencil,
+            Boolean(
+              drawNativeSkyline &&
+              !drawLegacyOpaque &&
+              chunk.drawDistance > streetWebgpuInteractiveRanges[0].object.near ** 2,
+            ),
+          )
         : undefined;
       if (
         drawNativeSkyline &&

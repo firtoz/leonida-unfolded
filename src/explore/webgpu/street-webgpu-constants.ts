@@ -26,6 +26,14 @@ export const streetMotionBindings = {
 } as const;
 
 export const streetWebgpuRendererParameter = "exploreRenderer";
+// Approximate the exterior glass reflection from the lighting packet while
+// the room behind the pane streams in and after its textures are resident.
+export const streetWindowReflection = {
+  reflectanceAtNormal: 0.04,
+  grazingGain: 0.53,
+  horizonStart: -0.22,
+  horizonEnd: 0.08,
+} as const;
 // Dry dielectric approximation for ground surfaces without a resolved roughness channel.
 export const streetGroundSunReflection = {
   reflectanceAtNormal: 0.04,
@@ -288,6 +296,14 @@ export const streetWebgpuSelectionBudget = {
   streamingGraceMilliseconds: 1200,
   activeUploadBytes: 1024 * 1024,
   zoomFov: 53,
+  // Keep linked models through this share of their full-opacity range.
+  // Larger trees can fill the view well beyond the moving foliage limit.
+  foliageHandoffFraction: 0.75,
+  // Bound the extra detail to a quarter beyond the usual maximum.
+  foliageHandoffLimitScale: 1.25,
+  // Tall palms have a thin trunk and a wide crown. Keep the fronds
+  // intact to the start of the authored fade, up to twice that range.
+  palmHandoffLimitScale: 2,
   // Independently decoded edges of the same 128 m cell can land on
   // opposite sides of a float rounding boundary.
   terrainEdgeToleranceMeters: 0.001,
@@ -362,10 +378,16 @@ export const streetWebgpuResolution = {
   emergencyRecoveredWaitFraction: 0.06,
   emergencyDrainedFraction: 0.3,
   saturatedFraction: 0.35,
+  // Below the normal floor the view can lose geometry as well as pixels.
+  // Require a majority of both frames and elapsed time to be queue-bound.
+  emergencySaturatedFraction: 0.5,
   recoveredFraction: 0.18,
   regularMinimumScale: 0.75,
-  severeWaitMilliseconds: 34,
-  severeStep: 6,
+  // A wait shorter than the whole frame queue can be the tail of one
+  // expensive upload. Require sustained pressure before cutting detail.
+  severeWaitMilliseconds:
+    streetWebgpuMaxFramesInFlight * streetWebgpuFramePacing.targetMilliseconds,
+  severeStep: 2,
 } as const;
 // Start a new bundle at the next mesh after the target. Shorter runs
 // must still cover the cost of restoring the pass bindings on replay.
@@ -756,6 +778,7 @@ export const streetWebgpuMeshRecovery = {
 
 export const streetWebgpuSkylineAtlas = {
   groups: 128,
+  earlyGroups: 8,
   maximumSide: 256,
   sourceBudgetBytes: 16 * 1024 * 1024,
   textureBudgetBytes: 20 * 1024 * 1024,
@@ -802,6 +825,7 @@ export const streetWebgpuCanopyResidency = {
 
 export const streetWebgpuRoomRecovery = {
   visibleGroups: 6,
+  visibleCubes: 16,
   minimumCubeMipSide: 128,
 } as const;
 

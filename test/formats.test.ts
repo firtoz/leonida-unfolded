@@ -1366,6 +1366,28 @@ test("a partial region keeps a nearby structure whose placement was outside the 
   ).toBe(true);
 });
 
+test("a partial region preserves authored water until its placement is covered", () => {
+  const water: StreetChunk = {
+    id: "reservoir",
+    kind: "water",
+    origin: [200, 0, 12],
+    bounds: [-120, -60, 0, 120, 60, 0],
+    vertices: new Float32Array(),
+    indices: new Uint16Array(),
+    inlandWater: { parts: [] },
+  };
+  const tile = residentStreetStructure(water)!;
+  const keep = (x: number) => keepStreetStructureAcrossPartialRegion([x, 0], tile, 110, 450);
+  // Even if the surface overlaps, the near catalog checks its anchor.
+  expect(keep(0)).toBe(true);
+  expect(keep(90)).toBe(false);
+  expect(keep(-370)).toBe(true);
+  expect(keep(-371)).toBe(false);
+  // Ocean and preview surfaces have their own coverage and lifecycle.
+  expect(residentStreetStructure({ ...water, inlandWater: undefined })).toBeUndefined();
+  expect(residentStreetStructure({ ...water, foregroundPreview: true })).toBeUndefined();
+});
+
 test("a partial region preserves district skylines up to their own horizon", () => {
   const mesh: StreetChunk = {
     id: "district",
