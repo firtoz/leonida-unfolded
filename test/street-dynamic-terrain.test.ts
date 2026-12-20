@@ -715,3 +715,48 @@ test("standalone DPM materials use reflected UV3 weights and separate packed hei
   vector(dpmTerrainControls.maskAndTintSampling, [3, 1, 3, 0]);
   assert.equal(read(), undefined);
 });
+
+test("terrain edges use the nearest covered color and normal with row-major ties", () => {
+  const covered = new Uint8Array([0, 0, 1, 0, 0, 0, 1, 0, 0]);
+  const storage = new Uint8ClampedArray(38).fill(99);
+  const normals = new Uint8Array(20).fill(42);
+  const rgba = storage.subarray(1, 37);
+  const detailNormal = normals.subarray(1, 19);
+  const east = [3, 9, 27, 72],
+    west = [215, 127, 39, 255];
+  rgba.set(east, 8);
+  rgba.set(west, 24);
+  detailNormal.set([129, 1], 4);
+  detailNormal.set([2, 254], 12);
+  const image = finishComposedTerrainPage({ side: 3, covered }, { rgba, detailNormal });
+  assert.ok(image);
+  assert.equal(image.width, 3);
+  assert.equal(image.height, 3);
+  // The diagonal is equidistant. The east corner appeared first in the raster.
+  for (let i = 0; i < covered.length; i++) {
+    const chooseEast = i % 3 >= Math.floor(i / 3);
+    assert.deepEqual([...rgba.subarray(i * 4, i * 4 + 4)], chooseEast ? east : west);
+    assert.deepEqual(
+      [...detailNormal.subarray(i * 2, i * 2 + 2)],
+      chooseEast ? [129, 1] : [2, 254],
+    );
+    assert.equal(covered[i], 1);
+  }
+  assert.deepEqual([storage[0], storage[37], normals[0], normals[19]], [99, 99, 42, 42]);
+});
+
+test("terrain edges leave empty and complete pages alone and support color alone", () => {
+  const rgba = new Uint8ClampedArray([1, 2, 3, 4, 10, 11, 12, 13, 20, 21, 22, 23, 30, 31, 32, 33]);
+  const original = rgba.slice();
+  for (const value of [0, 1]) {
+    const covered = new Uint8Array(4).fill(value);
+    const image = finishComposedTerrainPage({ side: 2, covered }, { rgba });
+    assert.equal(image?.detailNormal, undefined);
+    assert.deepEqual(rgba, original);
+    assert.deepEqual(covered, new Uint8Array(4).fill(value));
+  }
+  const covered = new Uint8Array([0, 0, 1, 0]);
+  assert.equal(finishComposedTerrainPage({ side: 2, covered }, null), null);
+  finishComposedTerrainPage({ side: 2, covered }, { rgba });
+  assert.deepEqual([...rgba], Array(4).fill([20, 21, 22, 23]).flat());
+});

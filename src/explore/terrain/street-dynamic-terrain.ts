@@ -840,15 +840,29 @@ function display(c: number) {
 }
 const exponent = (strength: number) => 20 - 19 * unit((strength - 0.2) * 1.754386);
 
-function extendEdges(rgba: Uint8ClampedArray, covered: Uint8Array, detailNormal?: Uint8Array) {
+function extendEdges(
+  side: number,
+  rgba: Uint8ClampedArray,
+  covered: Uint8Array,
+  detailNormal?: Uint8Array,
+) {
   // Supply neighboring colors outside the triangles so mip filtering cannot sample black.
   const queue = new Uint32Array(covered.length);
   let tail = 0;
   for (let p = 0; p < covered.length; p++) if (covered[p]) queue[tail++] = p;
+  if (tail === covered.length) return;
   const visit = (p: number, next: number) => {
     if (covered[next]) return;
-    rgba.copyWithin(next * 4, p * 4, p * 4 + 4);
-    detailNormal?.copyWithin(next * 2, p * 2, p * 2 + 2);
+    const from = p * 4,
+      to = next * 4;
+    rgba[to] = rgba[from];
+    rgba[to + 1] = rgba[from + 1];
+    rgba[to + 2] = rgba[from + 2];
+    rgba[to + 3] = rgba[from + 3];
+    if (detailNormal) {
+      detailNormal[next * 2] = detailNormal[p * 2];
+      detailNormal[next * 2 + 1] = detailNormal[p * 2 + 1];
+    }
     covered[next] = 1;
     queue[tail++] = next;
   };
@@ -1651,12 +1665,12 @@ export type ComposedTerrainPixels = {
 };
 
 export function finishComposedTerrainPage(
-  { side, covered }: PreparedComposedPage,
+  { side, covered }: Pick<PreparedComposedPage, "side" | "covered">,
   pixels: ComposedTerrainPixels | null,
 ): StreetTextureImage | null {
   if (!pixels) return null;
   const { rgba, detailNormal } = pixels;
-  extendEdges(rgba, covered, detailNormal);
+  extendEdges(side, rgba, covered, detailNormal);
   return { width: side, height: side, rgba, detailNormal };
 }
 
