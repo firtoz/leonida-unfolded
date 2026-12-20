@@ -55,6 +55,16 @@ A single tab can keep earlier loading workers alive. The render worker has a sep
 3. If the blank renderer still holds substantial memory after the workers have stopped, navigate the same tab to an empty page on a second loopback site you control. For example, serve a blank HTML file at `localhost` on the same port when the viewer uses `127.0.0.1`. Verify the URL and page load. Return to `about:blank`, wait for it to load and reset the navigation history again.
 4. Check that CPU and GPU memory settle near their starting levels. If workers or allocations remain, close the dedicated browser and verify cleanup before starting the next build in a fresh profile.
 
+## Clean up each capture batch
+
+Keep separate scratch and result directories for each run. Estimate raw storage from frame count, dimensions and bytes per pixel for each channel. Check free space before repeating a route. Stream frames to an encoder when practical and keep capture work outside timed passes.
+
+After the encoder and analysis jobs finish, verify that the export decodes and has the expected frame count. Confirm that any depth comparison has finished separately. A color video alone cannot replace depth data.
+
+Remove this run’s disposable numbered `.rgba` and `.depth` files as soon as their last consumer finishes. Keep requested raw deliverables, final clips, comparison evidence, measurements, camera paths and reproduction scripts. Close the dedicated test browser before removing its temporary profile. Leave shared profiles and other runs alone.
+
+On failure, retry or handoff, check the run directory again. Retain any inputs still needed for recovery or investigation. Report remaining large files, their size and why they are needed, along with the space recovered.
+
 ## Reference bookmarks
 
 | Scene       | Bookmark values for x, y, z, heading, pitch, FOV   |
