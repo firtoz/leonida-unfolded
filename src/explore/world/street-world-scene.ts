@@ -206,6 +206,7 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       interior: mesh.interior,
       visibilityCell: undefined,
       bounds: local(bounds),
+      skylineSlopes: geometry.skylineSlopes,
       rigidProp: Boolean(rigidProp),
       prefabTarget: rigidProp ? prefabTargetName(mesh.id, mesh.modelName) : undefined,
       nativeFoliage: nativeMeshFoliage(mesh),

@@ -2,6 +2,7 @@ import type { StreetCanopyTiles } from "./street-world-visibility.hot";
 import type { StreetInteriorProjection } from "./street-interior-projection.hot";
 import type { StreetInteractiveRange } from "../webgpu/street-webgpu-selection-budget.hot";
 import type { StreetTextureDemand } from "../streaming/street-texture-demand";
+import type { StreetLocalGeometry } from "../streaming/street-local-geometry";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import type { InstanceTile, StreetChunk } from "../assets/street-mesh";
 import type { Bounds } from "../../map/native-spatial";
@@ -97,6 +98,7 @@ export type Chunk = {
   groundRoads?: { road: RoadLayers; bounds: Bounds }[];
   textureDemand?: StreetTextureDemand;
   spanBounds?: (Bounds | undefined)[];
+  skylineSlopes?: StreetLocalGeometry["skylineSlopes"];
   drawColorRoutes?: Uint8Array;
   distantTerrainBases?: WeakMap<Chunk, StreetDrawSpan | null>;
   fallbackAtlasKeys?: string[];
@@ -142,6 +144,7 @@ export type VisibilityPlan = {
   interiorProjection?: StreetInteriorProjection;
   indoorFoliage?: IndoorFoliageRoom;
   aggregateFallback: Set<Chunk>;
+  skylineBuildings?: Chunk[];
   instanceRanges: Map<Chunk, InstanceRange[]>;
   canopyTiles?: Map<Chunk, StreetCanopyTiles>;
   replacements: Map<Chunk, Chunk[]>;

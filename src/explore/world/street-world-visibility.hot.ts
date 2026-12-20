@@ -1,7 +1,7 @@
 import { streetPipelineClock, streetRendererTrace } from "../inspection/street-pipeline-trace";
 import { streetRigidInstanceLayout, streetTileVisibilityLayout } from "./street-instance-layout";
 import { skylineCoverageBits } from "./street-stencil-constants";
-import { streetSkylineMasts } from "../streaming/street-streaming-constants";
+import { streetSkylineMasts, streetSkylineSlope } from "../streaming/street-streaming-constants";
 import type { StreetWebgpuPreview } from "../webgpu/street-webgpu-preview";
 import {
   streetWebgpuAerialDetail,
@@ -837,10 +837,21 @@ export function selectStreetVisibility(
         if (matched) replacements.set(clone, [detail]);
       }
     }
+  let skylineBuildings: Chunk[] | undefined;
   for (const child of placementIds.values()) {
     const link = child?.mesh.placementLod;
     const parentKey = child?.visibilityPlacement?.parentKey;
     if (!link || !parentKey) continue;
+    if (
+      detail &&
+      aggregateFallback.size &&
+      child?.staticObject &&
+      child.mesh.kind === "structure" &&
+      !child.nativeFoliage &&
+      link.level <= streetSkylineSlope.lastBuildingLevel &&
+      child.drawDistance <= streetWebgpuInteractiveRanges[0].object.far ** 2
+    )
+      (skylineBuildings ??= []).push(child);
     const parent = placementIds.get(parentKey);
     const parentLink = parent?.mesh.placementLod;
     // A multi-child parent may still cover unresolved pieces. Suppress only
@@ -1106,6 +1117,7 @@ export function selectStreetVisibility(
     visible,
     fallbackTerrain,
     aggregateFallback,
+    skylineBuildings,
     instanceRanges,
     canopyTiles,
     replacements,

@@ -1,4 +1,5 @@
 import { streetWebgpuFramePacing } from "../webgpu/street-webgpu-constants";
+import { streetSkylineSlope } from "../streaming/street-streaming-constants";
 import { streetDrawPass } from "./street-draw-order-constants";
 import { streetDistance, streetHorizon, type StreetStreamView } from "../streaming/street-priority";
 import type { Chunk, Resident, VisibilityPlan } from "./street-world-types";
@@ -74,6 +75,38 @@ export function streetFrameMeshes(
     filtered.every((chunk, i) => chunk === prior[i])
     ? prior
     : filtered;
+}
+
+// A detailed facade writes no stencil in the air above a terrace. Test
+// complete faces in world space instead, even across missing LOD links.
+export function coveredSkylineSlopes(
+  slopes: NonNullable<Chunk["skylineSlopes"]>,
+  buildings: readonly Chunk[],
+  cache: ReadonlyMap<Chunk, Pick<Resident, "opaqueCoverageFrame">>,
+  frame: number,
+) {
+  let covered: number[] | undefined;
+  const fraction = streetSkylineSlope.minimumBuildingFraction;
+  for (const { first, bounds: face, run } of slopes) {
+    for (const building of buildings) {
+      const b = building.bounds;
+      if (
+        face[0] < b[0] ||
+        face[1] < b[1] ||
+        face[2] < b[2] ||
+        face[3] > b[3] ||
+        face[4] > b[4] ||
+        face[5] > b[5] ||
+        face[5] - face[2] < fraction * (b[5] - b[2]) ||
+        run < fraction * Math.min(b[3] - b[0], b[4] - b[1]) ||
+        cache.get(building)?.opaqueCoverageFrame !== frame
+      )
+        continue;
+      (covered ??= []).push(first);
+      break;
+    }
+  }
+  return covered;
 }
 
 // A finer district can arrive through several incomplete levels at once.

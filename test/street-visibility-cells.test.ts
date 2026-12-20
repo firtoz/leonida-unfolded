@@ -4,6 +4,7 @@ import type { StreetChunk } from "../src/explore/assets/street-mesh";
 import { streetFrustum, streetTerrainFrustum } from "../src/explore/streaming/street-priority";
 import { streetGeometryStreaming } from "../src/explore/streaming/street-streaming-constants";
 import { StreetWorld } from "../src/explore/world/street-world";
+import { coveredSkylineSlopes } from "../src/explore/world/street-world-frame-candidates.hot";
 import {
   streetAffineInstanceLayout,
   streetRigidInstanceLayout,
@@ -439,6 +440,41 @@ test("high flight keeps the ocean horizon aligned with distant terrain", () => {
   expect(ids()).toEqual(["ocean:wave:1,0", "ocean:2,0"]);
   budget.overloaded = true;
   expect(ids()).toEqual(["ocean:wave:1,0"]);
+});
+
+test("a district slope needs one fully drawn building even when the intermediate levels are missing", () => {
+  const scene = world();
+  const district = mesh("district", [2, -150, 0, 420, 180, 100], "skyline");
+  district.aggregate = true;
+  district.placementLod = { map: 10, ordinal: 1, level: 6, children: 4 };
+  const building = mesh("building", [10, -12, 0, 44, 12, 30]);
+  building.placementLod = { map: 30, ordinal: 3, parent: [20, 2], level: 0, children: 0 };
+  const wall = mesh("separate wall", [30, -12, 0, 62, 12, 30]);
+  wall.placementLod = { ...building.placementLod, ordinal: 4 };
+  const prop = mesh("street sign", [11, -10, 0, 42, 10, 30], "prop");
+  prop.placementLod = { ...building.placementLod, ordinal: 5 };
+  scene.install(null, [district, building, wall, prop]);
+  Object.defineProperty(scene, "webgpuPreview", {
+    value: { pacedWorker: true, quality: {}, selectionBudget: new StreetSelectionBudget() },
+  });
+  const plan = scene.visibleChunks(camera, streetFrustum(camera), true, true);
+  const buildings = plan.skylineBuildings!;
+  expect(buildings.map((c) => c.mesh.id).sort()).toEqual(["building", "separate wall"]);
+  const detail = buildings.find((c) => c.mesh.id === "building")!;
+  const cache = new Map(buildings.map((c) => [c, { opaqueCoverageFrame: 1 }]));
+  const slopes = [
+    { first: 3, bounds: [10, -10, 5, 40, 10, 25] as Bounds, run: 20 },
+    // Partly in each of two buildings, but contained in neither.
+    { first: 6, bounds: [20, -10, 5, 54, 10, 25] as Bounds, run: 25 },
+    { first: 9, bounds: [20, -10, 5, 40, 10, 15] as Bounds, run: 20 },
+    { first: 12, bounds: [20, -10, 5, 40, 10, 25] as Bounds, run: 9 },
+  ];
+  expect(coveredSkylineSlopes(slopes, buildings, cache, 1)).toEqual([3]);
+  expect(coveredSkylineSlopes(slopes, buildings, cache, 2)).toBeUndefined();
+  cache.set(detail, { opaqueCoverageFrame: 2 });
+  expect(coveredSkylineSlopes(slopes, buildings, cache, 2)).toEqual([3]);
+  cache.delete(detail);
+  expect(coveredSkylineSlopes(slopes, buildings, cache, 2)).toBeUndefined();
 });
 
 test("high flight keeps cheap trees and building proxies below the camera, without street props", () => {

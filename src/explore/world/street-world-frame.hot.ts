@@ -74,6 +74,7 @@ import {
   streetFrameDrawOrder,
   streetOpeningWaterLimit,
   streetFrameMeshes,
+  coveredSkylineSlopes,
   streetSkylineBackdrop,
   streetSkylineCandidates,
 } from "./street-world-frame-candidates.hot";
@@ -1740,6 +1741,22 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
             ),
           )
         : undefined;
+      if (
+        drawNativeSkyline &&
+        skylineState &&
+        aggregate &&
+        !lodFill &&
+        !drawLegacyOpaque &&
+        !nativeSkyline.filtersInspectedScene &&
+        chunk.skylineSlopes &&
+        visibility.skylineBuildings
+      )
+        skylineState.coveredTriangles = coveredSkylineSlopes(
+          chunk.skylineSlopes,
+          visibility.skylineBuildings,
+          this.cache,
+          this.frame,
+        );
       if (
         drawNativeSkyline &&
         skylineState &&

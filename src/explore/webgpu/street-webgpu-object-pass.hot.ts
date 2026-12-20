@@ -63,6 +63,26 @@ import type {
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
 
 // Staged once per draw. Each resident buffer keeps its own last upload.
+// Preserve the original index buffer and material spans. Adjacent covered
+// triangles naturally form a single gap, including at a span boundary.
+function drawExposedSkyline(
+  pass: Pick<StreetScenePass, "drawIndexed">,
+  first: number,
+  count: number,
+  instance: number,
+  covered: readonly number[],
+) {
+  const end = first + count;
+  let start = first;
+  for (const at of covered) {
+    if (at >= end) break;
+    if (at < start) continue;
+    if (at > start) pass.drawIndexed(at - start, 1, start, 0, instance);
+    start = at + 3;
+  }
+  if (start < end) pass.drawIndexed(end - start, 1, start, 0, instance);
+}
+
 const canopyValues = new Float32Array(streetCanopyParameterFloats);
 function sameCanopyValues(previous: Float32Array) {
   for (let i = 0; i < canopyValues.length; i++) if (previous[i] !== canopyValues[i]) return false;
@@ -1225,7 +1245,9 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       pass.drawIndexed(count, 1, 0, 0, atlasIndex);
       pass.setIndexBuffer(geometry.indices, geometry.indexFormat);
     } else {
-      pass.drawIndexed(count, 1, first, 0, slot ?? atlasIndex);
+      if (skyline?.coveredTriangles)
+        drawExposedSkyline(pass, first, count, slot ?? atlasIndex, skyline.coveredTriangles);
+      else pass.drawIndexed(count, 1, first, 0, slot ?? atlasIndex);
       if (
         this.solidFrame &&
         !mesh.instances &&

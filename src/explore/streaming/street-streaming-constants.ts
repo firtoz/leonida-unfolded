@@ -1,3 +1,12 @@
+// A district shell can turn several stepped storeys into one sloping face.
+// Leave short ramps, roof details and near-vertical walls in the ordinary pass.
+export const streetSkylineSlope = {
+  minimumRiseMeters: 8,
+  minimumRunMeters: 8,
+  minimumBuildingFraction: 0.5,
+  lastBuildingLevel: 1,
+} as const;
+
 export const streetSkylineMasts = {
   support: /_crane_tower_(?:base|section|collar)_\w+$/i,
   coarseArm: /_crane_tower_boom_\w+_lod\d*$/i,

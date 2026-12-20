@@ -1,6 +1,7 @@
 import type { Bounds } from "../../map/native-spatial";
 import type { InstanceTile, StreetChunk } from "../assets/street-mesh";
 import { dynamicTerrainPrefix } from "../terrain/street-terrain-material";
+import { streetSkylineSlope } from "./street-streaming-constants";
 import {
   streetAffineInstanceLayout,
   streetRigidInstanceLayout,
@@ -11,6 +12,7 @@ type Origin = readonly [number, number, number];
 export type StreetLocalGeometry = {
   origin: Origin;
   terrainBounds?: (Bounds | undefined)[];
+  skylineSlopes?: { first: number; bounds: Bounds; run: number }[];
 };
 
 // The material and shadow selectors use tile objects. Carry their exact
@@ -88,6 +90,38 @@ export function writeStreetTriangleBounds(
   bounds[offset + 5] = z1;
 }
 
+// An aggregate can cover kilometres. Keep just the large diagonal faces in
+// draw order, so a nearby replacement need never hide the entire district.
+function skylineSlopes({ vertices: v, indices }: StreetChunk) {
+  let slopes: StreetLocalGeometry["skylineSlopes"];
+  for (let first = 0; first + 2 < indices.length; first += 3) {
+    const a = indices[first] * 4,
+      b = indices[first + 1] * 4,
+      c = indices[first + 2] * 4;
+    const az = v[a + 2],
+      bz = v[b + 2],
+      cz = v[c + 2];
+    const rise = Math.max(az, bz, cz) - Math.min(az, bz, cz);
+    if (rise < streetSkylineSlope.minimumRiseMeters) continue;
+    // Project the height change along the steepest direction on the plane.
+    // A long vertical wall has horizontal edges but zero horizontal run.
+    const ux = v[b] - v[a],
+      uy = v[b + 1] - v[a + 1],
+      uz = bz - az;
+    const vx = v[c] - v[a],
+      vy = v[c + 1] - v[a + 1],
+      vz = cz - az;
+    const horizontal = Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz);
+    if (!horizontal) continue;
+    const run = (rise * Math.abs(ux * vy - uy * vx)) / horizontal;
+    if (!(run >= streetSkylineSlope.minimumRunMeters)) continue;
+    const bounds: Bounds = [0, 0, 0, 0, 0, 0];
+    writeStreetTriangleBounds(v, indices, first, first + 3, bounds);
+    (slopes ??= []).push({ first, bounds, run });
+  }
+  return slopes;
+}
+
 // Positions are transferred exclusively to the renderer. Leave mesh.origin
 // and authored metadata intact: texture and tile bounds still use that origin.
 export function prepareStreetLocalGeometry(mesh: StreetChunk, origin: Origin): StreetLocalGeometry {
@@ -108,6 +142,14 @@ export function prepareStreetLocalGeometry(mesh: StreetChunk, origin: Origin): S
   } else if (previous) return previous;
 
   const local: StreetLocalGeometry = { origin };
+  if (
+    !instances &&
+    mesh.kind === "skyline" &&
+    mesh.aggregate &&
+    mesh.placementLod &&
+    mesh.placementLod.children > 1
+  )
+    local.skylineSlopes = skylineSlopes(mesh);
   if (instances || mesh.kind !== "terrain" || !mesh.appearance) return local;
   // A projected texture can span multiple materials. Bound only the triangles
   // in this draw, in the exact float coordinates used by the GPU.

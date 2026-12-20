@@ -17,7 +17,10 @@ export type StreetSkylineStencil = {
   offset: boolean;
 };
 
-export type StreetSkylineDraw = StreetSkylineStencil & { preserveParent?: true };
+export type StreetSkylineDraw = StreetSkylineStencil & {
+  preserveParent?: true;
+  coveredTriangles?: readonly number[];
+};
 
 export function streetSkylineStencil(
   surface: number,

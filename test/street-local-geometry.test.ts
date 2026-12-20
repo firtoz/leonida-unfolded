@@ -3,6 +3,40 @@ import { prepareStreetLocalGeometry } from "../src/explore/streaming/street-loca
 import type { StreetChunk } from "../src/explore/assets/street-mesh";
 import { streetWorldScene } from "../src/explore/world/street-world-scene";
 
+test("only large sloping district faces are prepared and rebased with their vertices", () => {
+  const shell: StreetChunk = {
+    id: "district",
+    kind: "skyline",
+    origin: [100, 50, 0],
+    bounds: [0, 0, 0, 30, 20, 18],
+    vertices: new Float32Array(
+      [
+        [0, 0, 0, 75],
+        [20, 0, 0, 75],
+        [0, 20, 18, 75],
+        [20, 20, 18, 75],
+        [0, 0, 18, 75],
+        [0, 20, 1, 75],
+        [0, 1, 18, 75],
+      ].flat(),
+    ),
+    // Vertical wall, opposite windings of the slope, short rise, short run and degenerate.
+    indices: new Uint32Array([0, 1, 4, 0, 1, 2, 1, 2, 3, 0, 1, 5, 0, 1, 6, 0, 4, 0]),
+    placementLod: { map: 1, ordinal: 1, level: 6, children: 4 },
+  };
+  expect(prepareStreetLocalGeometry(shell, shell.origin).skylineSlopes).toBeUndefined();
+  shell.aggregate = true;
+  shell.localGeometry = prepareStreetLocalGeometry(shell, [95, 40, 2]);
+  const first = shell.localGeometry.skylineSlopes!;
+  expect(first.map(({ first }) => first)).toEqual([3, 6]);
+  expect(first[0].bounds).toEqual([5, 10, -2, 25, 30, 16]);
+  expect(first[1].run).toBeCloseTo(20);
+  const copy = structuredClone(shell);
+  expect(prepareStreetLocalGeometry(copy, [95, 40, 2])).toBe(copy.localGeometry!);
+  const chunk = streetWorldScene.locate.call({ origin: [90, 55, 0] }, copy);
+  expect(chunk.skylineSlopes?.[0].bounds).toEqual([10, -5, 0, 30, 15, 18]);
+});
+
 test("a late shoreline transfer keeps the fine and coarse meshes in the same reference frame", () => {
   const origin = [512, 256, 0] as const;
   const fine: StreetChunk = {
