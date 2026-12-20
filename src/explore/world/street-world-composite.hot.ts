@@ -331,7 +331,9 @@ export function finishStreetWorldFrame(
           )
             submitted++;
         }
-        if (submitted) {
+        // All native ranges have been tried. A missing upload can wait until
+        // the next frame instead of rebuilding every suffix of this run.
+        if (submitted || !drawLegacyOpaque) {
           frameVariables.groundDraws += submitted;
           i = end - 1;
           continue;
