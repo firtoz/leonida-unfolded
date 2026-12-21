@@ -63,8 +63,8 @@ struct Node {
 fn world(pixel: vec2i) -> vec3f {
   let size = vec2i(params.viewport.xy);
   let coord = clamp(pixel, vec2i(0), size - 1);
-  let raw = 1.0 - textureLoad(depth, coord, 0);
-  let z = params.eye.w / (1.0 - raw + params.sun.w * params.eye.w);
+  let reversed = textureLoad(depth, coord, 0);
+  let z = params.eye.w / (reversed + params.sun.w * params.eye.w);
   let uv = (vec2f(coord) + .5) / vec2f(size) * 2.0 - 1.0;
   return params.eye.xyz + z * (params.forward.xyz +
     params.right.xyz * (uv.x * params.right.w) - params.up.xyz * (uv.y * params.up.w));
@@ -490,7 +490,7 @@ export class StreetWebgpuFoliageRays {
     const horizontal = vertical / camera.aspect;
     this.params.set([
       ...camera.eye,
-      streetNearPlane,
+      camera.nearPlane ?? streetNearPlane,
       projection[0] / horizontal,
       projection[4] / horizontal,
       projection[8] / horizontal,

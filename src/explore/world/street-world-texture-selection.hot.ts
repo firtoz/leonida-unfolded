@@ -26,7 +26,7 @@ import { streetCameraClipDepths } from "../view/street-camera-projection.hot";
 import { sameStreetOcclusionView, type StreetDepthTiles } from "../webgpu/street-webgpu-occlusion";
 import { rendererReview } from "../inspection/street-renderer-review";
 import { streetInteriorCubePrefix } from "../environment/street-cube-texture";
-import { streetNearPlane, streetTerrainTileSize } from "./street-grid";
+import { streetTerrainTileSize } from "./street-grid";
 import type { Bounds } from "../../map/native-spatial";
 import {
   authoredDiffusePrefix,
@@ -268,7 +268,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
   ) {
     if (!focus?.length || !rendered.size) return [];
     const { surfaceSamples, surfaceDepthTolerance } = streetStreamingFocus;
-    const { scale, near, far } = streetCameraClipDepths(camera);
+    const { scale, near, far, offset: nearPlane } = streetCameraClipDepths(camera);
     const pixel = (size: number, coord: number) =>
       Math.floor(Math.fround(size * Math.fround(0.5 + Math.fround(coord) * 0.5)));
     this.textureProjector(camera);
@@ -282,14 +282,10 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       const ray = streetCenterSurface(camera, ndcX, ndcY);
       // Keep pixel-aligned cache entries separate from the nominal streaming rays.
       const opaque = this.closestCenterSurface(candidates, ray, sample + surfaceSamples.length);
-      if (
-        opaque &&
-        Math.abs(scale - streetNearPlane / opaque.depth - depth) <= surfaceDepthTolerance
-      )
+      if (opaque && Math.abs(scale - nearPlane / opaque.depth - depth) <= surfaceDepthTolerance)
         return;
-      const min = Math.max(near, streetNearPlane / (scale - depth + surfaceDepthTolerance));
-      const max =
-        streetNearPlane / Math.max(streetNearPlane / far, scale - depth - surfaceDepthTolerance);
+      const min = Math.max(near, nearPlane / (scale - depth + surfaceDepthTolerance));
+      const max = nearPlane / Math.max(nearPlane / far, scale - depth - surfaceDepthTolerance);
       let match: CenterSurfaceHit | undefined;
       for (const [chunk, draws] of rendered) {
         if (!ray.intersects(chunk.bounds, max, min)) continue;

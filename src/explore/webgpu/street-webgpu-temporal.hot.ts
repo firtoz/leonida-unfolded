@@ -1,3 +1,4 @@
+import { streetNearPlane } from "../world/street-grid";
 import { streetWebgpuTemporal as settings } from "./street-webgpu-constants";
 import { TemporalResources, temporalUniformFloats } from "./street-webgpu-temporal";
 
@@ -16,6 +17,7 @@ export class TemporalCamera {
     scale: number,
     width: number,
     height: number,
+    nearPlane = streetNearPlane,
   ) {
     const data = this.data;
     data.copyWithin(16, 0, 16);
@@ -28,6 +30,7 @@ export class TemporalCamera {
       alignment += data[4 * i + 3] * data[4 * i + 19];
     }
     if (
+      data[37] !== Math.fround(nearPlane) ||
       alignment < settings.cutForwardDot ||
       Math.hypot(data[32], data[33], data[34]) > settings.cutMeters
     )
@@ -36,6 +39,7 @@ export class TemporalCamera {
     // offset is small enough to lose significant bits in a float near 1.
     data[35] = scale - 1;
     data[36] = Math.min(settings.historyWeight, this.samples / (1 + this.samples));
+    data[37] = nearPlane;
     const [x, y] = settings.offsets[this.samples++ % settings.offsets.length];
     data[38] = x / settings.unitsPerPixel;
     data[39] = y / settings.unitsPerPixel;

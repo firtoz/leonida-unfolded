@@ -19,6 +19,7 @@ export const streetRenderCommands = [
   "redraw",
   "toggleFlight",
   "setMovementSpeed",
+  "setNearPlane",
   "setMovementSpeedPosition",
   "installRegion",
   "installTexture",

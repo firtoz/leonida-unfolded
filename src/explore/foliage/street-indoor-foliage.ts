@@ -65,7 +65,7 @@ export function hiddenExteriorFoliage(
     padX = 4 / width,
     padY = 4 / height;
   const { bounds: interior, openings } = room;
-  const fineNear = streetNearPlane + 0.04;
+  const fineNear = (camera.nearPlane ?? streetNearPlane) + 0.04;
   if (!farPlane || !Number.isFinite(farPlane) || width <= 0 || height <= 0) return;
   return (box: Bounds) => {
     const outside =

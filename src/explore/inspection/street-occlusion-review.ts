@@ -54,6 +54,7 @@ export class StreetOcclusionReview {
           camera.yaw,
           camera.pitch,
           camera.fov,
+          camera.nearPlane,
           camera.aspect,
           camera.farPlane,
           this.gl.drawingBufferWidth,
@@ -120,7 +121,7 @@ export class StreetOcclusionReview {
     const gl = this.gl,
       far = camera.farPlane,
       key = this.key,
-      near = streetNearPlane;
+      near = camera.nearPlane ?? streetNearPlane;
     if (
       this.foliageOnly &&
       eligible &&

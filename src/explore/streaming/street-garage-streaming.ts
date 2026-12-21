@@ -5,7 +5,6 @@ import {
   streetGarageOcclusionView,
 } from "../world/street-garage-visibility";
 import type { StreetAsset } from "../assets/street-mesh";
-import { streetNearPlane } from "../world/street-grid";
 import type { Bounds } from "../../map/native-spatial";
 import {
   streetDistance,
@@ -88,9 +87,9 @@ export function streetGarageCanPostponeDistantVegetation(
   tiles: StreetDepthTiles,
 ) {
   if (tiles.priorityShadowVolumes?.length !== 0) return false;
-  const { scale } = streetCameraClipDepths(camera);
+  const { scale, offset: nearPlane } = streetCameraClipDepths(camera);
   const { solidObjectDepthMeters, depthMargin } = streetWebgpuOcclusion;
-  const limit = scale - streetNearPlane / solidObjectDepthMeters - depthMargin;
+  const limit = scale - nearPlane / solidObjectDepthMeters - depthMargin;
   return garageSolidTiles(tiles)?.every((depth) => depth < limit) ?? false;
 }
 

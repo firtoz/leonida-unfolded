@@ -19,6 +19,12 @@ export const skylineRadius = 3200;
 export const streetFarPlane = 10000;
 export const aerialSkylineRadius = 5000;
 export const streetNearPlane = 0.24;
+export const streetNearPlaneRange = { minimum: 0.01, maximum: 1, step: 0.01 } as const;
+
+export function validStreetNearPlane(meters: number) {
+  const { minimum, maximum } = streetNearPlaneRange;
+  return meters >= minimum && meters <= maximum && Math.round(meters * 100) / 100 === meters;
+}
 export const overviewTerrainTileSize = 512;
 export const terrainSectorMeters = 512;
 

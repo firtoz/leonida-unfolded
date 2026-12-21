@@ -87,6 +87,7 @@ export class StreetRetainedScene {
       this.height !== height ||
       this.stationary === moving ||
       prior.fov !== camera.fov ||
+      prior.nearPlane !== camera.nearPlane ||
       prior.farPlane !== camera.farPlane ||
       prior.roll !== camera.roll ||
       prior.aspect !== camera.aspect
@@ -174,6 +175,7 @@ export function streetColorTarget(
       streetCameraClipDepths(camera).scale,
       width,
       height,
+      camera.nearPlane,
     );
     p.antialiasingFrame = { destination, mode };
   } else p.antialiasingPass?.releaseTarget();

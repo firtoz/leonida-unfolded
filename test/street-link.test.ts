@@ -16,6 +16,7 @@ test("linked Explore cameras keep precision, render dimensions, flight, lighting
   expect(link.destination.roll).toBeCloseTo((2.5 * Math.PI) / 180, 10);
   expect(link.quality?.antialiasing).toBe("temporal");
   expect(link.destination.speed).toBeUndefined();
+  expect(link.nearPlane).toBe(0.24);
   expect(streetLink(new URLSearchParams("view=1,2,3&speed=0.71"))?.destination.speed).toBe(0.71);
   expect([link.minute, link.clouds]).toEqual([600, 65]);
 });
@@ -65,6 +66,11 @@ test("ordinary views and invalid links do not apply capture overrides", () => {
     "view=0,1,2&speed=-1",
     "view=0,1,2&speed=fast",
     "view=0,1,2&speed=Infinity",
+    "view=0,1,2&near=",
+    "view=0,1,2&near=0",
+    "view=0,1,2&near=NaN",
+    "view=0,1,2&near=0.015",
+    "view=0,1,2&near=1.01",
   ])
     expect(streetLink(new URLSearchParams(params))).toBeUndefined();
 });
@@ -108,6 +114,7 @@ test("full Explore links round trip live settings and discard unrelated host que
     },
     flying: true,
     speed: 0.71234,
+    nearPlane: 0.05,
     quality,
     renderer: "webgpu-worker",
     minute: 600,
@@ -126,6 +133,7 @@ test("full Explore links round trip live settings and discard unrelated host que
   expect(url.startsWith("https://firtoz.github.io/leonida-unfolded/?")).toBe(true);
   expect(url).not.toContain("secret");
   const link = pastedStreetLink(url)!;
+  expect(link.nearPlane).toBe(0.05);
   expect(link.destination).toMatchObject({
     ...view,
     frameSize: [3840, 2160],

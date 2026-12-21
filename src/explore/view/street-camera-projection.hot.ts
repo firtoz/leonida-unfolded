@@ -6,9 +6,10 @@ type Point3 = readonly [number, number, number];
 
 export function streetCameraClipDepths(view: StreetStreamView) {
   const far = view.farPlane ?? streetFarPlane;
-  const scale = 1 + streetNearPlane / far;
+  const offset = view.nearPlane ?? streetNearPlane;
+  const scale = 1 + offset / far;
   // The perspective depth equation is clipZ = scale * depth - nearPlane.
-  return { near: streetNearPlane / scale, far, scale };
+  return { near: offset / scale, far, scale, offset };
 }
 
 export function streetCameraAxes({ yaw, pitch, roll }: StreetStreamView) {
@@ -69,7 +70,7 @@ export function streetUnrollOffset(roll: number) {
 
 export function streetWebgpuProjection(view: StreetStreamView) {
   const { right, up, forward } = streetCameraAxes(view);
-  const { scale: depthScale } = streetCameraClipDepths(view);
+  const { scale: depthScale, offset } = streetCameraClipDepths(view);
   const vertical = streetProjection(view.fov),
     horizontal = vertical / view.aspect;
   const dot = (axis: Point3) =>
@@ -89,7 +90,7 @@ export function streetWebgpuProjection(view: StreetStreamView) {
     forward[2],
     -dot(right) * horizontal,
     -dot(up) * vertical,
-    -dot(forward) * depthScale - streetNearPlane,
+    -dot(forward) * depthScale - offset,
     -dot(forward),
   ]);
 }
@@ -97,10 +98,11 @@ export function streetWebgpuProjection(view: StreetStreamView) {
 // The same camera with clip depth replaced by clipW - clipZ, so near is 1.
 export function streetReversedDepthProjection(view: StreetStreamView) {
   const matrix = streetWebgpuProjection(view);
-  const shift = 1 - streetCameraClipDepths(view).scale;
+  const { scale, offset } = streetCameraClipDepths(view);
+  const shift = 1 - scale;
   for (let column = 0; column < 4; column++)
     matrix[column * 4 + 2] = shift * matrix[column * 4 + 3];
-  matrix[14] += streetNearPlane;
+  matrix[14] += offset;
   return matrix;
 }
 

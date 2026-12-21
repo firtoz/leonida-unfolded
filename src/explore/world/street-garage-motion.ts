@@ -6,7 +6,7 @@ import type { StreetStreamView } from "../streaming/street-priority";
 import type { StreetSolidDepthDraw } from "../webgpu/street-webgpu-occlusion";
 
 type Point = StreetStreamView["eye"];
-type Camera = Pick<StreetStreamView, "eye" | "aspect" | "fov">;
+type Camera = Pick<StreetStreamView, "eye" | "aspect" | "fov" | "nearPlane">;
 type Plane = readonly [number, number, number, number];
 type Face = { plane: Plane; edges: Plane[] };
 
@@ -180,6 +180,6 @@ export function prepareGarageMotionOcclusion(
     },
     // A corner ray is slanted relative to camera depth. Its intersection
     // must remain beyond the near plane as the view rotates within the box.
-    occludes: motionOccluder(walls, box, streetNearPlane * rayLength),
+    occludes: motionOccluder(walls, box, (camera.nearPlane ?? streetNearPlane) * rayLength),
   };
 }

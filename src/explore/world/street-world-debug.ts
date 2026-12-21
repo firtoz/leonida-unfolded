@@ -54,6 +54,7 @@ export interface StreetWorldDebugMethods {
           aspect: number;
           pixelHeight?: number;
           fov?: number;
+          nearPlane?: number;
           farPlane?: number;
           distantCanopy?: boolean;
         };
@@ -79,6 +80,7 @@ export interface StreetWorldDebugMethods {
           aspect: number;
           pixelHeight?: number;
           fov?: number;
+          nearPlane?: number;
           farPlane?: number;
           distantCanopy?: boolean;
         };
@@ -171,7 +173,14 @@ export const streetWorldDebug: StreetWorldDebugMethods & ThisType<StreetWorld> =
     canvas: HTMLCanvasElement,
     view: NonNullable<ReturnType<StreetWorld["meshDebugView"]>>,
   ) {
-    this.webgpuPreview?.paintMeshMap(canvas, view.localEye, view.range, view.depth, view.meshes);
+    this.webgpuPreview?.paintMeshMap(
+      canvas,
+      view.localEye,
+      view.range,
+      view.depth,
+      view.meshes,
+      view.camera.nearPlane,
+    );
   },
 
   terrainDebugView() {

@@ -12,7 +12,11 @@ import {
   type StreetStreamView,
 } from "../src/explore/streaming/street-priority";
 import { streetStreamingFocus } from "../src/explore/streaming/street-streaming-constants";
-import { streetWebgpuProjection } from "../src/explore/view/street-camera-projection.hot";
+import {
+  streetWebgpuProjection,
+  streetReversedDepthProjection,
+  streetCameraClipDepths,
+} from "../src/explore/view/street-camera-projection.hot";
 import { sameStreetOcclusionView } from "../src/explore/webgpu/street-webgpu-occlusion";
 import { visibleInteriorRooms, type InteriorScene } from "../src/explore/world/street-interior";
 import { StreetWorld } from "../src/explore/world/street-world";
@@ -158,4 +162,33 @@ test("a garage control follows its projected position when the view is rolled", 
   expect(actual?.id).toBe("door");
   expect(actual?.x).toBeCloseTo((x + 1) * 50, 5);
   expect(actual?.y).toBeCloseTo((1 - y) * 50, 5);
+});
+
+test("close-up bounds, focus rays and depth buffers use the active near plane", () => {
+  const bounds: Bounds = [0.09, -0.01, -0.01, 0.1, 0.01, 0.01];
+  for (const roll of [0, 0.3]) {
+    const view = { ...level, roll, farPlane: 1000 };
+    const macro = { ...view, nearPlane: 0.05 };
+    expect(sameStreetOcclusionView(view, macro)).toBe(false);
+    for (const [camera, visible] of [
+      [view, false],
+      [macro, true],
+    ] as const) {
+      const expected = streetScreenBounds(bounds, camera);
+      expect(Boolean(expected)).toBe(visible);
+      expect(streetScreenProjector(camera, true)(bounds)).toEqual(expected);
+      expect(Boolean(streetCenterSurface(camera).intersects(bounds, 1))).toBe(visible);
+      const standard = streetWebgpuProjection(camera);
+      const reversed = streetReversedDepthProjection(camera);
+      const { near, far } = streetCameraClipDepths(camera);
+      for (const d of [near, 0.09, far]) {
+        const z = standard[2] + standard[14] / d;
+        const reverse = reversed[2] + reversed[14] / d;
+        expect(z + reverse).toBeCloseTo(1, 5);
+        if (d === near) expect(reverse).toBeCloseTo(1, 5);
+        if (d === far) expect(reverse).toBeCloseTo(0, 6);
+        if (d === 0.09) expect(reverse < 1).toBe(visible);
+      }
+    }
+  }
 });

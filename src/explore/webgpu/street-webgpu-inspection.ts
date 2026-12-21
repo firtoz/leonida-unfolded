@@ -48,6 +48,7 @@ export interface StreetWebgpuInspectionMethods {
     range: number,
     depth: readonly [number, number],
     meshes: readonly StreetMeshMapItem[],
+    nearPlane?: number,
   ): void;
   recordMeshDebugDraw(mesh: StreetChunk, draw: StreetMeshDebugDraw): void;
   readonly submittedMeshes: Map<StreetChunk, StreetMeshDebugDraw[]> | undefined;
@@ -209,13 +210,22 @@ export const streetWebgpuInspection: StreetWebgpuInspectionMethods & ThisType<St
       range: number,
       depth: readonly [number, number],
       meshes: readonly StreetMeshMapItem[],
+      nearPlane?: number,
     ) {
       if (this.disposed || !this.meshDebugDraws || !this.depth) return;
       if (this.meshMap?.canvas !== canvas) {
         this.meshMap?.dispose();
         this.meshMap = new StreetWebgpuMeshMap(this.device, canvas, this.camera, this.sampler);
       }
-      this.meshMap.paint(eye, range, depth, this.depth, meshes, (mesh) => this.geometry.get(mesh));
+      this.meshMap.paint(
+        eye,
+        range,
+        depth,
+        this.depth,
+        meshes,
+        (mesh) => this.geometry.get(mesh),
+        nearPlane,
+      );
     },
 
     recordMeshDebugDraw(mesh: StreetChunk, draw: StreetMeshDebugDraw) {

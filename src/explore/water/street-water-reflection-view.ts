@@ -116,6 +116,7 @@ export class StreetWaterReflectionView {
       (previous.aspect !== view.aspect ||
         (previous.roll ?? 0) !== (view.roll ?? 0) ||
         previous.fov !== view.fov ||
+        previous.nearPlane !== view.nearPlane ||
         previous.farPlane !== view.farPlane);
     const viewpointChanged =
       !previous || displaced > settings.settleDistanceSquared || rotated > settings.settleRotation;

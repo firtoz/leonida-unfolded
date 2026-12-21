@@ -10,10 +10,13 @@ struct DirectionalAmbientControl {
   projection: vec2f,
   inverseFar: f32,
   available: f32,
-  worldUp: vec4f,
+  nearPlane: f32,
+  upY: f32,
+  upZ: f32,
+  occludeGround: f32,
 }
-fn directionalAmbientDepth(raw: f32, inverseFar: f32) -> f32 {
-  return ${streetNearPlane}/(1.0-raw+${streetNearPlane}*inverseFar);
+fn directionalAmbientDepth(reversed: f32, d: DirectionalAmbientControl) -> f32 {
+  return d.nearPlane/(reversed+d.nearPlane*d.inverseFar);
 }
 `;
 
@@ -25,7 +28,7 @@ fn directionalAmbientWeights(pixel: vec4f, skyWeight: f32) -> vec2f {
   let hemisphere = vec2f(skyWeight,1.0-skyWeight);
   if (directionalAmbient.available == 0.0) { return hemisphere; }
   let d = directionalAmbient;
-  let depth = directionalAmbientDepth(1.0-pixel.z, d.inverseFar);
+  let depth = directionalAmbientDepth(pixel.z, d);
   if (depth >= ${ao.fadeEndMeters}.0) { return hemisphere; }
   let at = pixel.xy/d.viewport*vec2f(d.size)-.5;
   let fraction = fract(at);
@@ -41,7 +44,7 @@ fn directionalAmbientWeights(pixel: vec4f, skyWeight: f32) -> vec2f {
     let linearWeight = mix(1.0-fraction,fraction,vec2f(offset));
     let w = linearWeight.x*linearWeight.y*(1.0-smoothstep(tolerance,2.0*tolerance,abs(sampleDepth-depth)));
     let cone = unpack4x8snorm(stored.x);
-    let sky = clamp(.5+.5*dot(cone.xyz,d.worldUp.xyz),0.0,1.0);
+    let sky = clamp(.5+.5*dot(cone.yz,vec2f(d.upY,d.upZ)),0.0,1.0);
     let visibility = clamp(cone.w,0.0,1.0);
     let bent = vec2f(sky,1.0-sky);
     sum += w * min(hemisphere,mix(bent,hemisphere,visibility)) * visibility;
@@ -49,7 +52,7 @@ fn directionalAmbientWeights(pixel: vec4f, skyWeight: f32) -> vec2f {
   }
   // If depth is incompatible, keep the original hemisphere weights.
   let occluded = mix(hemisphere,sum/max(weight,.001),clamp(weight,0.0,1.0));
-  return vec2f(occluded.x,mix(hemisphere.y,occluded.y,d.worldUp.w));
+  return vec2f(occluded.x,mix(hemisphere.y,occluded.y,d.occludeGround));
 }
 `;
 
@@ -64,7 +67,7 @@ fn clipPixel(xy: vec2i) -> vec2i {
 }
 fn position(at: vec2i) -> vec3f {
   let pixel = clipPixel(at);
-  let d = directionalAmbientDepth(1.0-textureLoad(depth,pixel,0),control.inverseFar);
+  let d = directionalAmbientDepth(textureLoad(depth,pixel,0),control);
   let xy = ((vec2f(pixel)+.5)/control.viewport*2.0-1.0)*vec2f(1.0,-1.0);
   return vec3f(xy*d/control.projection,d);
 }
@@ -171,8 +174,9 @@ export class StreetWebgpuDirectionalAmbient {
     const { pitch, yaw, aspect, fov, eye } = camera;
     const { width, height } = depth;
     const far = camera.farPlane ?? streetFarPlane;
+    const near = camera.nearPlane ?? streetNearPlane;
     const key = eligible
-      ? [width, height, pitch, yaw, aspect, fov, far, ...eye].join(",")
+      ? [width, height, pitch, yaw, aspect, fov, near, far, ...eye].join(",")
       : undefined;
     this.key = key;
     this.needsFrame = false;
@@ -190,7 +194,7 @@ export class StreetWebgpuDirectionalAmbient {
         projection,
         1 / far,
         Number(valid),
-        0,
+        near,
         Math.cos(pitch),
         Math.sin(pitch),
         Number(this.occludeGround),
