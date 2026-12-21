@@ -10,8 +10,8 @@ import {
 } from "../src/map/native-spatial";
 import { StreetWorld } from "../src/explore/world/street-world";
 import {
+  authoredDiffusePrefix,
   terrainNormalPrefix,
-  terrainTexturePrefix,
 } from "../src/explore/terrain/street-terrain-material";
 import { streetInteriorCubePrefix } from "../src/explore/environment/street-cube-texture";
 import {
@@ -191,7 +191,7 @@ test("window variants share one early interior slot, even with a missing project
   });
   world.closestCenterSurface = () => null;
   const camera: StreetStreamView = { eye: [0, 0, 0], yaw: 0, pitch: 0, aspect: 1 };
-  const projection = terrainTexturePrefix + "diffuse:window0";
+  const projection = authoredDiffusePrefix + "window0";
   world.terrainMissing.add(projection);
   world.prepareTextures([...world.chunks.values()], camera, streetFrustum(camera), [], false);
   const cubes = [...world.nativeEarlyReloadWanted].filter((id) =>
@@ -203,7 +203,8 @@ test("window variants share one early interior slot, even with a missing project
   expect(cubes).not.toContain(streetInteriorCubePrefix + "room" + (visibleCubes - 1));
   expect(world.terrainWanted.has(streetInteriorCubePrefix + "room0")).toBe(true);
   expect(world.terrainWanted.has(projection)).toBe(false);
-  expect(world.nativeEarlyReloadWanted.has(terrainTexturePrefix + "diffuse:window1")).toBe(false);
+  expect(world.terrainWanted.has(authoredDiffusePrefix + "window1")).toBe(true);
+  expect(world.nativeEarlyReloadWanted.has(authoredDiffusePrefix + "window1")).toBe(false);
 });
 
 test("a flight promotes a bounded set of visible sector and nearby skyline sources", () => {

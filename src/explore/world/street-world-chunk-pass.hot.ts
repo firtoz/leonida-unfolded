@@ -1173,9 +1173,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
         // a roomState uniform. Keep ordinary glass while the group loads.
         roomMaterial: if (span.room && !span.overlay && (previewChunk || roomState)) {
           const cube = this.terrainTextures.get(streetInteriorCubePrefix + span.room.colorCube);
-          const projection = this.terrainTextures.get(
-            terrainTexturePrefix + "diffuse:" + span.room.projected,
-          );
+          const projection = this.terrainTextures.get(authoredDiffusePrefix + span.room.projected);
           // The authored room cube can stand on its own while the
           // projected layer is loading or unavailable.
           if (cube) {
@@ -1207,7 +1205,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
               }
               continue;
             }
-            if (!roomState) break roomMaterial;
+            if (!roomState || span.room.curvedScale || span.room.fixedSize) break roomMaterial;
             legacyGl?.activeTexture(legacyGl.TEXTURE0 + streetRoomCubeUnit);
             legacyGl?.bindTexture(legacyGl.TEXTURE_CUBE_MAP, cube?.webgl ?? null);
             legacyGl?.uniform1i(roomHasProjection, Number(Boolean(projection)));

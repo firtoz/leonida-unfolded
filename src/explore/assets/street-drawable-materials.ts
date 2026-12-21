@@ -25,6 +25,8 @@ import {
   dirtBindingHash,
   detailArrayBindingHash,
   terrainLodTwoLayerDiffuse,
+  roomTextureBindings,
+  type RoomMaterialLayout,
 } from "../materials/street-material-constants";
 import { materialMaskChainPrefix, terrainTexturePrefix } from "../terrain/street-terrain-material";
 import type { Placement } from "./street-placement";
@@ -472,23 +474,50 @@ export function readRoomMaterial(
   appearance: AppearanceBuilder,
   placement: Placement,
   normals: Int16Array,
-  roomControl: number,
+  layout: RoomMaterialLayout,
 ): StreetRoomMaterial | undefined {
   if (placement.linear || placement.scale[0] !== placement.scale[1]) return;
   const table = systemReference(data, binding + 8, 8),
-    constants = table < 0 ? -1 : systemReference(data, table, 0x274);
+    constants =
+      table < 0 ? -1 : systemReference(data, table, (layout.layeredControl ?? layout.mode) + 4);
   if (constants < 0) return;
   const f = (offset: number) => data.getFloat32(constants + offset, true);
-  if (f(0x16c) !== roomControl || f(0x18c) !== 1) return;
-  const parameters = [f(0x148), Math.round(f(0x14c)), f(0x15c), f(0x164)] as const;
-  if (!parameters.every(Number.isFinite) || parameters[1] <= 0 || parameters[3] <= 0) return;
-  const colorCube = reflectedColorBinding(data, binding, 0x17d3b5c2);
-  const projected = reflectedColorBinding(data, binding, 0x6994ef3f);
+  const mode = f(layout.mode);
+  if (!Number.isInteger(mode) || (layout.curved && mode !== 1)) return;
+  const layered = layout.layeredControl === undefined ? 1 : f(layout.layeredControl);
+  if (layered !== 0 && layered !== 1) return;
+  const start = layout.repeats;
+  const parameters = [
+    Math.round(f(start)),
+    Math.round(f(start + 4)),
+    f(start + 20),
+    f(layout.opacity),
+  ] as const;
+  if (!parameters.every(Number.isFinite) || parameters[1] <= 0 || parameters[3] < 0) return;
+  const fixedSize =
+    mode === 1 ? undefined : ([f(start + 8), f(start + 12), f(start + 16)] as const);
+  if (fixedSize && !fixedSize.every((value) => Number.isFinite(value) && value > 0)) return;
+  const colorCube = reflectedColorBinding(data, binding, roomTextureBindings.colorCube);
+  const projected = reflectedColorBinding(data, binding, roomTextureBindings.projected);
   const uv2 = materialUVCoordinates(gpu, vertex, count, 0x38),
     uv3 = materialUVCoordinates(gpu, vertex, count, 0x3c);
   const color = packedVertexColor(gpu, vertex, count, 0x34);
   const tangent = dynamicTangentStream(gpu, vertex, count, placement, 0x48);
   if (!colorCube || !projected || !uv2 || !uv3 || color === undefined || !tangent) return;
+  const room: StreetRoomMaterial = { colorCube, projected, parameters };
+  if (fixedSize) room.fixedSize = fixedSize;
+  if (layout.curved) {
+    // UV2 and UV3.x locate a common box centre across differently oriented
+    // panes. Move the shared scale into the material to make room for UV4.x.
+    const angle = materialUVCoordinates(gpu, vertex, count, 0x40);
+    const scale = 1 - uv3[1];
+    if (!angle || !(scale > 0)) return;
+    for (let i = 0; i < count * 2; i += 2) {
+      if (1 - uv3[i + 1] !== scale) return;
+      uv3[i + 1] = (angle[i] * Math.PI) / 180;
+    }
+    room.curvedScale = scale;
+  }
   const bitangent = new Int16Array(count * 4);
   for (let i = 0; i < count; i++) {
     const at = 4 * i;
@@ -513,8 +542,10 @@ export function readRoomMaterial(
   (appearance.terrainTintUV ??= []).push({ first: base, values: uv3 });
   (appearance.terrainTangents ??= []).push({ first: base, values: tangent });
   (appearance.terrainSecondaryTangents ??= []).push({ first: base, values: bitangent });
-  const room: StreetRoomMaterial = { colorCube, projected, parameters };
   if (
+    !layout.glass ||
+    layered !== 1 ||
+    constants + 0x274 > data.byteLength ||
     placement.tintSelector === undefined ||
     placement.propLayerControl !== 255 ||
     [0x18, 0x1c, 0x3c, 0x5c, 0x74, 0x78, 0x90, 0x98, 0xec].some((at) => f(at) !== 1) ||

@@ -286,6 +286,9 @@ test("terrain tint uses the RGB and alpha components of an authored A8 view", as
   const control = await textures.image(`terrain-layer:layer-control:${id}`, false);
   expect(control?.baseLevelOnly).toBeUndefined();
   expect([...control!.rgba.slice(0, 8)]).toEqual([0, 0, 0, 53, 0, 0, 0, 181]);
+  const projection = await textures.image(`terrain-layer:diffuse-chain:${id}`, true);
+  expect(projection?.baseLevelOnly).toBe(true);
+  expect(projection?.rgba).toEqual(tint!.rgba);
 });
 
 test("single-mip rectangular BC1 terrain tint preserves both axes and authored mip count", async () => {
@@ -796,6 +799,19 @@ test("interior cube reads each face after its lower mips and linearizes its bloc
     expect(Array.from({ length: 6 }, (_, face) => small[(face * small.length) / 6])).toEqual([
       7, 8, 9, 10, 11, 12,
     ]);
+    const compact = { ...texture, tileMode: 10 };
+    if (format === 72) {
+      const alternate = await readStreetCube(pack, compact);
+      expect(alternate?.levels.map((level) => level.side)).toEqual([128, 64, 32, 16, 8, 4, 2, 1]);
+      expect(alternate?.levels[0].blocks).toEqual(blocks);
+      expect(alternate?.levels[1].blocks).toEqual(small);
+      expect(await readStreetCube(pack, { ...compact, tileMode: 11 })).toBeNull();
+      expect(
+        await readStreetCube(pack, { ...compact, surface: { ...texture.surface!, mipLevels: 7 } }),
+      ).toBeNull();
+    } else {
+      expect(await readStreetCube(pack, compact)).toBeNull();
+    }
     expect(
       await readStreetCube({ ...pack, eofAddress: pack.eofAddress - 4096 }, texture),
     ).toBeNull();

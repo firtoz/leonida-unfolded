@@ -41,8 +41,12 @@ export async function readStreetCube(
   texture: Texture,
 ): Promise<StreetCubeTexture | null> {
   const { width, height, start, end, tileMode, surface } = texture;
+  // The compact BC1 cube uses the same per-face tail and 128² block rows.
+  // Other compact formats can split that tail across multiple chunks.
+  const compact =
+    tileMode === 10 && width === 128 && surface?.format === 72 && surface.mipLevels === 8;
   if (
-    tileMode !== 12 ||
+    (tileMode !== 12 && !compact) ||
     surface?.dimension !== 2 ||
     surface.depth !== 6 ||
     width !== height ||

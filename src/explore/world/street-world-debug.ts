@@ -11,6 +11,7 @@ import type { StreetChunk } from "../assets/street-mesh";
 import { streetInteriorCubePrefix } from "../environment/street-cube-texture";
 import type { Bounds } from "../../map/native-spatial";
 import {
+  authoredDiffusePrefix,
   detailAtlasSlicePrefix,
   dynamicTerrainPrefix,
   terrainTexturePrefix,
@@ -432,7 +433,7 @@ export const streetWorldDebug: StreetWorldDebugMethods & ThisType<StreetWorld> =
         for (const id of propLayerTextures(span.propLayers)) check(id);
       } else if (span.room) {
         check(streetInteriorCubePrefix + span.room.colorCube);
-        check(terrainTexturePrefix + "diffuse:" + span.room.projected);
+        check(authoredDiffusePrefix + span.room.projected);
         if (span.room.glass) for (const id of roomGlassTextures(span.room.glass)) check(id);
       } else if (span.texture) check(span.texture, span.ground ?? mesh.kind === "terrain");
       else if (span.bump && this.lightingMaterials) check(span.bump);

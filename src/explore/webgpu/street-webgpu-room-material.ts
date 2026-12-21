@@ -3,9 +3,9 @@ export const streetWebgpuRoomParameterFloats = 16;
 export const streetWebgpuRoomShader = `
 struct RoomMaterial {
   state: vec4<f32>,
-  density: vec4<f32>,
+  density: vec4<f32>, // glass density, optional curved box scale
   absorption: vec4<f32>,
-  flags: vec4<f32>,
+  flags: vec4<f32>, // projection ready, optional fixed depth/scale/height
 }
 @group(2) @binding(0) var<uniform> room: RoomMaterial;
 @group(2) @binding(1) var roomCube: texture_cube<f32>;
@@ -29,13 +29,15 @@ struct RoomVertex {
   @location(7) anchor: vec2<f32>,
   @location(8) tangent: vec3<f32>,
   @location(9) bitangent: vec3<f32>,
+  @location(10) @interpolate(flat) center: vec3<f32>,
 }
 @vertex fn vertexRoom(@location(0) point: vec4<f32>, @location(1) uv: vec2<f32>,
   @location(2) normal: vec4<f32>, @location(3) tint: vec4<f32>,
   @location(4) anchor: vec2<f32>, @location(5) size: vec2<f32>, @location(6) dimensions: vec4<f32>,
   @location(7) tangent: vec4<f32>, @location(8) bitangent: vec4<f32>) -> RoomVertex {
   let v=buildVertex(point,uv,normal,tint,0u);
-  return RoomVertex(v.position,v.uv,v.world,safeNormalize(v.normal),v.tint,v.material,dimensions,size,anchor,tangent.xyz,bitangent.xyz);
+  let center=(v.world-frame.eye.xyz)+vec3(-anchor.x,anchor.y-1.0,-size.x);
+  return RoomVertex(v.position,v.uv,v.world,safeNormalize(v.normal),v.tint,v.material,dimensions,size,anchor,tangent.xyz,bitangent.xyz,center);
 }
 
 fn glassRoomColor(v:RoomVertex,color:vec3<f32>,projected:vec3<f32>,alpha:f32,path:f32,projectedDepth:f32,eyeRay:vec3<f32>) -> vec3<f32> {
@@ -59,22 +61,46 @@ fn foldRoomCoordinate(coordinate:f32,extent:f32,copies:f32) -> f32 {
   let even=copies-2.0*floor(.5*copies)==0.0;
   return select(2.0*fract(.5*(unit+1.0))-1.0,select(periodic,unit,!even),even||(unit>=-1.0&&unit<=1.0));
 }
-fn sampleRoom(v:RoomVertex) -> vec4<f32> {
-  let scale=1.0-v.size.y;
-  let rows=round(31.875*v.dimensions.r)+1.0;
-  let columnValue=20.0*v.dimensions.a;
-  let columns=select(ceil(columnValue),floor(columnValue),v.dimensions.a-.05*trunc(columnValue)<.02);
-  let rawExtent=scale*vec3(5.0*v.dimensions.g*rows,columns,room.state.y*v.size.x);
+struct RoomCoordinates {
+  ray: vec3<f32>,
+  projection: vec2<f32>,
+  unwrapped: vec2<f32>,
+  path: f32,
+  projectedDepth: f32,
+  insideProjection: bool,
+  valid: bool,
+}
+fn roomCoordinates(v:RoomVertex,relative:vec3<f32>,eyeRay:vec3<f32>) -> RoomCoordinates {
+  // With per-pane sizing the low two red bits select the cube rotation.
+  // Constant-size materials instead use green for the quarter turn.
+  let fixed=room.flags.z>0.0;
+  let curved=room.density.w>0.0;
+  let red=u32(round(255.0*v.dimensions.r));
+  let rows=1.0+select(f32(red>>2u),round(31.875*v.dimensions.r),fixed);
+  let turns=select(red&3u,u32(round(3.0*v.dimensions.g)),fixed);
+  let scale=select(select(1.0-v.size.y,room.flags.z,fixed),room.density.w,curved);
+  let depth=select(5.0*v.dimensions.g,room.flags.y,fixed);
+  let height=select(select(v.size.x,room.flags.w,fixed),1.0,curved);
+  let columns=round(20.0*v.dimensions.a);
+  let rawExtent=scale*vec3(depth*rows,columns,room.state.y*height);
   let extent=max(rawExtent,vec3(1e-7));
   let n=v.normal;
   let u=v.tangent;
   let t=v.bitangent;
-  let localFrame=transpose(mat3x3(n/extent.x,u/extent.y,-t/extent.z));
-  let relative=v.world-frame.eye.xyz;
   let surface=u*(v.anchor.x-.5)*extent.y+t*(v.anchor.y-.5)*scale;
-  let offset=-relative+surface;
-  let origin=localFrame*(offset+.5*extent.x*n);
-  let eyeRay=safeNormalize(relative);
+  var offset=-relative+surface;
+  var boxOrigin=offset+.5*extent.x*n;
+  var localFrame=transpose(mat3x3(n/extent.x,u/extent.y,-t/extent.z));
+  if(curved){
+    // Intersect the same upright volume across the bend. The first two
+    // extents exchange roles for the intersection only, before repetition.
+    let c=cos(v.size.y);
+    let s=sin(v.size.y);
+    localFrame=transpose(mat3x3(vec3(c,s,0.0)/extent.y,vec3(-s,c,0.0)/extent.x,vec3(0.0,0.0,1.0/extent.z)));
+    offset=-v.center;
+    boxOrigin=offset;
+  }
+  let origin=localFrame*boxOrigin;
   let localRay=localFrame*eyeRay;
   let direction=safeNormalize(localRay);
   let side=select(vec3(-1.0),vec3(1.0),direction>vec3(0.0));
@@ -85,32 +111,48 @@ fn sampleRoom(v:RoomVertex) -> vec4<f32> {
   let farHit=min(farTime.x,min(farTime.y,farTime.z));
   let far=origin+direction*farHit;
   let farWorld=n*(far.x*extent.x)+u*(far.y*extent.y)-t*(far.z*extent.z);
-  let widthRepeat=max(1.0,room.state.x+columns-1.0);
-  var ray=vec3(foldRoomCoordinate(dot(farWorld,n),extent.x,rows),
-    foldRoomCoordinate(dot(farWorld,u),extent.y,widthRepeat),
-    foldRoomCoordinate(-dot(farWorld,t),extent.z,room.state.y));
+  let widthRepeat=select(max(1.0,room.state.x+columns-1.0),room.state.x*columns,room.state.x>=1.0);
+  let hit=select(vec3(dot(farWorld,n),dot(farWorld,u),-dot(farWorld,t)),far*extent.yxz,curved);
+  var ray=vec3(foldRoomCoordinate(hit.x,extent.x,rows),
+    foldRoomCoordinate(hit.y,extent.y,widthRepeat),
+    foldRoomCoordinate(hit.z,extent.z,room.state.y));
   if(farHit==farTime.x){ray.x=side.x;}
   else if(farHit==farTime.y){ray.y=side.y;}
   else{ray.z=side.z;}
-  let turns=round(3.0*v.dimensions.g);
-  if(turns==1.0){ray=vec3(-ray.y,ray.x,ray.z);}
-  else if(turns==2.0){ray=vec3(-ray.xy,ray.z);}
-  else if(turns==3.0){ray=vec3(ray.y,-ray.x,ray.z);}
-  let color=textureSample(roomCube,roomCubeSampler,ray).rgb;
+  if(turns==1u){ray=vec3(-ray.y,ray.x,ray.z);}
+  else if(turns==2u){ray=vec3(-ray.xy,ray.z);}
+  else if(turns==3u){ray=vec3(ray.y,-ray.x,ray.z);}
   let projectionOrigin=localFrame*(offset+n*(room.state.z*extent.x/rows));
   let middle=projectionOrigin-direction*(projectionOrigin.x/divisor.x);
-  let uv=vec2(fract(widthRepeat*(middle.y+.5))*.5,fract(room.state.y*(.5-middle.z)*.5));
-  let projected=textureSample(roomProjection,baseSampler,uv);
-  let alpha=select(0.0,clamp(projected.a/max(room.state.w,1e-6),0.0,1.0),
-    room.flags.x>0.0&&abs(middle.y)<.5&&abs(middle.z)<.5);
-  // The blue vertex channel varies across windows with the same valid
-  // anchor and extent. Reject invalid boxes and missed rays directly.
+  // Each pair of blue codes shares one quadrant of a 2x2 atlas.
+  // Odd codes mirror horizontally. 255 suppresses only the projection.
+  let blue=u32(round(v.dimensions.b*255.0));
+  let code=select(select(blue/15u,9u,blue>150u),0u,blue==255u);
+  let cell=code>>1u;
+  let quadrant=vec2(select(0.0,1.0,cell==1u||cell>=3u),select(0.0,1.0,cell>=2u));
+  let unwrapped=vec2(widthRepeat*(middle.y+.5),room.state.y*(.5-middle.z));
+  let tile=fract(unwrapped);
+  let uv=.5*(quadrant+vec2(select(tile.x,1.0-tile.x,(code&1u)!=0u),tile.y));
+  let inside=blue!=255u&&abs(middle.y)<.5&&abs(middle.z)<.5;
   let valid=room.state.y>0.0&&all(rawExtent>vec3(0.0))&&farHit>=max(0.0,nearHit);
+  return RoomCoordinates(ray,uv,unwrapped,(farHit-nearHit)/max(1e-7,length(localRay)),scale*room.state.z,inside,valid);
+}
+fn sampleRoom(v:RoomVertex) -> vec4<f32> {
+  let relative=v.world-frame.eye.xyz;
+  let eyeRay=safeNormalize(relative);
+  let coords=roomCoordinates(v,relative,eyeRay);
+  let color=textureSample(roomCube,roomCubeSampler,coords.ray).rgb;
+  // Choose the mip before wrapping or mirroring the projection. Taking
+  // derivatives across a tile boundary would blur a whole strip of glass.
+  let projected=textureSampleGrad(roomProjection,baseSampler,coords.projection,
+    dpdx(coords.unwrapped),dpdy(coords.unwrapped));
+  let alpha=select(0.0,clamp(projected.a/max(room.state.w,1e-6),0.0,1.0),
+    room.flags.x>0.0&&coords.insideProjection);
   var result=mix(color,projected.rgb,alpha);
   if(room.absorption.w>0.0){
-    result=glassRoomColor(v,color,projected.rgb,alpha,(farHit-nearHit)/max(1e-7,length(localRay)),scale*room.state.z,eyeRay);
+    result=glassRoomColor(v,color,projected.rgb,alpha,coords.path,coords.projectedDepth,eyeRay);
   }
-  return vec4(result,select(0.0,1.0,valid));
+  return vec4(result,select(0.0,1.0,coords.valid));
 }
 @fragment fn fragmentRoom(v:RoomVertex) -> @location(0) vec4<f32> {
   let sampled=textureSample(diffuse,baseSampler,v.uv);

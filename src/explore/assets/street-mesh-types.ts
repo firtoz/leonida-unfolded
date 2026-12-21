@@ -70,6 +70,10 @@ export type StreetRoomMaterial = {
   colorCube: string;
   projected: string;
   parameters: readonly [number, number, number, number];
+  // Absence selects the per-pane dimensions encoded in COLOR2 and UV3.
+  fixedSize?: readonly [depth: number, scale: number, height: number];
+  // Curved panes share a box scale and carry its yaw in the second size component.
+  curvedScale?: number;
   glass?: {
     textures: [string, string, string, string, string];
     density: [number, number, number];

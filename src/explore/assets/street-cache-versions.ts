@@ -2,7 +2,7 @@
 export const streetMeshCacheVersions = {
   detailedTerrain: 95,
   overviewTerrain: 8,
-  materialObject: 73,
+  materialObject: 74,
   roadMaterial: 1,
   bridgeMaterial: 2,
   object: 35,
@@ -20,10 +20,10 @@ export const decodedStreetDatabaseVersion = 1;
 export const decodedStreetNamespaceVersion = 1;
 export const streetIndexDatabaseVersion = 1;
 
-// Version 9 bundles retain authored sign labels on their placement rows.
-export const indexScanVersion = 9;
+// Version 10 includes buildings with large or boundary-aligned system headers.
+export const indexScanVersion = 10;
 export const unversionedIndexScanVersion = 5;
-export const legacyIndexScanVersions = [8, 6, unversionedIndexScanVersion] as const;
+export const legacyIndexScanVersions = [9, 8, 6, unversionedIndexScanVersion] as const;
 
 export const streetTextureCacheVersions = {
   screenColor: 1,

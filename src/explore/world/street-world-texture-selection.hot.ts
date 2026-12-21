@@ -1174,7 +1174,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
           if (room && this.roomTexturesSupported) {
             // A failed projection must not disqualify a usable WebGPU cube.
             const ids = [streetInteriorCubePrefix + room.colorCube];
-            const projection = terrainTexturePrefix + "diffuse:" + room.projected;
+            const projection = authoredDiffusePrefix + room.projected;
             if (!nativeRoomGroups || !this.terrainMissing.has(projection)) ids.push(projection);
             demandLayers(ids);
             const glass = room.glass && roomGlassTextures(room.glass);

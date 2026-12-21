@@ -29,6 +29,7 @@ test("a room stays visible while its curtain, projection and glass wait for uplo
       colorCube: "interior",
       projected: "furniture",
       parameters: [1, 1, 0, 1],
+      fixedSize: [1, 2.5, 0.75],
       glass: {
         textures: ["base", "layer", "tint", "mask", "layerMask"],
         density: [1, 2, 1],
@@ -79,6 +80,7 @@ test("a room stays visible while its curtain, projection and glass wait for uplo
     assert.ok(draw());
     assert.equal(colors.at(-1), null);
     assert.equal(uniforms[0][12], 0);
+    assert.deepEqual([...uniforms[0].subarray(13)], [1, 2.5, 0.75]);
     assert.equal(uniforms[0][11], 0);
     assert.ok(
       preview.roomMaterials
@@ -93,12 +95,32 @@ test("a room stays visible while its curtain, projection and glass wait for uplo
     resident.add(projection).add(glass[0]);
     assert.ok(draw());
     assert.equal(uniforms[1][12], 1);
+    assert.deepEqual([...uniforms[1].subarray(13)], [1, 2.5, 0.75]);
     assert.equal(uniforms[1][11], 8);
     assert.equal(preview.roomMaterials.get(room)!.views[1], projection);
     resident.delete(glass[3]);
     assert.ok(draw());
     assert.equal(uniforms[2][12], 1);
     assert.equal(uniforms[2][11], 0);
+    assert.equal(uniforms[2][7], 0);
+    const { fixedSize: _, ...curved } = room;
+    resident.add(glass[3]);
+    assert.ok(
+      preview.drawRoom(
+        {} as StreetChunk,
+        0,
+        3,
+        false,
+        "object",
+        curtain,
+        { ...curved, curvedScale: 4 },
+        cube,
+        projection,
+        glass,
+      ),
+    );
+    assert.deepEqual([...uniforms[3].subarray(4, 8)], [1, 2, 1, 4]);
+    assert.deepEqual([...uniforms[3].subarray(13)], [0, 0, 0]);
   } finally {
     if (usage) Object.defineProperty(globalThis, "GPUBufferUsage", usage);
     else Reflect.deleteProperty(globalThis, "GPUBufferUsage");

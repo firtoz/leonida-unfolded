@@ -13,7 +13,7 @@ import {
 import { streetInlandWater } from "../water/street-water-constants";
 import {
   projectedRoadEffect,
-  roomMaterialControls,
+  roomMaterialLayouts,
   streetSkylineMaterial,
   standardDecalEffect,
   layeredGroundEffect,
@@ -296,17 +296,17 @@ export function appendDrawable(
       }
     }
     const waterPart = appearance?.mixedWater && authoredWaterEffects.has(effect);
-    const roomControl =
+    const roomLayout =
       appearance &&
       withColors &&
       singleMaterial &&
       ground === undefined &&
       bucket === 0 &&
       (material === 66 || material === streetSkylineMaterial.aggregate)
-        ? roomMaterialControls.get(effect)
+        ? roomMaterialLayouts.get(effect)
         : undefined;
     const surface =
-      roomControl !== undefined ||
+      roomLayout !== undefined ||
       (material === 66 && ground === undefined && exteriorGlassEffects.has(effect))
         ? exteriorGlassMaterial
         : material === 66 && ground === undefined && luminousSurfaceEffects.has(effect)
@@ -368,7 +368,7 @@ export function appendDrawable(
         ground === undefined &&
         !hasRoadMaterials &&
         effect !== projectedRoadEffect &&
-        roomControl === undefined &&
+        roomLayout === undefined &&
         effect !== uv3LandscapeEffect &&
         !standaloneDpmGroundEffects.has(effect) &&
         !layeredGroundEffects.has(effect)
@@ -867,7 +867,7 @@ export function appendDrawable(
       }
       if (surfacePalette || (windDecal && primaryUV)) uv = primaryUV;
       const room =
-        (roomControl !== undefined &&
+        (roomLayout !== undefined &&
           material === 66 &&
           texture &&
           normals &&
@@ -882,7 +882,7 @@ export function appendDrawable(
             appearance,
             placement,
             normals,
-            roomControl,
+            roomLayout,
           )) ||
         undefined;
       const layeredPropDecal = effect === layeredPropDecalEffect && bucket === 130;

@@ -1,8 +1,31 @@
-// The two room effects share the projection and vertex layout. Validate
-// the control at 0x16c against the matching effect before using either.
-export const roomMaterialControls: ReadonlyMap<number, number> = new Map([
-  [0x281e9287, 1],
-  [0x4dbcaecb, 0.5],
+export const roomTextureBindings = { colorCube: 0x17d3b5c2, projected: 0x6994ef3f } as const;
+
+// Each block starts with horizontal/vertical repeats, fixed depth/scale/height
+// and the projection plane. The single-layer block has one fewer field before
+// the opacity threshold. The curved variant adds a fourth UV stream.
+export type RoomMaterialLayout = {
+  repeats: number;
+  opacity: number;
+  mode: number;
+  layeredControl?: number;
+  glass?: boolean;
+  curved?: boolean;
+};
+const layeredRoom = {
+  repeats: 0x148,
+  opacity: 0x164,
+  mode: 0x16c,
+  layeredControl: 0x18c,
+  glass: true,
+};
+export const roomMaterialLayouts: ReadonlyMap<number, RoomMaterialLayout> = new Map<
+  number,
+  RoomMaterialLayout
+>([
+  [0x281e9287, layeredRoom],
+  [0x6d8b28b2, { ...layeredRoom, curved: true }],
+  [0x4dbcaecb, { repeats: 0x158, opacity: 0x174, mode: 0x17c, layeredControl: 0x19c }],
+  [0xb77d4c90, { repeats: 0x118, opacity: 0x130, mode: 0x138 }],
 ]);
 export const vertexBlendedGroundEffect = 0x61e09df7;
 export const vertexBlendedUv3GroundEffect = 0x0ad54cb9;

@@ -50,6 +50,8 @@ export const streetGeometryStreaming = {
   geometryBypassesPerHead: 2,
   geometryBypassMaximumWaitMilliseconds: 12,
   catalogModelHeaderWindowsInFlight: 3,
+  // Directory-sized drawable headers can span several ordinary scan pages.
+  maximumDrawableHeaderBytes: 8 * 1024 * 1024,
   // Check output size between bounded slices of compressed input.
   compressedPageSliceBytes: 32 * 1024,
   nearbyCatalogRadius: 110,

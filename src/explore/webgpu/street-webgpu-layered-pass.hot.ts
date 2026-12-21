@@ -949,7 +949,9 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
         uniform.set(material.glass.density, 4);
         uniform.set(material.glass.absorption, 8);
       }
+      uniform[7] = material.curvedScale ?? 0;
       uniform[12] = Number(Boolean(image));
+      if (material.fixedSize) uniform.set(material.fixedSize, 13);
       const buffer = this.device.createBuffer({
         size: uniform.byteLength,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
