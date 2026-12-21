@@ -132,6 +132,7 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
     hiddenMask = 0,
     onPainter?: (submitted: number) => void,
     ranges?: { first: number; count: number }[],
+    handoffParent?: Chunk,
   ) {
     preview.frame = ++world.frame;
     preview.sceneDraws = { meshes: 0 };
@@ -169,7 +170,9 @@ function scene(inputs: Span[], kind: "structure" | "prop" = "structure") {
       inView: Object.assign(([i]: Bounds) => !(hiddenMask & (1 << i)), { contains: () => false }),
     };
     const draw = prepareStreetChunkPainter(frame as Frame);
-    draw.call(world, { chunk, gpu, ranges, colorRanges: ranges } as Parameters<typeof draw>[0]);
+    draw.call(world, { chunk, gpu, ranges, colorRanges: ranges, handoffParent } as Parameters<
+      typeof draw
+    >[0]);
     expect(frame.draws).toBe(1);
     expect(preview.sceneDraws.meshes).toBe(draws.length);
     expect(preview.ready).toBe(draws.length > 0);
@@ -573,6 +576,100 @@ test("replay resumes at an unresolved middle span without losing or repeating it
   } finally {
     rendererReview.staticSpanCache = enabled;
   }
+});
+
+test("turning past an existing facade keeps detail while a newly visible wall uploads", () => {
+  const { mesh, chunk, world, paint, install, upload, gpu } = scene([
+    { texture: "frame" },
+    { texture: "wall" },
+    { texture: "fence", cutout: true },
+  ]);
+  delete mesh.replaces;
+  delete gpu.opaqueCoverageFrame;
+  const parent = { mesh: { kind: "structure" } } as Chunk;
+  const turn = (hidden: number) => paint(hidden, undefined, undefined, parent);
+  chunk.drawDistance = 25;
+  install("frame");
+  const wall = handle();
+  world.textures.set("wall", wall);
+  world.textures.set("fence", handle());
+  // No prior complete child. Retain the coarse building on the first approach.
+  expect(turn(4).ready).toBeFalse();
+  expect(turn(6).ready).toBeTrue();
+  for (let i = 0; i < 3; i++) {
+    const step = turn(4);
+    expect(step.ready).toBeTrue();
+    expect(step.draws).toEqual([
+      [0, 3, "frame"],
+      [3, 3, "fallback"],
+    ]);
+    expect(world.nativeLodHandoffInputs.get(wall)).toBe(25);
+  }
+  // The temporary vertex colour must never survive the real upload in a cached draw.
+  upload(wall, "brick");
+  expect(turn(4).draws[1]).toEqual([3, 3, "brick"]);
+  expect(turn(4).ready).toBeTrue();
+  const cutout = turn(0);
+  expect(cutout.ready).toBeFalse();
+  expect(cutout.draws).toHaveLength(2);
+});
+
+for (const shell of [false, true])
+  test(`waiting for a normal upload keeps the ${shell ? "linked shell" : "ordinary facade"} and restores its detail`, () => {
+    const { mesh, world, paint, install, upload, preview } = scene([
+      { texture: "brick", bump: "normal", bumpStrength: 1 },
+    ]);
+    delete mesh.replaces;
+    const parent = { mesh: { kind: "structure" } } as Chunk;
+    if (shell) mesh.placementLod = { map: 3, ordinal: 2, parent: [4, 1], level: 1, children: 1 };
+    const frame = () => paint(0, undefined, undefined, shell ? undefined : parent);
+    world.lightingMaterials = true;
+    mesh.terrainTangents = new Int16Array(4);
+    install("brick");
+    expect(frame().ready).toBeTrue();
+    const normal = handle();
+    world.terrainTextures.set("normal", normal);
+    preview.textureAdmission = { pending: (input: unknown) => input === normal };
+    for (let i = 0; i < 2; i++) {
+      const waiting = frame();
+      expect(waiting.ready).toBeTrue();
+      expect(waiting.draws).toEqual([[0, 3, "brick"]]);
+    }
+    preview.textureAdmission = undefined;
+    upload(normal, "normal");
+    expect(frame().draws).toEqual([[0, 3, "brick+normal"]]);
+    expect(frame().ready).toBeTrue();
+  });
+
+test("a linked roof retains its vertex palette when wall and roof normals upload separately", () => {
+  const { mesh, world, paint, install, upload, preview } = scene([
+    { texture: "wall", bump: "plaster" },
+    { texture: "roof", bump: "tiles", surfacePalette: true },
+  ]);
+  delete mesh.replaces;
+  mesh.placementLod = { map: 3, ordinal: 2, parent: [4, 1], level: 1, children: 1 };
+  mesh.terrainColors = new Uint8Array(4);
+  mesh.terrainTangents = new Int16Array(4);
+  world.lightingMaterials = true;
+  install("wall");
+  install("roof");
+  expect(paint().ready).toBeTrue();
+  const wall = handle();
+  const roof = handle();
+  world.terrainTextures.set("plaster", wall);
+  world.terrainTextures.set("tiles", roof);
+  upload(wall, "plaster");
+  preview.textureAdmission = { pending: (input: unknown) => input === roof };
+  const pending = paint();
+  expect(pending.draws).toEqual([
+    [0, 3, "wall+plaster"],
+    [3, 3, "roof+palette"],
+  ]);
+  expect(pending.ready).toBeTrue();
+  preview.textureAdmission = undefined;
+  upload(roof, "tiles");
+  expect(paint().draws[1]).toEqual([3, 3, "roof+tiles+palette"]);
+  expect(paint().ready).toBeTrue();
 });
 
 test("a missing GPU material cannot discard ready blocks elsewhere in the mesh", () => {

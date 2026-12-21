@@ -109,7 +109,7 @@ fn atlasUV(tile:f32,uv:vec2<f32>,size:vec2<u32>)->vec2<f32>{
 export const streetWebgpuCanopyShader = `
 struct CanopyMaterial {
   slodCenter:vec4<f32>,
-  fade:vec4<f32>,
+  fade:vec4<f32>, // distance range, mode, late atlas fade deadline
   cropRange:vec4<f32>,
   viewWeights:vec4<f32>,
   diffuseTint:vec4<f32>,
@@ -180,7 +180,7 @@ fn projectCanopy(point:vec4<f32>,uv:vec2<f32>,pivot:vec3<f32>,
       distance<limits.z*limits.z||distance>limits.w*limits.w){return out;}
   }
   let instanceDistance=sqrt(squared);
-  let fade=canopyDistanceFade(instanceDistance);
+  let fade=canopyDistanceFade(instanceDistance)*materialArrival(canopy.fade.w);
   let cx=cross(row1,row2);
   let cy=cross(row2,row0);
   let cz=cross(row0,row1);
@@ -321,7 +321,7 @@ fn shadeCanopy(v:CanopyVertex)->vec4<f32>{
   let scattered=smoothstep(${crown.sunFacingStart},${crown.sunFacingEnd},dot(radial,sun))*height;
   let diffuse=mix(max(0.,incidence),max(0.,broad),.5)+${crown.scatteredLight}*scattered;
   let receiver=point+sun*(v.facing.w*${crown.shadowOffset});
-  let sunlit=shadowVisibility(receiver,normal,sun)*cloudSunVisibility(point);
+  let sunlit=fadeSunShadow(shadowVisibility(receiver,normal,sun),sun.z)*cloudSunVisibility(point);
   let ambient=unoccludedAmbientIrradiance(normal)*mix(${crown.minimumSky},1.,height);
   let back=max(0.0,-incidence)*smoothstep(${leaf.start},${leaf.end},dot(-toward,frame.sunDirection.xyz));
   let light=ambient+surfaceSunlight(point.z)*sunlit*(vec3(diffuse)+vec3(${leaf.red},1.0,${leaf.blue})*(${leaf.strength}*back));

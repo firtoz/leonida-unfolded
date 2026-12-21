@@ -36,7 +36,10 @@ export function streetFrameDrawOrder(
   const base = chunk.baseDrawPass;
   let pass = base;
   if (base !== streetDrawPass.overview) {
-    if (lateSkyline) pass = streetDrawPass.lateSkyline;
+    // A skyline child can itself be waiting for coverage from its district.
+    // Sort the outer shell with it by LOD so current coverage can retire it.
+    if (lateSkyline || (base === streetDrawPass.skyline && replaced))
+      pass = streetDrawPass.lateSkyline;
     else if (base === streetDrawPass.skyline && readyParents.has(chunk))
       pass = streetDrawPass.terrainAndReadyParents;
     else if (base === streetDrawPass.ordinary) {

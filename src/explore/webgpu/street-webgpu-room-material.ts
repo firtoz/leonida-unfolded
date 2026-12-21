@@ -2,7 +2,7 @@ import type { StreetRoomMaterial } from "../assets/street-mesh-types";
 import { roomVertexFrame } from "../materials/street-material-constants";
 
 export const streetRoomSamplerBinding = 10;
-export const streetWebgpuRoomParameterFloats = 52;
+export const streetWebgpuRoomParameterFloats = 56;
 
 export function roomParameters(
   material: StreetRoomMaterial,
@@ -72,6 +72,7 @@ struct RoomMaterial {
   available: vec4f, // base, coating, tint and base material mask
   coatingMask: vec4f, // coating mask ready, transmission enabled, coating tint ready, reserved
   coverage: vec4f, // control gain, inverse contrast squared, placement gain, offset
+  arrival: vec4f, // light, coating, projection and normal fade deadlines in ms
 }
 @group(2) @binding(0) var<uniform> room: RoomMaterial;
 @group(2) @binding(1) var roomCube: texture_cube<f32>;
@@ -178,7 +179,7 @@ fn roomResponse(exterior:vec3f,mask:f32,cosine:f32,curtain:f32,coat:f32,clear:f3
   let single=room.layers.x==0.;
   let layeredOpacity=room.response.y==1.;
   var filterColor=curtainTint(curtain);
-  var through=select(0.,saturate(1.-curtain),clear>=${roomLighting.coatingCutoff});
+  var through=saturate(1.-curtain)*clear;
   var coverage=1.-coat;
   if(single){
     coverage=select(1.,1.-room.response.x*curtain,layeredOpacity);
@@ -212,10 +213,13 @@ fn readPane(v:RoomVertex,baseUv:vec2f,coatUv:vec2f,sampled:vec4f)->PaneSamples {
   var coat=vec4f(0.);
   var clear=1.;
   if(single && room.available.x!=0.){
-    clear=1.-textureSampleLevel(diffuse,baseSampler,baseUv,0.).a;
+    clear=step(${roomLighting.coatingCutoff},1.-textureSampleLevel(diffuse,baseSampler,baseUv,0.).a);
   }else if(!single && room.available.y!=0.){
     coat=textureSample(roomGlassLayer,baseSampler,coatUv);
-    clear=1.-textureSampleLevel(roomGlassLayer,baseSampler,coatUv,0.).a;
+    let amount=materialArrival(room.arrival.y);
+    coat.a*=amount;
+    let open=1.-textureSampleLevel(roomGlassLayer,baseSampler,coatUv,0.).a;
+    clear=mix(1.,step(${roomLighting.coatingCutoff},open),amount);
   }
   var tint=vec2f(1.);
   if(room.available.z!=0.){tint.x=textureSample(roomGlassTint,baseSampler,baseUv).a;}
@@ -337,7 +341,7 @@ fn roomCoordinates(v:RoomVertex,relative:vec3<f32>,eyeRay:vec3<f32>) -> RoomCoor
   var outer=n;
   if(room.refraction.z!=0.){
     let encoded=textureSample(roomNormal,baseSampler,normalUv).rg;
-    outer=paneNormal(n,v.paneU,v.paneV,encoded,room.refraction.y);
+    outer=paneNormal(n,v.paneU,v.paneV,encoded,room.refraction.y*materialArrival(room.arrival.w));
   }
   var ray=eyeRay;
   var origin=relative;
@@ -345,8 +349,9 @@ fn roomCoordinates(v:RoomVertex,relative:vec3<f32>,eyeRay:vec3<f32>) -> RoomCoor
   if(index>0. && index!=1. && room.refraction.z!=0.){
     let refracted=transmittedRay(eyeRay,outer,n,index);
     if(dot(refracted,refracted)>0.){
-      ray=refracted;
-      origin=2.*relative;
+      let amount=materialArrival(room.arrival.w);
+      ray=mix(eyeRay,refracted,amount);
+      origin=(1.+amount)*relative;
     }
   }
   let coords=roomCoordinates(v,origin,ray);
@@ -356,11 +361,14 @@ fn roomCoordinates(v:RoomVertex,relative:vec3<f32>,eyeRay:vec3<f32>) -> RoomCoor
   let dy=dpdy(coords.unfolded);
   let color=textureSampleGrad(roomCube,roomCubeSampler,coords.ray,dx,dy).rgb;
   var light=vec3f(0.);
-  if(room.refraction.w!=0.){light=textureSampleGrad(roomLight,roomCubeSampler,coords.ray,dx,dy).rgb;}
+  if(room.refraction.w!=0.){
+    light=textureSampleGrad(roomLight,roomCubeSampler,coords.ray,dx,dy).rgb*materialArrival(room.arrival.x);
+  }
   // Differentiate before wrapping a tile or mirroring its UV.
   let projection=textureSampleGrad(roomProjection,baseSampler,coords.projection,
     dpdx(coords.unwrapped),dpdy(coords.unwrapped));
-  let projected=select(vec4f(0.),projection,room.flags.x>0. && coords.insideProjection);
+  var projected=select(vec4f(0.),projection,room.flags.x>0. && coords.insideProjection);
+  projected.a*=materialArrival(room.arrival.z);
   let sampled=textureSample(diffuse,baseSampler,select(v.uv,baseUv,room.available.x!=0.));
   let inputs=readPane(v,baseUv,coatUv,sampled);
   let base=inputs.base;
@@ -370,7 +378,7 @@ fn roomCoordinates(v:RoomVertex,relative:vec3<f32>,eyeRay:vec3<f32>) -> RoomCoor
   let under=base.rgb*mix(vec3f(1.),v.tint.rgb,tint.x*room.layers.z);
   let coating=layer.rgb*mix(vec3f(1.),v.tint.rgb,tint.y*room.coating.w);
   let swap=room.layers.x!=0. && room.response.x==1. && inputs.weight!=0.;
-  let exterior=mix(under,coating,select(inputs.weight,1.,swap))*(1.-saturate(inputs.masks.x));
+  let exterior=mix(under,coating,select(inputs.weight,materialArrival(room.arrival.y),swap))*(1.-saturate(inputs.masks.x));
   let cosView=dot(-eyeRay,n);
   let result=roomResponse(exterior,mask,cosView,base.a,layer.a,inputs.clear,inputs.weight,
     color,light,projected,vec2f(coords.path,coords.projectedDepth),coords.border);

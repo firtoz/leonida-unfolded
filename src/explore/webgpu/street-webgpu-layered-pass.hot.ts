@@ -28,6 +28,7 @@ import {
   streetWebgpuTextureUploadBytesPerFrame,
   streetWebgpuTextureReturnHeadroomBytes,
   streetWebgpuLayeredMaterialFloats,
+  streetWebgpuMaterialArrival,
   streetWebgpuTerrainSectorPageUniform,
   streetWebgpuTerrainSectorPageMode,
   streetWebgpuTerrainProjectionMode,
@@ -971,6 +972,20 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
       !views.every((view, i) => view === bound!.views[i])
     ) {
       const uniform = roomParameters(material, !!image, glassInputs, !!light, !!normal);
+      // Only ease a layer that was absent on a visible room. Keep independent
+      // deadlines when two uploads for the same pane arrive in different frames.
+      const arrival = uniform.subarray(uniform.length - 4);
+      if (bound && material.optics) {
+        const end =
+          this.frameUniform[streetWebgpuMaterialArrival.clockWord] +
+          streetWebgpuMaterialArrival.durationMs;
+        if (light) arrival[0] = bound.light ? bound.arrival[0] : end;
+        if (glassInputs?.[1])
+          arrival[1] = bound.views[3] === this.fallback.view ? end : bound.arrival[1];
+        if (image) arrival[2] = bound.projection ? bound.arrival[2] : end;
+        if (normal) arrival[3] = bound.views[8] === this.fallback.view ? end : bound.arrival[3];
+        this.materialFadeUntil = Math.max(this.materialFadeUntil, ...arrival);
+      }
       const buffer = this.device.createBuffer({
         size: uniform.byteLength,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -990,6 +1005,7 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
         glass: hasGlass,
         base,
         light: Boolean(light),
+        arrival,
         group,
       };
       this.roomMaterials.set(material, bound);

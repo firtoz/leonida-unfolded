@@ -36,6 +36,7 @@ import {
   streetFocusPriority,
   streetFrustum,
   streetHorizon,
+  streetFacadeHorizon,
   streetLoadPriority,
   streetRegionSize,
   streetTerrainFrustum,
@@ -742,7 +743,16 @@ export async function loadStreetRegion(
     if (!active()) return;
     const sources = nativeTerrainCells(assets).cells;
     if (!sources.size) return;
-    return { sources, cells: flightCells.filter((cell) => sources.has(cellId(cell))).slice(0, 24) };
+    // Limit new work without retiring a visible tile when a nearer one
+    // moves ahead of it. Both the view and the flight radius still apply.
+    const available = flightCells.filter((cell) => sources.has(cellId(cell)));
+    return {
+      sources,
+      cells: available.filter(
+        (cell, index) =>
+          index < streetGeometryStreaming.flightTerrainCells || cached.has(cellId(cell)),
+      ),
+    };
   }
   function startEarlyFlightTerrain() {
     const view = getCamera?.();
@@ -878,7 +888,12 @@ export async function loadStreetRegion(
         ? bridgeHorizon
         : asset.kind === "skyline"
           ? skylineRadius
-          : streetHorizon;
+          : structureView?.flying &&
+              structureView.flightTerrain &&
+              !asset.interior &&
+              (!asset.kind || asset.kind === "structure")
+            ? streetFacadeHorizon(bounds, asset.placementLod)
+            : streetHorizon;
       return (
         right >= regionX - radius &&
         left <= regionX + streetRegionSize + radius &&

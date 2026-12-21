@@ -15,16 +15,29 @@ export const streetShadowMap = {
   distantSamplerUnit: 22,
   groundExtentMeters: 140,
   centerSnapMeters: 8,
+  maximumDriftFraction: 0.2,
+  transitionDriftFraction: 0.35,
+  sunReuseCosine: 0.99998,
+  sunTransitionCosine: Math.cos((2 * Math.PI) / 180),
+  minimumSunZ: 0.1,
+  fullShadowSunZ: 0.125,
   transitionMs: 180,
+  transitionTickMs: 16,
   slopeBias: 1.6,
   depthBias: 2,
 } as const;
 
 export const streetOverheadOcclusion = {
   direction: [0, 0, 1],
-  interactiveSize: 1024,
-  interactiveHalfExtentMeters: 64,
+  // Preserve the 12.5 cm texel pitch while adding space for the moving feather.
+  interactiveSize: 1408,
+  interactiveHalfExtentMeters: 88,
   halfExtentMeters: 140,
+  // Reserve a margin for the cached projection's drift, snapping and side probe.
+  fadeStartFraction: 0.5,
+  fadeEndFraction: 0.75,
+  borderTexels: 2,
+  altitudeFadeMilliseconds: 420,
   sideOffsetMeters: 1.5,
   separationStartMeters: 0.5,
   separationFullMeters: 1.75,

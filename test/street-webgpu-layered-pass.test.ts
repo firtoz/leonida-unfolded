@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "bun:test";
 import { streetWebgpuLayeredPassHot } from "../src/explore/webgpu/street-webgpu-layered-pass.hot";
+import {
+  streetWebgpuFrameFloats,
+  streetWebgpuMaterialArrival,
+} from "../src/explore/webgpu/street-webgpu-constants";
 import type { StreetWebgpuTerrainInputs } from "../src/explore/webgpu/street-webgpu-terrain";
 import type { StreetTextureHandle } from "../src/explore/materials/street-texture-handle";
 import type { StreetChunk, StreetRoomMaterial } from "../src/explore/assets/street-mesh";
@@ -53,6 +57,8 @@ test("a room stays visible while its curtain, projection and glass wait for uplo
         createBindGroup: () => ({}),
       },
       roomPipelines: new Set(["object"]),
+      frameUniform: new Float32Array(streetWebgpuFrameFloats),
+      materialFadeUntil: 0,
       roomMaterials: new WeakMap<StreetRoomMaterial, { views: object[] }>(),
       useTextureInput: () => true,
       textureForDraw: (key: StreetTextureHandle) => (resident.has(key) ? { view: key } : undefined),
@@ -173,19 +179,27 @@ test("a room stays visible while its curtain, projection and glass wait for uplo
     assert.deepEqual([...uniforms[4].slice(24, 32)], [4, 5, 6, 7, 1, 2, 3, 0.75]);
     assert.deepEqual([...uniforms[4].slice(40, 46)], [1, 1, 1, 0, 1, 1]);
     assert.deepEqual([...uniforms[4].slice(48, 52)], [1.5, 4, 0.75, 0.25]);
+    assert.deepEqual([...uniforms[4].slice(52)], [0, 0, 0, 0]);
+    const { clockWord, durationMs } = streetWebgpuMaterialArrival;
+    preview.frameUniform[clockWord] = 400;
     resident.add(normal);
     assert.ok(drawPane());
     assert.deepEqual([...uniforms[5].slice(22, 24)], [1, 0]);
     assert.deepEqual(preview.roomMaterials.get(pane)!.views.slice(-2), [cube, normal]);
+    preview.frameUniform[clockWord] = 500;
     resident.add(light);
     assert.ok(drawPane());
     assert.deepEqual([...uniforms[6].slice(22, 24)], [1, 1]);
+    assert.deepEqual([...uniforms[6].slice(52)], [500 + durationMs, 0, 0, 400 + durationMs]);
+    preview.frameUniform[clockWord] = 600;
     assert.ok(drawPane());
     assert.equal(uniforms.length, 7);
+    assert.equal(preview.materialFadeUntil, 500 + durationMs);
     resident.delete(light);
     resident.add(glass[3]).add(projection);
     assert.ok(drawPane());
     assert.equal(uniforms[7][12], 1);
+    assert.deepEqual([...uniforms[7].slice(52)], [0, 0, 600 + durationMs, 400 + durationMs]);
     assert.deepEqual([...uniforms[7].slice(22, 24)], [1, 0]);
     assert.deepEqual([...uniforms[7].slice(40, 45)], [1, 1, 1, 1, 1]);
     assert.equal(preview.roomMaterials.get(pane)!.views[7], cube);
@@ -204,6 +218,13 @@ test("a room stays visible while its curtain, projection and glass wait for uplo
     assert.ok(drawPane());
     assert.equal(colors.at(-1), glass[0]);
     assert.equal(uniforms[10][40], 1);
+    resident.delete(glass[1]);
+    assert.ok(drawPane());
+    preview.frameUniform[clockWord] = 1000;
+    resident.add(glass[1]);
+    assert.ok(drawPane());
+    assert.equal(uniforms[12][53], 1000 + durationMs);
+    assert.equal(preview.materialFadeUntil, 1000 + durationMs);
     resident.delete(cube);
     assert.equal(drawPane(), false);
   } finally {

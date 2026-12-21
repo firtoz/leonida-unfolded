@@ -40,6 +40,7 @@ export const streetGeometryStreaming = {
   // At top speed, replacing a request on each 64 m boundary gives the
   // worker only 32 ms before even an overview batch becomes obsolete.
   flightRegionIntervalMilliseconds: 320,
+  flightTerrainCells: 24,
   flightVegetationIntervalMilliseconds: 175,
   // Leave time for the first woody batches to arrive during a diagonal
   // flight, but keep a slow cell crossing from holding up the next query.

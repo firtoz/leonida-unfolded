@@ -1,4 +1,5 @@
 import { environmentBrdfShader } from "./street-webgpu-environment-brdf";
+import { streetShadowMap } from "../lighting/street-shadow-constants";
 import { displayTransferShader, filmicShader } from "./street-webgpu-display";
 import { rendererReview } from "../inspection/street-renderer-review";
 import { materialDaylightShader } from "./street-webgpu-daylight";
@@ -72,6 +73,7 @@ import {
   streetSpecularAa,
   streetOutdoorContrast as outdoor,
   streetWebgpuFrameQuality,
+  streetWebgpuMaterialArrival,
   streetWebgpuOpacitySnormDecode,
   streetWebgpuLayeredPlacementAttributes,
   streetWebgpuSurfaceCutout,
@@ -100,7 +102,7 @@ struct Frame {
   skyLight: vec4<f32>, // w: accumulated surface wetness
   groundLight: vec4<f32>, // w: filmic gain, zero for the original curve
   horizon: vec4<f32>,
-  zenith: vec4<f32>,
+  zenith: vec4<f32>, // w: monotonic milliseconds for material arrivals
   fog: vec4<f32>,
   viewport: vec4<f32>,
   cloudRegion: vec4<f32>,
@@ -114,6 +116,9 @@ struct Frame {
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var<storage, read> atlasOrigins: array<vec2<f32>>;
 @group(0) @binding(2) var<storage, read> cloudMask: array<f32>;
+fn materialArrival(endMs: f32) -> f32 {
+  return 1.0-smoothstep(0.0,${streetWebgpuMaterialArrival.durationMs}.0,endMs-frame.zenith.w);
+}
 ${streetWebgpuSkyIrradianceSampling}
 `;
 export const colorShader = `
@@ -167,6 +172,11 @@ export const visibilityShader = (
   terrainLipShadows = false,
 ) => `
 ${atmosphereShader}
+// At low elevations the projected shadow passes stop. Fade their combined
+// contribution before the cutoff, leaving the sky and cloud lighting intact.
+fn fadeSunShadow(visibility: f32, sunZ: f32) -> f32 {
+  return mix(1.0, visibility, smoothstep(${streetShadowMap.minimumSunZ},${streetShadowMap.fullShadowSunZ},sunZ));
+}
 ${
   receiveShadows
     ? streetWebgpuShadowSamplingShader(
@@ -775,6 +785,7 @@ fn shadeSurfaceLight(v: Vertex, sampled: vec4<f32>, textured: bool, layered: boo
     }`
         : ""
     }
+    cascade = fadeSunShadow(cascade,frame.sunDirection.z);
     let cloudVisibility = cloudSunVisibility(v.world);
     var sunlit = cascade * cloudVisibility;
     ${
@@ -795,7 +806,7 @@ fn shadeSurfaceLight(v: Vertex, sampled: vec4<f32>, textured: bool, layered: boo
       ambient += scatter * min(incidentSunlight, vec3f(1.0)) * openShade;
     }
     ${foliageCoverage ? `if ((u32(frame.viewport.z) & ${streetWebgpuFrameQuality.foliageCoverage}u) != 0u && !alphaCutout && interior.a <= 0.0) { ambient *= 1.0 - groundFoliageObscurance(v.world, n); }` : ""}
-    ${overheadOcclusion ? "if (!alphaBlend && !interiorPortalEnabled && interior.a <= 0.0) { ambient *= overheadAmbientMultiplier(v.world, n); }" : ""}
+    ${overheadOcclusion ? "if (!alphaBlend && !interiorPortalEnabled && interior.a <= 0.0) { ambient *= overheadAmbientMultiplier(v.world, n, eyeDelta.xy); }" : ""}
     let hasPlant = plant.resolved;
     let f0 = select(${streetGroundSunReflection.reflectanceAtNormal},
       ${streetWebgpuPlantSurface.reflectanceAtNormal}, hasPlant);

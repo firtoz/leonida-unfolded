@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { streetWebgpuObjectPassHot as pass } from "../src/explore/webgpu/street-webgpu-object-pass.hot";
 import type { StreetWebgpuCanopyEnvironment } from "../src/explore/webgpu/street-webgpu-canopy";
+import {
+  streetWebgpuFrameFloats,
+  streetWebgpuMaterialArrival,
+} from "../src/explore/webgpu/street-webgpu-constants";
 type Args = Parameters<typeof pass.drawCanopy>;
 
 test("canopy uniforms skip unchanged values and refresh packed and regular draws independently", () => {
@@ -32,6 +36,8 @@ test("canopy uniforms skip unchanged values and refresh packed and regular draws
       canopyEnvironment: undefined as StreetWebgpuCanopyEnvironment | undefined,
       waterFrame: { lighting: true },
       canopyParameters: new WeakMap(),
+      frameUniform: new Float32Array(streetWebgpuFrameFloats),
+      materialFadeUntil: 0,
       canopyPipeline: {},
       bindInteriorClip() {},
       bindAuxiliaryVertexBuffer() {},
@@ -76,6 +82,42 @@ test("canopy uniforms skip unchanged values and refresh packed and regular draws
     expect([...writes[3]]).toEqual([
       1, 2, 3, 1, 90, 120, 1, 0, 2, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 0,
     ]);
+    const { clockWord, durationMs } = streetWebgpuMaterialArrival;
+    const late = { ...tree };
+    const linked = {
+      ...tree,
+      vegetationLod: { key: "child", parent: "parent", level: 0, count: 1 },
+    };
+    state.useTextureInput = () => false;
+    expect(draw(late)).toBeFalse();
+    expect(draw(linked)).toBeFalse();
+    state.frameUniform[clockWord] = 200;
+    state.useTextureInput = () => true;
+    expect(draw(late)).toBeTrue();
+    expect(writes[4][7]).toBe(200 + durationMs);
+    expect(state.materialFadeUntil).toBe(200 + durationMs);
+    state.frameUniform[clockWord] = 300;
+    expect(draw(late)).toBeTrue();
+    expect(writes).toHaveLength(5);
+    expect(draw(linked)).toBeTrue();
+    expect(writes[5][7]).toBe(0);
+    expect(state.materialFadeUntil).toBe(200 + durationMs);
+
+    // The geometry and its uniform buffer can outlive the atlas in flight.
+    state.frameUniform[clockWord] = 1000;
+    state.useTextureInput = () => false;
+    expect(draw(late)).toBeFalse();
+    expect(draw(linked)).toBeFalse();
+    state.useTextureInput = () => true;
+    state.frameUniform[clockWord] = 1200;
+    expect(draw(late)).toBeTrue();
+    expect(writes[6]?.[7]).toBe(1200 + durationMs);
+    expect(state.materialFadeUntil).toBe(1200 + durationMs);
+    state.frameUniform[clockWord] = 1300;
+    expect(draw(late)).toBeTrue();
+    expect(draw(linked)).toBeTrue();
+    expect(writes).toHaveLength(7);
+    expect(state.materialFadeUntil).toBe(1200 + durationMs);
   } finally {
     if (previous) Object.defineProperty(globalThis, "GPUBufferUsage", previous);
     else Reflect.deleteProperty(globalThis, "GPUBufferUsage");

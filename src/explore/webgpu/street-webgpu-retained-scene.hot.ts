@@ -14,6 +14,7 @@ import {
   streetWebgpuFramePacing as pacing,
   streetWebgpuDepthClear,
   streetWebgpuFrameSkyIrradianceWord,
+  streetWebgpuMaterialArrival,
 } from "./street-webgpu-constants";
 import { exploreMemory } from "./street-webgpu-memory";
 import type { StreetWebgpuPreview } from "./street-webgpu-preview";
@@ -288,6 +289,7 @@ export function redrawStreetScene(
   const encoder = device.createCommandEncoder();
   frameUniform.set(streetReversedDepthProjection(camera));
   frameUniform.set(camera.eye, 16);
+  frameUniform[streetWebgpuMaterialArrival.clockWord] = performance.now();
   if (lighting) frameUniform[47] = camera.eye[2] + origin[2];
   if (lighting && p.usesFoliageCoverage) p.foliageCoverage?.prepare(encoder, camera.eye);
   p.sky.prepare(encoder, camera, lighting, origin, p.skyMotion);

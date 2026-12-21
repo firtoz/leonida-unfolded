@@ -9,7 +9,8 @@ import {
   streetPipelineClock,
   type StreetPipelineConnection,
 } from "../inspection/street-pipeline-trace";
-import { streetGeometryStreaming } from "./street-streaming-constants";
+import { streetFlightPreview, streetGeometryStreaming } from "./street-streaming-constants";
+import { streetFlightDistrict, streetWideCatalog } from "./street-region-assets";
 import { streetWebgpuOcclusion } from "../webgpu/street-webgpu-constants";
 import { streetShadowIntersectsBounds } from "../lighting/street-shadows";
 import { streetCoarseCoast, streetWaterReflection } from "../water/street-water-constants";
@@ -1449,9 +1450,11 @@ export function createStreetWorker(
     const overlap =
       exact?.assets ??
       (saved && savedDistance <= saved.radius - nearRadius
-        ? saved.assets.filter(
-            ({ center: [x, y] }) => Math.hypot(x - point[0], y - point[1]) <= radius,
-          )
+        ? saved.assets.filter((asset) => {
+            const [x, y] = asset.center;
+            const limit = streetFlightDistrict(asset) ? streetFlightPreview.districtRadius : radius;
+            return Math.hypot(x - point[0], y - point[1]) <= limit;
+          })
         : undefined);
     let area = catalogArea;
     if (
@@ -1486,7 +1489,7 @@ export function createStreetWorker(
   }
 
   function requestWideCatalog(area: CatalogArea) {
-    void area.near.then(async () => {
+    void area.near.then(async (nearby) => {
       if (catalogArea !== area || wideJob || !lastRegion) return;
       const radius =
         performance.now() < area.movingUntil ? Math.min(240, area.radius) : area.radius;
@@ -1496,7 +1499,11 @@ export function createStreetWorker(
       wideJob = undefined;
       area.waitingForWide = false;
       if (assets.length) {
-        wideCache = { point: area.point, radius, assets };
+        wideCache = {
+          point: area.point,
+          radius,
+          assets: streetWideCatalog(area.point, radius, nearby, assets),
+        };
         if (catalogArea === area) {
           pendingNativeRefresh = area;
           refreshNearby();
