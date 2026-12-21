@@ -459,7 +459,14 @@ export class StreetWebgpuPreview {
   >();
   readonly roomMaterials = new WeakMap<
     StreetRoomMaterial,
-    { views: GPUTextureView[]; projection: boolean; glass: boolean; group: GPUBindGroup }
+    {
+      views: GPUTextureView[];
+      projection: boolean;
+      glass: boolean;
+      base: boolean;
+      light: boolean;
+      group: GPUBindGroup;
+    }
   >();
   diffuse?: GPUBindGroup;
   stencilReference?: number;

@@ -15,6 +15,7 @@ import {
   detailAtlasSlicePrefix,
   dynamicTerrainPrefix,
   terrainTexturePrefix,
+  terrainNormalPrefix,
 } from "../terrain/street-terrain-material";
 import {
   streetDistance,
@@ -28,7 +29,11 @@ import { streetWaterHeightCoveragePrefix } from "../water/street-water-constants
 import { waterHeightCoverageKey } from "../water/street-inland-water";
 import { canopyAtlasPrefix } from "../foliage/street-canopy-atlas";
 import type { StreamingDebugItem } from "./street-world-types";
-import { staticLayerTextures, roomGlassTextures } from "./street-world-material-inputs";
+import {
+  staticLayerTextures,
+  roomGlassTextures,
+  roomSurfaceTextures,
+} from "./street-world-material-inputs";
 import { comparePriority, compareKeys } from "./street-world-visibility.hot";
 import { type StreetWorld } from "./street-world";
 import { propLayerTextures } from "./street-world-render-inputs.hot";
@@ -434,7 +439,12 @@ export const streetWorldDebug: StreetWorldDebugMethods & ThisType<StreetWorld> =
       } else if (span.room) {
         check(streetInteriorCubePrefix + span.room.colorCube);
         check(authoredDiffusePrefix + span.room.projected);
-        if (span.room.glass) for (const id of roomGlassTextures(span.room.glass)) check(id);
+        const optics = this.webgpuPreview && span.room.optics;
+        if (optics) {
+          check(streetInteriorCubePrefix + optics.lightCube);
+          if (optics.normal) check(terrainNormalPrefix + optics.normal);
+          for (const id of new Set(roomSurfaceTextures(optics))) check(id);
+        } else if (span.room.glass) for (const id of roomGlassTextures(span.room.glass)) check(id);
       } else if (span.texture) check(span.texture, span.ground ?? mesh.kind === "terrain");
       else if (span.bump && this.lightingMaterials) check(span.bump);
       else if (span.fallback || mesh.kind === "prop") track("Fallback");

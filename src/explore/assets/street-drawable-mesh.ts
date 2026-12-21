@@ -885,6 +885,7 @@ export function appendDrawable(
             roomLayout,
           )) ||
         undefined;
+      if (room?.optics && primaryUV) uv = primaryUV;
       const layeredPropDecal = effect === layeredPropDecalEffect && bucket === 130;
       const parallax = effect === 0xf4e49239 && bucket === 128;
       const parallaxTangent =

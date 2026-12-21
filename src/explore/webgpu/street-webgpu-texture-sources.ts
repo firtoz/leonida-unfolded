@@ -393,7 +393,12 @@ export const streetWebgpuTextureSources: StreetWebgpuTextureSourcesMethods &
   installRoomCube(handle: StreetTextureHandle, cube: StreetCubeTexture, sourceKey: string) {
     if (this.disposed) return;
     const blockBytes = cube.format === "bc1-srgb" ? 8 : 16;
-    const format = cube.format === "bc1-srgb" ? "bc1-rgba-unorm-srgb" : "bc6h-rgb-ufloat";
+    const format =
+      cube.format === "bc1-srgb"
+        ? "bc1-rgba-unorm-srgb"
+        : cube.format === "bc7-unorm"
+          ? "bc7-rgba-unorm"
+          : "bc6h-rgb-ufloat";
     const levels = cube.levels.map(({ side, blocks }) => ({
       width: side,
       height: side,

@@ -55,6 +55,7 @@ import {
 import {
   staticLayerTextures,
   roomGlassTextures,
+  roomSurfaceTextures,
   staticDetailSlice,
 } from "./street-world-material-inputs";
 import { type StreetWorld } from "./street-world";
@@ -1179,8 +1180,9 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
           if (cube) {
             flush();
             const glass = span.room.glass;
-            const layers =
-              glass && roomGlassTextures(glass).map((id) => this.terrainTextures.get(id));
+            const optics = previewChunk && span.room.optics;
+            const ids = optics ? roomSurfaceTextures(optics) : glass && roomGlassTextures(glass);
+            const layers = ids?.map((id) => this.terrainTextures.get(id));
             const glassLayers = layers?.every((layer) => layer !== undefined)
               ? (layers as StreetTextureHandle[])
               : undefined;
@@ -1195,7 +1197,13 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
                 span.room,
                 cube,
                 projection,
-                glassLayers,
+                optics ? layers : glassLayers,
+                optics
+                  ? this.terrainTextures.get(streetInteriorCubePrefix + optics.lightCube)
+                  : undefined,
+                optics?.normal
+                  ? this.terrainTextures.get(terrainNormalPrefix + optics.normal)
+                  : undefined,
               )
             ) {
               drawnOpaque = true;

@@ -7,7 +7,7 @@ export const streetRoomCubeUnit = 26;
 export const streetCubeFaceCount = 6;
 
 export type StreetCubeTexture = {
-  format: "bc1-srgb" | "bc6h-unsigned";
+  format: "bc1-srgb" | "bc6h-unsigned" | "bc7-unorm";
   // Each level stores six faces in archive order, with linear block rows.
   levels: { side: number; blocks: Uint8Array<ArrayBuffer> }[];
 };
@@ -41,29 +41,35 @@ export async function readStreetCube(
   texture: Texture,
 ): Promise<StreetCubeTexture | null> {
   const { width, height, start, end, tileMode, surface } = texture;
-  // The compact BC1 cube uses the same per-face tail and 128² block rows.
-  // Other compact formats can split that tail across multiple chunks.
-  const compact =
-    tileMode === 10 && width === 128 && surface?.format === 72 && surface.mipLevels === 8;
+  const compact = width === 128 && surface?.mipLevels === 8;
+  const compactColor = compact && tileMode === 10 && surface.format === 72;
+  // On compact HDR cubes the 64² level gets its own accumulated row.
+  const splitTail = compact && tileMode === 11 && surface.format === 95;
   if (
-    (tileMode !== 12 && !compact) ||
+    (tileMode !== 12 && !compactColor && !splitTail) ||
     surface?.dimension !== 2 ||
     surface.depth !== 6 ||
     width !== height ||
     width < 128 ||
-    end - start !== Math.log2(width / 64) + 1 ||
+    end - start !== Math.log2(width / 64) + (splitTail ? 2 : 1) ||
     surface.mipLevels < end - start ||
     surface.mipLevels > Math.log2(width) + 1
   )
     return null;
   const format =
-    surface.format === 72 ? "bc1-srgb" : surface.format === 95 ? "bc6h-unsigned" : undefined;
+    surface.format === 72
+      ? "bc1-srgb"
+      : surface.format === 95
+        ? "bc6h-unsigned"
+        : surface.format === 98
+          ? "bc7-unorm"
+          : undefined;
   if (!format) return null;
   const blockBytes = format === "bc1-srgb" ? 8 : 16;
   // Each face starts with a 4 KiB packed tail. BC6H stores its 64²
   // level in the next page because that level occupies a full page.
   // Larger rows contain an accumulated mip chain for each of the six faces.
-  let lowerFaceBytes = blockBytes === 8 ? 4096 : 8192;
+  let lowerFaceBytes = blockBytes === 8 || splitTail ? 4096 : 8192;
   const packedSize = lowerFaceBytes * 6;
   if (textureChunkSize(pack, start) !== packedSize) return null;
   const tail = await readTextureChunk(pack, start, packedSize);
@@ -75,8 +81,9 @@ export async function readStreetCube(
     const [x, y] = packedMipBlockOrigin(7 - Math.log2(firstPackedSide / side), blockBytes);
     levels.push(linearCubeFaces(tail, side, blockBytes, lowerFaceBytes, 0, x, y));
   }
-  if (blockBytes === 16) levels.push(linearCubeFaces(tail, 64, blockBytes, lowerFaceBytes, 4096));
-  for (let row = start + 1, side = 128; row < end; row++, side *= 2) {
+  if (blockBytes === 16 && !splitTail)
+    levels.push(linearCubeFaces(tail, 64, blockBytes, lowerFaceBytes, 4096));
+  for (let row = start + 1, side = splitTail ? 64 : 128; row < end; row++, side *= 2) {
     const columns = side / 4,
       faceBytes = columns * columns * blockBytes;
     const stride = lowerFaceBytes + faceBytes,

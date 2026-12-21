@@ -690,8 +690,19 @@ fn sunReflection(n: vec3f, view: vec3f, sun: vec3f, nl: f32, f0: f32, alpha2: f3
   let fresnel = mix(f0, 1.0, pow(1.0 - saturate(dot(view, h)), 5.0));
   return distribution * fresnel * (0.5 * nl / (gv + gl));
 }
+struct PaneLight {
+  albedo: vec3f,
+  emission: vec3f,
+  roughness: f32,
+  resolved: bool,
+}
+const noPane = PaneLight(vec3f(0.),vec3f(0.),0.,false);
 fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: bool, normalOverride: vec3<f32>,
     useNormalForShade: bool, interior: vec4<f32>, rasterFacingNormal: bool, plant: PlantMaterial, response: GroundResponse) -> vec4<f32> {
+  return shadeSurfaceLight(v,sampled,textured,layered,normalOverride,useNormalForShade,interior,rasterFacingNormal,plant,response,noPane);
+}
+fn shadeSurfaceLight(v: Vertex, sampled: vec4<f32>, textured: bool, layered: bool, normalOverride: vec3<f32>,
+    useNormalForShade: bool, interior: vec4<f32>, rasterFacingNormal: bool, plant: PlantMaterial, response: GroundResponse, pane: PaneLight) -> vec4<f32> {
   var n = surfaceNormalOf(v);
   ${terrainLipShadows ? "let geometricFace = cross(dpdx(v.world), -dpdy(v.world));" : ""}
   if (useNormalForShade && dot(normalOverride,normalOverride)>0.0) { n = normalOverride; }
@@ -835,17 +846,26 @@ fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: 
       lit += incidentSunlight * sunlit * sunReflection(n, toward, frame.sunDirection.xyz, incidence, ${streetGroundSunReflection.reflectanceAtNormal}, alpha*alpha);
     }
     if (v.material == ${exteriorGlassMaterial}.0) {
-      // A room cube contains radiance. Only the exterior material and
-      // curtain receive the facade's sunlight and cast shadows.
-      if (interior.a > 0.) { lit = mix(lit, interior.rgb, interior.a); }
       let bounce = reflect(-toward, n);
-      let fresnel = ${streetWindowReflection.reflectanceAtNormal}
-        + ${streetWindowReflection.grazingGain} * pow(1.0 - saturate(dot(n, toward)), 5.0);
       let sky = linearColor(mix(frame.horizon.xyz, frame.zenith.xyz, sqrt(saturate(bounce.z))));
       let skyWeight = smoothstep(${streetWindowReflection.horizonStart}, ${streetWindowReflection.horizonEnd}, bounce.z);
       let environment = mix(unoccludedAmbientIrradiance(bounce), sky, skyWeight);
-      // Both faces of a thin pane reflect. Sum the internal bounces.
-      lit = mix(lit, environment, 2.0 * fresnel / (1.0 + fresnel));
+      let glassF0 = ${streetWindowReflection.reflectanceAtNormal};
+      if (pane.resolved) {
+        // Only the diffuse and specular lobes receive facade lighting. The
+        // room emission is already filtered through the pane on the way out.
+        let brdf = environmentBrdf(dot(n,toward),pane.roughness,glassF0);
+        let lobes = directSunResponse(n,toward,sun,vec2f(0.,pane.roughness),glassF0);
+        let indirect = mix(environment,unoccludedAmbientIrradiance(n),pane.roughness*pane.roughness);
+        lit = pane.albedo*ambient*brdf.x+indirect*brdf.y
+          +incidentSunlight*sunlit*(pane.albedo*lobes.x+lobes.y)+pane.emission;
+      } else {
+        if (interior.a > 0.) { lit = mix(lit, interior.rgb, interior.a); }
+        let fresnel = glassF0
+          + ${streetWindowReflection.grazingGain} * pow(1.0 - saturate(dot(n, toward)), 5.0);
+        // Both faces of a thin pane reflect. Sum the internal bounces.
+        lit = mix(lit, environment, 2.0 * fresnel / (1.0 + fresnel));
+      }
     }
     if (v.material == 78.0 && textured && !layered) {
       let night = 1.0 - smoothstep(-.14, .22, frame.sunDirection.z);

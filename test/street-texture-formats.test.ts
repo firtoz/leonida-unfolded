@@ -6,7 +6,10 @@ import { bc1, blockOffset, type Pack, type Texture } from "../src/textures/textu
 import { loadPack, readMip, readTextureChunk } from "../src/textures/texture-pack.disk";
 import { decodeBcpackBc1 } from "../src/textures/bcpack";
 import { decodeBcpackColor } from "../src/textures/bcpack-color";
-import { readTerrainLayerInput } from "../src/explore/materials/street-texture-inputs.disk";
+import {
+  readTerrainLayerInput,
+  readRectangularAlphaMask,
+} from "../src/explore/materials/street-texture-inputs.disk";
 import { StreetTextures } from "../src/explore/materials/street-textures.disk";
 import { readStreetCube } from "../src/explore/environment/street-cube-texture";
 import { compressedMaterialFormats } from "../src/explore/streaming/street-capacity";
@@ -289,6 +292,60 @@ test("terrain tint uses the RGB and alpha components of an authored A8 view", as
   const projection = await textures.image(`terrain-layer:diffuse-chain:${id}`, true);
   expect(projection?.baseLevelOnly).toBe(true);
   expect(projection?.rgba).toEqual(tint!.rgba);
+});
+
+test("paged A8 glass masks keep alpha, tile addressing and all five packed tail levels", async () => {
+  const path = "data/ttdb/terrain/fixture.ttpf",
+    id = "0x000000000000007b";
+  const sizes = [12288, 32768, 131072, 524288];
+  const offsets = [0];
+  for (const bytes of sizes) offsets.push(offsets.at(-1)! + bytes);
+  const bytes = new Uint8Array(offsets[4]);
+  const first = [offsets[3], offsets[2], offsets[1], 4096, 2048, 1536, 1280, 1024];
+  first.forEach((offset, i) => (bytes[offset] = i + 101));
+  // Independently address the second 64x64 tile row, the next column,
+  // then texel (17,34) inside that tile.
+  bytes[offsets[3] + 9 * 4096 + 1024 + 512 + 32 + 1] = 243;
+  bytes[1024 + 7 * 16 + 3] = 162;
+  const source = new Archive(path, new Blob([bytes]));
+  const texture: Texture = {
+    id,
+    pack: path,
+    index: 0,
+    descriptorOffset: 0,
+    width: 512,
+    height: 1024,
+    mode: 0x20b,
+    start: 0,
+    end: 4,
+    mipCount: 6,
+    tileMode: 2,
+    surface: { format: 65, dimension: 1, depth: 1, mipLevels: 8 },
+  };
+  const pack: Pack = {
+    source,
+    descriptors: [texture],
+    offsets,
+    addresses: offsets.slice(0, -1),
+    eofAddress: bytes.length,
+    codecs: new Uint8Array(4),
+    padding: new Uint16Array(4),
+  };
+  const textures = new StreetTextures(new Map([[path, source]]), new Map());
+  textures["sourcePacks"].set(source, Promise.resolve(pack));
+  const img = await textures.image("terrain-layer:material-mask-chain:" + id, true);
+  expect(img?.authoredMips).toHaveLength(7);
+  const levels = [img!, ...img!.authoredMips!];
+  for (const [i, mip] of levels.entries()) {
+    expect([mip.width, mip.height]).toEqual([512 >> i, 1024 >> i]);
+    expect(Array.from(mip.rgba.slice(0, 4))).toEqual([0, 0, 0, 101 + i]);
+  }
+  expect(img!.rgba[(98 * 512 + 81) * 4 + 3]).toBe(243);
+  expect(levels.at(-1)!.rgba.at(-1)).toBe(162);
+  expect(
+    await readRectangularAlphaMask({ ...pack, eofAddress: bytes.length - 1 }, texture),
+  ).toBeNull();
+  expect(await readRectangularAlphaMask(pack, { ...texture, tileMode: 1 })).toBeNull();
 });
 
 test("single-mip rectangular BC1 terrain tint preserves both axes and authored mip count", async () => {
@@ -811,6 +868,38 @@ test("interior cube reads each face after its lower mips and linearizes its bloc
       ).toBeNull();
     } else {
       expect(await readStreetCube(pack, compact)).toBeNull();
+      const linear = await readStreetCube(pack, {
+        ...texture,
+        surface: { ...texture.surface!, format: 98 },
+      });
+      expect(linear?.format).toBe("bc7-unorm");
+      expect(linear?.levels[0].blocks).toEqual(blocks);
+      expect(linear?.levels[1].blocks).toEqual(small);
+      const split = { ...texture, tileMode: 11, end: 3 };
+      expect(await readStreetCube(pack, split)).toBeNull();
+      const first = new Uint8Array(6 * 4096);
+      for (let face = 0; face < 6; face++) first[face * 4096 + 2048] = face + 13;
+      const rows = [0, first.length, first.length + start];
+      const splitPack = {
+        ...pack,
+        source: new Archive(path, new Blob([first, bytes])),
+        descriptors: [split],
+        addresses: rows,
+        offsets: [...rows, first.length + bytes.length],
+        eofAddress: first.length + bytes.length,
+        codecs: new Uint8Array(3),
+        padding: new Uint16Array(3),
+      };
+      const hdr = await readStreetCube(splitPack, split);
+      expect(hdr?.format).toBe("bc6h-unsigned");
+      expect(hdr?.levels.map((level) => level.side)).toEqual([128, 64, 32, 16, 8, 4, 2, 1]);
+      expect(hdr?.levels[0].blocks).toEqual(blocks);
+      expect(hdr?.levels[1].blocks).toEqual(small);
+      const tailBlocks = hdr!.levels[2].blocks;
+      expect(Array.from({ length: 6 }, (_, i) => tailBlocks[i * 1024])).toEqual([
+        13, 14, 15, 16, 17, 18,
+      ]);
+      expect(await readStreetCube(splitPack, { ...split, end: 2 })).toBeNull();
     }
     expect(
       await readStreetCube({ ...pack, eofAddress: pack.eofAddress - 4096 }, texture),

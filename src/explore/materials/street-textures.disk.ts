@@ -78,6 +78,8 @@ import {
   readSignGlyph,
   readCloseColor,
   readTerrainLayerInput,
+  isRectangularAlphaMask,
+  readRectangularAlphaMask,
   readRoadMask,
   authoredTerrainMips,
   groundColor,
@@ -245,6 +247,7 @@ export class StreetTextures {
           (texture.surface?.dimension === 1 &&
             texture.surface.depth === 1 &&
             (poolBlockFormat(texture) !== undefined ||
+              isRectangularAlphaMask(texture) ||
               (texture.surface.format === alphaOnlyDxgiFormat &&
                 texture.width === 4 &&
                 texture.height === 4) ||
@@ -742,11 +745,13 @@ export class StreetTextures {
       }
       if (
         role === "layer-control" ||
-        ((role === "tint" || role === "diffuse-chain" || rgbWeights) &&
+        ((role === "tint" || role === "diffuse-chain" || maskChain || rgbWeights) &&
           source.texture.surface?.format === alphaOnlyDxgiFormat)
       ) {
         const { pack, texture } = source;
         if (texture.surface?.format !== alphaOnlyDxgiFormat) return readColor(pack, texture);
+        if (maskChain && isRectangularAlphaMask(texture))
+          return readRectangularAlphaMask(pack, texture);
         const image = await readTerrainLayerInput(pack, texture, "weights");
         if (!image) return null;
         // An A8 view exposes zero in RGB and the authored byte in alpha.
@@ -792,8 +797,9 @@ export class StreetTextures {
         const { mode, tileMode, width, height, start, end, surface } = texture;
         if (surface?.dimension !== 1 || surface.depth !== 1) return null;
         if (
-          surface.format === 71 &&
-          mode === 0x238 &&
+          ((surface.format === 71 && mode === 0x238) ||
+            // Some tint masks bind a constant white BC1 tile. Its alpha is linear.
+            (maskChain && surface.format === srgbBc1DxgiFormat && mode === 0x240)) &&
           tileMode === 1 &&
           width === 4 &&
           height === 4 &&
