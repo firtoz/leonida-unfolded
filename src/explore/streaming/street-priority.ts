@@ -4,6 +4,7 @@ import {
   streetStreamingFocus,
 } from "./street-streaming-constants";
 import type { Bounds } from "../../map/native-spatial";
+import type { PlacementLodLink } from "../inspection/street-placement-probe";
 import {
   flightTerrainRadius,
   overviewTerrainRadius,
@@ -41,6 +42,16 @@ export type StreetStreamView = {
 export type StreetPendingBox = { id: string; bounds: Bounds; kind?: string; archive?: number };
 export const streetHorizon = 315;
 export const streetRegionSize = 64;
+
+// Upper floors can still occupy a large part of a flying view when the
+// street ends. Keep only the intermediate shell for up to one extra cell.
+export function streetFacadeHorizon(bounds: readonly number[], link?: PlacementLodLink) {
+  if (!link?.parent || !link.children || link.distance !== undefined) return streetHorizon;
+  const height = bounds[5] - bounds[2];
+  return height >= streetRegionSize
+    ? streetHorizon + Math.min(streetRegionSize, height / 2)
+    : streetHorizon;
+}
 
 export function streetViewChanged(view: StreetStreamView, previous: StreetStreamView) {
   return (

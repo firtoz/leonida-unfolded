@@ -2,7 +2,7 @@ import type { TerrainDecal } from "../assets/street-mesh-types";
 import type { Bounds } from "../../map/native-spatial";
 import { rendererReview } from "../inspection/street-renderer-review";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
-import { streetWebgpuRoomParameterFloats } from "./street-webgpu-room-material";
+import { roomParameters, streetRoomSamplerBinding } from "./street-webgpu-room-material";
 import { streetWebgpuShadowMasks } from "../lighting/street-shadow-constants";
 import type { StreetWebgpuStaticInputs } from "./street-webgpu-surface-layers";
 import type { StreetWebgpuTerrainInputs } from "./street-webgpu-terrain";
@@ -28,6 +28,7 @@ import {
   streetWebgpuTextureUploadBytesPerFrame,
   streetWebgpuTextureReturnHeadroomBytes,
   streetWebgpuLayeredMaterialFloats,
+  streetWebgpuMaterialArrival,
   streetWebgpuTerrainSectorPageUniform,
   streetWebgpuTerrainSectorPageMode,
   streetWebgpuTerrainProjectionMode,
@@ -137,7 +138,9 @@ export interface StreetWebgpuLayeredPassHotMethods {
     material: StreetRoomMaterial,
     cube: StreetTextureHandle,
     projection: StreetTextureHandle | undefined,
-    glass: StreetTextureHandle[] | undefined,
+    glass: (StreetTextureHandle | undefined)[] | undefined,
+    lightCube?: StreetTextureHandle,
+    normalMap?: StreetTextureHandle,
   ): boolean;
   drawLayeredDecal(
     mesh: StreetChunk,
@@ -917,22 +920,45 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
     material: StreetRoomMaterial,
     cube: StreetTextureHandle,
     projection: StreetTextureHandle | undefined,
-    glass: StreetTextureHandle[] | undefined,
+    glass: (StreetTextureHandle | undefined)[] | undefined,
+    lightCube?: StreetTextureHandle,
+    normalMap?: StreetTextureHandle,
   ) {
     if (!this.pass || !this.roomPipelines.has(surface)) return false;
     // A decoded handle can still be waiting for a GPU upload. Only the
-    // cube is required. Keep the pane in the depth pass while its curtain
-    // and projection load, and switch the glass mask set as a unit.
+    // color cube is required. Illumination, projection and the pane's
+    // micro-normal can arrive independently, including after eviction.
     const resolve = (handle: StreetTextureHandle | undefined) =>
       handle && this.useTextureInput(handle) ? this.textureForDraw(handle) : undefined;
     const room = resolve(cube);
-    const curtain = primary && this.prepareLodHandoffColor(primary) ? primary : null;
+    if (!room) return false;
     const image = resolve(projection);
     const layers = glass?.map(resolve);
-    if (!room) return false;
-    const glassInputs = layers?.length === 5 && layers.every(Boolean) ? layers : undefined;
-    const hasGlass = Boolean(glassInputs);
-    const views = [room, image, ...(glassInputs ?? new Array<undefined>(5))].map((texture) => {
+    const light = resolve(lightCube);
+    const normal = resolve(normalMap);
+    const hasGlass = !material.optics && layers?.length === 5 && layers.every(Boolean);
+    const glassInputs = material.optics || hasGlass ? layers : undefined;
+    // Bind the sRGB base in the ordinary diffuse slot. This leaves room for
+    // both tint masks within the 16 sampled textures per fragment stage.
+    const base = !!(material.optics && glassInputs?.[0]);
+    const curtain = base
+      ? glass![0]!
+      : primary && this.prepareLodHandoffColor(primary)
+        ? primary
+        : null;
+    // The generic fallback is 2D. Bind the resident color cube in the
+    // second cube slot until the lighting view is ready and gate its use.
+    const views = [
+      room,
+      image,
+      glassInputs?.[5],
+      glassInputs?.[1],
+      glassInputs?.[2],
+      glassInputs?.[3],
+      glassInputs?.[4],
+      light ?? room,
+      normal,
+    ].map((texture) => {
       if (texture) texture.surfaceFrame = this.frame;
       return (texture ?? this.fallback).view;
     });
@@ -941,15 +967,25 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
       !bound ||
       bound.projection !== Boolean(image) ||
       bound.glass !== hasGlass ||
+      bound.base !== base ||
+      bound.light !== Boolean(light) ||
       !views.every((view, i) => view === bound!.views[i])
     ) {
-      const uniform = new Float32Array(streetWebgpuRoomParameterFloats);
-      uniform.set(material.parameters);
-      if (hasGlass && material.glass) {
-        uniform.set(material.glass.density, 4);
-        uniform.set(material.glass.absorption, 8);
+      const uniform = roomParameters(material, !!image, glassInputs, !!light, !!normal);
+      // Only ease a layer that was absent on a visible room. Keep independent
+      // deadlines when two uploads for the same pane arrive in different frames.
+      const arrival = uniform.subarray(uniform.length - 4);
+      if (bound && material.optics) {
+        const end =
+          this.frameUniform[streetWebgpuMaterialArrival.clockWord] +
+          streetWebgpuMaterialArrival.durationMs;
+        if (light) arrival[0] = bound.light ? bound.arrival[0] : end;
+        if (glassInputs?.[1])
+          arrival[1] = bound.views[3] === this.fallback.view ? end : bound.arrival[1];
+        if (image) arrival[2] = bound.projection ? bound.arrival[2] : end;
+        if (normal) arrival[3] = bound.views[8] === this.fallback.view ? end : bound.arrival[3];
+        this.materialFadeUntil = Math.max(this.materialFadeUntil, ...arrival);
       }
-      uniform[12] = Number(Boolean(image));
       const buffer = this.device.createBuffer({
         size: uniform.byteLength,
         usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
@@ -960,10 +996,18 @@ export const streetWebgpuLayeredPassHot: StreetWebgpuLayeredPassHotMethods &
         entries: [
           { binding: 0, resource: { buffer } },
           ...views.map((resource, i) => ({ binding: i + 1, resource })),
-          { binding: 8, resource: this.clampSampler },
+          { binding: streetRoomSamplerBinding, resource: this.clampSampler },
         ],
       });
-      bound = { views, projection: Boolean(image), glass: hasGlass, group };
+      bound = {
+        views,
+        projection: Boolean(image),
+        glass: hasGlass,
+        base,
+        light: Boolean(light),
+        arrival,
+        group,
+      };
       this.roomMaterials.set(material, bound);
     }
     return this.draw(

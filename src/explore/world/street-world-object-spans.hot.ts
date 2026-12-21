@@ -175,8 +175,10 @@ export class StreetObjectSpans {
       const expectedNormal =
         authoredBump ??
         (texture && mesh.terrainTangents ? world.detailNormals.get(texture) : undefined);
+      // A temporary vertex colour while the diffuse uploads must retry next frame.
       // The capture tracks the requested normal even while using a diffuse fallback.
       if (
+        (!span.texture || texture) &&
         draw.first === span.first &&
         draw.count === count &&
         draw.normalHandle === expectedNormal

@@ -41,6 +41,7 @@ import {
   streetWebgpuTerrainCellBatch as terrainBatchLayout,
   streetWebgpuVertexLayout,
   streetWebgpuPackedTintAttributes as packedTintAttributes,
+  streetWebgpuMaterialArrival,
   streetWebgpuFoliageEdgePass,
 } from "./street-webgpu-constants";
 import {
@@ -1504,20 +1505,20 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     if (detailInput && !this.hasTextureInput(detailInput))
       this.missingDetailedCanopyInputs.add(texture);
     const detail = detailInput && this.textureForDraw(detailInput);
-    if (!detail && !this.useTextureInput(texture)) {
+    const available = detail || this.useTextureInput(texture);
+    const material = detail ?? (available ? this.textureForDraw(texture) : undefined);
+    if (!material) {
       // The packed card has a visible draw, but its atlas may be outside the
       // planned set. In uncapped mode, recover it through the existing queue.
-      if (mesh.packedSlodCenter && !streetWebgpuFixedTextureBudget(this.residency))
+      if (!available && mesh.packedSlodCenter && !streetWebgpuFixedTextureBudget(this.residency))
         this.missingVisibleColorInputs.add(texture);
+      // Never delay a child taking over an existing parent. Only record
+      // cards for which a visible draw actually had to wait for the atlas.
+      if (!mesh.vegetationLod?.parent) (this.waitingCanopies ??= new WeakSet()).add(mesh);
       return false;
     }
-    const material = detail ?? this.textureForDraw(texture);
-    const geometry = material && this.mesh(mesh, true);
-    if (
-      !material ||
-      !geometry ||
-      !this.ensurePropGeometry(geometry, poses, this.canopyShape(mesh, geometry))
-    )
+    const geometry = this.mesh(mesh, true);
+    if (!geometry || !this.ensurePropGeometry(geometry, poses, this.canopyShape(mesh, geometry)))
       return false;
     const extents =
       trimEligible &&
@@ -1548,6 +1549,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       });
       parameters = {
         buffer,
+        fadeUntil: 0,
         group: this.device.createBindGroup({
           layout: this.canopyLayout,
           entries: [{ binding: 0, resource: { buffer } }],
@@ -1555,6 +1557,13 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
         hasExtents: false,
       };
       this.canopyParameters.set(mesh, parameters);
+    }
+    // A streamed atlas can return while the original card buffer is still resident.
+    if (this.waitingCanopies?.delete(mesh)) {
+      parameters.fadeUntil =
+        this.frameUniform[streetWebgpuMaterialArrival.clockWord] +
+        streetWebgpuMaterialArrival.durationMs;
+      this.materialFadeUntil = Math.max(this.materialFadeUntil, parameters.fadeUntil);
     }
     if (extents && !parameters.hasExtents) {
       this.device.queue.writeBuffer(parameters.buffer, streetCanopyParameterBytes, extents);
@@ -1570,6 +1579,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     values[canopyLayout.fade] = fade?.[0] ?? 0;
     values[canopyLayout.fade + 1] = fade?.[1] ?? 0;
     values[canopyLayout.fade + 2] = fade?.[2] ?? 0;
+    values[canopyLayout.fade + 3] = parameters.fadeUntil;
     values[canopyLayout.cropRange] = center ? (packedProjection?.[0] ?? 1) : cropStart;
     values[canopyLayout.cropRange + 1] = center ? (packedProjection?.[1] ?? 1) : cropEnd;
     values[canopyLayout.cropRange + 2] = mode;

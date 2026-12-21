@@ -12,6 +12,7 @@ export type StreetShadowSample = {
   layer: number;
   previousAxes?: number[][];
   previousWeight: number;
+  overheadWeight?: number;
 };
 
 export function isValidStreetShadowAxes(axes: readonly (readonly number[])[]) {
@@ -121,6 +122,7 @@ export class StreetShadows {
   private size: number;
   private interactive = false;
   private refreshDeferred = false;
+  private overheadFade?: { time: number; enabled: boolean; phase: number };
 
   constructor(
     private readonly gl: WebGL2RenderingContext | null,
@@ -163,10 +165,29 @@ export class StreetShadows {
     this.key = "";
     this.frame = undefined;
     this.previousAxes = undefined;
+    this.overheadFade = undefined;
   }
 
   mayCast(sun: Vec, sunIntensity: number, altitude: number) {
-    return !(sun[2] < 0.1 || sunIntensity <= 0 || (this.distant && altitude < 48));
+    return !(
+      sun[2] < streetShadowMap.minimumSunZ ||
+      sunIntensity <= 0 ||
+      (this.distant && altitude < 48) ||
+      (this.projection === "overhead" && altitude >= streetLocalShadow.maxAltitudeMeters)
+    );
+  }
+
+  // The floor probe can jump from a roof to the street in a single step.
+  // Start each reversal at the current weight, even after a long idle period.
+  private overheadWeight(now: number, enabled: boolean) {
+    const fade = (this.overheadFade ??= { time: now, enabled, phase: Number(enabled) });
+    if (fade.enabled === enabled) {
+      const delta = Math.max(0, now - fade.time) / streetOverheadOcclusion.altitudeFadeMilliseconds;
+      fade.phase = Math.min(1, Math.max(0, fade.phase + (enabled ? delta : -delta)));
+    }
+    fade.time = now;
+    fade.enabled = enabled;
+    return fade.phase * fade.phase * (3 - 2 * fade.phase);
   }
 
   update(
@@ -195,7 +216,16 @@ export class StreetShadows {
     this.sample = undefined;
     if (gl && !enabled) return;
     gl?.uniform1i(enabled, 0);
-    if (!this.mayCast(sun, sunIntensity, altitude)) return;
+    const allowed = this.mayCast(sun, sunIntensity, altitude);
+    const overheadWeight = this.projection === "overhead" ? this.overheadWeight(now, allowed) : 1;
+    if (!allowed) {
+      // Only sample the existing depth map on the way out. No caster traversal.
+      if (this.projection === "overhead" && overheadWeight > 0 && this.frame) {
+        this.sample = { axes: this.frame.axes, layer: 0, previousWeight: 0, overheadWeight };
+        return streetShadowMap.transitionTickMs;
+      }
+      return;
+    }
     if (this.distant && !settled && !recenterInFlight && !this.target && !this.frame) return;
     if (gl && !this.target && !this.allocate(gl)) {
       if (this.distant || this.size <= streetShadowMap.nearDefaultSize) return;
@@ -269,8 +299,12 @@ export class StreetShadows {
           center[2] - prior.center[2],
         )
       : Infinity;
+    const alignment = prior ? dot(prior.sun, sun) : 1;
     const jump =
-      !prior || prior.extent !== extent || dot(prior.sun, sun) < 0.99998 || drift > extent * 0.2;
+      !prior ||
+      prior.extent !== extent ||
+      alignment < streetShadowMap.sunReuseCosine ||
+      drift > extent * streetShadowMap.maximumDriftFraction;
     // A matrix snapped 8 m ahead may differ without affecting the visible
     // footprint. During flight, preserve the cached projection across steps.
     const reproject = settled
@@ -309,8 +343,16 @@ export class StreetShadows {
       const inside = (bounds: Bounds) => streetShadowIntersectsBounds(axes, bounds);
       if (!this.distant && !this.projection) {
         // Keep the outgoing depth layer while the new projection takes over.
+        // Small sun movements can force a redraw while the old depth layer
+        // is still a good match. Keep hard cuts for time and camera jumps.
+        const sunStep =
+          !gl &&
+          alignment <= streetShadowMap.sunReuseCosine &&
+          alignment > streetShadowMap.sunTransitionCosine;
         this.previousAxes =
-          prior && altitude > 0 && dot(prior.sun, sun) > 0.99998 && drift <= extent * 0.35
+          prior &&
+          (sunStep || (altitude > 0 && alignment > streetShadowMap.sunReuseCosine)) &&
+          drift <= extent * streetShadowMap.transitionDriftFraction
             ? prior.axes
             : undefined;
         this.layer = 1 - this.layer;
@@ -349,15 +391,21 @@ export class StreetShadows {
       this.frame = { axes, center, sun, extent };
     }
     if (this.frame) setAxes(this.distant ? "distantShadow" : "shadow", this.frame.axes);
-    const fade = this.previousAxes
+    let fade = this.previousAxes
       ? Math.max(0, 1 - (now - this.paintedAt) / streetShadowMap.transitionMs)
       : 0;
+    if (!gl && fade > 0 && this.frame === prior) {
+      // Finish before the next layer swap even on a fast time-lapse.
+      const travel = Math.sqrt(Math.max(0, 1 - alignment) / (1 - streetShadowMap.sunReuseCosine));
+      fade = Math.max(0, Math.min(fade, 1 - travel));
+    }
     if (!this.distant) {
       gl?.uniform1f(uniform("shadowLayer"), this.layer);
       gl?.uniform1f(uniform("shadowPreviousWeight"), fade);
       if (fade > 0 && this.previousAxes) setAxes("shadowPrevious", this.previousAxes);
     }
-    const active = this.frame && (!this.distant || dot(this.frame.sun, sun) > 0.99998);
+    const active =
+      this.frame && (!this.distant || dot(this.frame.sun, sun) > streetShadowMap.sunReuseCosine);
     if (gl) {
       gl.activeTexture(gl.TEXTURE0 + this.unit);
       gl.bindTexture(this.distant ? gl.TEXTURE_2D : gl.TEXTURE_2D_ARRAY, this.texture);
@@ -370,8 +418,9 @@ export class StreetShadows {
         layer: this.layer,
         previousAxes: this.previousAxes,
         previousWeight: fade,
+        overheadWeight,
       };
-    if (fade > 0) return 16;
+    if (fade > 0 || overheadWeight < 1) return streetShadowMap.transitionTickMs;
     return pending && (!this.distant || settled) && (key !== this.key || revision !== this.revision)
       ? Math.max(1, updateInterval - elapsed)
       : undefined;

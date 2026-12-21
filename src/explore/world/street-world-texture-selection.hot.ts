@@ -72,7 +72,11 @@ import {
   supportsNativeSimpleDecal,
   supportsNativeLayeredExteriorDecal,
 } from "./street-world-object-spans.hot";
-import { staticLayerTextures, roomGlassTextures } from "./street-world-material-inputs";
+import {
+  staticLayerTextures,
+  roomGlassTextures,
+  roomSurfaceTextures,
+} from "./street-world-material-inputs";
 import { comparePriority, compareKeys } from "./street-world-visibility.hot";
 import { type StreetWorld } from "./street-world";
 import {
@@ -658,6 +662,8 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       ids: string[];
       area: number;
       glass?: true;
+      illumination?: string;
+      paneNormal?: string;
       compactDirt?: string;
       instanced?: true;
     };
@@ -1174,10 +1180,30 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
           if (room && this.roomTexturesSupported) {
             // A failed projection must not disqualify a usable WebGPU cube.
             const ids = [streetInteriorCubePrefix + room.colorCube];
-            const projection = terrainTexturePrefix + "diffuse:" + room.projected;
+            const projection = authoredDiffusePrefix + room.projected;
             if (!nativeRoomGroups || !this.terrainMissing.has(projection)) ids.push(projection);
+            const optics = nativeRoomGroups && room.optics;
+            let illumination: string | undefined, paneNormal: string | undefined;
+            if (optics) {
+              const light = streetInteriorCubePrefix + optics.lightCube;
+              if (!this.terrainMissing.has(light)) {
+                ids.push(light);
+                illumination = light;
+              }
+              if (optics.normal) {
+                const normal = terrainNormalPrefix + optics.normal;
+                if (!this.terrainMissing.has(normal)) {
+                  ids.push(normal);
+                  paneNormal = normal;
+                }
+              }
+            }
             demandLayers(ids);
-            const glass = room.glass && roomGlassTextures(room.glass);
+            const glass = optics
+              ? roomSurfaceTextures(optics).filter(
+                  (key, i, all) => !this.terrainMissing.has(key) && all.indexOf(key) === i,
+                )
+              : room.glass && roomGlassTextures(room.glass);
             if (glass) demandLayers(glass);
             if (nativeRoomGroups && !this.terrainMissing.has(ids[0])) {
               const screen = projectedBounds(extent ?? bounds);
@@ -1203,6 +1229,8 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
                   nativeRoomGroups.set(key, {
                     ids: group,
                     area: weighted,
+                    illumination,
+                    paneNormal,
                     glass: glass ? true : undefined,
                   });
               }
@@ -1744,6 +1772,14 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
             cubes.add(ids[0]);
           }
           for (const cube of cubes) nativeEarlySurfaceSources.add(cube);
+          // Prioritize one matching light and normal per recovered cube.
+          // Repeated curtains must not crowd other visible rooms out.
+          for (const { ids, illumination, paneNormal } of sorted) {
+            if (!cubes.delete(ids[0])) continue;
+            if (illumination) nativeEarlySurfaceSources.add(illumination);
+            if (paneNormal) nativeEarlySurfaceSources.add(paneNormal);
+            if (!cubes.size) break;
+          }
         }
         if (groups === nativeLayeredExteriorDecals && !ranked.some((group) => group.instanced)) {
           const instanced = sorted.find((group) => group.instanced);

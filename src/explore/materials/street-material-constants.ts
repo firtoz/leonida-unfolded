@@ -1,8 +1,131 @@
-// The two room effects share the projection and vertex layout. Validate
-// the control at 0x16c against the matching effect before using either.
-export const roomMaterialControls: ReadonlyMap<number, number> = new Map([
-  [0x281e9287, 1],
-  [0x4dbcaecb, 0.5],
+export const roomTextureBindings = {
+  colorCube: 0x17d3b5c2,
+  projected: 0x6994ef3f,
+  lightCube: 0x633aef4d,
+  singleMask: 0xc6f46e79,
+} as const;
+
+export const roomVertexFrame = {
+  secondaryUv: 0x10,
+  secondaryTangent: 0x2c,
+  secondaryColor: 0x30,
+  angleMask: 0x7fff,
+  negativeHand: 0x8000,
+  snorm: 32767,
+} as const;
+
+// Uniform control maps used by layered glass. Store their linear RGB and
+// alpha once so the shader can keep the per-pixel masks in texture slots.
+export const roomControlValues: ReadonlyMap<string, readonly [number, number]> = new Map([
+  ["0xc15d09760dac448e", [127 / 255, 1]],
+  ["0x2acfdd44be10c24c", [1, 0]],
+  ["0x3fb347dace547ef9", [0, 1]],
+  ["0x1e2c9340e14a7d07", [1, 1]],
+]);
+
+// Relative to the start of the control's channel weights.
+export const roomLayerBlend = {
+  invert: -4,
+  contrast: 0x10,
+  threshold: 0x14,
+  cap: 0x18,
+  offset: 0x1c,
+  placementScale: 3,
+  minContrastSquared: 0.001,
+} as const;
+
+// Relative to the first absorption coefficient. All four effects store
+// this sequence directly before the room dimensions.
+export const roomTransmission = {
+  tint: 0x0c,
+  density: 0x10,
+  maskDensity: 0x18,
+  maximumDensity: 0x1c,
+  incidence: 0x20,
+} as const;
+// Relative to the projection opacity threshold, including the single-layer case.
+export const roomLightResponse = {
+  range: 0x04,
+  surface: 0x0c,
+  projectedEmission: 0x10,
+  refractionIndex: 0x18,
+  layerOpacity: 0x20,
+  curtainDimming: 0x24,
+  refractionEnabled: 0x28,
+  curtainGain: 0x34,
+} as const;
+
+// Each block starts with horizontal/vertical repeats, fixed depth/scale/height
+// and the projection plane. The single-layer block has one fewer field before
+// the opacity threshold. The curved variant adds a fourth UV stream.
+export type RoomMaterialLayout = {
+  repeats: number;
+  opacity: number;
+  mode: number;
+  layeredControl?: number;
+  glass?: boolean;
+  curved?: boolean;
+  absorption: number;
+  emission: number;
+  angularPower: number;
+  normalStrength: number;
+  tintMask: number;
+  coating?: {
+    tint: number;
+    uv: number;
+    scale: number;
+    baseTint: number;
+    baseUv: number;
+    control: number;
+  };
+};
+const layeredRoom = {
+  absorption: 0x120,
+  emission: 0x108,
+  angularPower: 0x160,
+  normalStrength: 0x4c,
+  tintMask: 0xec,
+  coating: { tint: 0x50, uv: 0x54, scale: 0x58, baseTint: 0x18, baseUv: 0x1c, control: 0x80 },
+  repeats: 0x148,
+  opacity: 0x164,
+  mode: 0x16c,
+  layeredControl: 0x18c,
+  glass: true,
+};
+export const roomMaterialLayouts: ReadonlyMap<number, RoomMaterialLayout> = new Map<
+  number,
+  RoomMaterialLayout
+>([
+  [0x281e9287, layeredRoom],
+  [0x6d8b28b2, { ...layeredRoom, curved: true }],
+  [
+    0x4dbcaecb,
+    {
+      repeats: 0x158,
+      opacity: 0x174,
+      mode: 0x17c,
+      layeredControl: 0x19c,
+      absorption: 0x130,
+      emission: 0x11c,
+      angularPower: 0x170,
+      normalStrength: 0x54,
+      tintMask: 0x100,
+      coating: { tint: 0x58, uv: 0x5c, scale: 0x60, baseTint: 0x18, baseUv: 0x1c, control: 0x90 },
+    },
+  ],
+  [
+    0xb77d4c90,
+    {
+      repeats: 0x118,
+      opacity: 0x130,
+      mode: 0x138,
+      absorption: 0xf0,
+      emission: 0x18,
+      angularPower: 0x50,
+      normalStrength: 0xac,
+      tintMask: 0xd4,
+    },
+  ],
 ]);
 export const vertexBlendedGroundEffect = 0x61e09df7;
 export const vertexBlendedUv3GroundEffect = 0x0ad54cb9;
@@ -120,6 +243,17 @@ export const detailArrayBindingHash = 0x0cd27763;
 export const normalBindingHash = 0x1e77bf4c;
 export const neutralSurfaceNormalTexture = "0x984614f3ca6c6fd5";
 export const signGlyphBindingHash = 0xcdab98a0;
+// Paged A8 masks. Three full levels follow the row that packs the tail.
+export const rectangularAlphaMaskLayout = {
+  format: 65,
+  mode: 0x20b,
+  tileMode: 2,
+  width: 512,
+  height: 1024,
+  rowBytes: [12288, 32768, 131072, 524288],
+  tailOffsets: [4096, 2048, 1536, 1280, 1024],
+} as const;
+
 export const squareSignGlyphAtlasAddressBits = {
   256: [
     [0, 1, 4, 7, 9, 11, 13, 14],

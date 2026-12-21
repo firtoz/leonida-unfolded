@@ -266,6 +266,7 @@ export class StreetWebgpuPreview {
   poseCopies = 0;
   readonly instanceDrawStats = { uploadedBytes: 0, uploads: 0, hits: 0, savedDraws: 0 };
   canopyEnvironment?: StreetWebgpuCanopyEnvironment;
+  waitingCanopies?: WeakSet<StreetChunk>;
   readonly canopyParameters = new WeakMap<
     StreetChunk,
     {
@@ -273,6 +274,7 @@ export class StreetWebgpuPreview {
       group: GPUBindGroup;
       values?: Float32Array;
       hasExtents: boolean;
+      fadeUntil: number;
     }
   >();
   nearShadow?: StreetShadowSample;
@@ -457,9 +459,18 @@ export class StreetWebgpuPreview {
       group: GPUBindGroup;
     }[]
   >();
+  materialFadeUntil = 0;
   readonly roomMaterials = new WeakMap<
     StreetRoomMaterial,
-    { views: GPUTextureView[]; projection: boolean; glass: boolean; group: GPUBindGroup }
+    {
+      views: GPUTextureView[];
+      projection: boolean;
+      glass: boolean;
+      base: boolean;
+      light: boolean;
+      arrival: Float32Array;
+      group: GPUBindGroup;
+    }
   >();
   diffuse?: GPUBindGroup;
   stencilReference?: number;

@@ -161,8 +161,13 @@ ${
   overheadOcclusion
     ? `
 ${projectedVisibility("overhead")}
-fn overheadAmbientMultiplier(point: vec3f, normal: vec3f) -> f32 {
+fn overheadAmbientMultiplier(point: vec3f, normal: vec3f, eyeDelta: vec2f) -> f32 {
   if (shadows.overheadActive.x == 0.0) { return 1.0; }
+  // The vertical map is world aligned. Fade from the actual eye, independently
+  // of the cached map centre, including on frames replaying a retained scene.
+  let radius = max(abs(eyeDelta.x),abs(eyeDelta.y))*shadows.overheadX.x;
+  let strength = shadows.overheadActive.x*(1.0-smoothstep(${overhead.fadeStartFraction},${overhead.fadeEndFraction},radius));
+  if (strength <= 0.0) { return 1.0; }
   let uv = shadowCoordinates(vec4f(point,1.0),shadows.overheadX,shadows.overheadY,shadows.overheadZ);
   if (nearShadowCoverage(uv) <= 0.0) { return 1.0; }
   let size = vec2i(textureDimensions(overheadShadow));
@@ -186,7 +191,7 @@ fn overheadAmbientMultiplier(point: vec3f, normal: vec3f) -> f32 {
   let coverage = (1.0-max(above,side))*gate;
   let baselineDarkening = ${overhead.strength}*coverage;
   let sheltered = smoothstep(${overhead.shelteredDarkeningStart},${overhead.shelteredDarkeningFull},baselineDarkening);
-  return 1.0-mix(${overhead.strength},${overhead.shelteredStrength},sheltered)*coverage;
+  return 1.0-mix(${overhead.strength},${overhead.shelteredStrength},sheltered)*coverage*strength;
 }
 `
     : ""
@@ -237,7 +242,11 @@ fn ${map}ShadowVisibility(point: vec3f, normal: vec3f, incidence: f32, underlyin
   if(shadows.${sampling}Active.${enabled}==0.0){return underlying;}
   let detail=shadowCoordinates(vec4(point+normal*${normalOffset},1.0),
     shadows.${sampling}X,shadows.${sampling}Y,shadows.${sampling}Z);
-  let coverage=nearShadowCoverage(detail);
+  ${
+    map === "overhead"
+      ? `let coverage=select(0.,smoothstep(0.,${overhead.borderTexels}.0,shadowBorder(detail)*f32(textureDimensions(overheadShadow).x)),detail.z>0. && detail.z<1.);`
+      : "let coverage=nearShadowCoverage(detail);"
+  }
   if(coverage<=0.0){return underlying;}
   let dimensions=vec2f(textureDimensions(${map}Shadow));
   let x=shadows.${sampling}X.xyz;
@@ -1311,7 +1320,7 @@ export class StreetWebgpuShadows {
     }
     if (overhead && this.overhead?.axes[0] === overhead.axes) {
       const offset = samplingFloats + (this.usesLocalDetail ? auxiliarySamplingFloats : 0);
-      values[offset] = 1;
+      values[offset] = overhead.overheadWeight ?? 1;
       writeAxes(overhead.axes, offset + 4);
     }
     this.samplingUpdates.write(this.device.queue, this.sampling, values);

@@ -30,8 +30,10 @@ import {
 } from "../foliage/street-vegetation";
 import {
   streetDistance,
+  streetFacadeHorizon,
   streetFrustum,
   streetHorizon,
+  streetRegionSize,
   streetScreenBounds,
   streetTerrainFrustum,
   type StreetStreamView,
@@ -338,6 +340,19 @@ function interactiveRanges(chunk: Chunk, foliage: boolean) {
     );
   }
   const extent = Math.max(bounds[3] - bounds[0], bounds[4] - bounds[1], bounds[5] - bounds[2]);
+  // A tall facade can still fill the view at the normal object cutoff.
+  // Give its lit rooms up to one building height, within the regular cap.
+  const height = bounds[5] - bounds[2];
+  const facade =
+    kind === "structure" &&
+    chunk.staticObject &&
+    height >= streetRegionSize &&
+    mesh.placementLod?.parent &&
+    mesh.placementLod.level === 0 &&
+    mesh.placementLod.distance === undefined &&
+    mesh.appearance?.spans.some((span) => span.room)
+      ? Math.min(height, streetWebgpuInteractiveRanges[0].object.far)
+      : 0;
   // A tower is several stacked props. The long arm can be inside the
   // moving range while the narrow joints below it are culled. Keep the
   // supports and coarse arm together without extending the detailed arm.
@@ -350,7 +365,8 @@ function interactiveRanges(chunk: Chunk, foliage: boolean) {
     if (mast && level !== streetWebgpuOverloadRange)
       return Math.min(mesh.drawDistance ?? Infinity, level.skyline.far);
     const range = kind === "skyline" ? level.skyline : level.object;
-    return Math.min(range.far, Math.max(range.near, extent * range.extents));
+    const regular = Math.min(range.far, Math.max(range.near, extent * range.extents));
+    return level === streetWebgpuOverloadRange ? regular : Math.max(regular, facade);
   });
 }
 
@@ -410,18 +426,23 @@ export function selectStreetVisibility(
   const roll = camera.roll ?? 0;
   const halfHeight = Math.abs(Math.cos(roll)) + camera.aspect * Math.abs(Math.sin(roll));
   const horizon = Math.max(0, Math.min(1, 1 + (Math.tan(camera.pitch) * projection) / halfHeight));
-  const ahead =
+  // Keep the distant backdrop independent of short changes in selection cost.
+  // Cutting the horizon for every LOD at once can remove an entire district.
+  // Trees and individual buildings still follow the current detail budget.
+  const skylineAhead =
     interactiveRange && !emergency
       ? Math.min(
-          interactiveRange.skyline.far,
+          streetWebgpuInteractiveRanges[0].skyline.far,
           (horizon * altitude * flightTerrainRadius) / flightTerrainAltitude,
         )
       : 0;
+  const ahead = interactiveRange ? Math.min(interactiveRange.skyline.far, skylineAhead) : 0;
   const footprint = Math.max(underfoot, ahead);
   const aerialRadius =
     interactiveRange && footprint > interactiveRange.canopy
       ? Math.min(overviewTerrainRadius, footprint) * zoom
       : 0;
+  const backdropRadius = Math.max(aerialRadius, skylineAhead * zoom);
   const canopyRadius = interactiveRange
     ? Math.max(
         interactiveRange.canopy * foliageZoom,
@@ -483,6 +504,7 @@ export function selectStreetVisibility(
   };
   const trace = streetRendererTrace;
   const visibilityStarted = trace && streetPipelineClock();
+  const overRoofs = flightTerrain && !emergency && aerialRadius > streetHorizon;
   const maxHorizonScale = Math.max(1, fixedMeshScale, fixedFoliageScale);
   let skipped = 0;
   let cellMembers = 0;
@@ -506,6 +528,7 @@ export function selectStreetVisibility(
       const scaled = foliage || (rangeScale === "mesh" && fixedMeshScale > 1);
       let distance: number | undefined;
       let foliageRadius: number | undefined;
+      let facadeHorizon = streetHorizon;
       // Moving views reject many small objects well inside the streaming
       // horizon. Check their range before evaluating LOD bands and planes.
       // Interiors still need camera tracking even outside the frustum.
@@ -530,15 +553,17 @@ export function selectStreetVisibility(
             if (!aerialRadius) continue;
             let radius: number;
             if (mesh.packedSlodCenter || mesh.vegetationLod?.fallback) radius = canopyRadius;
-            else if (kind === "skyline") radius = aerialRadius;
+            else if (kind === "skyline") radius = backdropRadius;
             else if (
               kind === "structure" &&
               mesh.placementLod?.children &&
               Math.max(bounds[3] - bounds[0], bounds[4] - bounds[1], bounds[5] - bounds[2]) >=
                 streetWebgpuAerialDetail.minimumBuildingExtentMeters
-            )
-              radius = Math.min(aerialRadius, streetHorizon);
-            else continue;
+            ) {
+              if (overRoofs && chunk.staticObject && mesh.drawDistance === undefined)
+                facadeHorizon = streetFacadeHorizon(bounds, mesh.placementLod);
+              radius = Math.min(aerialRadius, facadeHorizon);
+            } else continue;
             if (!withinTileRadius(bounds, 0, x, y, radius)) continue;
           }
         }
@@ -551,7 +576,8 @@ export function selectStreetVisibility(
           : foliage
             ? fixedFoliageScale
             : fixedMeshScale;
-      const horizon = chunk.horizon * (rangeScale === "vegetation" ? scale : Math.max(1, scale));
+      const ordinary = chunk.horizon * (rangeScale === "vegetation" ? scale : Math.max(1, scale));
+      const horizon = facadeHorizon > streetHorizon ? Math.max(ordinary, facadeHorizon) : ordinary;
       const scene = interior?.scene;
       if (scene && !interiorCamera.has(scene.id))
         interiorCamera.set(

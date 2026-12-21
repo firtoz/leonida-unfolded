@@ -1,4 +1,5 @@
 import { motionFieldLayout, StreetWebgpuMotionField } from "./street-webgpu-motion-field";
+import { streetRoomSamplerBinding } from "./street-webgpu-room-material";
 import { ExploreMemory } from "./street-webgpu-memory";
 import { rendererReview } from "../inspection/street-renderer-review";
 import { createCanopyCullingPipeline } from "./street-webgpu-canopy-culling";
@@ -472,7 +473,13 @@ export async function prepareStreetWebgpu(
           visibility: GPUShaderStage.FRAGMENT,
           texture: {},
         })),
-        { binding: 8, visibility: GPUShaderStage.FRAGMENT, sampler: { type: "filtering" } },
+        { binding: 8, visibility: GPUShaderStage.FRAGMENT, texture: { viewDimension: "cube" } },
+        { binding: 9, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+        {
+          binding: streetRoomSamplerBinding,
+          visibility: GPUShaderStage.FRAGMENT,
+          sampler: { type: "filtering" },
+        },
       ],
     });
     const roomPipelineLayout = device.createPipelineLayout({

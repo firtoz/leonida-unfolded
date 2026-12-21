@@ -513,6 +513,7 @@ test("installed canopy cards keep their live crop, fade, detail and atlas during
     world.canopyTextures.delete(atlas);
     paint();
     expect(calls).toHaveLength(0);
+    expect(preview.waitingCanopies?.has(mesh)).toBeTrue();
     const next = { webgl: null };
     world.canopyTextures.set(atlas, next);
     ready = true;

@@ -550,10 +550,27 @@ export const streetWorldTextureDemandHot: StreetWorldTextureDemandHotMethods &
   },
   requestCanopyTextures() {
     if (this.loading || this.canopyPending.size >= 4) return;
-    const limit = Math.max(canopyTextureLimit, this.canopyWanted.size);
+    const required = Math.max(canopyTextureLimit, this.canopyWanted.size);
+    const installed =
+      this.webgpuPreview?.residency?.textureBytes === Infinity
+        ? this.installedMaterials
+        : undefined;
+    let limit = required;
     for (const [key, texture] of this.canopyTextures) {
       if (this.canopyTextures.size + this.canopyPending.size < limit) break;
       if (this.canopyWanted.has(key)) continue;
+      // Keep at most one extra group of loaded atlases across a turn. These
+      // cards still have owners. They must not take slots from visible reads.
+      if (
+        installed &&
+        texture &&
+        limit - required < streetWebgpuCanopyResidency.atlasGroups &&
+        key.startsWith(nativeCanopyAtlasPrefix) &&
+        installed.has(key, false)
+      ) {
+        limit++;
+        continue;
+      }
       if (texture) this.deleteMaterialTexture(texture);
       if (texture && this.shadowMaterials?.has(key)) this.shadowRevision++;
       this.canopyTextures.delete(key);

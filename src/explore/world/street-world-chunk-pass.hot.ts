@@ -55,6 +55,7 @@ import {
 import {
   staticLayerTextures,
   roomGlassTextures,
+  roomSurfaceTextures,
   staticDetailSlice,
 } from "./street-world-material-inputs";
 import { type StreetWorld } from "./street-world";
@@ -340,6 +341,11 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
       (previewProp || nativeCanopy) && to > 0 ? ([from, to, fadeMode] as const) : undefined;
     const detailedCell = chunk.mesh.replaces && chunk.mesh.id === `${chunk.mesh.replaces}:detail`;
     const trackNativeDetail = Boolean(preview && detailedCell);
+    // A linked intermediate shell can also wait for a normal after it has
+    // replaced the fully detailed facade. Preserve its opaque wall too.
+    const linkedFacade =
+      handoffParent ||
+      (chunk.staticObject && chunk.mesh.kind === "structure" && chunk.mesh.placementLod?.parent);
     let nativeDetailIndices = 0;
     let deferredOpaque = false;
     let drawnOpaque = drewPrefix,
@@ -458,17 +464,49 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
                   nativeSurface,
                   projected,
                 );
-      if (!native && propDraw && ground && detailNormal && texture) {
-        // A generated normal or its tangents can arrive after the diffuse page.
-        native = previewChunk?.draw(
-          chunk.mesh,
-          first,
-          count,
-          texture,
-          singleSided,
-          alphaMasked,
-          nativeSurface,
-        );
+      if (
+        !native &&
+        propDraw &&
+        detailNormal &&
+        texture &&
+        (ground || (linkedFacade && !diffuseCutout))
+      ) {
+        // Keep the diffuse while the normal or its tangents wait for upload.
+        // A queued normal is a known input but is not yet a drawable binding.
+        // A vertex palette supplies the tint even without a normal map.
+        native = fullPalette
+          ? previewProp?.drawProp(chunk.mesh, first, count, texture, singleSided, alphaMasked, {
+              ranges: colorRanges,
+              fullPalette,
+            })
+          : previewChunk?.draw(
+              chunk.mesh,
+              first,
+              count,
+              texture,
+              singleSided,
+              alphaMasked,
+              nativeSurface,
+            );
+      }
+      if (!native && linkedFacade && texture) {
+        if (preview?.wantsVisibleColorTexture(texture))
+          this.nativeLodHandoffInputs.set(texture, chunk.drawDistance);
+        // A turn can expose one more wall on an already painted building.
+        // Keep its opaque vertex colour while the new diffuse uploads, or the
+        // entire coarser facade can cover rooms that are still being drawn.
+        if (
+          gpu.opaqueCoverageFrame === this.frame - 1 &&
+          previewEligible &&
+          (!propDraw || (detailNormal && !fullPalette)) &&
+          !projected &&
+          !alphaMasked &&
+          !diffuseCutout &&
+          previewChunk?.draw(chunk.mesh, first, count, null, singleSided, false, nativeSurface)
+        ) {
+          native = true;
+          texture = null;
+        }
       }
       if (trackNativeDetail && native) nativeDetailIndices += count;
       if (placedCanopy && texture && native) drawnPlacedCanopy = true;
@@ -520,8 +558,6 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
           previewProp.requestVisiblePlantColor(texture);
           (this.nearbyFoliageInputs ??= new Set()).add(texture);
         }
-        if (handoffParent && texture && preview?.wantsVisibleColorTexture(texture))
-          this.nativeLodHandoffInputs.set(texture, chunk.drawDistance);
       }
       if (chunk.mesh.vegetation !== undefined)
         frameVariables.vegetationDraws += colorRanges?.length ?? 1;
@@ -1173,16 +1209,15 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
         // a roomState uniform. Keep ordinary glass while the group loads.
         roomMaterial: if (span.room && !span.overlay && (previewChunk || roomState)) {
           const cube = this.terrainTextures.get(streetInteriorCubePrefix + span.room.colorCube);
-          const projection = this.terrainTextures.get(
-            terrainTexturePrefix + "diffuse:" + span.room.projected,
-          );
+          const projection = this.terrainTextures.get(authoredDiffusePrefix + span.room.projected);
           // The authored room cube can stand on its own while the
           // projected layer is loading or unavailable.
           if (cube) {
             flush();
             const glass = span.room.glass;
-            const layers =
-              glass && roomGlassTextures(glass).map((id) => this.terrainTextures.get(id));
+            const optics = previewChunk && span.room.optics;
+            const ids = optics ? roomSurfaceTextures(optics) : glass && roomGlassTextures(glass);
+            const layers = ids?.map((id) => this.terrainTextures.get(id));
             const glassLayers = layers?.every((layer) => layer !== undefined)
               ? (layers as StreetTextureHandle[])
               : undefined;
@@ -1197,7 +1232,13 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
                 span.room,
                 cube,
                 projection,
-                glassLayers,
+                optics ? layers : glassLayers,
+                optics
+                  ? this.terrainTextures.get(streetInteriorCubePrefix + optics.lightCube)
+                  : undefined,
+                optics?.normal
+                  ? this.terrainTextures.get(terrainNormalPrefix + optics.normal)
+                  : undefined,
               )
             ) {
               drawnOpaque = true;
@@ -1207,7 +1248,7 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
               }
               continue;
             }
-            if (!roomState) break roomMaterial;
+            if (!roomState || span.room.curvedScale || span.room.fixedSize) break roomMaterial;
             legacyGl?.activeTexture(legacyGl.TEXTURE0 + streetRoomCubeUnit);
             legacyGl?.bindTexture(legacyGl.TEXTURE_CUBE_MAP, cube?.webgl ?? null);
             legacyGl?.uniform1i(roomHasProjection, Number(Boolean(projection)));
@@ -1540,8 +1581,13 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
             ? previewChunk.preferRefinedColor(atlasFallback, primary)
             : (primary ?? atlasFallback);
         const replacement = texture === atlasFallback ? atlasFallback : null;
-        if ((foliage || placedCanopy) && span.count && span.texture && !texture)
+        if ((foliage || placedCanopy) && span.count && span.texture && !texture) {
           missingCanopyMaterials?.add(span.texture);
+          // This card was visible before the atlas had a handle. The GPU
+          // draw cannot observe the wait until that handle exists.
+          if (nativeCanopy && !chunk.mesh.vegetationLod?.parent)
+            (nativeCanopy.waitingCanopies ??= new WeakSet()).add(chunk.mesh);
+        }
         if (parentReady && span.texture && !texture) {
           flush();
           missingCoverage = true;

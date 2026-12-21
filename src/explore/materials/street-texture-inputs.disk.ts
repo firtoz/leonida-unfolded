@@ -1,4 +1,7 @@
-import { squareSignGlyphAtlasAddressBits } from "./street-material-constants";
+import {
+  squareSignGlyphAtlasAddressBits,
+  rectangularAlphaMaskLayout,
+} from "./street-material-constants";
 import {
   isBc7PagePair,
   bc7LinearOrder,
@@ -455,6 +458,49 @@ export async function readSignGlyph(
       rgba[(y * width + x) * 4 + 3] = glyphCoverage(distance);
     }
   return { width, height, rgba, alphaCutout: true };
+}
+
+export function isRectangularAlphaMask(texture: Texture) {
+  const l = rectangularAlphaMaskLayout;
+  return (
+    texture.surface?.dimension === 1 &&
+    texture.surface.depth === 1 &&
+    texture.surface.format === l.format &&
+    texture.mode === l.mode &&
+    texture.tileMode === l.tileMode &&
+    texture.width === l.width &&
+    texture.height === l.height &&
+    texture.end - texture.start === l.rowBytes.length &&
+    texture.surface.mipLevels === l.rowBytes.length - 1 + l.tailOffsets.length
+  );
+}
+
+export async function readRectangularAlphaMask(
+  pack: Pack,
+  texture: Texture,
+): Promise<StreetTextureImage | null> {
+  const { rowBytes, tailOffsets } = rectangularAlphaMaskLayout;
+  if (
+    !isRectangularAlphaMask(texture) ||
+    rowBytes.some((n, i) => textureChunkSize(pack, texture.start + i) !== n)
+  )
+    return null;
+  const levels: Image[] = [];
+  for (let i = rowBytes.length - 1; i >= 0; i--) {
+    const bytes = await readTextureChunk(pack, texture.start + i, rowBytes[i]);
+    if (!bytes || bytes.length !== rowBytes[i]) return null;
+    for (const offset of i === 0 ? tailOffsets : [0]) {
+      const width = texture.width >> levels.length,
+        height = texture.height >> levels.length;
+      const rgba = new Uint8ClampedArray(width * height * 4);
+      for (let y = 0; y < height; y++)
+        for (let x = 0; x < width; x++)
+          rgba[(y * width + x) * 4 + 3] = bytes[offset + blockOffset(x, y, width, 1)];
+      levels.push({ width, height, rgba });
+    }
+  }
+  const [base, ...authoredMips] = levels;
+  return { ...base, authoredMips };
 }
 
 export async function readTerrainLayerInput(

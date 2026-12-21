@@ -46,3 +46,18 @@ export function roomGlassTextures(glass: NonNullable<StreetRoomMaterial["glass"]
     (key, index) => terrainTexturePrefix + roomGlassRoles[index] + ":" + key,
   );
 }
+
+type RoomOptics = NonNullable<StreetRoomMaterial["optics"]>;
+const roomTextureKeys = new WeakMap<RoomOptics, readonly string[]>();
+export function roomSurfaceTextures(optics: RoomOptics): readonly string[] {
+  const cached = roomTextureKeys.get(optics);
+  if (cached) return cached;
+  // Both color layers need their own alpha at mip zero. The mask textures
+  // contain linear data even when the corresponding colors use sRGB.
+  const keys = optics.textures.map(
+    (key, i) => (i < 2 ? authoredDiffusePrefix : materialMaskChainPrefix) + key,
+  );
+  if (optics.coatingTint) keys.push(materialMaskChainPrefix + optics.coatingTint);
+  roomTextureKeys.set(optics, keys);
+  return keys;
+}

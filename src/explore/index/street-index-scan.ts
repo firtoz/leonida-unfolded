@@ -35,6 +35,7 @@ export type StreetMemberRange = {
   offset: number;
   end: number;
   type?: number;
+  systemBytes?: number;
   chunks?: readonly number[];
   streamingBounds?: Bounds;
 };
@@ -45,6 +46,8 @@ const windowSize = 8 * 1024 * 1024;
 const maxPage = 2 * 1024 * 1024;
 const maxGraphicsPage = 32 * 1024 * 1024;
 const pageAlignment = 4096;
+const drawableNameOffset = 0xa8;
+const maximumDrawablePages = 8;
 const align = (value: number) => Math.ceil(value / 16) * 16;
 const names = /(?:^|\0)([a-z0-9_][a-z0-9_.-]{1,159})\.#dr\0/gi;
 const decoder = new TextDecoder("latin1");
@@ -232,7 +235,7 @@ function drawableDictionary(bytes: Uint8Array, count: number): DictionaryModel[]
     if (materials + 28 > bytes.length || lod + 12 > bytes.length) return;
     const hash = data.getUint32(hashes + i * 4, true);
     if (!hash) return [];
-    const authored = nameAt(bytes, data, drawable + 0xa8, "dr");
+    const authored = nameAt(bytes, data, drawable + drawableNameOffset, "dr");
     entries.push({
       hash,
       name: authored ?? `drawable_${hash.toString(16)}`,
@@ -313,7 +316,7 @@ function drawableNames(data: Uint8Array, typedRoot = false): DictionaryModel[] {
     ];
   });
   if (typedRoot && sysPointer(metadata, 0x10) >= 0 && sysPointer(metadata, 0x50) >= 0) {
-    const name = nameAt(data, metadata, 0xa8, "dr"),
+    const name = nameAt(data, metadata, drawableNameOffset, "dr"),
       bounds = drawableBounds(metadata, 0x30);
     if (name && bounds && !hits.some((hit) => hit.name === name && hit.verified))
       hits.unshift({ name, hash: joaat(name), bounds, drawable: 0, verified: true, assetType: 2 });
@@ -698,12 +701,12 @@ export async function scanStreetSegment(
       windowView.getBigUint64(i - 8) === 0n
     );
   }
-  async function page(at: number): Promise<Page | undefined> {
+  async function page(at: number, decodedLimit = maxPage): Promise<Page | undefined> {
     const pageEnd = member?.end ?? archive.file.size;
     if (at + 7 >= pageEnd) return;
     const stored = directPages?.get(at);
     if (directPages && stored === undefined) return;
-    const limit = Math.min(stored ?? maxPage, maxPage, pageEnd - at);
+    const limit = Math.min(stored ?? maxPage, Math.max(maxPage, decodedLimit), pageEnd - at);
     if (limit < 7) return;
     const i = at - windowStart;
     let input = window.subarray(i, i + limit);
@@ -712,9 +715,10 @@ export async function scanStreetSegment(
     if (!zlibHeader(input, 0)) return;
     let decoded =
       nativeInflate && stored === input.length
-        ? await readAlignedZlib(input)
-        : readCarvedZlib(input);
-    if (!decoded && input.length < limit) decoded = readCarvedZlib(await archive.read(at, limit));
+        ? await readAlignedZlib(input, decodedLimit)
+        : readCarvedZlib(input, decodedLimit);
+    if (!decoded && input.length < limit)
+      decoded = readCarvedZlib(await archive.read(at, limit), decodedLimit);
     return decoded && { range: [at, decoded.stored, decoded.bytes.length], bytes: decoded.bytes };
   }
 
@@ -732,7 +736,16 @@ export async function scanStreetSegment(
       )
         return;
     }
-    const root = await page(fileOffset);
+    const declared =
+      scope === "full" &&
+      (member?.type === 2 || member?.type === 4) &&
+      member.systemBytes !== undefined &&
+      member.systemBytes > 0 &&
+      Number.isSafeInteger(member.systemBytes) &&
+      member.systemBytes <= streetGeometryStreaming.maximumDrawableHeaderBytes
+        ? member.systemBytes
+        : 0;
+    const root = await page(fileOffset, Math.max(maxPage, declared));
     if (!root || root.bytes.length < 0x50) return;
     const header = view(root.bytes);
     if (sysPointer(header, 8) < 0) return;
@@ -816,12 +829,37 @@ export async function scanStreetSegment(
     }
     if (scope === "sample" || header.getBigUint64(0, true) !== 0n) return;
     const pages = [root];
+    // Some buildings and district dictionaries have a large system stream.
+    // Its continuation can also land on a root boundary. In either case use
+    // the directory extent so the first graphics page stays in the right slot.
+    const label = member?.type === 2 ? sysPointer(header, drawableNameOffset) : -1;
+    const wholeHeader =
+      declared > maxPage ||
+      (label >= root.bytes.length && label < declared && next(root) % pageAlignment === 16);
+    if (wholeHeader) {
+      let remaining = declared - root.bytes.length;
+      while (remaining > 0 && pages.length < maximumDrawablePages && active()) {
+        const continuation = await page(next(pages.at(-1)!), remaining);
+        if (!continuation || !continuation.bytes.length) return;
+        pages.push(continuation);
+        remaining -= continuation.bytes.length;
+      }
+      if (remaining !== 0) return;
+    }
+    const initial = joined(pages);
+    const systemPages = pages.length;
     const count = dictionaryCount(header);
     if (count) {
       let at = next(root),
-        size = root.bytes.length;
-      let dictionary = drawableDictionary(root.bytes, count);
-      while (!dictionary && pages.length < 8 && size < maxPage && active()) {
+        size = initial.length;
+      let dictionary = drawableDictionary(initial, count);
+      while (
+        !wholeHeader &&
+        !dictionary &&
+        pages.length < maximumDrawablePages &&
+        size < maxPage &&
+        active()
+      ) {
         if (at % pageAlignment === 16 && prefix(at)) break;
         const continuation = await page(at);
         if (!continuation || size + continuation.bytes.length > maxPage) break;
@@ -843,7 +881,8 @@ export async function scanStreetSegment(
             covered.add(named);
           }
         }
-        for (const { name, bounds, verified, assetType } of drawableNames(joined(pages))) {
+        const metadata = pages.length === systemPages ? initial : joined(pages);
+        for (const { name, bounds, verified, assetType } of drawableNames(metadata)) {
           const hash = joaat(name);
           if (!covered.has(hash))
             result.models.push({
@@ -858,15 +897,21 @@ export async function scanStreetSegment(
         }
         return;
       }
-      pages.length = 1;
+      pages.length = systemPages;
     }
     const fragmentRoot = sysPointer(header, 0x18);
     const possibleFragment = fragmentRoot > 0 && fragmentHeader(header);
     let at = next(root),
-      hitSystem = 1,
-      hits = drawableNames(root.bytes, member?.type === 2);
-    let fragment = fragmentRoot > 0 ? fragmentDrawable(root.bytes, fragmentRoot) : undefined;
-    while (!fragment && (!hits.length || possibleFragment) && pages.length < 4 && active()) {
+      hitSystem = systemPages,
+      hits = drawableNames(initial, member?.type === 2);
+    let fragment = fragmentRoot > 0 ? fragmentDrawable(initial, fragmentRoot) : undefined;
+    while (
+      !wholeHeader &&
+      !fragment &&
+      (!hits.length || possibleFragment) &&
+      pages.length < 4 &&
+      active()
+    ) {
       if (at % pageAlignment === 16 && prefix(at)) break;
       const entry = await page(at);
       if (!entry) break;

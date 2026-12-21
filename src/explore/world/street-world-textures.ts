@@ -707,8 +707,10 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
         cube?.format === "bc1-srgb"
           ? gl?.getExtension("WEBGL_compressed_texture_s3tc_srgb")
               ?.COMPRESSED_SRGB_ALPHA_S3TC_DXT1_EXT
-          : gl?.getExtension("EXT_texture_compression_bptc")
-              ?.COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT_EXT;
+          : cube?.format === "bc7-unorm"
+            ? gl?.getExtension("EXT_texture_compression_bptc")?.COMPRESSED_RGBA_BPTC_UNORM_EXT
+            : gl?.getExtension("EXT_texture_compression_bptc")
+                ?.COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT_EXT;
       const texture: StreetTextureHandle = {
         webgl: legacy && cube && format !== undefined ? gl.createTexture() : null,
       };

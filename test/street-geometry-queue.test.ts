@@ -6,6 +6,8 @@ import {
   type StreetChunk,
 } from "../src/explore/assets/street-mesh";
 import type { StreetAssetCache } from "../src/explore/assets/street-asset-cache.idb";
+import { streetGeometryStreaming } from "../src/explore/streaming/street-streaming-constants";
+import { flightTerrainRadius, streetTerrainTileSize } from "../src/explore/world/street-grid";
 import {
   planReadyGeometry,
   type GeometryLookahead,
@@ -34,6 +36,58 @@ test("a ready head or exhausted bypass budget preserves queue order", () => {
     ["unrequested", 2],
   ] as const)
     expect(planReadyGeometry(head, candidates, limit).next).toBeUndefined();
+});
+
+test("a flight keeps visible resident terrain when nearer tiles fill its read budget", async () => {
+  const size = streetTerrainTileSize;
+  const reach = Math.ceil(flightTerrainRadius / size);
+  const known: string[] = [];
+  for (let x = -reach; x <= reach; x++)
+    for (let y = -reach; y <= reach; y++) known.push(`${x},${y}`);
+  const view = {
+    eye: [0, 0, 100] as const,
+    yaw: 0,
+    pitch: -0.1,
+    aspect: 2,
+    fov: 90,
+    flightTerrain: true,
+  };
+  const visible: string[] = [];
+  const result = await loadStreetRegion(
+    new Archive("levels.rpf", new Blob()),
+    [0, 0],
+    known,
+    false,
+    undefined,
+    () => true,
+    undefined,
+    false,
+    undefined,
+    () => view,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    async (_, __, ___, cells) =>
+      (cells ?? []).map(([x, y], i): StreetAsset => {
+        visible.push(`${x},${y}`);
+        return {
+          name: `n1_e1_${i}_lod`,
+          center: [x * size, y * size],
+          instance: [i],
+          streams: [],
+          system: 0,
+          at: 0,
+          hash: i,
+          kind: "terrain",
+          placement: { position: [x * size, y * size, 0], rotation: [0, 0, 0, 1], scale: [1, 1] },
+        };
+      }),
+  );
+  expect(visible.length).toBeGreaterThan(streetGeometryStreaming.flightTerrainCells);
+  expect(visible.filter((id) => !result.wanted.includes(id))).toEqual([]);
+  expect(result.wanted).not.toContain(`-${reach},0`);
+  expect(result.meshes).toHaveLength(0);
 });
 
 test("ordinary geometry publishes a ready same-tier mesh before a blocked cache head", async () => {

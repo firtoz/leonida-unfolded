@@ -779,8 +779,7 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
                 !legacy && this.flying ? (this.fov * Math.PI) / 360 - this.pitch : undefined,
               )
             : undefined;
-        const overhead =
-          altitude < streetLocalShadow.maxAltitudeMeters ? this.overheadOcclusion : undefined;
+        const overhead = this.overheadOcclusion;
         const overheadDelay =
           scheduleShadows && this.lighting && overhead
             ? overhead.update(
@@ -813,7 +812,9 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
                 !pass.mayCast(light.sunDirection, light.sunlight[0], altitude) ||
                 pass.sample !== undefined,
             ) &&
-            (!overhead || overhead.sample !== undefined));
+            (!overhead ||
+              altitude >= streetLocalShadow.maxAltitudeMeters ||
+              overhead.sample !== undefined));
         this.world.setShadowSampling(
           this.lighting && scheduleShadows ? this.shadows.sample : undefined,
           this.lighting && scheduleShadows ? distant?.sample : undefined,

@@ -7,7 +7,7 @@ import {
   streetSkylineMasts,
 } from "../src/explore/streaming/street-streaming-constants";
 import { StreetNativeCatalog } from "../src/explore/assets/street-native-catalog";
-import { nearbyStructures } from "../src/explore/streaming/street-region-assets";
+import { nearbyStructures, streetWideCatalog } from "../src/explore/streaming/street-region-assets";
 import type { IndexedPlacement } from "../src/explore/index/street-index-placement";
 import type { StreetAsset } from "../src/explore/assets/street-mesh";
 import type { StreetArchiveMember } from "../src/explore/assets/street-rpf9";
@@ -178,6 +178,15 @@ test("flight preview fills the outer ring with shells and sector water without d
   expect(nearbyStructures(0, 0, [outer], true, true)).toHaveLength(1);
   expect(nearbyStructures(0, 0, [{ ...outer, kind: "structure" }], true, true)).toHaveLength(0);
   expect(await query(far, true)).toEqual(await query(far, false));
+  const preview = (await catalog.query([0, 0], near, () => true, true, true)).assets;
+  const full = (await catalog.query([0, 0], far, () => true, true)).assets;
+  const ids = full.map((asset) => asset.id);
+  const combined = streetWideCatalog([0, 0], far, preview, full);
+  expect(combined.map((asset) => asset.id)).toEqual([...ids, outer.id]);
+  expect(streetWideCatalog([0, 0], far, combined, full)).toEqual(combined);
+  expect(streetWideCatalog([-1, 0], far, [outer], full)).toBe(full);
+  expect(streetWideCatalog([0, 0], far, [{ ...outer, kind: "structure" }], full)).toBe(full);
+  expect(streetWideCatalog([0, 0], far, [{ ...outer, placementLod: undefined }], full)).toBe(full);
   expect(await query(near, false)).toEqual(["inside"]);
 });
 

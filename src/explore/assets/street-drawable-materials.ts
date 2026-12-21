@@ -25,6 +25,16 @@ import {
   dirtBindingHash,
   detailArrayBindingHash,
   terrainLodTwoLayerDiffuse,
+  roomTextureBindings,
+  roomLightResponse,
+  roomControlValues,
+  roomLayerBlend,
+  roomTransmission,
+  roomVertexFrame,
+  diffuseBindingHash,
+  normalBindingHash,
+  neutralSurfaceNormalTexture,
+  type RoomMaterialLayout,
 } from "../materials/street-material-constants";
 import { materialMaskChainPrefix, terrainTexturePrefix } from "../terrain/street-terrain-material";
 import type { Placement } from "./street-placement";
@@ -44,7 +54,11 @@ import type {
   StaticLayerDetail,
   PropMaterialLayers,
 } from "./street-mesh-types";
-import { materialUVCoordinates, dynamicTangentStream } from "./street-drawable-vertices";
+import {
+  materialUVCoordinates,
+  dynamicTangentStream,
+  terrainTangentStream,
+} from "./street-drawable-vertices";
 
 import { uvStream, packedVertexColor } from "./street-drawable-vertices";
 
@@ -241,6 +255,7 @@ export function vertexPaletteColors(
   vertex: number,
   count: number,
   selector?: number,
+  restrictBank = false,
 ) {
   const key = reflectedColorBinding(data, binding, tintPaletteBindingHash);
   const color = packedVertexColor(gpu, vertex, count, 4);
@@ -250,11 +265,13 @@ export function vertexPaletteColors(
   const shift = 8 - (width & 7);
   const banks = width >> shift;
   // A single variant is independent of the placement's tint selection.
-  if (selector === undefined && banks !== 1) return;
+  if (!banks || (selector === undefined && banks !== 1)) return;
   const bank = Math.min(selector ?? 0, banks - 1) << shift;
   const values = new Uint8Array(count * 4);
   for (let i = 0; i < count; i++) {
-    const index = bank + gpu.getUint8(color + i * 4 + 2);
+    const code = gpu.getUint8(color + i * 4 + 2);
+    if (restrictBank && code >= 1 << shift) return;
+    const index = bank + code;
     if (index >= width) return;
     values.set(palette.subarray(index * 4, index * 4 + 4), i * 4);
   }
@@ -461,6 +478,198 @@ export function propDecalPaletteIsOpaque(
   return true;
 }
 
+type RoomOptics = NonNullable<StreetRoomMaterial["optics"]>;
+
+function roomCoatingCoverage(
+  field: (offset: number) => number,
+  base: number,
+  texture: string | null,
+  strength: number,
+): RoomOptics["coverage"] {
+  const blend = roomLayerBlend;
+  const sample = texture && roomControlValues.get(texture);
+  // A spatially varying control cannot be reduced to a constant. Preserve
+  // the interpolated vertex weight and the authored response in this case.
+  let control = 0;
+  if (sample) {
+    const [rgb, alpha] = sample;
+    const blue = strength < 1 ? strength : field(base + 8);
+    control = rgb * (field(base) + field(base + 4) + blue) + alpha * field(base + 12);
+    if (field(base + blend.invert) !== 0) control = 1 - control;
+  }
+  const contrast = field(base + blend.contrast);
+  const scale =
+    strength + field(base + blend.threshold) < 1
+      ? strength
+      : Math.min(field(base + blend.cap), blend.placementScale * strength);
+  const coverage = [
+    1 + control,
+    1 / Math.max(blend.minContrastSquared, contrast * contrast),
+    scale,
+    field(base + blend.offset),
+  ] as const;
+  return coverage.every(Number.isFinite) ? coverage : undefined;
+}
+
+function roomSurfaceBindings(
+  data: DataView,
+  binding: number,
+  layered: boolean,
+): RoomOptics["textures"] | undefined {
+  const texture = (hash: number) => reflectedColorBinding(data, binding, hash);
+  const base = texture(layered ? layerOneDiffuseBindingHash : diffuseBindingHash);
+  const layer = layered ? texture(layerTwoDiffuseBindingHash) : base;
+  const tint = texture(layered ? layerOneMaterialBBindingHash : materialBBindingHash);
+  const mask = texture(layered ? layerOneMaterialABindingHash : roomTextureBindings.singleMask);
+  const layerMask = layered ? texture(layerTwoMaterialABindingHash) : mask;
+  if (base && layer && tint && mask && layerMask) return [base, layer, tint, mask, layerMask];
+}
+
+function readRoomOptics(
+  data: DataView,
+  binding: number,
+  constants: number,
+  layout: RoomMaterialLayout,
+  strength: number,
+): RoomOptics | undefined {
+  const { coating, absorption, opacity } = layout;
+  const response = roomLightResponse;
+  if (constants + opacity + response.curtainGain + 4 > data.byteLength) return;
+  const field = (offset: number) => data.getFloat32(constants + offset, true);
+  const texture = (hash: number) => reflectedColorBinding(data, binding, hash);
+  const lightCube = texture(roomTextureBindings.lightCube);
+  const range = field(opacity + response.range);
+  if (!lightCube || !(range > 0)) return;
+  const textures = roomSurfaceBindings(data, binding, !!coating);
+  if (!textures) return;
+  const refractionEnabled = field(opacity + response.refractionEnabled) === 1;
+  const index = refractionEnabled ? field(opacity + response.refractionIndex) : 1;
+  const optics: RoomOptics = {
+    lightCube,
+    textures,
+    absorption: [field(absorption), field(absorption + 4), field(absorption + 8), range],
+    density: [
+      field(absorption + roomTransmission.density),
+      field(absorption + roomTransmission.maximumDensity),
+      field(absorption + roomTransmission.incidence),
+      field(absorption + roomTransmission.maskDensity),
+    ],
+    emission: [
+      field(layout.emission),
+      field(opacity + response.projectedEmission),
+      field(layout.angularPower),
+      field(absorption + roomTransmission.tint),
+    ],
+    refraction: [index, field(layout.normalStrength)],
+    refractionEnabled,
+    response: [
+      field(opacity + response.surface),
+      field(opacity + response.layerOpacity),
+      field(opacity + response.curtainDimming) === 1 ? field(opacity + response.curtainGain) : -1,
+      field(layout.tintMask),
+    ],
+    baseTint: coating ? field(coating.baseTint) : 1,
+    baseSecondary: !!coating && field(coating.baseUv) === 2,
+  };
+  if (coating) {
+    const selector = field(coating.uv);
+    if (selector !== 1 && selector !== 2) return;
+    const coverage = roomCoatingCoverage(
+      field,
+      coating.control,
+      texture(layerControlBindingHash),
+      strength,
+    );
+    if (!coverage) return;
+    optics.coverage = coverage;
+    optics.coating = [
+      Number(selector === 2),
+      field(coating.scale),
+      field(coating.scale + 4),
+      field(coating.tint),
+    ];
+    if (optics.coating[3] !== 0 && optics.response[3] !== 0) {
+      const coatingTint = texture(layerTwoMaterialBBindingHash);
+      if (coatingTint && coatingTint !== opaqueMaterialBTexture) optics.coatingTint = coatingTint;
+    }
+  }
+  if (
+    !(index > 0) ||
+    ![
+      ...optics.absorption,
+      ...optics.density,
+      ...optics.emission,
+      ...optics.refraction,
+      ...optics.response,
+      optics.baseTint,
+      ...(optics.coating ?? []),
+    ].every(Number.isFinite)
+  )
+    return;
+  const normal = texture(coating ? layerTwoNormalBindingHash : normalBindingHash);
+  if (
+    normal &&
+    normal !== neutralSurfaceNormalTexture &&
+    normal !== opaqueMaterialBTexture &&
+    optics.refraction[1] !== 0
+  )
+    optics.normal = normal;
+  return optics;
+}
+
+// Keep the box frame in XYZ for both backends. The otherwise unused W lanes
+// carry the second glass UV, normalized over this span to keep sub-texel precision.
+function packRoomUv(
+  uv: Float32Array,
+  tangent: Int16Array,
+  bitangent: Int16Array,
+): RoomOptics["uvBounds"] {
+  const bounds: [number, number, number, number] = [0, 0, 0, 0];
+  for (let axis = 0; axis < 2; axis++) {
+    let min = Infinity,
+      max = -Infinity;
+    for (let i = axis; i < uv.length; i += 2) {
+      min = Math.min(min, uv[i]);
+      max = Math.max(max, uv[i]);
+    }
+    const mid = (min + max) * 0.5,
+      radius = (max - min) * 0.5;
+    bounds[axis] = mid;
+    bounds[axis + 2] = radius;
+    const frame = axis === 0 ? tangent : bitangent;
+    const multiplier = radius > 0 ? roomVertexFrame.snorm / radius : 0;
+    for (let i = axis, j = 3; i < uv.length; i += 2, j += 4)
+      frame[j] = Math.round((uv[i] - mid) * multiplier);
+  }
+  return bounds;
+}
+
+// The normal map uses a different tangent frame from the room box.
+// Store its rotation and handedness in the two existing surface-control bytes.
+function roomSurfaceFrame(
+  frame: Int16Array,
+  tangent: Int16Array,
+  bitangent: Int16Array,
+  secondary: boolean,
+) {
+  const controls = new Uint16Array(frame.length / 4);
+  for (let i = 0; i < controls.length; i++) {
+    const at = i * 4;
+    const x = frame[at],
+      y = frame[at + 1],
+      z = frame[at + 2];
+    const a = x * tangent[at] + y * tangent[at + 1] + z * tangent[at + 2];
+    const b = x * bitangent[at] + y * bitangent[at + 1] + z * bitangent[at + 2];
+    if ((a === 0 && b === 0) || !frame[at + 3]) return;
+    const turns = Math.atan2(b, a) / (2 * Math.PI);
+    const negative = secondary ? frame[at + 3] < 0 : frame[at + 3] > 0;
+    controls[i] =
+      Math.round((turns - Math.floor(turns)) * roomVertexFrame.angleMask) |
+      (negative ? roomVertexFrame.negativeHand : 0);
+  }
+  return controls;
+}
+
 export function readRoomMaterial(
   data: DataView,
   gpu: DataView,
@@ -472,23 +681,50 @@ export function readRoomMaterial(
   appearance: AppearanceBuilder,
   placement: Placement,
   normals: Int16Array,
-  roomControl: number,
+  layout: RoomMaterialLayout,
 ): StreetRoomMaterial | undefined {
   if (placement.linear || placement.scale[0] !== placement.scale[1]) return;
   const table = systemReference(data, binding + 8, 8),
-    constants = table < 0 ? -1 : systemReference(data, table, 0x274);
+    constants =
+      table < 0 ? -1 : systemReference(data, table, (layout.layeredControl ?? layout.mode) + 4);
   if (constants < 0) return;
   const f = (offset: number) => data.getFloat32(constants + offset, true);
-  if (f(0x16c) !== roomControl || f(0x18c) !== 1) return;
-  const parameters = [f(0x148), Math.round(f(0x14c)), f(0x15c), f(0x164)] as const;
-  if (!parameters.every(Number.isFinite) || parameters[1] <= 0 || parameters[3] <= 0) return;
-  const colorCube = reflectedColorBinding(data, binding, 0x17d3b5c2);
-  const projected = reflectedColorBinding(data, binding, 0x6994ef3f);
+  const mode = f(layout.mode);
+  if (!Number.isInteger(mode) || (layout.curved && mode !== 1)) return;
+  const layered = layout.layeredControl === undefined ? 1 : f(layout.layeredControl);
+  if (layered !== 0 && layered !== 1) return;
+  const start = layout.repeats;
+  const parameters = [
+    Math.round(f(start)),
+    Math.round(f(start + 4)),
+    f(start + 20),
+    f(layout.opacity),
+  ] as const;
+  if (!parameters.every(Number.isFinite) || parameters[1] <= 0 || parameters[3] < 0) return;
+  const fixedSize =
+    mode === 1 ? undefined : ([f(start + 8), f(start + 12), f(start + 16)] as const);
+  if (fixedSize && !fixedSize.every((value) => Number.isFinite(value) && value > 0)) return;
+  const colorCube = reflectedColorBinding(data, binding, roomTextureBindings.colorCube);
+  const projected = reflectedColorBinding(data, binding, roomTextureBindings.projected);
   const uv2 = materialUVCoordinates(gpu, vertex, count, 0x38),
     uv3 = materialUVCoordinates(gpu, vertex, count, 0x3c);
   const color = packedVertexColor(gpu, vertex, count, 0x34);
   const tangent = dynamicTangentStream(gpu, vertex, count, placement, 0x48);
   if (!colorCube || !projected || !uv2 || !uv3 || color === undefined || !tangent) return;
+  const room: StreetRoomMaterial = { colorCube, projected, parameters };
+  if (fixedSize) room.fixedSize = fixedSize;
+  if (layout.curved) {
+    // UV2 and UV3.x locate a common box centre across differently oriented
+    // panes. Move the shared scale into the material to make room for UV4.x.
+    const angle = materialUVCoordinates(gpu, vertex, count, 0x40);
+    const scale = 1 - uv3[1];
+    if (!angle || !(scale > 0)) return;
+    for (let i = 0; i < count * 2; i += 2) {
+      if (1 - uv3[i + 1] !== scale) return;
+      uv3[i + 1] = (angle[i] * Math.PI) / 180;
+    }
+    room.curvedScale = scale;
+  }
   const bitangent = new Int16Array(count * 4);
   for (let i = 0; i < count; i++) {
     const at = 4 * i;
@@ -513,8 +749,45 @@ export function readRoomMaterial(
   (appearance.terrainTintUV ??= []).push({ first: base, values: uv3 });
   (appearance.terrainTangents ??= []).push({ first: base, values: tangent });
   (appearance.terrainSecondaryTangents ??= []).push({ first: base, values: bitangent });
-  const room: StreetRoomMaterial = { colorCube, projected, parameters };
+  const optics = readRoomOptics(
+    data,
+    binding,
+    constants,
+    layout,
+    (placement.propLayerControl ?? 255) / 255,
+  );
+  const paletteColors = () =>
+    vertexPaletteColors(data, gpu, group, binding, vertex, count, placement.tintSelector, true);
+  let colors: Uint8Array | undefined;
+  if (optics) {
+    const secondary = optics.coating?.[0] === 1;
+    if (secondary || optics.baseSecondary) {
+      const uv = materialUVCoordinates(gpu, vertex, count, roomVertexFrame.secondaryUv);
+      if (!uv) return room;
+      optics.uvBounds = packRoomUv(uv, tangent, bitangent);
+    }
+    if (optics.normal) {
+      const frame = secondary
+        ? dynamicTangentStream(gpu, vertex, count, placement, roomVertexFrame.secondaryTangent)
+        : terrainTangentStream(gpu, vertex, count, placement);
+      const controls = frame && roomSurfaceFrame(frame, tangent, bitangent, secondary);
+      if (controls) (appearance.terrainControls ??= []).push({ first: base, values: controls });
+      else delete optics.normal;
+    }
+    colors = paletteColors();
+    const tint = colors ?? new Uint8Array(count * 4).fill(255);
+    const weights = packedVertexColor(gpu, vertex, count, roomVertexFrame.secondaryColor);
+    for (let i = 0; i < count; i++) {
+      const weight = weights === undefined ? 255 : gpu.getUint8(weights + 4 * i);
+      tint[i * 4 + 3] = weight;
+    }
+    (appearance.terrainColors ??= []).push({ first: base, values: tint });
+    room.optics = optics;
+  }
   if (
+    !layout.glass ||
+    layered !== 1 ||
+    constants + 0x274 > data.byteLength ||
     placement.tintSelector === undefined ||
     placement.propLayerControl !== 255 ||
     [0x18, 0x1c, 0x3c, 0x5c, 0x74, 0x78, 0x90, 0x98, 0xec].some((at) => f(at) !== 1) ||
@@ -524,41 +797,18 @@ export function readRoomMaterial(
     reflectedColorBinding(data, binding, dirtBindingHash) !== "0x2acfdd44be10c24c"
   )
     return room;
-  const diffuse0 = reflectedColorBinding(data, binding, layerOneDiffuseBindingHash),
-    diffuse1 = reflectedColorBinding(data, binding, layerTwoDiffuseBindingHash);
-  const b0 = reflectedColorBinding(data, binding, layerOneMaterialBBindingHash),
-    a0 = reflectedColorBinding(data, binding, layerOneMaterialABindingHash);
-  const a1 = reflectedColorBinding(data, binding, layerTwoMaterialABindingHash),
-    paletteKey = reflectedColorBinding(data, binding, tintPaletteBindingHash);
-  const palette = paletteKey && localTintPalette(data, gpu, group, paletteKey);
-  const color0 = packedVertexColor(gpu, vertex, count, 4),
-    color1 = packedVertexColor(gpu, vertex, count, 0x30);
-  if (
-    !diffuse0 ||
-    !diffuse1 ||
-    !b0 ||
-    !a0 ||
-    !a1 ||
-    !palette ||
-    color0 === undefined ||
-    color1 === undefined
-  )
-    return room;
-  const width = palette.length / 4,
-    shift = 8 - (width & 7),
-    bank = 1 << shift;
-  const offset = Math.min(placement.tintSelector, (width >> shift) - 1) * bank;
-  const colors = new Uint8Array(count * 4);
-  for (let i = 0; i < count; i++) {
-    const index = gpu.getUint8(color0 + 4 * i + 2);
-    if (index >= bank || gpu.getUint8(color1 + 4 * i) !== 255) return room;
-    colors.set(palette.subarray(4 * (offset + index), 4 * (offset + index) + 4), 4 * i);
-  }
+  // The legacy forward shader only accepts a fully covered coating. Reuse
+  // the binding and palette reads when the native path also resolved them.
+  const textures = optics?.textures ?? roomSurfaceBindings(data, binding, true);
+  const weights = packedVertexColor(gpu, vertex, count, roomVertexFrame.secondaryColor);
+  if (!optics) colors = paletteColors();
+  if (!textures || weights === undefined || !colors) return room;
+  for (let i = 0; i < count; i++) if (gpu.getUint8(weights + 4 * i) !== 255) return room;
   const density: [number, number, number] = [Math.max(0, f(0x130)), f(0x13c), Math.abs(f(0x140))];
   const absorption: [number, number, number, number] = [f(0x120), f(0x124), f(0x128), f(0x168)];
   if (![...density, ...absorption].every(Number.isFinite) || absorption[3] <= 0) return room;
-  (appearance.terrainColors ??= []).push({ first: base, values: colors });
-  room.glass = { textures: [diffuse0, diffuse1, b0, a0, a1], density, absorption };
+  if (!optics) (appearance.terrainColors ??= []).push({ first: base, values: colors });
+  room.glass = { textures, density, absorption };
   return room;
 }
 

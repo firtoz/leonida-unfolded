@@ -537,6 +537,97 @@ test("a low flight looking out over the city keeps building proxies without expa
   expect(visible(67, -0.3)).toEqual([]);
 });
 
+test("a flying skyline survives ordinary selection pressure without retaining street detail", () => {
+  const scene = world();
+  const budget = new StreetSelectionBudget();
+  const view = { ...camera, eye: [0, 0, 90] as const, pitch: -0.1, farPlane: 4000 };
+  scene.install(null, [
+    mesh("quay", [710, -30, 0, 740, 30, 30], "skyline"),
+    mesh("district", [960, -30, 0, 990, 30, 30], "skyline"),
+    mesh("distant", [1930, -30, 0, 1960, 30, 30], "skyline"),
+    mesh("street", [108, -5, 60, 111, 5, 95], "prop"),
+  ]);
+  Object.defineProperty(scene, "webgpuPreview", {
+    value: { pacedWorker: true, quality: {}, selectionBudget: budget },
+  });
+  scene.flightTerrain = true;
+  const visible = () =>
+    scene
+      .visibleChunks(view, streetFrustum(view), true, true)
+      .visible.map((c) => c.mesh.id)
+      .sort();
+  expect(visible()).toEqual(["district", "quay", "street"]);
+  budget.record(30);
+  expect(visible()).toEqual(["district", "quay"]);
+  budget.record(30);
+  expect(visible()).toEqual(["district", "quay"]);
+  budget.overloaded = true;
+  expect(visible()).toEqual([]);
+});
+
+test("tall linked facades retain a bounded transition beyond the street radius in flight", () => {
+  const scene = world();
+  const budget = new StreetSelectionBudget();
+  const view = { ...camera, eye: [0, 0, 84] as const, pitch: -0.1, farPlane: 4000 };
+  const facade = (id: string, x: number, height: number, ordinal: number) => ({
+    ...mesh(id, [x, -16, 0, x + 30, 18, height]),
+    placementLod: { map: 1, ordinal, parent: [2, 3] as [number, number], level: 1, children: 1 },
+  });
+  scene.install(null, [
+    facade("tower", 324, 78, 0),
+    facade("low", 324, 16, 1),
+    facade("beyond", 392, 175, 2),
+    { ...facade("authored", 324, 82, 3), drawDistance: 305 },
+    { ...facade("unlinked", 324, 94, 4), placementLod: undefined },
+    {
+      ...facade("detail", 324, 96, 5),
+      placementLod: { map: 0, ordinal: 0, level: 0, children: 0 },
+    },
+  ]);
+  Object.defineProperty(scene, "webgpuPreview", {
+    value: { pacedWorker: true, quality: {}, selectionBudget: budget },
+  });
+  const visible = () =>
+    scene.visibleChunks(view, streetFrustum(view), true, true).visible.map((c) => c.mesh.id);
+  scene.flightTerrain = true;
+  expect(visible()).toEqual(["tower"]);
+  budget.record(30);
+  budget.record(30);
+  expect(visible()).toEqual(["tower"]);
+  budget.overloaded = true;
+  expect(visible()).toEqual([]);
+});
+
+test("adaptive detail preserves a large windowed facade up to the regular high quality limit", () => {
+  const scene = world();
+  const budget = new StreetSelectionBudget();
+  const view = { ...camera, eye: [0, 0, 64] as const, pitch: 0, farPlane: 1000 };
+  const tower = (x: number, height: number, ordinal: number): StreetChunk => ({
+    ...mesh(String(ordinal), [x, -12, 0, x + 20, 12, height]),
+    placementLod: { map: 1, ordinal, parent: [2, ordinal], level: 0, children: 0 },
+    appearance: {
+      spans: [{ first: 0, count: 3, room: { parameters: [0, 0, 0, 0] } }],
+    } as StreetChunk["appearance"],
+  });
+  scene.install(null, [
+    tower(74, 112, 0),
+    tower(132, 190, 1),
+    tower(80, 60, 2),
+    { ...tower(78, 100, 3), appearance: undefined },
+  ]);
+  Object.defineProperty(scene, "webgpuPreview", {
+    value: { pacedWorker: true, quality: {}, selectionBudget: budget },
+  });
+  scene.flightTerrain = true;
+  budget.record(30);
+  budget.record(30);
+  const visible = () =>
+    scene.visibleChunks(view, streetFrustum(view), true, true).visible.map((c) => c.mesh.id);
+  expect(visible()).toEqual(["0"]);
+  budget.overloaded = true;
+  expect(visible()).toEqual([]);
+});
+
 test("selection detail recovers only after sustained headroom", () => {
   const budget = new StreetSelectionBudget();
   const original = budget.range(true);

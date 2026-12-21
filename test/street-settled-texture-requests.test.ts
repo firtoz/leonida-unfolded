@@ -5,9 +5,12 @@ import {
   terrainNormalPrefix,
 } from "../src/explore/terrain/street-terrain-material";
 import { nativeCanopyAtlasPrefix } from "../src/explore/foliage/street-canopy-atlas";
+import { streetWebgpuCanopyResidency } from "../src/explore/webgpu/street-webgpu-constants";
 import { StreetWorld } from "../src/explore/world/street-world";
 import { StreetMaterialMap } from "../src/explore/world/street-world-material-map.hot";
-import type { TexturePlan } from "../src/explore/world/street-world-types";
+import { StreetInstalledMaterials } from "../src/explore/world/street-world-installed-materials.hot";
+import { canopyTextureLimit } from "../src/explore/world/street-world-render-inputs.hot";
+import type { Chunk, TexturePlan } from "../src/explore/world/street-world-types";
 
 function plan(ids: string[] = []): TexturePlan {
   return { wanted: new Set(ids), queue: ids, foregroundRoad: [], dynamic: [] };
@@ -38,6 +41,67 @@ function fixture() {
   };
   return { world, requests, run };
 }
+
+test("uncapped turns retain a loaded canopy atlas only while its tree remains installed", () => {
+  for (const textureBytes of [Infinity, 1024]) {
+    const { world, requests } = fixture();
+    const installedMaterials = new StreetInstalledMaterials();
+    Object.assign(world, { installedMaterials });
+    Object.assign(world.webgpuPreview!, { residency: { textureBytes }, deleteTexture() {} });
+    const id = nativeCanopyAtlasPrefix + "palm";
+    const card = {
+      mesh: { id: "tree", appearance: { spans: [{ texture: id }] } },
+    } as unknown as Chunk;
+    installedMaterials.install(card);
+    const original = texture();
+    world.canopyTextures.set(id, original);
+    for (let i = 1; i < canopyTextureLimit; ++i) {
+      const key = nativeCanopyAtlasPrefix + i;
+      world.canopyTextures.set(key, texture());
+      world.canopyWanted.add(key);
+    }
+    const arriving = nativeCanopyAtlasPrefix + "new";
+    world.canopyWanted.add(arriving);
+    world.requestCanopyTextures();
+    expect(requests).toEqual([[arriving, false, undefined]]);
+    expect(world.canopyTextures.get(id)).toBe(textureBytes === Infinity ? original : undefined);
+    if (textureBytes === Infinity) {
+      world.canopyWanted.add(id);
+      world.requestCanopyTextures();
+      expect(requests).toHaveLength(1);
+      world.canopyWanted.delete(id);
+      installedMaterials.remove(card);
+      world.requestCanopyTextures();
+      expect(world.canopyTextures.has(id)).toBeFalse();
+    }
+  }
+});
+
+test("offscreen canopy retention is bounded and never requests a new atlas", () => {
+  const { world, requests } = fixture();
+  const installedMaterials = new StreetInstalledMaterials();
+  Object.assign(world, { installedMaterials });
+  Object.assign(world.webgpuPreview!, {
+    residency: { textureBytes: Infinity },
+    deleteTexture() {},
+  });
+  const { atlasGroups } = streetWebgpuCanopyResidency;
+  const spans = Array.from({ length: atlasGroups + 3 }, (_, i) => ({
+    texture: nativeCanopyAtlasPrefix + "offscreen-" + i,
+  }));
+  installedMaterials.install({ mesh: { id: "grove", appearance: { spans } } } as unknown as Chunk);
+  for (const span of spans) world.canopyTextures.set(span.texture, texture());
+  for (let i = 0; i < canopyTextureLimit; i++) {
+    const id = nativeCanopyAtlasPrefix + i;
+    world.canopyWanted.add(id);
+    if (i) world.canopyTextures.set(id, texture());
+  }
+  world.requestCanopyTextures();
+  expect(spans.filter(({ texture }) => world.canopyTextures.has(texture))).toHaveLength(
+    atlasGroups,
+  );
+  expect(requests).toEqual([[nativeCanopyAtlasPrefix + "0", false, undefined]]);
+});
 
 test("completed native texture queues stay idle until selection or bindings change", () => {
   const { world, requests, run } = fixture();

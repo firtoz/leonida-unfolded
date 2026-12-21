@@ -311,7 +311,7 @@ fn shadeWater(v:WaterVertex) -> vec4<f32> {
     var reflection=interfaceReflection*mix(.37,1.0,smoothstep(-.25,.05,reflected.z));
     if(ocean){reflection=oceanReflection(cosine,view.z,reflected.z,majorAxis);}
     reflection=min(reflection,.86);
-    let sunlit=shadowVisibility(v.world,vec3(0.0,0.0,1.0),sun)*cloudSunVisibility(v.world);
+    let sunlit=fadeSunShadow(shadowVisibility(v.world,vec3(0.0,0.0,1.0),sun),sun.z)*cloudSunVisibility(v.world);
     var skyIncident=water.skyLight.xyz;
     if(frame.ambientSkyControl.w>=0.0){
       skyIncident=bakedDiffuseSky(vec3(0.0,0.0,1.0));

@@ -49,6 +49,7 @@ import {
   streetWebgpuOverviewBatch as overviewBatch,
   streetWebgpuOrderedMeshBatch as orderedMesh,
   streetWebgpuFrameAirExtinctionWord,
+  streetWebgpuMaterialArrival,
   streetWebgpuFrameSunTransmittanceWord,
   streetWebgpuFrameSkyIrradianceWord,
 } from "./street-webgpu-constants";
@@ -88,6 +89,7 @@ export interface StreetWebgpuFrameHotMethods {
     depthChanged: boolean,
   ): boolean;
   readonly needsDirectionalAmbientFrame: boolean;
+  readonly needsMaterialFrame: boolean;
   readonly directionalAmbientApplied: boolean;
   readonly usesFoliageRayShadows: boolean;
   readonly foliageRayMaterialMode: 0 | 1 | 2;
@@ -294,6 +296,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
       uniform.set(lighting.solarTransmittance, streetWebgpuFrameSunTransmittanceWord);
       uniform[47] = camera.eye[2] + origin[2];
     }
+    uniform[streetWebgpuMaterialArrival.clockWord] = performance.now();
     uniform.set([width, height], streetWebgpuOpaqueSelection.viewportWord);
     this.foliageRayViewKey =
       this.foliageRayMaterialMode && stationary && sceneReady && lighting
@@ -565,6 +568,10 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
 
   get needsDirectionalAmbientFrame() {
     return this.foliageRayWarmup || this.directionalAmbient?.needsFrame === true;
+  },
+
+  get needsMaterialFrame() {
+    return this.materialFadeUntil > this.frameUniform[streetWebgpuMaterialArrival.clockWord];
   },
 
   get directionalAmbientApplied() {

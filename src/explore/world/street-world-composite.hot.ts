@@ -1135,7 +1135,8 @@ export function finishStreetWorldFrame(
     roadDecals: frameVariables.roadDecals,
     terrainDraws: frameVariables.terrainDraws,
     vegetationDraws: frameVariables.vegetationDraws,
-    settling: settling || Boolean(preview?.needsDirectionalAmbientFrame),
+    settling:
+      settling || Boolean(preview?.needsDirectionalAmbientFrame || preview?.needsMaterialFrame),
     textureDelay,
     animateWater: animated,
   };

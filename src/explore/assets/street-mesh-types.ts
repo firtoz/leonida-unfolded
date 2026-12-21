@@ -70,6 +70,33 @@ export type StreetRoomMaterial = {
   colorCube: string;
   projected: string;
   parameters: readonly [number, number, number, number];
+  // Absence selects the per-pane dimensions encoded in COLOR2 and UV3.
+  fixedSize?: readonly [depth: number, scale: number, height: number];
+  // Curved panes share a box scale and carry its yaw in the second size component.
+  curvedScale?: number;
+  optics?: {
+    lightCube: string;
+    normal?: string;
+    textures: [base: string, coating: string, tint: string, baseMask: string, coatingMask: string];
+    coatingTint?: string;
+    coverage?: readonly [
+      control: number,
+      inverseContrast: number,
+      strength: number,
+      offset: number,
+    ];
+    // A missing coating selects the single-layer path.
+    coating?: readonly [secondary: number, scaleU: number, scaleV: number, tint: number];
+    uvBounds?: readonly [number, number, number, number];
+    absorption: readonly [red: number, green: number, blue: number, range: number];
+    density: readonly [base: number, cap: number, incidence: number, mask: number];
+    emission: readonly [gain: number, projection: number, power: number, tint: number];
+    refraction: readonly [index: number, strength: number];
+    refractionEnabled: boolean;
+    response: readonly [surface: number, opacity: number, dimming: number, mask: number];
+    baseTint: number;
+    baseSecondary: boolean;
+  };
   glass?: {
     textures: [string, string, string, string, string];
     density: [number, number, number];

@@ -91,6 +91,89 @@ test("a typed RPF9 drawable root supplies its name without a preceding NUL", asy
   ]);
 });
 
+function splitDrawable(rootLength: number, dictionary = false, earlyName = false) {
+  const root = new Uint8Array(rootLength),
+    continuation = new Uint8Array(0x200),
+    offset = 4112,
+    name = "room_fixture",
+    label = new TextEncoder().encode(name + ".#dr\0");
+  const ptr = (page: Uint8Array, at: number, to: number) =>
+    view(page).setBigUint64(at, BigInt(0x50000000 + to), true);
+  ptr(root, 8, 0xb0);
+  // The second page can resemble the start of a different resource.
+  ptr(continuation, 8, rootLength + 0x10);
+  if (dictionary) {
+    ptr(root, 0x20, 0x50);
+    ptr(root, 0x30, 0x60);
+    for (const at of [0x28, 0x2a, 0x38, 0x3a]) view(root).setUint16(at, 1, true);
+    view(root).setUint32(0x50, joaat(name), true);
+    ptr(root, 0x60, rootLength);
+  }
+  const page = dictionary ? continuation : root;
+  ptr(page, 0x10, 0xc0);
+  ptr(page, 0x50, 0xe0);
+  ptr(page, 0xa8, earlyName ? 0x110 : rootLength + 0x110);
+  for (const at of [0x40, 0x44, 0x48]) view(page).setFloat32(at, 1, true);
+  (earlyName ? root : continuation).set(label, 0x110);
+  const compressed = [
+    zlibSync(root, { level: 0 }),
+    zlibSync(continuation),
+    zlibSync(new Uint8Array(64)),
+  ];
+  const chunks = compressed.map((part) => Math.ceil(part.length / 16) * 16);
+  const end = offset + chunks.reduce((a, b) => a + b);
+  const bytes = new Uint8Array(end);
+  let at = offset;
+  for (const [i, part] of compressed.entries()) {
+    bytes.set(part, at);
+    at += chunks[i];
+  }
+  const type = dictionary ? 4 : 2;
+  const systemBytes = rootLength + continuation.length;
+  const read = (declared: number | undefined, nativeInflate = false, kind = type) =>
+    scanStreetSegment(
+      new Archive("fixture", new Blob([bytes])),
+      0,
+      () => true,
+      "full",
+      [{ offset, end, type: kind, chunks, systemBytes: declared }],
+      undefined,
+      { nativeInflate },
+    );
+  return { read, chunks, end, name, systemBytes };
+}
+
+test("a typed system extent covers a large room header and preserves the graphics boundary", async () => {
+  for (const dictionary of [false, true]) {
+    const { read, chunks, end, name, systemBytes } = splitDrawable(
+      2 * 1024 * 1024 + 16,
+      dictionary,
+    );
+    for (const native of [false, true]) {
+      const { models } = await read(systemBytes, native);
+      expect(models).toHaveLength(1);
+      expect(models[0]).toMatchObject({
+        name,
+        system: 2,
+        verified: true,
+        graphicsRange: { end, chunks: chunks.slice(2) },
+      });
+    }
+    expect((await read(undefined)).models).toHaveLength(0);
+    expect((await read(systemBytes, false, 3)).models).toHaveLength(0);
+    expect((await read(systemBytes - 1)).models).toHaveLength(0);
+  }
+});
+
+test("a drawable name can cross a root boundary without swallowing a following page", async () => {
+  const { read, chunks, name, systemBytes } = splitDrawable(4080);
+  expect(chunks[0]).toBe(4096);
+  expect((await read(undefined)).models).toHaveLength(0);
+  expect((await read(systemBytes)).models).toMatchObject([{ name, system: 2 }]);
+  const early = splitDrawable(4080, false, true);
+  expect((await early.read(4080 + 16)).models).toMatchObject([{ name, system: 1 }]);
+});
+
 test("drawable lookup needs the authored placement key or an unambiguous typed alias", () => {
   expect(drawableNameKey("foo")).toBe("e271865701f54561");
   const name = "fixture_wall",

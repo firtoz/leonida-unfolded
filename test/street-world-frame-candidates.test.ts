@@ -344,4 +344,8 @@ test("installed draw priorities follow coverage and readiness without changing m
   fallback.clear();
   expect(order(skyline)).toBe(19);
   expect(order(base)).toBe(2);
+  // A single-child outer shell can have a child in the coverage pass.
+  // Sort them together by level or the untextured shell draws first.
+  expect(order(skyline, false, true)).toBe(order(skyline, true));
+  expect(order(skyline, false, true)).toBeGreaterThan(order(skyline));
 });

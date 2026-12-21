@@ -2,6 +2,7 @@ import { extendBounds, type Bounds } from "../../map/native-spatial";
 import type { Chunk, VisibilityCell } from "./street-world-types";
 import type { StreetWorld } from "./street-world";
 import { packedVisibilityCellMeters } from "./street-grid";
+import { streetFacadeHorizon, streetHorizon } from "../streaming/street-priority";
 
 const minimapColors = {
   terrain: "#3a4943",
@@ -144,7 +145,15 @@ export const streetWorldVisibilityIndexHot: StreetWorldVisibilityIndexHotMethods
     const key = `${Math.floor((left + right) / 192)},${Math.floor((bottom + top) / 192)}`;
     const cells = (this.visibilityCells ??= new Map());
     let cell = cells.get(key);
-    const { horizon } = chunk;
+    // A cell is only a broad-phase test. Include the tallest linked shell
+    // it can contain without extending unrelated cells during flight.
+    const horizon =
+      chunk.staticObject &&
+      mesh.kind === "structure" &&
+      chunk.horizon === streetHorizon &&
+      mesh.drawDistance === undefined
+        ? streetFacadeHorizon(bounds, mesh.placementLod)
+        : chunk.horizon;
     if (!cell) {
       cell = {
         key,

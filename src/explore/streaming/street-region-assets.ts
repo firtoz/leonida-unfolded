@@ -32,6 +32,30 @@ export const structureRadius = streetGeometryStreaming.structureRadius,
   foliageRadius = 180;
 const propDetailRadius = 160;
 
+export function streetFlightDistrict(asset: StreetAsset) {
+  return (
+    asset.kind === "skyline" && (asset.placementLod?.level ?? 0) > streetFlightPreview.firstLevel
+  );
+}
+
+// The full catalog only covers placement anchors inside its query circle.
+// A flight preview can already have resolved districts outside that circle
+// whose buildings reach well inside it. Only carry the non-overlapping ring.
+export function streetWideCatalog(
+  point: readonly [number, number],
+  radius: number,
+  nearby: StreetAsset[],
+  wide: StreetAsset[],
+) {
+  const ring = nearby.filter((asset) => {
+    if (!streetFlightDistrict(asset) || !asset.placement) return false;
+    const [x, y] = asset.placement.position;
+    const distance = Math.hypot(x - point[0], y - point[1]);
+    return distance > radius && distance <= streetFlightPreview.districtRadius;
+  });
+  return ring.length ? wide.concat(ring) : wide;
+}
+
 export function nearbyStructures(
   x: number,
   y: number,
@@ -66,10 +90,7 @@ export function nearbyStructures(
     const right = bounds?.[3] ?? left + (grouped ? instanceCellSize : 0);
     const top = bounds?.[4] ?? bottom + (grouped ? instanceCellSize : 0);
     const distance = Math.hypot(Math.max(0, left - x, x - right), Math.max(0, bottom - y, y - top));
-    const district =
-      flight &&
-      asset.kind === "skyline" &&
-      (asset.placementLod?.level ?? 0) > streetFlightPreview.firstLevel;
+    const district = flight && streetFlightDistrict(asset);
     const radius =
       foliage || asset.batchStreams
         ? foliageRadius

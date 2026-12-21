@@ -66,7 +66,7 @@ import { joaat } from "../src/map/places";
 import { pickWalkSurface, walkFloor } from "../src/map/walk-surface";
 import type { Bounds } from "../src/map/native-spatial";
 
-test("a v8 street index supplies geometry while a sign-aware index is pending", async () => {
+test("previous street indexes supply geometry while the updated model scan is pending", async () => {
   const archive = new Archive("levels.rpf", new Blob([new Uint8Array(4096)]));
   const fingerprint = await streetArchiveFingerprint(archive.file);
   const model = { name: "test_building", hash: 20, system: 100, streams: [[100, 20, 24]] };
@@ -128,6 +128,7 @@ test("a v8 street index supplies geometry while a sign-aware index is pending", 
   const active = () => true,
     point = [5, 5] as const;
   const legacy = new LocalStreetIndex(archive, () => {}, new Blob(), file(8));
+  const previous = new LocalStreetIndex(archive, () => {}, new Blob(), file(9, true));
   const rebuilt = new LocalStreetIndex(archive, () => {}, new Blob(), file(indexScanVersion, true));
   try {
     await legacy.prepare();
@@ -139,6 +140,11 @@ test("a v8 street index supplies geometry while a sign-aware index is pending", 
       model.name,
     ]);
 
+    await previous.prepare();
+    expect(previous.complete).toBe(false);
+    expect(
+      (await previous.buildings(point, 8, active)).map((asset) => asset.placement?.signLabel),
+    ).toEqual([signLabel]);
     await rebuilt.prepare();
     expect(rebuilt.complete).toBe(true);
     expect(
@@ -146,6 +152,7 @@ test("a v8 street index supplies geometry while a sign-aware index is pending", 
     ).toEqual([signLabel]);
   } finally {
     legacy.close();
+    previous.close();
     rebuilt.close();
   }
 });

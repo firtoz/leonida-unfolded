@@ -469,6 +469,8 @@ export const streetWebgpuVertexLayout = {
   normalOffsetBytes: 24,
   tintOffsetBytes: 32,
 } as const;
+// The unused fourth component of the zenith colour travels with every camera.
+export const streetWebgpuMaterialArrival = { clockWord: 43, durationMs: 320 } as const;
 export const streetWebgpuFrameAirExtinctionWord = 60;
 export const streetWebgpuFrameSunTransmittanceWord = streetWebgpuFrameAirExtinctionWord + 4;
 export const streetWebgpuFrameSkyIrradianceWord =
