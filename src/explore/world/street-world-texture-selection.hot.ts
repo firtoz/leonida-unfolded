@@ -30,6 +30,7 @@ import { streetTerrainTileSize } from "./street-grid";
 import type { Bounds } from "../../map/native-spatial";
 import {
   authoredDiffusePrefix,
+  isBatchSurface,
   dynamicTerrainPrefix,
   signGlyphPrefix,
   terrainDetailUnits,
@@ -615,6 +616,7 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
     const visibleFacades = new Map<string, number>(),
       visiblePanels = new Map<string, number>(),
       closeMaterials = new Map<string, number>();
+    let nearbyBatches: Map<string, number> | undefined;
     const skylineCloseMaterials = new Map<string, number>();
     const nativeSkylineScores = this.webgpuPreview?.acceptsStreamingSources
       ? new Map<string, number>()
@@ -807,6 +809,16 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
             const range = streetDistance(extent, camera.eye);
             const score = materialScore(extent, range, true);
             const spec = bump && span.plantSurface?.spec;
+            if (
+              kind === "foliage" &&
+              plantLightingInputs &&
+              spec &&
+              range <= streetWebgpuMeshRecovery.foliageRetryMeters ** 2 &&
+              isBatchSurface(spec)
+            ) {
+              nearbyBatches ??= new Map();
+              nearbyBatches.set(texture, Math.max(nearbyBatches.get(texture) ?? 0, score));
+            }
             if (score > (selected.get(texture)?.score ?? 0))
               selected.set(texture, { score, bump, spec });
             if (groupInputs) {
@@ -1508,6 +1520,15 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       const readable = (id: string) =>
         this.closeTextures.get(id) !== null &&
         (mipTargets.get(id) ?? streetBudgets.materialSide) >= streetBudgets.materialSide;
+      // Fill spare foreground slots with nearby batch colours. Keep the base
+      // while the authored top mip streams and leave existing requests first.
+      if (nearbyBatches && closeMaterials.size < closeMaterialLimit) {
+        for (const id of textureOrder(nearbyBatches, Infinity, true)) {
+          if (!readable(id) || closeMaterials.has(id)) continue;
+          closeMaterials.set(id, nearbyBatches.get(id)!);
+          if (closeMaterials.size === closeMaterialLimit) break;
+        }
+      }
       const roadUpgrades = new Set<string>();
       for (const { road, bounds } of groundRoads) {
         if (distance(bounds) >= 32 ** 2) break;
@@ -1645,11 +1666,18 @@ export const streetWorldTextureSelectionHot: StreetWorldTextureSelectionHotMetho
       for (const { terrain, bounds } of chunk.terrainLayers ?? []) {
         // Standalone layers follow the visible object's LOD. The terrain horizon
         // would leave its visible parts untextured before the object switches LOD.
-        const horizon = terrain.standaloneDpm && this.webgpuPreview ? Infinity : streetHorizon;
+        const horizon =
+          terrain.standaloneDpm && chunk.mesh.kind !== "terrain" && this.webgpuPreview
+            ? Infinity
+            : streetHorizon;
         if (bounds && !inView(bounds, horizon)) continue;
         const extent = bounds ?? chunk.bounds;
         const [x0, y0, z0, x1, y1, z1] = extent;
-        if (terrain.detail && roadDetailVisible(extent)) {
+        if (
+          terrain.detail &&
+          (!terrain.parallax || this.webgpuPreview?.supportsTerrainParallaxDetail) &&
+          roadDetailVisible(extent)
+        ) {
           this.terrainDetailSupported ??= Boolean(
             this.webgpuPreview ||
             (this.gl &&

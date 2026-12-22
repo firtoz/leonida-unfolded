@@ -1,3 +1,4 @@
+import { batchInputs, batchImage, batchBlocks } from "./street-batch-textures";
 import {
   neutralSurfaceNormalTexture,
   streetTerrainBlocks,
@@ -33,6 +34,8 @@ import {
   terrainHeightPrefix,
   isTerrainColorChain,
   terrainNormalPrefix,
+  batchSurfacePrefix,
+  layeredBatchPrefix,
   terrainParallaxControlPrefix,
   terrainTexturePrefix,
   terrainWeightPrefix,
@@ -82,6 +85,7 @@ import {
   readRectangularAlphaMask,
   readRoadMask,
   authoredTerrainMips,
+  combineBatchSurface,
   groundColor,
   readDecalControl,
 } from "./street-texture-inputs.disk";
@@ -356,6 +360,17 @@ export class StreetTextures {
   }
 
   async terrainBlockChain(id: string, supported: number): Promise<StreetBlockTexture | null> {
+    if (id.startsWith(layeredBatchPrefix)) {
+      const batch = batchInputs(id);
+      if (!batch) return null;
+      // Array planes use linear blocks, including the largest mip.
+      const codec = supported & compressedMaterialFormats[batch.format];
+      if (!codec) return null;
+      const inputs = await Promise.all(
+        batch.sources.map((source) => this.terrainBlockChain(source, codec)),
+      );
+      return batchBlocks(inputs, batch.format);
+    }
     const diffuse = id.startsWith(authoredDiffusePrefix);
     const authoredColor = isTerrainColorChain(id);
     const normal = id.startsWith(terrainNormalPrefix);
@@ -561,6 +576,25 @@ export class StreetTextures {
     terrainMips = true,
     terrainBaseOnly = false,
   ): Promise<StreetTextureImage | null> {
+    if (id.startsWith(layeredBatchPrefix)) {
+      const batch = batchInputs(id);
+      if (!batch) return null;
+      return batchImage(await Promise.all(batch.sources.map((source) => this.image(source, true))));
+    }
+    if (id.startsWith(batchSurfacePrefix)) {
+      const [maskId, specId, extra] = id.slice(batchSurfacePrefix.length).split(":");
+      if (!maskId || !specId || extra !== undefined) return null;
+      const [packed, spec] = await Promise.all([
+        this.findSourceWithAlias(maskId),
+        this.findSourceWithAlias(specId),
+      ]);
+      if (!packed || !spec) return null;
+      const [mask, roughness] = await Promise.all([
+        authoredTerrainMips(packed.pack, packed.texture),
+        authoredTerrainMips(spec.pack, spec.texture),
+      ]);
+      return mask && roughness ? combineBatchSurface(mask, roughness) : null;
+    }
     if (id.startsWith(signGlyphPrefix)) {
       const key = id.slice(signGlyphPrefix.length);
       if (key === streetSignFontTexture) {
@@ -935,7 +969,7 @@ export class StreetTextures {
             ? await authoredTerrainMips(pack, texture, terrainBaseOnly)
             : null;
         if (mips) return mips;
-        const image = await readTerrainLayerInput(pack, texture, role);
+        const image = await readTerrainLayerInput(pack, texture, role, terrainBaseOnly);
         if (
           role === "weights" &&
           image &&

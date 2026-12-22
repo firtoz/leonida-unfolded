@@ -4,7 +4,7 @@ import { streetAffineInstanceLayout } from "./street-instance-layout";
 import { streetDrawColorRoute } from "../materials/street-material-constants";
 import type { StreetChunk } from "../assets/street-mesh";
 import { emptyBounds, extendBounds, type Bounds } from "../../map/native-spatial";
-import { dynamicTerrainPrefix } from "../terrain/street-terrain-material";
+import { dynamicTerrainPrefix, isBatchSurface } from "../terrain/street-terrain-material";
 import {
   packStreetTiles,
   prepareStreetLocalGeometry,
@@ -109,6 +109,10 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
           : ground
             ? streetDrawColorRoute.ground
             : closePropDecal ||
+                (mesh.kind === "foliage" &&
+                  !span.overlay &&
+                  span.plantSurface &&
+                  isBatchSurface(span.plantSurface.spec)) ||
                 (ordinaryStructure &&
                   !span.overlay &&
                   (!span.staticLayers || span.staticLayers.authoredProp) &&

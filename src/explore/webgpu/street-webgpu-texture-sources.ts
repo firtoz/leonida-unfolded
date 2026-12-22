@@ -7,6 +7,7 @@ import { streetWebgpuShadowMasks } from "../lighting/street-shadow-constants";
 import type { RoadHeightMip } from "../materials/street-road-material";
 import {
   terrainNormalPrefix,
+  layeredBatchArray,
   isTerrainColorChain,
   terrainColorBytes,
   dynamicTerrainPrefix,
@@ -524,6 +525,38 @@ export const streetWebgpuTextureSources: StreetWebgpuTextureSourcesMethods &
     groundColor = false,
     terrainBc1?: true,
   ) {
+    const array = sourceKey ? layeredBatchArray(sourceKey) : undefined;
+    const arrayLayers = array?.count;
+    if (array && arrayLayers) {
+      if (!levels.length || cube || tileLayout || expandRgbaMips || terrainBc1) return;
+      if (blockSide === 1) {
+        if (format !== "rgba8unorm" || levels.some((level) => level.height % arrayLayers)) return;
+        levels = levels.map(({ width, height, bytes }) => ({
+          width,
+          height: height / arrayLayers,
+          bytes,
+        }));
+      } else if (format !== array.format + "-rgba-unorm") return;
+      const [first] = levels;
+      if (
+        first.width <= 0 ||
+        first.height <= 0 ||
+        levels.length > Math.floor(Math.log2(Math.max(first.width, first.height))) + 1 ||
+        levels.some(
+          (level, i) =>
+            level.tileLayout ||
+            level.width !== Math.max(1, levels[0].width >> i) ||
+            level.height !== Math.max(1, levels[0].height >> i) ||
+            level.bytes.byteLength !==
+              Math.ceil(level.width / blockSide) *
+                Math.ceil(level.height / blockSide) *
+                blockBytes *
+                arrayLayers,
+        )
+      )
+        return;
+      generate = false;
+    }
     const [base] = levels;
     if (!base || base.width % blockSide || base.height % blockSide) return;
     // Keep the same staging and admission charges as the CPU-decoded chain.
@@ -754,6 +787,7 @@ export const streetWebgpuTextureSources: StreetWebgpuTextureSourcesMethods &
       frame: 0,
       firstGroundUploadFrame: initialGround ? this.frame : undefined,
       cube,
+      arrayLayers,
       tileLayout,
       expandRgbaMips,
       terrainBc1,

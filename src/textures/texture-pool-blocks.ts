@@ -382,6 +382,9 @@ export async function readPoolColorChain(
     : null;
 }
 
+// Array slices can mix plain, deflated and BCPack BC7 pages.
+const bc7PageCodec = 7 * 4;
+
 export async function readPoolBc7ArraySlice(pack: Pack, texture: Texture, slice: number) {
   const { surface, start, end, tileMode, width, height } = texture;
   if (
@@ -402,7 +405,9 @@ export async function readPoolBc7ArraySlice(pack: Pack, texture: Texture, slice:
   const sizes = [512 ** 2, 256 ** 2, 65536];
   if (rows.some((row, index) => textureChunkSize(pack, row) !== sizes[index])) return null;
   const [top, middle, tail] = await Promise.all(
-    rows.map((row, index) => readTextureChunk(pack, row, sizes[index])),
+    rows.map((row, index) =>
+      readTextureChunk(pack, row, sizes[index], decodeBcpackBc7, bc7PageCodec),
+    ),
   );
   if (!top || !middle || !tail) return null;
   return Array.from({ length: surface.mipLevels }, (_, mip) => {

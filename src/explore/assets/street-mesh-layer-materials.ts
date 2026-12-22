@@ -57,6 +57,7 @@ import {
 } from "../terrain/street-terrain-material";
 import { readDpmTerrainFields } from "../terrain/street-dynamic-terrain";
 import { placementMatrix, type Placement } from "./street-placement";
+import { terrainAtlasDetail } from "./street-terrain-detail";
 import type { StreetDiffuseCutout, StreetChunk } from "./street-mesh-types";
 import { placedVertex } from "./street-drawable-vertices";
 import { systemReference, pointer, system } from "./street-drawable-pointers";
@@ -293,10 +294,7 @@ export function terrainLayers(
   if (material < 0) return;
   const effect = data.getUint32(material, true);
   const mixedProjected = effect === mixedProjectedGroundEffect && hasGroundAtlas;
-  const spx = effect === spxUV3LandscapeEffect;
   const localDpm = mode === "local-dpm";
-  const standaloneDpm =
-    mode === "standalone-dpm" && !hasGroundAtlas && standaloneDpmGroundEffects.has(effect);
   const buffers = systemReference(data, material + 8, 16);
   const constants = buffers < 0 ? -1 : systemReference(data, buffers + 8, 0x120);
   if (constants < 0) return;
@@ -308,7 +306,40 @@ export function terrainLayers(
   ];
   const selectors = vec(dpm.layerUv);
   const [maskUV, maskSampling, tintUV, tintSampling] = vec(dpm.maskAndTintSampling);
+  // On these SPX cells the weight map repeats on UV3 while the
+  // sector tint reads clamped UV0. Only the inset sampler shrinks UV0.
+  const clampedPrimaryTint =
+    maskUV === dpm.tertiaryUv &&
+    maskSampling === dpm.repeatMaskSampling &&
+    tintUV === dpm.primaryUv &&
+    tintSampling === 1;
+  const spx =
+    effect === spxUV3LandscapeEffect ||
+    (effect === projectedRoadEffect && hasGroundAtlas && clampedPrimaryTint);
   const channels = vec(dpm.sectorReroute);
+  // A local four-layer cell between projected spans may also repeat
+  // both maps on UV3. Keep sector composition for any rerouted weight.
+  const localRepeatTint =
+    hasGroundAtlas &&
+    effect === vertexBlendedGroundEffect &&
+    maskUV === dpm.tertiaryUv &&
+    maskSampling === dpm.repeatMaskSampling &&
+    tintUV === dpm.tertiaryUv &&
+    tintSampling === dpm.repeatMaskSampling &&
+    channels.every((channel) => channel === 0) &&
+    selectors.every((uv) => uv === dpm.primaryUv || uv === dpm.secondaryUv);
+  const cellDpm =
+    hasGroundAtlas &&
+    effect === vertexBlendedGroundEffect &&
+    (clampedPrimaryTint || localRepeatTint);
+  const standaloneDpm =
+    cellDpm ||
+    (mode === "standalone-dpm" && !hasGroundAtlas && standaloneDpmGroundEffects.has(effect));
+  if (
+    (spx || cellDpm) &&
+    systemReference(data, buffers + 8, spxUv3StaticLayout.tintCoverage + 16) !== constants
+  )
+    return;
   // The fixed-UV stage uses primary UVs for all four local layers. Its mask
   // selector still accepts UV3, which can share the layered parallax path.
   const fixedPrimaryPxm =
@@ -371,7 +402,7 @@ export function terrainLayers(
       (tintSampling !== 0 && tintSampling !== 1))
   )
     return;
-  const mixedLocal = effect === vertexBlendedGroundEffect && selectors.includes(2);
+  const mixedLocal = !cellDpm && effect === vertexBlendedGroundEffect && selectors.includes(2);
   if (
     mixedLocal &&
     (vertexWeights ||
@@ -397,24 +428,24 @@ export function terrainLayers(
     (effect === sectorBlendedGroundEffect && (maskUV !== 1 || selectors.includes(2)));
   const localEffect = hasGroundAtlas && effect === sectorBlendedGroundEffect && mixedSector;
   const tintSamplingSupported = tintUV === 1 && tintSampling === 2;
-  const insetUV3 =
+  const primaryTintUV3 =
     hasGroundAtlas &&
     (effect === uv3LandscapeEffect || spx) &&
     maskUV === 3 &&
     maskSampling === 0 &&
-    tintSamplingSupported;
+    (tintSamplingSupported || (spx && clampedPrimaryTint));
   const [vertexFirst, complexVertexTint] = localEffect
     ? vec(0x160)
-    : insetUV3
+    : primaryTintUV3
       ? vec(0x180)
       : [0, 0];
   const [sectorWeight, tintAlpha, vertexAlpha] = localEffect
     ? vec(0x170)
-    : insetUV3
+    : primaryTintUV3
       ? vec(0x190)
       : [0, 0, 0];
   const nativeUV3Blend =
-    insetUV3 &&
+    primaryTintUV3 &&
     sectorWeight === 0 &&
     complexVertexTint === 0 &&
     [vertexFirst, tintAlpha, vertexAlpha].every((value) => value === 0 || value === 1);
@@ -629,7 +660,7 @@ export function terrainLayers(
       if (!key) return;
       tint = {
         texture: terrainTexturePrefix + "tint:" + key,
-        inset: true,
+        inset: tintSampling > 1,
         maskAlpha: tintAlpha === 1,
         mode,
         scale,
@@ -647,6 +678,18 @@ export function terrainLayers(
       scale: vertexScale,
       amount: vertexAmount,
     };
+  }
+  // The UV3 and fixed-primary parallax variants sample a second frequency
+  // at the displaced UV. The larger uber family has independent controls.
+  if (
+    (spx || effect === parallaxUv3GroundEffect || fixedPrimaryPxm) &&
+    systemReference(data, buffers + 8, spxUv3StaticLayout.minimumConstantsBytes) === constants
+  ) {
+    const slices = vec(spxUv3StaticLayout.detailSlices);
+    const scales = slices.map((_, i) =>
+      vec(spxUv3StaticLayout.detailLayer + i * spxUv3StaticLayout.detailLayerBytes),
+    );
+    detail = terrainAtlasDetail(data, material, buffers, slices, scales, "parallax", placement);
   }
   if (nativeLocalBlend) {
     const slots = systemReference(data, material + 0x10, 7 * 8);
@@ -705,7 +748,20 @@ export function terrainLayers(
   const sectorHeightBlend =
     !vertexWeights && (effect === dpmUberGroundEffect || effect === vertexBlendedGroundEffect);
   let parallax: TerrainLayers["parallax"];
-  if (pxm) {
+  if (spx) {
+    // SPX uses its own tint layout and a single weighted height correction.
+    // Preserve the four local layers if the optional control is unavailable.
+    const control = colorBinding(data, material, spxUv3StaticLayout.displacementControlSlot);
+    const center = vec(spxUv3StaticLayout.displacementCenter);
+    const depthScale = vec(spxUv3StaticLayout.displacementRefine);
+    if (
+      control &&
+      center.every((value) => value >= 0 && value <= 1) &&
+      depthScale.every((value) => Number.isFinite(value) && value >= 0) &&
+      depthScale.some((value) => value > 0)
+    )
+      parallax = { control: terrainParallaxControlPrefix + control, center, depthScale };
+  } else if (pxm) {
     const control = colorBinding(data, material, pxmControls.controlSlot);
     const center = vec(pxmControls.center),
       depthScale = vec(pxmControls.depthScale);

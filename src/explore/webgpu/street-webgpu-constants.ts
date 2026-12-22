@@ -14,6 +14,9 @@ export const streetDisplay = {
   toeDenominator: 0.3,
 } as const;
 
+// Group 0 reserves one extra vec4 only in the Vite shader editing mode.
+export const streetWebgpuLiveValueBinding = 13;
+
 // Vertex-only slots shared by camera and shadow caster layouts.
 export const streetMotionBindings = {
   texture: 9,
@@ -52,6 +55,27 @@ export const streetReflectedSun = {
 // The viewer's sky and directional packets share a matte reference. Balance
 // them separately when the terrain material supplies its own roughness.
 export const streetLayeredDaylight = {
+  // Relative to the daytime gains. At grazing sun, a smaller part of
+  // the sky probe approximates local bounce and shadows stay cooler.
+  lowSunSkyScale: 0.26,
+  lowSunDiffuseScale: 1.35,
+  // Upper end of the grazing band in cosine of the mesh incidence.
+  reliefSunCosine: 0.24,
+  // Estimate warm indirect light at low sun. Loose stones also lose
+  // some of their open sky as surrounding surfaces block the light.
+  terrainBounceWeight: 0.32,
+  groundBounceWeight: 0.75,
+  shelteredSkyLoss: 0.28,
+  // Viewer estimates for loose, opaque scatter at low sun. The terrain
+  // gain peaks when the sun is behind the observer.
+  scatter: {
+    alignmentStart: 0.5,
+    visibleStart: 0.3,
+    visibleEnd: 0.88,
+    sideGain: 0.7,
+    partialShadeGain: 0.45,
+    sunColorWeight: 0.75,
+  },
   ambientGain: 1.7,
   directDiffuseGain: 1.36,
   reflectionGain: 0.86,
@@ -656,6 +680,7 @@ export const streetWebgpuTerrainMaskSamplerBinding = 17;
 export const streetWebgpuRoadSurfaceSamplerBinding = 21;
 export const streetWebgpuTerrainNormalBinding = 22;
 export const streetWebgpuTerrainNormalSamplerBinding = 23;
+export const streetWebgpuTerrainParallaxControlBinding = 24;
 export const streetWebgpuRoadSurfaceAnisotropy = 4;
 // Wind foliage uses this footprint for color and tree normals. Grass
 // normals and both kinds of material maps use trilinear filtering.
@@ -729,6 +754,7 @@ export const streetWebgpuTerrainProjectionMode = {
   spxStatic: 2,
   spxProjected: 3,
   spxLocal: 4,
+  localDpm: 5,
 } as const;
 export const streetWebgpuTerrainSectorPageMode = { baked: 1, relief: 2, blend: 3 } as const;
 export const streetWebgpuTerrainReliefTextureSlot = 5;

@@ -110,7 +110,10 @@ export type TerrainLayers = {
     depthScale: Vec4;
     fixedPrimary?: true;
   };
-  detail?: RoadLayers["detail"];
+  detail?: NonNullable<RoadLayers["detail"]> & {
+    roughnessLow?: Vec4;
+    roughnessHigh?: Vec4;
+  };
   maskUV?: 3;
   standaloneDpm?: true;
   heightGain: Vec4;
@@ -147,6 +150,31 @@ export const detailAtlasSlicePrefix = terrainTexturePrefix + "detail-atlas:";
 export const materialMaskPrefix = terrainTexturePrefix + "material-mask:";
 export const materialMaskChainPrefix = terrainTexturePrefix + "material-mask-chain:";
 export const authoredDiffusePrefix = terrainTexturePrefix + "diffuse-chain:";
+export const batchSurfacePrefix = terrainTexturePrefix + "batch-surface:";
+export const layeredBatchPrefix = terrainTexturePrefix + "layered-batch:";
+// Preserve the archive codecs in two arrays. Each array has a single
+// sRGB colour plane. The shader decodes that sample after filtering.
+export const batchDetail = {
+  prefix: layeredBatchPrefix + "detail:",
+  format: "bc1",
+  normal: 0,
+  spec: 1,
+  control: 2,
+  color: 3,
+  coatingNormal: 4,
+  coatingSpec: 5,
+  count: 6,
+} as const;
+export const batchMasks = {
+  prefix: layeredBatchPrefix + "masks:",
+  format: "bc7",
+  tint: 0,
+  coatingTint: 1,
+  color: 2,
+  count: 3,
+} as const;
+export const isBatchSurface = (spec: string) =>
+  spec.startsWith(batchSurfacePrefix) || spec.startsWith(batchMasks.prefix);
 export const terrainNormalPrefix = terrainTexturePrefix + "normal:";
 export const terrainHeightPrefix = terrainTexturePrefix + "height:";
 export const terrainWeightPrefix = terrainTexturePrefix + "weights:";
@@ -158,7 +186,15 @@ export const terrainColorBytes = ({ width, height }: { width: number; height: nu
   width * height * 4;
 export const isTerrainColorChain = (id: string) =>
   id.startsWith(terrainColorPrefix) || id.startsWith(terrainNativeColorPrefix);
+export function layeredBatchArray(id: string) {
+  return id.startsWith(batchDetail.prefix)
+    ? batchDetail
+    : id.startsWith(batchMasks.prefix)
+      ? batchMasks
+      : undefined;
+}
 export const isTerrainSurfaceChain = (id: string) =>
+  id.startsWith(layeredBatchPrefix) ||
   id.startsWith(authoredDiffusePrefix) ||
   id.startsWith(terrainNormalPrefix) ||
   isTerrainColorChain(id);

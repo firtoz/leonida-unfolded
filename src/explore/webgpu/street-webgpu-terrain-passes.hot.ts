@@ -1,3 +1,4 @@
+import { livePipeline } from "./street-webgpu-live-bindings.hot";
 import {
   planTerrainTable,
   residentTerrainTableBlock,
@@ -132,7 +133,10 @@ function drawResidentOverview(
   const { meshes, ranges } = batch.draw!;
   batch.frame = preview.frame;
   preview.bindInteriorClip(pass, 0);
-  if (setup.pipeline !== preview.pipeline) pass.setPipeline((preview.pipeline = setup.pipeline));
+  if (setup.pipeline !== preview.pipeline) {
+    preview.pipeline = setup.pipeline;
+    pass.setPipeline(import.meta.hot ? livePipeline(setup.pipeline) : setup.pipeline);
+  }
   pass.setVertexBuffer(0, batch.vertices);
   preview.bindAuxiliaryVertexBuffer(pass, 1, batch.tileIds);
   pass.setIndexBuffer(batch.indices, "uint32");
@@ -779,7 +783,8 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
     pass.setBindGroup(0, batch.camera.batch);
     // Preserve hardware culling when every span is single-sided. Mixed
     // runs carry the original culling mode in flat vertex metadata.
-    pass.setPipeline(setup.variants[Number(compatible.every((draw) => draw.singleSided))]);
+    const variant = setup.variants[Number(compatible.every((draw) => draw.singleSided))];
+    pass.setPipeline(import.meta.hot ? livePipeline(variant) : variant);
     pass.setVertexBuffer(0, batch.vertices);
     this.bindAuxiliaryVertexBuffer(pass, 1, batch.road);
     this.bindAuxiliaryVertexBuffer(pass, 2, batch.metadata);
@@ -925,7 +930,8 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       batch.camera = { live: liveCamera, batch: this.createCameraBindings(0, batch.atlasOrigins) };
     pass.setBindGroup(0, batch.camera.batch);
     const pipeline = batch.roadTable ? this.unifiedTerrainPipeline : this.terrainCellBatchPipeline;
-    pass.setPipeline(pipeline!.variants[Number(batch.inputs[0].singleSided)]);
+    const variant = pipeline!.variants[Number(batch.inputs[0].singleSided)];
+    pass.setPipeline(import.meta.hot ? livePipeline(variant) : variant);
     pass.setVertexBuffer(0, batch.vertices);
     this.bindAuxiliaryVertexBuffer(pass, 1, batch.materials);
     pass.setIndexBuffer(batch.indices, "uint32");
@@ -1470,7 +1476,10 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
       this.geometryUploadBytes += plan.geometryBytes;
     }
     this.bindInteriorClip(pass, 0);
-    if (pipeline !== this.pipeline) pass.setPipeline((this.pipeline = pipeline));
+    if (pipeline !== this.pipeline) {
+      this.pipeline = pipeline;
+      pass.setPipeline(import.meta.hot ? livePipeline(pipeline) : pipeline);
+    }
     pass.setVertexBuffer(0, batch.vertices);
     pass.setIndexBuffer(batch.indices, "uint32");
     this.boundGeometry = undefined;
@@ -1718,7 +1727,7 @@ export const streetWebgpuTerrainPassesHot: StreetWebgpuTerrainPassesHotMethods &
     if (!pipeline) return false;
     this.bindInteriorClip(pass, this.portalIndex);
     if (pipeline !== this.pipeline) {
-      pass.setPipeline(pipeline);
+      pass.setPipeline(import.meta.hot ? livePipeline(pipeline) : pipeline);
       this.pipeline = pipeline;
     }
     if (geometry !== this.boundGeometry) {

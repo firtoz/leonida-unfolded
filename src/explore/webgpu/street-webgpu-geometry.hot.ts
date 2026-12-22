@@ -1,3 +1,4 @@
+import { editingShaders, liveValueBuffer, liveValueBinding } from "./street-webgpu-live-values";
 import type { StreetScenePass } from "./street-webgpu-scene-bundles.hot";
 import { geometryForReclaim } from "./street-webgpu-pressure";
 import type { MeshRequest } from "./street-webgpu-geometry-admission.hot";
@@ -175,6 +176,9 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
       layout: this.cameraLayout,
       entries: [
         ...this.motionField.entries,
+        ...(import.meta.hot && editingShaders
+          ? [{ binding: liveValueBinding, resource: { buffer: liveValueBuffer(this.device) } }]
+          : []),
         { binding: streetTerrainNoise.frameBinding, resource: { buffer: this.terrainNoise } },
         { binding: 0, resource: { buffer: this.camera } },
         { binding: 1, resource: { buffer: origins } },
@@ -816,10 +820,11 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     const view = normal?.view ?? this.fallback.view;
     // Keep all three view identities in the cache key. A late plant map must
     // replace the fallback even if diffuse and normals are unchanged.
-    const spec =
+    const surface =
       normal && inputs.plantSpec && this.useTextureInput(inputs.plantSpec)
-        ? this.textureForDraw(inputs.plantSpec)?.view
+        ? this.textureForDraw(inputs.plantSpec)
         : undefined;
+    const spec = surface && plantView(surface);
     let groups: GpuPropGroups | undefined;
     if (spec) {
       const plants = (material.plantGroups ??= new WeakMap());
@@ -900,8 +905,11 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     ];
     if (normal)
       entries.push(
-        { binding: 3, resource: view },
-        { binding: streetWebgpuPlantSurface.specBinding, resource: spec ?? this.fallback.view },
+        { binding: 3, resource: plantView(normal) },
+        {
+          binding: streetWebgpuPlantSurface.specBinding,
+          resource: spec ?? plantView(this.fallback),
+        },
         {
           binding: 4,
           // Plant specular maps use trilinear repeat independently of diffuse filtering.
@@ -1078,3 +1086,8 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     this.geometryEvictionListener?.(mesh.id);
   },
 };
+
+// Single-plane leaf and batch maps share a slot with layered prop maps.
+function plantView(map: GpuDiffuse) {
+  return (map.plantView ??= map.texture.createView({ dimension: "2d-array" }));
+}

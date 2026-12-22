@@ -60,6 +60,7 @@ export function propLayerTextures(layers: PropMaterialLayers) {
     );
   return ids;
 }
+export const terrainLoadingInputLimit = 27;
 export const terrainTintLimit = 2;
 export const terrainNormalLimit = 8;
 export const largestTerrainWeight = 2048 * 2048;

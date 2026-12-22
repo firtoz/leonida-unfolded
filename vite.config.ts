@@ -12,6 +12,22 @@ const decoderPaths = new Map(
 );
 const sourceDir = resolve(import.meta.dirname, "src") + "/";
 
+// Only the WGSL sources owned by the scene shader accept boundary.
+// Shared layouts and CPU code still go through the worker restart path.
+const sceneShaders = new Set(
+  [
+    "scene-shader",
+    "batch-shader",
+    "daylight",
+    "terrain",
+    "terrain-water",
+    "road",
+    "surface-layers",
+    "foliage-lighting",
+    "instance-palette",
+  ].map((name) => sourceDir + "explore/webgpu/street-webgpu-" + name + ".ts"),
+);
+
 function viewerDevelopment(): Plugin {
   return {
     name: "leonida-unfolded-development",
@@ -61,6 +77,7 @@ function viewerDevelopment(): Plugin {
     },
     handleHotUpdate({ file, server }) {
       const name = file.startsWith(sourceDir) ? basename(file) : "";
+      if (sceneShaders.has(file)) return;
       if (
         /\.(?:hot|disk|idb|worker)\.ts$/.test(name) ||
         [...decoderPaths.values()].includes(file)

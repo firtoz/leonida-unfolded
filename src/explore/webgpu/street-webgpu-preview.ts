@@ -449,6 +449,7 @@ export class StreetWebgpuPreview {
       maskSampler: GPUSampler;
       surfaceSampler: GPUSampler;
       terrainNormal?: GPUTextureView;
+      controlView?: GPUTextureView;
       terrainLodDiffuse?: { primary: GpuDiffuse; secondary: GpuDiffuse };
       terrain?: {
         inputs: StreetWebgpuTerrainInputs;
@@ -533,6 +534,7 @@ export class StreetWebgpuPreview {
     readonly placedLayeredDecals: ReadonlyMap<"rigid" | "affine", SurfacePipelines>,
     readonly roadLayout: GPUBindGroupLayout,
     readonly supportsTerrainSurfaceNormal: boolean,
+    readonly supportsTerrainParallaxDetail: boolean,
     readonly roomPipelines: SurfacePipelines,
     readonly roomLayout: GPUBindGroupLayout,
     readonly mipPipelines: ReadonlyMap<GPUTextureFormat, GPURenderPipeline>,
@@ -643,6 +645,16 @@ export class StreetWebgpuPreview {
       preview.terrainCellBatchPipeline = resources.terrainCellBatchPipeline;
       preview.orderedSurfacePipelines = resources.orderedSurfacePipelines;
       preview.unifiedTerrainPipeline = resources.unifiedTerrainPipeline;
+      if (import.meta.hot && resources.live)
+        resources.live.onCommit = () => {
+          if (preview.disposed) return;
+          releaseStreetScene(preview);
+          preview.sceneBundles = preview.overlayBundles = preview.historyBundles = undefined;
+          preview.pipeline = undefined;
+          preview.antialiasingPass.temporal?.camera.reset();
+          preview.invalidateWaterReflection();
+          preview.textureAdmissionWake?.();
+        };
       preview.setLiveQuality(quality ?? {});
       return preview;
     } catch (error) {

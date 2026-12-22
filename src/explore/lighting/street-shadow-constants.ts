@@ -52,6 +52,30 @@ export const streetSoftContactShadow = {
   radiusTexels: 2,
   falloff: 0.18,
   depthBias: 0.00003,
+  // Bound the footprint inside the local map's guard band. Paired
+  // offsets give a stable, centered disc without temporal noise.
+  groundFilter: {
+    maxRadiusTexels: 6,
+    fullSupport: 1.5,
+    maxWeight: 0.65,
+    // Coarse map probe and projected filter footprint for tree shadows.
+    far: {
+      searchMeters: 20,
+      separationStartMeters: 1.2,
+      separationFullMeters: 4.8,
+      maximumRadiusTexels: 16,
+      relativeDepthThreshold: 0.22,
+      canopyStartMeters: 10,
+      canopyFullMeters: 18,
+      branchRadiusScale: 1.5,
+    },
+    halfDisc: [
+      [0.27, 0.85],
+      [0.85, -0.27],
+      [0.43, 0.24],
+      [0.24, -0.43],
+    ],
+  },
   blocker: {
     radiusTexels: 1,
     minimumPlaneFacing: 0.15,

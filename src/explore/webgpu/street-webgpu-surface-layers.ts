@@ -1,4 +1,8 @@
-import { terrainDecalLayout } from "../materials/street-material-constants";
+import { batchDetail, batchMasks } from "../terrain/street-terrain-material";
+import {
+  terrainDecalLayout,
+  layeredBatchLayout as batch,
+} from "../materials/street-material-constants";
 import { streetWebgpuVertexFlags } from "./street-webgpu-constants";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import {
@@ -35,6 +39,40 @@ export type StreetWebgpuStaticInputs = {
 };
 
 export const streetWebgpuSurfaceLayersShader = `
+struct LayeredBatchSurface {
+  base: vec3f,
+  normal: vec3f,
+  roughness: f32,
+}
+fn layeredBatchSurface(v: Vertex, base: vec3f, normal: vec3f, tint: f32) -> LayeredBatchSurface {
+  let uv = v.layerUvs.xy;
+  let spec = textureSample(detailNormal, detailNormalSampler, v.uv, ${batchDetail.spec}).g;
+  let control = textureSample(detailNormal, detailNormalSampler, uv, ${batchDetail.control}).b;
+  let coating = textureSample(detailNormal, detailNormalSampler, uv, ${batchDetail.color});
+  let layer = textureSample(detailNormal, detailNormalSampler, uv, ${batchDetail.coatingNormal});
+  let coatSpec = textureSample(detailNormal, detailNormalSampler, uv, ${batchDetail.coatingSpec}).g;
+  let coatTint = textureSample(plantSpec, detailNormalSampler, uv, ${batchMasks.coatingTint}).a;
+  let dirt = textureSample(plantSpec, detailNormalSampler, uv, ${batchMasks.color});
+  // A full placement byte selects the control channel's default (zero).
+  // The separate gain after the curve still reaches full coverage.
+  let placement = unpack4x8unorm(v.flags).yz;
+  let channel = select(placement.x, 0., placement.x >= 1.);
+  let raw = saturate(v.layerUvs.z * (1. + control * channel));
+  let curve = mix(${1 / (batch.layerPower * batch.layerPower)}, 1., raw);
+  let coverage = saturate(placement.x * ${batch.placementScale}.);
+  let weight = saturate(raw / max(${streetLayeredWeightFloor}, curve)) * coverage * coating.a;
+  let diffuse = mix(linearColor(base),linearColor(coating.rgb),weight);
+  let color = dot(diffuse,vec3f(.2125,.7154,.0721))*v.tint.rgb;
+  let stained = mix(diffuse,color,saturate(v.tint.a*mix(tint,coatTint,weight)));
+  let gain = select(placement.y, ${batch.dirtGain}, placement.y >= 1.);
+  let opacity = saturate((dirt.a+gain-1.)*${batch.dirtContrast}.);
+  let xy = 2.*layer.rg-1.;
+  let mapped = vec3f(xy,sqrt(max(.0001,1.-dot(xy,xy))));
+  let second = roadNormalInWorld(mapped,v.roadTangent,surfaceNormalOf(v));
+  return LayeredBatchSurface(mix(stained,linearColor(dirt.rgb),opacity),
+    safeNormalize(mix(normal,second,weight)),mix(spec,coatSpec,weight));
+}
+
 fn marchStaticHeight(mask: texture_2d<f32>, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>,
     direction: vec2<f32>, steps: f32, travel: f32, start: f32) -> vec2<f32> {
   var previousRay = 1.0;

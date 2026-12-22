@@ -59,16 +59,58 @@ fn directSunResponse(n: vec3f, view: vec3f, sun: vec3f, material: vec2f, f0: f32
 
 // Estimate the light reaching a mixed rock / ground-cover surface. This
 // approximates missing local light transport, separately from the BRDF.
-// The directional visibility gates both sun lobes once and never the sky.
+// The directional visibility gates both sun lobes once.
 fn groundDaylight(albedo: vec3f, ambient: vec3f, sky: vec3f, sunlight: vec3f,
                   lobes: vec2f, transmission: f32, meshCosine: f32,
-                  normalCosine: f32, sunHeight: f32, visibility: f32) -> vec3f {
+                  normalCosine: f32, alignment: f32, sunHeight: f32, visibility: f32,
+                  viewSun: f32, layered: bool, coated: bool) -> vec3f {
   let day = smoothstep(0., ${outdoor.sunriseEnd}, sunHeight);
   let elevation = smoothstep(${outdoor.lowSun}, ${outdoor.highSun}, sunHeight);
   let cover = exp(-${ground.coverOpticalDepth} * transmission / max(${ground.minimumCosine}, meshCosine));
-  let direct = sunlight * (visibility * mix(1., cover, day));
-  let diffuse = ambient * mix(1., ${ground.ambientGain}, day)
-    + direct * (lobes.x * mix(1., ${ground.directDiffuseGain}, day));
+  // A normal-map texel can face the light even when a grazing ray would
+  // follow the ground below it. Approximate relief masking using the
+  // undisturbed mesh. Leave freestanding objects and skylight alone.
+  let horizon = smoothstep(0., ${ground.reliefSunCosine}, meshCosine);
+  // A Smith masking approximation for unresolved relief. Use the squared
+  // distance between the mesh and shading normals as a local slope proxy.
+  let bend = 2.*saturate(1.-alignment);
+  let mu = saturate(meshCosine);
+  let g = 2.*mu / max(${outdoor.luminanceFloor},mu+sqrt(mu*mu+bend*bend*(1.-mu*mu)));
+  let masking = select(1., mix(horizon*g, 1., elevation), layered);
+  // The diffuse lobe already attenuates thin layers. At grazing sun,
+  // ease the additional relief estimate as that attenuation takes over.
+  let thin = select(0., saturate(2. * transmission), layered);
+  let selfVisibility = mix(cover * masking, 1., thin * (1. - elevation));
+  let direct = sunlight * (visibility * mix(1., selfVisibility, day));
+  let skyScale = mix(${ground.lowSunSkyScale},1.,elevation);
+  // Coated props already have their own albedo, shading normals and
+  // coverage. Reserve the terrain diffuse boost for ground and scatter.
+  let terrainGain = ${ground.directDiffuseGain} * mix(${ground.lowSunDiffuseScale},1.,elevation);
+  let gain = select(mix(1.,terrainGain,day),1.,coated);
+  // Approximate local bounce by shifting the diffuse probe toward the
+  // sun's chromaticity at constant luminance. Fade it out with direct light.
+  let luma = vec3f(.2126, .7152, .0722);
+  let energy = dot(sunlight,luma);
+  let sunColor = sunlight / max(energy, ${outdoor.luminanceFloor});
+  let bounce = sunColor * dot(ambient, luma);
+  let weight = day*(1.-elevation)*smoothstep(0.,${outdoor.luminanceFloor},energy);
+  let amount = select(${ground.groundBounceWeight},${ground.terrainBounceWeight},layered);
+  let loss = select(${ground.shelteredSkyLoss}*(1.-visibility),0.,layered);
+  let incoming = mix(ambient,mix(ambient,bounce,amount)*(1.-loss),weight);
+  let probe = sky*(1.-loss*weight);
+  // Reduce the low-sun boost on exposed, side-lit grains. The second
+  // term softens partial shade while direct light remains zero in umbra.
+  var directGain = vec3f(gain);
+  if (!layered && !coated) {
+    let alignmentToSun = smoothstep(${ground.scatter.alignmentStart}, 1., viewSun);
+    let exposed = smoothstep(${ground.scatter.visibleStart}, ${ground.scatter.visibleEnd}, visibility);
+    let side = mix(gain, ${ground.scatter.sideGain}, (1. - alignmentToSun) * exposed);
+    let scatter = side + ${ground.scatter.partialShadeGain} * (1. - visibility);
+    let tint = mix(vec3f(1.), sunColor, weight * ${ground.scatter.sunColorWeight});
+    directGain = tint * mix(gain, scatter, weight);
+  }
+  let diffuse = incoming * mix(1., ${ground.ambientGain} * skyScale, day)
+    + direct * (lobes.x * directGain);
   let light = albedo * diffuse + direct * lobes.y;
 
   let value = clamp(dot(light, vec3f(.2126, .7152, .0722)), ${outdoor.luminanceFloor}, 1.);
@@ -77,8 +119,8 @@ fn groundDaylight(albedo: vec3f, ambient: vec3f, sky: vec3f, sunlight: vec3f,
   let relief = 1. - ${ground.cavityStrength} * cavity * elevation * visibility;
   let slope = max(${ground.slopeFloor}, 1. + ${ground.slopeGain} * (meshCosine - .5));
   let scale = mix(1., contrast, elevation) * relief * slope;
-  let reflected = sky * mix(1., ${ground.reflectionGain}, day);
-  return (light * mix(1., scale, day) + reflected) * mix(vec3f(1.), vec3f(${ground.balance.join(", ")}), day);
+  let reflected = probe * mix(1., ${ground.reflectionGain} * skyScale, day);
+  return (light * mix(1., scale, day) + reflected) * mix(vec3f(1.), vec3f(${ground.balance.join(", ")}), day * elevation);
 }
 
 // Incident sunlight already includes 1/pi, so both lobes return pi times BRDF.

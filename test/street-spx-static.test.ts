@@ -262,3 +262,84 @@ test("local UV3 roads keep the four base normals independently of detail atlas l
   expect(read()?.normals).toBeUndefined();
   expect(read()?.localVertexColor).toBe(true);
 });
+
+test("a local SPX cell can repeat its mask on UV3 and clamp primary tint without an inset", () => {
+  const data = material();
+  const set = (offset: number, values: number[]) =>
+    values.forEach((v, i) => data.setFloat32(0x200 + offset + 4 * i, v, true));
+  const read = (atlas = true) =>
+    terrainLayers(data, 0, false, atlas, {
+      position: [0, 0, 0],
+      rotation: [0, 0, 0, 1],
+      scale: [1, 1],
+    });
+  data.setUint32(0, projectedRoadEffect, true);
+  set(layout.secondaryTransform, [1, 1, 0, 0]);
+  set(layout.maskAndTintUv, [3, 0, 1, 1]);
+  set(layout.sectorSampling, [2, 0, 0, 0]);
+  set(layout.tintCoverage, [0, 1, 1, 0]);
+  set(layout.tintOrder, [1, 0, 0, 0]);
+  set(layout.sectorTintMode, [1, 1, 1, 1]);
+  set(layout.sectorTintScale, [2, 3, 4, 5]);
+  set(layout.sectorTintAmount, [1, 1, 1, 0.75]);
+  const layers = read();
+  expect(layers?.spxLocal).toBe(true);
+  expect(layers?.parallax).toBeDefined();
+  expect(layers?.maskUV).toBe(3);
+  expect(layers?.layerUV).toEqual([0, 1, 1, 0]);
+  expect(layers?.tint?.uv).toBeUndefined();
+  expect(layers?.tint?.inset).toBe(false);
+  expect(layers?.tint?.repeat).toBeUndefined();
+  expect(layers?.tint?.amount).toEqual([1, 1, 1, 0.75]);
+  expect(layers?.projectedDetail).toBeUndefined();
+  expect(read(false)).toBeUndefined();
+  set(layout.sectorReroute, [0, 0.5, 0, 0]);
+  expect(read()).toBeUndefined();
+  set(layout.sectorReroute, [0, 0, 0, 0]);
+  set(layout.maskAndTintUv, [3, 0, 3, 0]);
+  expect(read()).toBeUndefined();
+});
+
+test("local SPX keeps microdetail independent of the sector control and ignores disabled UVs", () => {
+  const data = material();
+  const set = (offset: number, values: number[]) =>
+    values.forEach((v, i) => data.setFloat32(0x200 + offset + 4 * i, v, true));
+  const read = () =>
+    terrainLayers(data, 0, false, true, {
+      position: [0, 0, 0],
+      rotation: [0, 0, 0, 1],
+      scale: [1, 1],
+    });
+  set(layout.secondaryTransform, [1, 1, 0, 0]);
+  set(layout.maskAndTintUv, [3, 0, 1, 2]);
+  set(layout.heightGain, [1, 1, 1, 1]);
+  set(layout.tintCoverage, [0, 1, 1, 0]);
+  set(layout.sectorTintAmount, [0.25, 0, 0, 0]);
+  set(layout.displacementCenter, [0.5, 0.25, 0.75, 0.5]);
+  set(layout.displacementRefine, [0.5, 0, 1, 1]);
+  set(layout.detailSlices, [2, 3, 2, 2]);
+  set(layout.detailLayer + 2 * layout.detailLayerBytes, [0, 0.5, 3, 6]);
+  data.setBigUint64(0xb0 + layout.detailDefaultSlot * 8, 0n, true);
+  const small = 0x1700;
+  data.setUint32(0x30, system + small, true);
+  data.setFloat32(small + layout.detailColorStrength, 0.5, true);
+  data.setFloat32(small + 2 * layout.detailRowBytes + layout.detailColorStrength, 0.625, true);
+  const surface = read();
+  expect(surface?.spxLocal).toBe(true);
+  expect(surface?.layerUV).toEqual([0, 1, 1, 0]);
+  expect(surface?.parallax?.center).toEqual([0.5, 0.25, 0.75, 0.5]);
+  expect(surface?.parallax?.depthScale).toEqual([0.5, 0, 1, 1]);
+  expect(surface?.detail?.strength).toEqual([0, 0, 0.625, 0]);
+  expect(surface?.detail?.normalStrength).toEqual([0, 0, 0.5, 0]);
+  expect(surface?.detail?.v).toEqual([1, 1, 6, 1]);
+  set(layout.detailLayer, [0, 0.5, 0, 0]);
+  expect(read()?.detail).toBeUndefined();
+  expect(read()?.parallax).toBeDefined();
+  set(layout.detailLayer, [0, 0, 0, 0]);
+  set(layout.displacementCenter, [NaN, 0, 0, 0]);
+  expect(read()?.parallax).toBeUndefined();
+  set(layout.displacementCenter, [0.5, 0.5, 0.5, 0.5]);
+  data.setBigUint64(0xb0 + layout.displacementControlSlot * 8, 0n, true);
+  expect(read()?.parallax).toBeUndefined();
+  expect(read()?.detail).toBeDefined();
+});

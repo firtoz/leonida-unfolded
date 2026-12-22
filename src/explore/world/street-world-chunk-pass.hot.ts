@@ -842,7 +842,10 @@ export function prepareStreetChunkPainter(frameVariables: PrepareStreetChunkPain
             chunk.mesh,
             span,
             material,
-            Boolean(this.terrainDetailSupported),
+            Boolean(
+              this.terrainDetailSupported &&
+              (!material.parallax || this.webgpuPreview?.supportsTerrainParallaxDetail),
+            ),
             Boolean(previewChunk),
             atlas || undefined,
             blendPage || undefined,

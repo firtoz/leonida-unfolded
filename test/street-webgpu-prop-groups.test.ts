@@ -8,7 +8,16 @@ import {
 const { propGroup } = streetWebgpuGeometryHot;
 type Material = Parameters<typeof propGroup>[0];
 type Inputs = Parameters<typeof propGroup>[2];
-const material = () => ({ view: {} }) as Material;
+const material = () =>
+  ({
+    view: {},
+    texture: {
+      createView(descriptor: GPUTextureViewDescriptor) {
+        expect(descriptor).toEqual({ dimension: "2d-array" });
+        return {};
+      },
+    },
+  }) as unknown as Material;
 
 test("prop groups follow packed material values, sampler and all three texture views", () => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "GPUBufferUsage");
@@ -34,7 +43,9 @@ test("prop groups follow packed material values, sampler and all three texture v
             writes.push(new Float32Array(data.slice(0)));
           },
         },
-        createBindGroup: () => ({}),
+        createBindGroup: (descriptor: GPUBindGroupDescriptor) => ({
+          entries: [...descriptor.entries],
+        }),
       },
     };
     const group = (inputs: Inputs = {}, filter = true, n = normal) =>
@@ -48,6 +59,12 @@ test("prop groups follow packed material values, sampler and all three texture v
       plantSpec: {} as Inputs["plantSpec"],
     };
     const first = group(grass);
+    const at = (g: GPUBindGroup, id: number) =>
+      (g as unknown as { entries: GPUBindGroupEntry[] }).entries.find((e) => e.binding === id)
+        ?.resource;
+    expect(at(first, 3)).toBe(normal.plantView);
+    expect(at(first, streetWebgpuPlantSurface.specBinding)).toBe(renderer.fallback.plantView);
+    expect(normal.plantView).toBeDefined();
     expect(group({ ...grass, vegetationFade: [40, 70, 2] })).toBe(first);
     expect(writes).toHaveLength(1);
     expect(group({ ...grass, grassCoverageGain: 0.5 })).not.toBe(first);
@@ -59,6 +76,8 @@ test("prop groups follow packed material values, sampler and all three texture v
     spec = material();
     const late = group(grass);
     expect(late).not.toBe(first);
+    expect(at(late, streetWebgpuPlantSurface.specBinding)).toBe(spec.plantView);
+    expect(spec.plantView).toBeDefined();
     expect(writes.at(-1)![streetWebgpuPlantSurface.grazingWord]).toBe(0.25);
     expect(writes.at(-1)![streetWebgpuSurfaceCutout.modeWord]).toBe(
       streetWebgpuSurfaceCutout.grassCoverage,

@@ -21,6 +21,14 @@ export const nativeWoodyInstanceLayout = {
   strideBytes: 64,
   positionOffsetsBytes: [12, 28, 44],
   regionTintRgbOffsetBytes: 0x34,
+  batchTintControlOffsetBytes: 0x37,
+  layerWeightOffsetBytes: 0x3e,
+  layerDirtOffsetBytes: 0x3f,
+  layerWeightShift: 8,
+  layerDirtShift: 16,
+  layerControlMask: 0x00ffff00,
+  batchStrengthFlag: 0x80,
+  batchStrengthMask: 0x7f,
   basisRowOffsetsBytes: [0, 16, 32, 4, 20, 36, 8, 24, 40],
 } as const;
 

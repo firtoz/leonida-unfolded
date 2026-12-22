@@ -13,10 +13,12 @@ export type StreetWebgpuStartup = {
 export function streetWebgpuStartupCompiler(device: GPUDevice) {
   const waiting: (() => void)[] = [];
   let active = 0;
-  return async (descriptor: GPURenderPipelineDescriptor) => {
+  return async (descriptor: GPURenderPipelineDescriptor, signal?: AbortSignal) => {
     if (active < streetWebgpuFramePacing.concurrentStartupPipelines) active++;
     else await new Promise<void>((resume) => waiting.push(resume));
     try {
+      // A newer shader edit can supersede a queued compilation.
+      signal?.throwIfAborted();
       return await device.createRenderPipelineAsync(descriptor);
     } finally {
       // Hand the current slot straight to the oldest waiter, even on failure.

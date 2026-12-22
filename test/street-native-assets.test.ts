@@ -262,6 +262,70 @@ test("1024-square RGBA terrain heights use the standalone 256-square mip", async
   ).toBeNull();
 });
 
+test("RGBA height pages follow the 4×4 group along X and keep all authored levels", async () => {
+  for (const side of [512, 1024]) {
+    const offsets =
+      side === 512 ? [0, 65536, 131072, 393216, 1441792] : [0, 131072, 393216, 1441792, 5636096];
+    const raw = new Uint8Array(offsets[4]);
+    // 4,0 and 0,4 are the 16th and 32nd texel in a tiled page.
+    raw.set([41, 42, 43, 44], offsets[3] + 64);
+    raw.set([81, 82, 83, 84], offsets[3] + 128);
+    raw[offsets[3] + 65536] = 33;
+    raw[65536] = 55;
+    raw[32768] = 64;
+    raw[16384] = 32;
+    raw[8192] = 16;
+    raw[4096] = 8;
+    raw[2048] = 4;
+    const texture: Texture = {
+      id: "height",
+      pack: "fixture",
+      index: 0,
+      descriptorOffset: 0,
+      width: side,
+      height: side,
+      mode: 0xe3,
+      tileMode: 0,
+      start: 0,
+      end: 4,
+      mipCount: side === 512 ? 6 : 7,
+      surface: { format: 28, dimension: 1, depth: 1, mipLevels: side === 512 ? 8 : 9 },
+    };
+    const pack: Pack = {
+      source: new Archive("fixture", new Blob([raw])),
+      descriptors: [texture],
+      offsets,
+      addresses: offsets.slice(0, -1),
+      eofAddress: raw.byteLength,
+      codecs: new Uint8Array(4),
+      padding: new Uint16Array(4),
+    };
+    const base = await readTerrainLayerInput(pack, texture, "height", true);
+    expect(base?.width).toBe(side);
+    expect(base?.authoredMips).toBeUndefined();
+    expect(Array.from(base!.rgba.slice(16, 20))).toEqual([41, 42, 43, 44]);
+    expect(Array.from(base!.rgba.slice(side * 16, side * 16 + 4))).toEqual([81, 82, 83, 84]);
+    expect(base!.rgba[128 * 4]).toBe(33);
+    const image = await readTerrainLayerInput(pack, texture, "height");
+    const chain = [image!, ...image!.authoredMips!];
+    expect(chain.map(({ width }) => width)).toEqual(
+      Array.from({ length: texture.surface!.mipLevels }, (_, i) => side >> i),
+    );
+    expect(chain.slice(-6).map(({ rgba }) => rgba[0])).toEqual([55, 64, 32, 16, 8, 4]);
+    expect(
+      await readTerrainLayerInput({ ...pack, eofAddress: raw.byteLength - 4 }, texture, "height"),
+    ).toBeNull();
+    expect(
+      await readTerrainLayerInput(
+        pack,
+        { ...texture, surface: { ...texture.surface!, depth: 2 } },
+        "height",
+      ),
+    ).toBeNull();
+    expect(await readTerrainLayerInput(pack, { ...texture, tileMode: 2 }, "height")).toBeNull();
+  }
+});
+
 test("first-person positions round-trip with heading, pitch, and optional vertical FOV", () => {
   const pose = {
     position: [-2053, 604.125, 2.2] as [number, number, number],

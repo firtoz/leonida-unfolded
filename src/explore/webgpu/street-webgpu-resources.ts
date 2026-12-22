@@ -186,6 +186,7 @@ export type GpuDiffuse = {
   subtleWearGroups?: WeakMap<AlternateTint, GPUBindGroup>;
   propGroups?: GpuPropGroups;
   plantGroups?: WeakMap<GPUTextureView, GpuPropGroups>;
+  plantView?: GPUTextureView;
 };
 export type ResolvedOpaqueDraw = {
   mesh: StreetChunk;
@@ -291,6 +292,7 @@ export type GpuTextureSource = {
   frame: number;
   firstGroundUploadFrame?: number;
   cube?: true;
+  arrayLayers?: number;
   tileLayout?: StreetBlockTexture["tileLayout"];
   expandRgbaMips?: true;
   terrainBc1?: true;

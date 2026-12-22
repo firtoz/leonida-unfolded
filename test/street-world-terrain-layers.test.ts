@@ -165,3 +165,42 @@ test("terrain changes replace only selections using those inputs", () => {
   textures.delete("tint");
   assert.equal(resolve(), undefined);
 });
+
+test("local SPX retains the surface while its optional displacement map streams", () => {
+  const textures = loaded();
+  const material: TerrainLayers = {
+    textures: [mask, ...colors, ...heights],
+    spxLocal: true,
+    nativeLocalBlend: true,
+    maskUV: 3,
+    primary: [1, 1, 0, 0],
+    heightGain: [1, 1, 1, 1],
+    heightBias: [0, 0, 0, 0],
+    powers: [1, 1, 1, 1],
+    parallax: { control: "control", center: [0.5, 0.5, 0.5, 0.5], depthScale: [1, 1, 1, 1] },
+  };
+  const resolve = (native = true) =>
+    textures.resolve(mesh, span, material, true, native, undefined, undefined);
+  const base = resolve()!;
+  assert.equal(base.inputs.colors.length, 4);
+  assert.equal(base.inputs.parallaxControl, undefined);
+  const control = handle();
+  textures.set("control", control);
+  assert.equal(resolve()?.inputs.parallaxControl, control);
+  assert.equal(resolve(false)?.inputs.parallaxControl, undefined);
+  textures.delete("control");
+  assert.equal(resolve()?.inputs.colors.length, 4);
+  assert.equal(resolve()?.inputs.parallaxControl, undefined);
+  assert.equal(
+    textures.resolve(
+      mesh,
+      span,
+      { ...material, spxLocal: undefined },
+      true,
+      true,
+      undefined,
+      undefined,
+    ),
+    undefined,
+  );
+});

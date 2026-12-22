@@ -1,3 +1,23 @@
+// RGBA8 terrain pages are 128×128 texels. The first bit after a
+// 4×4 group continues along X. Swapping it with Y scrambles each 8×8.
+export const terrainRgbaLayout = {
+  format: 28,
+  heightMode: 0xe3,
+  indexMode: 0xe1,
+  tileSide: 128,
+  addressBits: [0, 1, 7, 8, 2, 9, 10, 3, 11, 4, 12, 5, 13, 6],
+  // Smaller levels share one 64 KiB tile, at these texel origins.
+  tail: [
+    [64, 64, 0],
+    [32, 0, 64],
+    [16, 32, 0],
+    [8, 0, 32],
+    [4, 16, 0],
+  ],
+  small: { side: 512, levels: 8, sizes: [65536, 65536, 262144, 1048576] },
+  large: { side: 1024, levels: 9, sizes: [131072, 262144, 1048576, 4194304] },
+} as const;
+
 export const roomTextureBindings = {
   colorCube: 0x17d3b5c2,
   projected: 0x6994ef3f,
@@ -179,6 +199,7 @@ export const terrainParallaxControls = {
   baseSteps: 8,
   uvStepReduction: 7,
   layerWeightScale: 0.02,
+  spxRefinement: 0.7, // Local SPX corrects all four layers once, after the center shift.
   minimumViewZ: -0.5,
   fixedPrimaryMode: 2,
   fadeComponent: 0, // COLOR2.R attenuates displacement in both PXM variants.
@@ -374,6 +395,7 @@ export const terrainLodTwoLayerDiffuse = {
   colorDescriptor: 0x30,
   blendComponent: 1,
 } as const;
+export const terrainVertexColorDescriptor = 0x04;
 export const staticPropMaterialLayout = {
   opaqueBucket: 128,
   fullPlacementByte: 255,
@@ -473,6 +495,11 @@ export const spxUv3StaticLayout = {
   detailDefaultSlot: 6,
   detailAtlasSliceCount: 32,
   detailSmallBufferBytes: 0x70,
+  detailRowBytes: 0x1c,
+  detailColorStrength: 0,
+  detailLowRoughness: 4,
+  detailHighRoughness: 8,
+  detailLayerBytes: 16,
   detailFadeStartDepthMeters: 10,
   displacementStartMeters: 3,
   displacementEndMeters: 18,
@@ -562,6 +589,56 @@ export const grassFacingCenters = {
   components: 3,
 } as const;
 export const grassBatchLodEffect = 0x0a42ec47;
+// standard_batch places cutout geometry with a per-instance RGB tint.
+// These fields belong to the first reflected constant buffer.
+export const standardBatchLayout = {
+  effect: 0x05ac49c2,
+  bucket: 0x83,
+  buffers: 8,
+  strength: 0x20,
+  tintGain: 0x24,
+  grazing: 0x38,
+  normalGain: 0x8c,
+  maskAmount: 0xb4,
+  alternateMask: 0xb8,
+} as const;
+
+// prop_batch uses the affine instance stream. The mask and grazing
+// selectors move independently of the shared diffuse and normal fields.
+export const propBatchLayout = {
+  ...standardBatchLayout,
+  effect: 0x15305bec,
+  bucket: 0x80,
+  grazing: 0x3c,
+  maskAmount: 0xb0,
+  alternateMask: 0xb4,
+} as const;
+
+// Budget per material array including all mips. On an adapter without
+// BC this leaves room for six 512² RGBA layers and their authored tails.
+export const batchArrayBytes = 8 * 1024 * 1024;
+// Two-layer affine props with vertex-painted coverage, no local palette.
+// Other prop_2lyr_batch layouts keep their existing material path.
+export const layeredBatchLayout = {
+  buffers: 8,
+  normalGain: 0x30,
+  grazing: 0x54,
+  secondGrazing: 0x84,
+  layerPower: 0.15,
+  placementScale: 3,
+  dirtGain: 0.3,
+  dirtContrast: 3,
+  // UV0 for the base, UV1 for the control and coating. Full instance
+  // tint and mask, additive weight control, direct dirt at UV1.
+  unitFields: [
+    0x20, 0x24, 0x28, 0x34, 0x38, 0x5c, 0x64, 0x68, 0x70, 0x74, 0x8c, 0xb4, 0xb8, 0xc4, 0xd0, 0x110,
+  ],
+  zeroFields: [0x58, 0x88, 0x94, 0xa0, 0xa4, 0xa8, 0xac, 0xbc, 0xcc, 0xe4],
+  controlUv: 0x90,
+  dirtGainOffset: 0xc0,
+  dirtContrastOffset: 0xc8,
+} as const;
+
 export const grassBatchTint = {
   staticEffect: 0x10d73576,
   bucket: 131,

@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "bun --bun vite",
+    "dev:shaders": "bun --bun vite --mode shaders",
     "build": "bun scripts/build.ts",
     "check": "tsc --noEmit",
     "check:shaders": "bun scripts/check-shaders.ts",

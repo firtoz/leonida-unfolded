@@ -1,3 +1,4 @@
+import { livePipeline } from "./street-webgpu-live-bindings.hot";
 import type { StreetOpaqueSelection } from "./street-webgpu-opaque-selection.hot";
 import {
   streetWebgpuDepthFormat,
@@ -106,7 +107,8 @@ class SceneDraw {
     const head = this.block?.draws[0];
     const pipeline = head?.pipeline ?? this.pipeline;
     const material = head?.group ?? this.material;
-    if (pipeline !== previous?.pipeline) pass.setPipeline(pipeline!);
+    if (pipeline !== previous?.pipeline)
+      pass.setPipeline(import.meta.hot ? livePipeline(pipeline!) : pipeline!);
     if (this.camera && this.camera !== previous?.camera) pass.setBindGroup(0, this.camera);
     if (material && material !== previous?.material) pass.setBindGroup(1, material);
     if (this.layers && this.layers !== previous?.layers) pass.setBindGroup(2, this.layers);
@@ -127,7 +129,8 @@ class SceneDraw {
         const draw = draws[i];
         if (i) {
           const prior = draws[i - 1];
-          if (prior.pipeline !== draw.pipeline) pass.setPipeline(draw.pipeline);
+          if (prior.pipeline !== draw.pipeline)
+            pass.setPipeline(import.meta.hot ? livePipeline(draw.pipeline) : draw.pipeline);
           if (prior.group !== draw.group) pass.setBindGroup(1, draw.group);
         }
         if (this.indirect)
@@ -365,7 +368,9 @@ export class StreetSceneBundles implements StreetScenePass {
     this.state.block = undefined;
     if (this.recording) {
       const encoder = this.device.createRenderBundleEncoder(this.descriptor);
-      encoder.setPipeline(this.state.pipeline!);
+      encoder.setPipeline(
+        import.meta.hot ? livePipeline(this.state.pipeline!) : this.state.pipeline!,
+      );
       encoder.setBindGroup(0, this.state.camera!);
       encoder.draw(count);
       this.recording.append(this.reference, [encoder.finish()]);

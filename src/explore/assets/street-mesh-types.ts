@@ -183,7 +183,7 @@ export type AppearanceBuilder = {
   waterScum?: string;
   mixedWater?: boolean;
   packedVegetationTint?: true;
-  instanceBaseColor?: true;
+  instanceBaseColor?: true | "batch" | "layeredBatch";
   ordinaryPropLayers?: true;
   mixedTintSelectors?: true;
   placementLayer?: PlacementLayer;
@@ -224,7 +224,7 @@ export type StreetChunk = StreetMesh & {
   packedSlodCenter?: readonly [number, number, number];
   packedSlodProjection?: readonly [horizontal: number, vertical: number];
   packedVegetationTint?: true;
-  instanceBaseColor?: true;
+  instanceBaseColor?: true | "batch" | "layeredBatch";
   cropCanopy?: true;
   canopyCoverage?: readonly [floor: number, scale: number];
   canopyExtents?: Uint8Array<ArrayBuffer>;

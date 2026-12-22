@@ -12,6 +12,10 @@ const stableAsyncInstanceRanges = options.includes("stableAsyncInstanceRanges");
 const settledInstancePacking =
   !instanceRangeBatch && !garageInstanceRanges && !options.includes("noAsyncInstanceRanges");
 
+const fastShaderEdits = import.meta.hot && import.meta.env.MODE === "shaders";
+export const editingShaders =
+  fastShaderEdits || (import.meta.hot && import.meta.env.MODE === "shaders-full");
+
 export const rendererReview = {
   // The worker URL does not contain the page's review options.
   active: options.some(Boolean),
@@ -41,7 +45,9 @@ export const rendererReview = {
   terrainBlockUpload: !options.includes("noTerrainBlockUpload"),
   terrainUntile: !options.includes("noTerrainUntile"),
   terrainMaskUpload: !options.includes("noTerrainMaskUpload"),
-  layeredTerrainTable: !options.includes("noLayeredTerrainTable"),
+  // Fast shader editing uses the ordinary material draws to avoid compiling
+  // a large texture switch for each sample in the table shader.
+  layeredTerrainTable: !fastShaderEdits && !options.includes("noLayeredTerrainTable"),
   terrainIndexScatter: !options.includes("noTerrainIndexScatter"),
   terrainFillBatch: !options.includes("noTerrainFillBatch"),
   terrainDecalBatch: options.includes("terrainDecalBatch"),

@@ -166,6 +166,7 @@ export async function decodeStreetTerrainCell(
       if (
         terrain?.sectorHeightBlend &&
         !terrain.parallax &&
+        !terrain.standaloneDpm &&
         fallback &&
         sectorFallbacks.has(fallback)
       )

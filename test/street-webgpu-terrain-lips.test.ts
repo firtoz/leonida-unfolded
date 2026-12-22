@@ -15,6 +15,7 @@ import {
   type StreetWebgpuShadowCaster,
 } from "../src/explore/webgpu/street-webgpu-shadows";
 import { StreetTerrainLipSelection } from "../src/explore/webgpu/street-webgpu-terrain-lips.hot";
+import { appendTerrainReliefCasters } from "../src/explore/world/street-world-shadows.hot";
 import { StreetWorld } from "../src/explore/world/street-world";
 import type { Chunk, Resident } from "../src/explore/world/street-world-types";
 
@@ -295,3 +296,33 @@ test("only a resident terrain cell with an accepted top can publish an indirect 
     expect(calls).toHaveLength(1 + layout.lanes);
     world.terrainLipShadows.stop();
   }));
+
+test("terrain relief uses opaque resident surface ranges within the local shadow footprint", () => {
+  const mesh = {
+    kind: "terrain",
+    id: "ridge:detail",
+    appearance: {
+      spans: [
+        { first: 0, count: 3, terrain: { parallax: {} } },
+        { first: 3, count: 6, terrain: { projectedDetail: true } },
+        { first: 9, count: 3, terrain: { parallax: {} }, overlay: true },
+        { first: 12, count: 3, terrain: { parallax: {} }, cutout: true },
+        { first: 15, count: 3, terrain: { parallax: {} }, water: true },
+        { first: 18, count: 3, terrain: { parallax: {} }, noDecalColor: true },
+        { first: 21, count: 3, road: {} },
+        { first: 24, count: 6, terrain: { parallax: {} } },
+        { first: 30, count: 9, terrain: { parallax: {} } },
+      ],
+    },
+  } as unknown as StreetChunk;
+  const chunk = { mesh, spanBounds: [] } as unknown as Chunk;
+  const r = settings.radiusMeters;
+  chunk.spanBounds![7] = [r + 1, 0, 0, r + 2, 0, 4];
+  chunk.spanBounds![8] = [r, 0, 0, r + 2, 0, 4];
+  const casters: StreetWebgpuShadowCaster[] = [];
+  appendTerrainReliefCasters(casters, chunk, eye);
+  expect(casters).toEqual([
+    { mesh, first: 0, count: 9, mask: null, range: 0 },
+    { mesh, first: 30, count: 9, mask: null, range: 0 },
+  ]);
+});
