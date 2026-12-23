@@ -239,6 +239,7 @@ export const streetShadowSelection = {
 } as const;
 
 export const streetDirectionalAmbient = {
+  source: { unavailable: 0, hemisphere: 1, reflections: 2 },
   fieldBinding: 5,
   controlBinding: 6,
   workgroupSide: 8,
@@ -254,4 +255,20 @@ export const streetDirectionalAmbient = {
   directionCount: 8,
   ringCount: 4,
   strength: 0.85,
+} as const;
+
+// Stationary, full-pixel depth for the optional ground reflection experiment.
+// The reach and relative depth rejection are estimates, independent of the
+// standard diffuse and contact settings.
+export const streetReflectionCones = {
+  maximumSamples: 3840 * 2160,
+  radiusPixels: 18,
+  referenceHeight: 1080,
+  relativeDepthScale: 35,
+  minimumOffsetPixels: 1.3,
+  receiverToleranceMeters: 0.002,
+  maximumSlopeMeters: 0.015,
+  minimumLength: 0.01,
+  minimumRoughness: 0.1,
+  projectionFloor: 0.15,
 } as const;

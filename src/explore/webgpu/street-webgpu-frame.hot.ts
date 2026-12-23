@@ -341,7 +341,12 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     this.directionalAmbient?.prepare(
       this.depth,
       camera,
-      Boolean(this.quality.directionalAmbientOcclusion && lighting && sceneReady && stationary),
+      Boolean(
+        (this.quality.directionalAmbientOcclusion || rendererReview.groundCones) &&
+        lighting &&
+        sceneReady &&
+        stationary,
+      ),
     );
     if (lighting && this.usesFoliageCoverage) this.foliageCoverage?.prepare(encoder, camera.eye);
     this.sky.prepare(encoder, camera, lighting, origin, this.skyMotion);

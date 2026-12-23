@@ -1,7 +1,15 @@
+import { rendererReview } from "../inspection/street-renderer-review";
+import {
+  reflectionDepthShader,
+  groundReflectionConeShader,
+} from "./street-webgpu-reflection-cones";
 import { streetProjection } from "../view/street-destination";
 import { streetFarPlane, streetNearPlane } from "../world/street-grid";
 import type { StreetStreamView } from "../streaming/street-priority";
-import { streetDirectionalAmbient as ao } from "../lighting/street-shadow-constants";
+import {
+  streetDirectionalAmbient as ao,
+  streetReflectionCones,
+} from "../lighting/street-shadow-constants";
 
 const controls = `
 struct DirectionalAmbientControl {
@@ -9,7 +17,7 @@ struct DirectionalAmbientControl {
   size: vec2u,
   projection: vec2f,
   inverseFar: f32,
-  available: f32,
+  source: u32,
   nearPlane: f32,
   upY: f32,
   upZ: f32,
@@ -20,13 +28,13 @@ fn directionalAmbientDepth(reversed: f32, d: DirectionalAmbientControl) -> f32 {
 }
 `;
 
-export const streetDirectionalAmbientShader = `
+export const streetDirectionalAmbientShader = () => `
 ${controls}
 @group(0) @binding(${ao.fieldBinding}) var<storage,read> directionalAmbientField: array<vec2u>;
 @group(0) @binding(${ao.controlBinding}) var<uniform> directionalAmbient: DirectionalAmbientControl;
 fn directionalAmbientWeights(pixel: vec4f, skyWeight: f32) -> vec2f {
   let hemisphere = vec2f(skyWeight,1.0-skyWeight);
-  if (directionalAmbient.available == 0.0) { return hemisphere; }
+  if (directionalAmbient.source != ${ao.source.hemisphere}u) { return hemisphere; }
   let d = directionalAmbient;
   let depth = directionalAmbientDepth(pixel.z, d);
   if (depth >= ${ao.fadeEndMeters}.0) { return hemisphere; }
@@ -54,6 +62,7 @@ fn directionalAmbientWeights(pixel: vec4f, skyWeight: f32) -> vec2f {
   let occluded = mix(hemisphere,sum/max(weight,.001),clamp(weight,0.0,1.0));
   return vec2f(occluded.x,mix(hemisphere.y,occluded.y,d.occludeGround));
 }
+${rendererReview.groundCones ? groundReflectionConeShader : ""}
 `;
 
 const computeShader = `
@@ -124,10 +133,14 @@ fn gather(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
+// Both modes reuse one storage binding. Stationary reflection tracing needs
+// the previous depth at each pixel. The sky pass stores a coarser field.
 export class StreetWebgpuDirectionalAmbient {
   readonly field: GPUBuffer;
   readonly control: GPUBuffer;
   private readonly pipeline: GPUComputePipeline;
+  private readonly reflectionPipeline?: GPUComputePipeline;
+  private useDepth = false;
   private readonly values = new ArrayBuffer(12 * Float32Array.BYTES_PER_ELEMENT);
   private readonly floats = new Float32Array(this.values);
   private readonly words = new Uint32Array(this.values);
@@ -152,7 +165,9 @@ export class StreetWebgpuDirectionalAmbient {
     });
     this.field = device.createBuffer({
       label: "Explore directional ambient field",
-      size: ao.maxWidth * ao.maxHeight * 2 * Uint32Array.BYTES_PER_ELEMENT,
+      size: rendererReview.groundCones
+        ? streetReflectionCones.maximumSamples * Float32Array.BYTES_PER_ELEMENT
+        : ao.maxWidth * ao.maxHeight * 2 * Uint32Array.BYTES_PER_ELEMENT,
       usage: GPUBufferUsage.STORAGE,
     });
     this.pipeline = device.createComputePipeline({
@@ -163,28 +178,54 @@ export class StreetWebgpuDirectionalAmbient {
         entryPoint: "gather",
       },
     });
+    if (rendererReview.groundCones) {
+      this.reflectionPipeline = device.createComputePipeline({
+        label: "Explore ground reflection depth",
+        layout: "auto",
+        compute: {
+          module: device.createShaderModule({ code: controls + reflectionDepthShader }),
+          entryPoint: "gather",
+        },
+      });
+    }
   }
 
-  setGroundOcclusion(enabled: boolean) {
-    this.occludeGround = enabled;
+  setOcclusion(hemisphere: boolean, ground: boolean) {
+    this.occludeGround = ground;
+    // An explicit directional sky mode owns the field. A live switch must
+    // not reinterpret its packed cones as pairs of depths, or vice versa.
+    const useDepth = !!this.reflectionPipeline && !hemisphere;
+    if (useDepth === this.useDepth) return;
+    this.useDepth = useDepth;
+    this.inputs = undefined;
+    this.snapshot = undefined;
+    this.needsFrame = false;
+    this.preparedWithSample = false;
   }
 
   prepare(depth: GPUTexture, camera: StreetStreamView, eligible: boolean) {
+    // Do not truncate a large image and then address the wrong rows.
+    if (this.useDepth && depth.width * depth.height > streetReflectionCones.maximumSamples)
+      eligible = false;
     if (!eligible && this.key === undefined) return;
     const { pitch, yaw, aspect, fov, eye } = camera;
     const { width, height } = depth;
     const far = camera.farPlane ?? streetFarPlane;
     const near = camera.nearPlane ?? streetNearPlane;
     const key = eligible
-      ? [width, height, pitch, yaw, aspect, fov, near, far, ...eye].join(",")
+      ? [width, height, pitch, yaw, camera.roll ?? 0, aspect, fov, near, far, ...eye].join(",")
       : undefined;
     this.key = key;
     this.needsFrame = false;
     if (!key) this.snapshot = undefined;
     const valid = key !== undefined && this.snapshot?.key === key;
     this.preparedWithSample = valid;
-    const sx = Math.min(ao.maxWidth, Math.max(1, Math.floor(width / ao.maskDivisor)));
-    const sy = Math.min(ao.maxHeight, Math.max(1, Math.floor(height / ao.maskDivisor)));
+    const sx = this.useDepth
+      ? width
+      : Math.min(ao.maxWidth, Math.max(1, Math.floor(width / ao.maskDivisor)));
+    const sy = this.useDepth
+      ? height
+      : Math.min(ao.maxHeight, Math.max(1, Math.floor(height / ao.maskDivisor)));
     const projection = streetProjection(fov);
     this.floats.set([width, height], 0);
     this.words.set([sx, sy], 2);
@@ -193,7 +234,7 @@ export class StreetWebgpuDirectionalAmbient {
         projection / aspect,
         projection,
         1 / far,
-        Number(valid),
+        0, // source is an integer word, written below
         near,
         Math.cos(pitch),
         Math.sin(pitch),
@@ -201,6 +242,11 @@ export class StreetWebgpuDirectionalAmbient {
       ],
       4,
     );
+    this.words[7] = valid
+      ? this.useDepth
+        ? ao.source.reflections
+        : ao.source.hemisphere
+      : ao.source.unavailable;
     this.device.queue.writeBuffer(this.control, 0, this.values);
   }
 
@@ -214,11 +260,12 @@ export class StreetWebgpuDirectionalAmbient {
   gather(encoder: GPUCommandEncoder, depth: GPUTexture, revision: number) {
     const key = this.key;
     if (!key) return;
+    const pipeline = this.useDepth ? this.reflectionPipeline! : this.pipeline;
     if (this.inputs?.depth !== depth) {
       this.inputs = {
         depth,
         group: this.device.createBindGroup({
-          layout: this.pipeline.getBindGroupLayout(0),
+          layout: pipeline.getBindGroupLayout(0),
           entries: [
             { binding: 0, resource: { buffer: this.control } },
             { binding: 1, resource: depth.createView({ aspect: "depth-only" }) },
@@ -228,7 +275,7 @@ export class StreetWebgpuDirectionalAmbient {
       };
     }
     const pass = encoder.beginComputePass({ label: "Explore gather directional ambient" });
-    pass.setPipeline(this.pipeline);
+    pass.setPipeline(pipeline);
     pass.setBindGroup(0, this.inputs.group);
     pass.dispatchWorkgroups(
       Math.ceil(this.words[2] / ao.workgroupSide),

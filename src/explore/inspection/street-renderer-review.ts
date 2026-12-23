@@ -1,7 +1,5 @@
-const options =
-  typeof location === "undefined"
-    ? []
-    : (new URLSearchParams(location.search).get("rendererReview") ?? "").split(",");
+const params = typeof location === "undefined" ? undefined : new URLSearchParams(location.search);
+const options = (params?.get("rendererReview") ?? "").split(",");
 
 const opaqueSelection = options.includes("opaqueSelection");
 const occlusionStreamPriority = options.includes("occlusionStreamPriority");
@@ -19,6 +17,8 @@ export const editingShaders =
 export const rendererReview = {
   // The worker URL does not contain the page's review options.
   active: options.some(Boolean),
+  // Keep the usual scheduling and scene retention for this lighting comparison.
+  groundCones: params?.get("groundCones") === "1",
   opaque: options.includes("opaque"),
   shadows: options.includes("shadows"),
   shadowSelection: !options.includes("noShadowSelection"),

@@ -86,6 +86,15 @@ export class StreetRetainedScene {
       this.width !== width ||
       this.height !== height ||
       this.stationary === moving ||
+      // A stationary depth snapshot belongs to one projection. A retained
+      // selection can otherwise cover a small camera move without regathering.
+      (rendererReview.groundCones &&
+        !moving &&
+        (prior.yaw !== camera.yaw ||
+          prior.pitch !== camera.pitch ||
+          prior.eye[0] !== camera.eye[0] ||
+          prior.eye[1] !== camera.eye[1] ||
+          prior.eye[2] !== camera.eye[2])) ||
       prior.fov !== camera.fov ||
       prior.nearPlane !== camera.nearPlane ||
       prior.farPlane !== camera.farPlane ||
@@ -282,7 +291,7 @@ export function redrawStreetScene(
       moving ||
       p.foliageRayWarmup ||
       !ambient?.needsFrame ||
-      !p.quality.directionalAmbientOcclusion
+      (!p.quality.directionalAmbientOcclusion && !rendererReview.groundCones)
     )
       return false;
     ambient.prepare(p.depth, camera, true);

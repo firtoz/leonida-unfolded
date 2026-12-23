@@ -1,3 +1,4 @@
+import { rendererReview } from "../inspection/street-renderer-review";
 import {
   frameShader,
   colorShader,
@@ -584,7 +585,7 @@ fn surfaceNormalOf(v: Vertex) -> vec3<f32> {
 }
 ${visibilityShader(receiveShadows, bindless ? streetWebgpuBindless.shadowBindGroup : undefined, localShadows, overheadOcclusion, terrainLipShadows)}
 ${contactShadowDetail ? streetWebgpuSoftContactShadowShader : ""}
-${directionalAmbient ? streetDirectionalAmbientShader : ""}
+${directionalAmbient ? streetDirectionalAmbientShader() : ""}
 fn filteredRoughness(n: vec3f, roughness: f32) -> f32 {
   let dx=dpdx(n);
   let dy=dpdy(n);
@@ -633,6 +634,7 @@ fn shadeSurfaceWithRoom(v: Vertex, sampled: vec4<f32>, textured: bool, layered: 
 fn shadeSurfaceLight(v: Vertex, sampled: vec4<f32>, textured: bool, layered: bool, normalOverride: vec3<f32>,
     useNormalForShade: bool, interior: vec4<f32>, rasterFacingNormal: bool, plant: PlantMaterial, response: GroundResponse, pane: PaneLight) -> vec4<f32> {
   var n = surfaceNormalOf(v);
+  ${directionalAmbient && rendererReview.groundCones ? "let coneFootprint = fwidth(v.position.z);" : ""}
   ${terrainLipShadows ? "let geometricFace = cross(dpdx(v.world), -dpdy(v.world));" : ""}
   if (useNormalForShade && dot(normalOverride,normalOverride)>0.0) { n = normalOverride; }
   let eyeDelta = frame.eye.xyz - v.world;
@@ -756,6 +758,15 @@ fn shadeSurfaceLight(v: Vertex, sampled: vec4<f32>, textured: bool, layered: boo
       let probeGain = ${streetEnvironmentBrdf.irradianceGain};
       ambient *= weights.x * probeGain;
       reflected = sky * (weights.y * probeGain * skyTransmission);
+      ${
+        directionalAmbient && rendererReview.groundCones
+          ? `
+      if (resolvedGround && !hasPlant && !alphaBlend) {
+        let gain = groundReflectionVisibility(v.position, coneFootprint, n, material.y);
+        reflected *= gain;
+      }`
+          : ""
+      }
     }
     let sun = frame.sunDirection.xyz;
     var albedo = select(linearColor(base), v.tint.rgb,

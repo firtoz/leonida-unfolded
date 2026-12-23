@@ -666,7 +666,10 @@ export class StreetWebgpuPreview {
     releaseStreetScene(this);
     this.staticSpanQualityRevision++;
     this.quality = quality;
-    this.directionalAmbient?.setGroundOcclusion(quality.directionalGroundOcclusion === true);
+    this.directionalAmbient?.setOcclusion(
+      quality.directionalAmbientOcclusion === true,
+      quality.directionalGroundOcclusion === true,
+    );
     this.sky.setAtmosphereQuality(
       quality.highContrastClouds === true,
       quality.fullSkyScattering === true,
