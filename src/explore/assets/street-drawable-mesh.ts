@@ -1946,6 +1946,8 @@ export function appendDrawable(
         span.plantSurface?.spec === plantSurface?.spec &&
         span.plantSurface?.terrainNormalBlend === plantSurface?.terrainNormalBlend &&
         span.plantSurface?.grazing === plantSurface?.grazing &&
+        span.plantSurface?.reliefScale === plantSurface?.reliefScale &&
+        span.plantSurface?.reliefBias === plantSurface?.reliefBias &&
         span.ground === ground &&
         span.cutout === cutout &&
         span.softFoliageEdges === softFoliageEdges &&

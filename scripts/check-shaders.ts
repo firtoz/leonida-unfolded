@@ -114,13 +114,15 @@ Object.defineProperty(navigator, "gpu", {
 
 // Both texture binding paths compose their own modules.
 // The last pass also turns on the renderer review paths that add shaders.
-for (const { bindless, review, cones = false } of [
+for (const { bindless, review, cones = false, contacts = true } of [
+  { bindless: false, review: false, contacts: false },
   { bindless: false, review: false },
   { bindless: true, review: false },
   { bindless: false, review: false, cones: true },
   { bindless: true, review: false, cones: true },
   { bindless: false, review: true },
 ]) {
+  rendererReview.groundContacts = contacts;
   rendererReview.groundCones = cones;
   rendererReview.orderedMeshBatch = review;
   rendererReview.terrainDecalBatch = review;

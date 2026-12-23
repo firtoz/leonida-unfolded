@@ -13,6 +13,7 @@ import {
 } from "../src/explore/materials/street-material-constants";
 import { combineBatchSurface } from "../src/explore/materials/street-texture-inputs.disk";
 import {
+  batchReliefPrefix,
   batchSurfacePrefix,
   type StreetTextureImage,
 } from "../src/explore/terrain/street-terrain-material";
@@ -106,7 +107,10 @@ test("opaque batches read their own mask and grazing offsets and use the affine 
   set(prop.grazing, -0.375);
   expect(readBatchSurface(data, 0, prop.effect, layout.bucket)).toBeUndefined();
   expect(readBatchSurface(data, 0, layout.effect, prop.bucket)).toBeUndefined();
+  set(layout.reliefScale, 0.2);
   const batch = read()!;
+  expect(batch.material.spec.startsWith(batchReliefPrefix)).toBeFalse();
+  expect(batch.material.reliefScale).toBeUndefined();
   expect(batch.affine).toBe(true);
   expect(batch.material.grazing).toBe(-0.375);
   const appearance: AppearanceBuilder = { spans: [], uv: [] };
@@ -190,6 +194,68 @@ test("batch mask and roughness upload as one linear two-channel texture with all
     id,
     kind: "terrainRG",
     channel: 0,
+  });
+});
+
+test("the standard batch retains tint and roughness when its optional height controls are invalid", () => {
+  const { read, set } = fixture();
+  const base = read()!.material;
+  set(layout.reliefScale, 0.2);
+  set(layout.reliefBias, -0.125);
+  expect(read()!.material).toEqual({
+    ...base,
+    spec: batchReliefPrefix + "0x0000000000000002:0x0000000000000004",
+    reliefScale: Math.fround(0.2),
+    reliefBias: -0.125,
+  });
+  set(layout.reliefScale, Number.POSITIVE_INFINITY);
+  expect(read()!.material).toEqual(base);
+  set(layout.reliefScale, 0.2);
+  set(layout.reliefBias, NaN);
+  expect(read()!.material).toEqual(base);
+});
+
+test("a relieved batch keeps the linear blue channel in the base image and every authored mip", () => {
+  const { read, set } = fixture();
+  set(layout.reliefScale, 0.2);
+  const id = read()!.material.spec;
+  const surface = chain(10);
+  surface.rgba[2] = 64;
+  surface.rgba[6] = 192;
+  surface.authoredMips![0].rgba[2] = 126;
+  const image = combineBatchSurface(surface, chain(40))!;
+  const uploads: unknown[][] = [];
+  const world = Object.assign(Object.create(StreetWorld.prototype) as StreetWorld, {
+    webgpuPreview: {
+      acceptsStreamingSources: true,
+      installTexture: (...args: unknown[]) => uploads.push(args),
+    },
+    nativeTextureRecipes: new Map(),
+    terrainPending: new Set([id]),
+    terrainTextures: new Map(),
+    terrainTextureSizes: new Map(),
+    terrainTextureBytes: 0,
+  });
+  world.installTexture(id, image, false);
+  expect(uploads).toHaveLength(1);
+  expect(uploads[0].slice(1, 6)).toEqual([
+    {
+      width: 2,
+      height: 1,
+      rgba: Uint8ClampedArray.of(11, 40, 64, 11, 13, 42, 192, 13),
+      authoredMips: [{ width: 1, height: 1, rgba: Uint8ClampedArray.of(15, 44, 126, 15) }],
+    },
+    undefined,
+    false,
+    false,
+    id,
+  ]);
+  expect(world.terrainTextureSizes.get(id)).toBe(12);
+  expect(world.nativeTextureRecipes.get(world.terrainTextures.get(id)!)).toMatchObject({
+    id,
+    kind: "color",
+    srgb: false,
+    authoredMips: true,
   });
 });
 

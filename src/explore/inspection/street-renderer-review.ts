@@ -19,6 +19,7 @@ export const rendererReview = {
   active: options.some(Boolean),
   // Keep the usual scheduling and scene retention for this lighting comparison.
   groundCones: params?.get("groundCones") === "1",
+  groundContacts: params?.get("groundContacts") !== "0",
   opaque: options.includes("opaque"),
   shadows: options.includes("shadows"),
   shadowSelection: !options.includes("noShadowSelection"),

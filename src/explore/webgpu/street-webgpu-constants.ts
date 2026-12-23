@@ -696,6 +696,9 @@ export const streetWebgpuPlantSurface = {
   specBinding: 5,
   // Wind grass uses only alternate.x for coverage, leaving alternate.y free.
   terrainNormalBlendWord: 5,
+  // Single-layer batches have neither grass coverage nor tree cutouts.
+  batchReliefScaleWord: 4,
+  batchReliefBiasWord: 5,
   grazingWord: 7,
   specPresentWord: 9,
 } as const;
@@ -778,6 +781,32 @@ export const streetWebgpuPackedTintAttributes = {
   vertexTint: 10,
   vertexStrideBytes: 2 * Float32Array.BYTES_PER_ELEMENT,
 } as const;
+
+// A single extra UNORM target belongs to the same depth-tested scene.
+// Alpha zero is empty. Two disjoint signed ranges encode the terrain
+// and receiver offsets along view Z, independent of the near plane.
+export const streetGroundContact = {
+  format: "rgba8unorm",
+  terrainCenter: 64,
+  receiverCenter: 192,
+  signedSteps: 63,
+  depthLimitMeters: 0.32,
+  receiverLimitMeters: 0.08,
+  fullRangeMeters: 10,
+  fadeEndMeters: 18,
+  peakHeightMeters: 0.014,
+  normalBiasPerMeter: 0.000075,
+  rayLengthPerMeter: 0.1,
+  depthWindowPerMeter: 0.0225,
+  firstPixel: 1,
+  initialDivisor: 32,
+  stepGrowth: 1.25,
+  tapLimit: 12,
+  phaseCount: 4,
+  maxPixels: 30,
+  hitTransmission: 0.5,
+} as const;
+
 export const streetWebgpuNearPropPrefetchMeters = 12;
 export const streetWebgpuNearPropPrefetchLimit = 2;
 const coarsePropMaximumSide = 128;

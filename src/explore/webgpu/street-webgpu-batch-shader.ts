@@ -24,10 +24,10 @@ export const overviewBatchShader = `
               return v;
             }
 
-            @fragment fn fragmentOverviewBatch(v: Vertex) -> @location(0) vec4<f32> {
+            @fragment fn fragmentOverviewBatch(v: Vertex) -> SceneFragment {
               let tile = overviewTiles[v.flags];
               if (coveredOverviewCell(v.world.xy, tile.origin, tile.mask)) { discard; }
-              return shadeSurface(v, vec4(1.0), false, false, vec3(0.0), false);
+              return sceneFragment(shadeSurface(v, vec4(1.0), false, false, vec3(0.0), false));
             }`;
 
 export const orderedMeshShader = (bindings: readonly number[]) => `
@@ -38,14 +38,14 @@ ${bindings
       `@group(${terrainBatchLayout.bindGroup}) @binding(${binding}) var cellArray${binding}: texture_2d_array<f32>;`,
   )
   .join("\n")}
-@fragment fn fragmentOrderedMesh(v: Vertex) -> @location(0) vec4f {
+@fragment fn fragmentOrderedMesh(v: Vertex) -> SceneFragment {
   let layer = i32(v.flags >> ${terrainBatchLayout.layerShift}u);
   var color = vec4f(0.0);
   switch (v.flags >> ${orderedMesh.bankShift}u) & ${orderedMesh.bankMask}u {
     ${bindings.map((binding) => `case ${binding}u: { color = textureSample(cellArray${binding}, baseSampler, v.uv, layer); }`).join("\n")}
     default: {}
   }
-  return shadeOrdinarySurface(v, color);
+  return sceneFragment(shadeOrdinarySurface(v, color));
 }`;
 
 export const unifiedBatchShader = `
@@ -64,12 +64,12 @@ export const unifiedBatchShader = `
   }
   return v;
 }
-@fragment fn fragmentUnifiedTerrain(v: Vertex) -> @location(0) vec4f {
+@fragment fn fragmentUnifiedTerrain(v: Vertex) -> SceneFragment {
   let row = v.flags >> ${unifiedTerrain.materialShift}u;
   if (row == 0u) {
-    return shadeTerrainCell(v);
+    return sceneFragment(shadeTerrainCell(v));
   }
   let material = roadBatchRows[row - 1u];
-  return shadeProjectedRoadBatch(v, material.material, material.slots);
+  return sceneFragment(shadeProjectedRoadBatch(v, material.material, material.slots));
 }
 `;

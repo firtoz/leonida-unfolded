@@ -1,3 +1,5 @@
+import type { StreetGroundContacts } from "./street-webgpu-scene-attachments.hot";
+import { createStreetGroundContacts } from "./street-webgpu-ground-contacts";
 import { streetContactShadowFrame } from "../lighting/street-contact-shadow-frame";
 import { streetNearPlane } from "../world/street-grid";
 import { rendererReview } from "../inspection/street-renderer-review";
@@ -185,11 +187,12 @@ export class StreetWebgpuContactShadows {
     private readonly composite: GPURenderPipeline,
     private readonly uniform: GPUBuffer,
     private readonly sampler: GPUSampler,
+    readonly ground?: StreetGroundContacts,
   ) {}
 
   static async create(device: GPUDevice, format: GPUTextureFormat) {
     const module = device.createShaderModule({ label: "Explore contact shadows", code: shader });
-    const [trace, composite] = await Promise.all([
+    const [trace, composite, ground] = await Promise.all([
       device.createComputePipelineAsync({
         label: "Explore contact shadow trace",
         layout: "auto",
@@ -213,6 +216,7 @@ export class StreetWebgpuContactShadows {
           ],
         },
       }),
+      createStreetGroundContacts(device, format),
     ]);
     const uniform = device.createBuffer({
       label: "Explore contact shadow parameters",
@@ -225,6 +229,7 @@ export class StreetWebgpuContactShadows {
       composite,
       uniform,
       device.createSampler({ minFilter: "linear", magFilter: "linear" }),
+      ground,
     );
   }
 
@@ -307,10 +312,11 @@ export class StreetWebgpuContactShadows {
   paint(
     encoder: GPUCommandEncoder,
     color: GPUTexture,
-    frame: NonNullable<ReturnType<StreetWebgpuContactShadows["prepare"]>>,
+    frame: ReturnType<StreetWebgpuContactShadows["prepare"]>,
+    includeGround: boolean,
   ) {
-    const { bindings, maskWidth, maskHeight, redraw } = frame;
-    if (redraw) {
+    if (frame?.redraw) {
+      const { bindings, maskWidth, maskHeight } = frame;
       const trace = encoder.beginComputePass({ label: "Explore contact shadow trace" });
       trace.setPipeline(this.trace);
       trace.setBindGroup(0, bindings.trace);
@@ -324,9 +330,12 @@ export class StreetWebgpuContactShadows {
       label: "Setup · Contact shadow composite",
       colorAttachments: [{ view: color.createView(), loadOp: "load", storeOp: "store" }],
     });
-    composite.setPipeline(this.composite);
-    composite.setBindGroup(0, bindings.composite);
-    composite.draw(3);
+    if (includeGround) this.ground?.resolve(composite);
+    if (frame) {
+      composite.setPipeline(this.composite);
+      composite.setBindGroup(0, frame.bindings.composite);
+      composite.draw(3);
+    }
     return composite;
   }
 

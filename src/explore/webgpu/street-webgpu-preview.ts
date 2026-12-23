@@ -952,6 +952,7 @@ export class StreetWebgpuPreview {
     this.compactMip.releaseSubmitted();
     this.geometryAdmission.dispose();
     this.opaqueSelection?.dispose();
+    this.contactShadows.ground?.dispose();
     this.canopyCulling?.dispose();
     this.plantSelection?.dispose();
     this.shadows?.selection?.dispose();

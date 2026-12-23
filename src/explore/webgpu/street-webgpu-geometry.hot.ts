@@ -3,6 +3,7 @@ import type { StreetScenePass } from "./street-webgpu-scene-bundles.hot";
 import { geometryForReclaim } from "./street-webgpu-pressure";
 import type { MeshRequest } from "./street-webgpu-geometry-admission.hot";
 import { streetRendererTrace } from "../inspection/street-pipeline-trace";
+import { isBatchSurface } from "../terrain/street-terrain-material";
 import { rendererReview } from "../inspection/street-renderer-review";
 import { terrainIndexStorageUsage } from "./street-webgpu-terrain-scatter";
 import { withinGarageSideOfExit } from "../streaming/street-garage-streaming";
@@ -864,6 +865,18 @@ export const streetWebgpuGeometryHot: StreetWebgpuGeometryHotMethods &
     if (spec && inputs.plantSurface) {
       values[streetWebgpuPlantSurface.grazingWord] = inputs.plantSurface.grazing;
       values[streetWebgpuPlantSurface.specPresentWord] = 1;
+      const contacts = this.contactShadows?.ground;
+      if (
+        contacts &&
+        contacts.receiverFrame !== this.frame &&
+        isBatchSurface(inputs.plantSurface.spec)
+      ) {
+        contacts.receiverFrame = this.frame;
+      }
+      if (contacts && inputs.plantSurface.reliefScale !== undefined) {
+        values[streetWebgpuPlantSurface.batchReliefScaleWord] = inputs.plantSurface.reliefScale;
+        values[streetWebgpuPlantSurface.batchReliefBiasWord] = inputs.plantSurface.reliefBias ?? 0;
+      }
     }
     if (inputs.maskedPalette) {
       values[streetWebgpuMaskedPaletteUniform.maskScaleWord] = inputs.maskedPalette.maskScale;

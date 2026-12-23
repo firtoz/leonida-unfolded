@@ -7,7 +7,7 @@ import {
   standardBatchLayout,
   propBatchLayout,
 } from "../materials/street-material-constants";
-import { batchSurfacePrefix } from "../terrain/street-terrain-material";
+import { batchReliefPrefix, batchSurfacePrefix } from "../terrain/street-terrain-material";
 import { systemReference } from "./street-drawable-pointers";
 import { reflectedColorBinding } from "./street-mesh-layer-materials";
 import type { AppearanceBuilder } from "./street-mesh-types";
@@ -51,12 +51,25 @@ export function readBatchSurface(data: DataView, binding: number, effect: number
     spec === bump
   )
     return;
+  // The affine layout uses different fields here. Missing or malformed
+  // relief leaves a flat receiver without discarding the tint and roughness.
+  const reliefScale = affine ? 0 : read(standardBatchLayout.reliefScale);
+  const reliefBias = affine ? 0 : read(standardBatchLayout.reliefBias);
+  const relief =
+    (reliefScale !== 0 || reliefBias !== 0) &&
+    Number.isFinite(reliefScale) &&
+    Number.isFinite(reliefBias);
+  const prefix = relief ? batchReliefPrefix : batchSurfacePrefix;
   return {
     affine,
     strength,
     gain,
     normalGain,
-    material: { spec: batchSurfacePrefix + packed + ":" + spec, grazing },
+    material: {
+      spec: prefix + packed + ":" + spec,
+      grazing,
+      ...(relief ? { reliefScale, reliefBias } : {}),
+    },
   };
 }
 

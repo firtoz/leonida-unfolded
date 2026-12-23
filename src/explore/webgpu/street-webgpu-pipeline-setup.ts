@@ -29,6 +29,8 @@ import { StreetWebgpuFoliageRays } from "./street-webgpu-foliage-rays";
 import { streetWebgpuFoliageRays as foliageRayConstants } from "./street-webgpu-foliage-ray-constants";
 import { StreetWebgpuCompactMip } from "./street-webgpu-compact-mip";
 import { streetWebgpuInteriorBinding, streetWebgpuInteriorShader } from "./street-webgpu-interior";
+import { streetSceneTargets } from "./street-webgpu-ground-contacts";
+import { groundContactOutput } from "./street-webgpu-ground-contact-shader";
 import { streetWebgpuCanopyShader } from "./street-webgpu-canopy";
 import {
   StreetWebgpuWaterReflection,
@@ -393,6 +395,7 @@ export async function prepareStreetWebgpu(
         streetWebgpuInteriorShader +
         colorShader +
         visibilityShader(receiveShadows, undefined, localShadows) +
+        groundContactOutput(true) +
         streetWebgpuCanopyShader,
     });
     const canopyPipelineLayout = (parameters: GPUBindGroupLayout) =>
@@ -780,7 +783,7 @@ export async function prepareStreetWebgpu(
                     : hasPropNormal
                       ? "fragmentPropNormal"
                       : "fragmentMain",
-          targets: [{ format, blend: state.blend ? decalBlend : undefined }],
+          targets: streetSceneTargets({ format, blend: state.blend ? decalBlend : undefined }),
           constants: {
             alphaCutout: Number(cutout),
             groundSurface: Number(Boolean(state.groundSurface)),
@@ -1208,7 +1211,7 @@ export async function prepareStreetWebgpu(
           ...fragment,
           constants: { ...fragment.constants, foliageEdgePass },
           targets: edge
-            ? Array.from(fragment.targets, (target) => target && { ...target, blend: decalBlend })
+            ? streetSceneTargets({ format, blend: decalBlend })
             : historyDepth
               ? Array.from(fragment.targets, (target) => target && { ...target, writeMask: 0 })
               : fragment.targets,
@@ -1438,7 +1441,11 @@ export async function prepareStreetWebgpu(
           streetWebgpuCanopyShapeBuffer,
         ],
       },
-      fragment: { module: canopyModule, entryPoint: "fragmentCanopy", targets: [{ format }] },
+      fragment: {
+        module: canopyModule,
+        entryPoint: "fragmentCanopy",
+        targets: streetSceneTargets({ format }),
+      },
       primitive: { topology: "triangle-list" },
       depthStencil: {
         format: streetWebgpuDepthFormat,

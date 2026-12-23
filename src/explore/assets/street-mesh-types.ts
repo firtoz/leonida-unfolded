@@ -116,6 +116,9 @@ export type SurfaceInstancePalette = Pick<PropMaterialLayers, "palette" | "palet
 export type TerrainLodDiffuse = { secondary: string };
 export type StreetPlantSurface = {
   spec: string;
+  /** Signed height from the blue channel of a single-layer batch. */
+  reliefScale?: number;
+  reliefBias?: number;
   /** Present on grass batches. Their slope normal is mixed after bump mapping. */
   terrainNormalBlend?: number;
   grazing: number;

@@ -63,7 +63,7 @@ fn directSunResponse(n: vec3f, view: vec3f, sun: vec3f, material: vec2f, f0: f32
 fn groundDaylight(albedo: vec3f, ambient: vec3f, sky: vec3f, sunlight: vec3f,
                   lobes: vec2f, transmission: f32, meshCosine: f32,
                   normalCosine: f32, alignment: f32, sunHeight: f32, visibility: f32,
-                  viewSun: f32, layered: bool, coated: bool) -> vec3f {
+                  viewSun: f32, layered: bool, coated: bool, resolvedPeak: f32) -> vec3f {
   let day = smoothstep(0., ${outdoor.sunriseEnd}, sunHeight);
   let elevation = smoothstep(${outdoor.lowSun}, ${outdoor.highSun}, sunHeight);
   let cover = exp(-${ground.coverOpticalDepth} * transmission / max(${ground.minimumCosine}, meshCosine));
@@ -76,7 +76,7 @@ fn groundDaylight(albedo: vec3f, ambient: vec3f, sky: vec3f, sunlight: vec3f,
   let bend = 2.*saturate(1.-alignment);
   let mu = saturate(meshCosine);
   let g = 2.*mu / max(${outdoor.luminanceFloor},mu+sqrt(mu*mu+bend*bend*(1.-mu*mu)));
-  let masking = select(1., mix(horizon*g, 1., elevation), layered);
+  let masking = select(1., mix(horizon*g, 1., max(elevation,resolvedPeak)), layered);
   // The diffuse lobe already attenuates thin layers. At grazing sun,
   // ease the additional relief estimate as that attenuation takes over.
   let thin = select(0., saturate(2. * transmission), layered);

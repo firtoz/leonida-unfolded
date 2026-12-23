@@ -91,7 +91,7 @@ export const streetWebgpuInspection: StreetWebgpuInspectionMethods & ThisType<St
           if (!original || !fragment) return;
           const targets = Array.from(fragment.targets);
           const target = targets[0];
-          if (targets.length !== 1 || target?.blend !== decalBlend) return;
+          if (target?.blend !== decalBlend) return;
           return {
             ...original,
             label: "Explore blended priority tint",
@@ -106,6 +106,7 @@ export const streetWebgpuInspection: StreetWebgpuInspectionMethods & ThisType<St
                     alpha: decalBlend.alpha,
                   },
                 },
+                ...targets.slice(1),
               ],
             },
           };

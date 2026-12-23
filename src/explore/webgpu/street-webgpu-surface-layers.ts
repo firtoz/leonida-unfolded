@@ -126,13 +126,13 @@ fn pavementDirtShift(primary: vec2<f32>, secondary: vec2<f32>, weight: f32, gree
   return mix(primary,secondary,max(0.0,weight-green));
 }
 
-@fragment fn fragmentStaticLayers(v: Vertex) -> @location(0) vec4<f32> {
+@fragment fn fragmentStaticLayers(v: Vertex) -> SceneFragment {
   if (road.staticFlags.w==${streetStaticLayerMode.terrainLodDiffuse}.0) {
     // Ground atlases use unorm views, with the authored colors still encoded as sRGB.
     let primary=textureSample(roadMask,roadSurfaceSampler,v.uv).rgb;
     let secondary=textureSample(roadColor0,roadSurfaceSampler,v.layerUvs.zw).rgb;
     let color=srgbColor(mix(linearColor(primary),linearColor(secondary),v.decalBlendAndPlantLight.x));
-    return shadeSurface(v,vec4(color,1.0),true,false,vec3(0.0),false);
+    return sceneFragment(shadeSurface(v,vec4(color,1.0),true,false,vec3(0.0),false));
   }
   var uv0=v.uv;
   var uv1=select(v.layerUvs.zw,v.uv,road.staticSurface.z==${streetStaticDirtMode.direct}.0);
@@ -203,10 +203,10 @@ fn pavementDirtShift(primary: vec2<f32>, secondary: vec2<f32>, weight: f32, gree
     let overlay=select(2.0*faded*dirt.rgb,1.0-2.0*(1.0-faded)*(1.0-dirt.rgb),dirt.rgb>vec3(.5));
     color=mix(color,select(overlay,dirt.rgb,direct),v.bitangentAndOpacity.w*dirt.a);
   }
-  return shadeSurface(v,vec4(srgbColor(color),1.0),true,true,normal,false);
+  return sceneFragment(shadeSurface(v,vec4(srgbColor(color),1.0),true,true,normal,false));
 }
 
-@fragment fn fragmentLayeredDecal(v: Vertex, @builtin(front_facing) facing: bool) -> @location(0) vec4<f32> {
+@fragment fn fragmentLayeredDecal(v: Vertex, @builtin(front_facing) facing: bool) -> SceneFragment {
   // The ground overlay owns a single diffuse layer. Its packed map holds
   // roughness, relief and palette weight. None of them is a second albedo.
   if (road.primary.z > 0.) {
@@ -233,10 +233,10 @@ fn pavementDirtShift(primary: vec2<f32>, secondary: vec2<f32>, weight: f32, gree
     let weights = vec2f(height * alpha, (1. - height) * (1. - alpha));
     let raised = pow(weights / max(weights.x, weights.y), vec2f(road.primary.z));
     let coverage = road.primary.w * layer.a * raised.x / (raised.x + raised.y);
-    let material = GroundResponse(roughness, drySurface, 0., true);
+    let material = GroundResponse(roughness, drySurface, 0., true, 0., false);
     let result = shadeSurfaceWithRoom(v, vec4f(srgbColor(color), 1.), true, true,
       normal, true, vec4f(0.), true, unresolvedPlant, material);
-    return vec4f(result.rgb, coverage);
+    return sceneFragment(vec4f(result.rgb, coverage));
   }
   let retro=road.decalFlags.x>0.0;
   let palette=road.decalFlags.w!=0.0;
@@ -261,6 +261,6 @@ fn pavementDirtShift(primary: vec2<f32>, secondary: vec2<f32>, weight: f32, gree
   let opacity=select(mix(primary.a,secondary.a,weight),secondary.a*weight,secondaryOnly);
   let shaded=shadeSurface(v,vec4(srgbColor(color),opacity),true,true,vec3(0.0),false);
   if(frontOnlyDecal && facing == ((v.flags & ${streetWebgpuVertexFlags.mirrored}u) != 0u)){discard;}
-  return shaded;
+  return sceneFragment(shaded);
 }
 `;

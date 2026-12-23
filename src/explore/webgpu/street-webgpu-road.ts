@@ -254,7 +254,7 @@ ${
     ? "fn shadeRoadTable(v: Vertex, row: LayeredTerrainRow) -> vec4<f32>"
     : batch
       ? "fn shadeProjectedRoadBatch(v: Vertex, road: RoadMaterial, slots: RoadBatchSlots) -> vec4<f32>"
-      : "@fragment fn fragmentRoad(v: Vertex) -> @location(0) vec4<f32>"
+      : "@fragment fn fragmentRoad(v: Vertex) -> SceneFragment"
 } {
   ${table ? "let road = row.material;" : ""}
   let vertexResidual = clamp(1.0 - dot(v.roadWeights.rgb, vec3(1.0)), 0.0, 1.0);
@@ -407,7 +407,8 @@ ${
     let coverage = select(1.0, v.roadWeights.a, road.flags.y == 2.0);
     color = clamp(linearColor(sector.rgb) * mix(1.0, detail, coverage), vec3(0.0), vec3(1.0));
   }
-  return shadeSurface(v, vec4(srgbColor(color), 1.0), true, true, resolvedNormal, false);
+  let result = shadeSurface(v, vec4(srgbColor(color), 1.0), true, true, resolvedNormal, false);
+  return ${table || batch ? "result" : "sceneFragment(result)"};
 }
 `;
 }

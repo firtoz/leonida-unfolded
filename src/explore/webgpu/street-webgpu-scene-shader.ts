@@ -8,6 +8,8 @@ import {
 import { environmentBrdfShader } from "./street-webgpu-environment-brdf";
 import { materialDaylightShader } from "./street-webgpu-daylight";
 import { foliageLightingShader } from "./street-webgpu-foliage-lighting";
+import { terrainAuxiliaryBlend } from "../materials/street-material-constants";
+import { groundContactOutput, groundContactSurface } from "./street-webgpu-ground-contact-shader";
 import { terrainWaterLightShader } from "./street-webgpu-terrain-water";
 import { branchWindShader } from "./street-webgpu-branch-wind";
 import { streetWebgpuInstancePaletteShader } from "./street-webgpu-instance-palette";
@@ -72,6 +74,8 @@ import {
   streetGroundSunReflection,
   streetWindowReflection,
   streetEnvironmentBrdf,
+  streetGroundContact as relief,
+  streetWetGround,
   streetSpecularAa,
   streetOutdoorContrast as outdoor,
   streetWebgpuFrameQuality,
@@ -122,7 +126,7 @@ ${streetWebgpuInteriorShader}
 @group(${bindless ? streetWebgpuShadowBindGroup : 1}) @binding(1) var baseSampler: sampler;
 struct SurfaceMaterial {
   flags: vec4<u32>,
-  alternate: vec4<f32>, // Authored cutout parameters on foliage.
+  alternate: vec4<f32>, // Foliage cutout controls or single-layer batch height scale and bias.
   normal: vec4<f32>, // x: normal strength; z: authored cutoff; w: decal opacity reduction
   vegetation: vec4<f32>,
 }
@@ -234,6 +238,8 @@ fn rejectsDiffuse(alpha: f32, v: Vertex) -> bool {
 }
 override groundSurface: bool = false;
 override alphaBlend: bool = false;
+${groundContactOutput()}
+${rendererReview.groundContacts ? groundContactSurface : ""}
 override fullDecalTint: bool = false;
 override frontOnlyDecal: bool = false;
 override layeredVertexTint: bool = false;
@@ -599,8 +605,10 @@ struct GroundResponse {
   water: SurfaceWater,
   transmission: f32,
   resolved: bool,
+  height: f32,
+  hasRelief: bool,
 }
-const dryGround = GroundResponse(${streetGroundSunReflection.perceptualRoughness},drySurface,0.,false);
+const dryGround = GroundResponse(${streetGroundSunReflection.perceptualRoughness},drySurface,0.,false,0.,false);
 
 ${environmentBrdfShader}
 ${foliageLightingShader}
@@ -693,7 +701,28 @@ fn shadeSurfaceLight(v: Vertex, sampled: vec4<f32>, textured: bool, layered: boo
     ${directionalAmbient ? "hemisphere = directionalAmbientWeights(v.position,skyWeight);" : ""}
     var ambient = ambientIrradiance(n,hemisphere,skyTransmission);
     let incidence = dot(n, frame.sunDirection.xyz);
-    var cascade = shadowVisibility(v.world,n,frame.sunDirection.xyz);
+    var shadowPoint = v.world;
+    var resolvedPeak = 0.;
+    ${
+      rendererReview.groundContacts
+        ? `
+    var shadeColor = vec3f(0.);
+    let linearDepth = 1. / v.position.w;
+    let nearGround = resolvedGround && response.hasRelief && !alphaBlend && interior.a<=0. && frame.sunDirection.z>0.
+      && linearDepth < ${relief.fadeEndMeters}.;
+    var viewShift = 0.;
+    if (nearGround) {
+      let mesh = safeNormalize(v.normal);
+      viewShift = reliefOffset(response.height, dot(mesh,toward), linearDepth);
+      shadowPoint += eyeDelta * (viewShift * v.position.w);
+      if (layered) {
+        groundContact = vec4f(0.,0.,0.,reliefCode(viewShift,false));
+      }
+    }
+    `
+        : ""
+    }
+    var cascade = shadowVisibility(shadowPoint,n,frame.sunDirection.xyz);
     ${
       contactShadowDetail
         ? `
@@ -702,7 +731,17 @@ fn shadeSurfaceLight(v: Vertex, sampled: vec4<f32>, textured: bool, layered: boo
       let depthAware = (contactMode & ${streetWebgpuFrameQuality.depthContact}u) != 0u;
       let softGround = resolvedGround && layered && !depthAware;
       let receiver = select(n,safeNormalize(v.normal),softGround);
-      cascade = softContactVisibility(v.world,receiver,cascade,depthAware,softGround);
+      let contact = softContactVisibility(shadowPoint,receiver,cascade,depthAware,softGround);
+      cascade = contact.x;
+      ${
+        rendererReview.groundContacts
+          ? `
+      if (softGround && nearGround) {
+        let peak = smoothstep(0.,${relief.peakHeightMeters}, response.height*${streetWetGround.nearRelief});
+        resolvedPeak = contact.y * peak * reliefWeight(linearDepth);
+      }`
+          : ""
+      }
     }`
         : ""
     }
@@ -716,7 +755,7 @@ fn shadeSurfaceLight(v: Vertex, sampled: vec4<f32>, textured: bool, layered: boo
       if (resolvedGround || dot(oriented, frame.sunDirection.xyz) <= 0.0) {
         // Receiver-plane bias must follow the triangle, not a normal-map texel.
         let face = safeNormalize(oriented);
-        cascade = terrainLipsShadowVisibility(v.world, face, saturate(dot(face,frame.sunDirection.xyz)), cascade);
+        cascade = terrainLipsShadowVisibility(shadowPoint, face, saturate(dot(face,frame.sunDirection.xyz)), cascade);
       }
     }`
         : ""
@@ -781,7 +820,22 @@ fn shadeSurfaceLight(v: Vertex, sampled: vec4<f32>, textured: bool, layered: boo
         let meshNormal = safeNormalize(v.normal);
         lit = groundDaylight(albedo, ambient, reflected, incidentSunlight, lobes, material.x,
           dot(meshNormal, sun), incidence, dot(meshNormal, n), sun.z, sunlit,
-          dot(toward, sun), layered, coated);
+          dot(toward, sun), layered, coated, resolvedPeak);
+        ${
+          rendererReview.groundContacts
+            ? `
+        if (nearGround && batch && sunlit>0.) {
+          // Evaluate the shadowed endpoint with the same sky and material inputs.
+          let shade = groundDaylight(albedo, ambient, reflected, incidentSunlight, lobes, material.x,
+            dot(meshNormal,sun),incidence,dot(meshNormal,n),sun.z,0.,dot(toward,sun),false,coated,0.);
+          let normalDepth = (frame.camera*vec4f(meshNormal,0.)).w;
+          let bias = normalDepth * (linearDepth-viewShift) * ${relief.normalBiasPerMeter};
+          groundContact.a = reliefCode(viewShift-bias,true);
+          shadeColor = displaySceneRadiance(shade);
+        }
+        `
+            : ""
+        }
       } else {
         lit = albedo * ambient + incidentSunlight * sunlit * (albedo * lobes.x + lobes.y);
       }
@@ -868,6 +922,15 @@ fn shadeSurfaceLight(v: Vertex, sampled: vec4<f32>, textured: bool, layered: boo
     shaded = displaySceneRadiance(lit);
     fogColor = mix(frame.horizon.xyz, frame.zenith.xyz, .15 * max(0.0, -toward.z));
     if (farMaterial) { fog = atmosphereHaze(distance, v.world.z); }
+    ${
+      rendererReview.groundContacts
+        ? `
+    if (nearGround && batch && groundContact.a > 0.) {
+      groundContact = vec4f(max(shaded-shadeColor,vec3f(0.))*(1.-fog)*reliefWeight(linearDepth),groundContact.a);
+    }
+    `
+        : ""
+    }
   } else if (interior.a > 0.) {
     shaded = mix(shaded, srgbColor(interior.rgb), interior.a);
   }
@@ -889,9 +952,9 @@ fn rejectVegetation(v: Vertex) -> bool {
   let threshold = fract(${streetVegetationDither.scale} * fract(dot(pixel, vec2(${streetVegetationDither.x}, ${streetVegetationDither.y}))));
   return v.vegetationCoverage <= threshold;
 }
-@fragment fn fragmentNavigation(v: Vertex) -> @location(0) vec4<f32> {
+@fragment fn fragmentNavigation(v: Vertex) -> SceneFragment {
   if(interiorPortalEnabled&&!insideInteriorPortal(v.position.xy,frame.viewport.xy)){discard;}
-  return vec4(${streetNavigationStyle.color.join(",")},1.0);
+  return sceneFragment(vec4(${streetNavigationStyle.color.join(",")},1.0));
 }
 fn coveredOverviewCell(world: vec2<f32>, origin: vec2<f32>, mask: u32) -> bool {
   let relative = vec2<i32>(floor((world - origin) / ${CELL}.0));
@@ -899,13 +962,13 @@ fn coveredOverviewCell(world: vec2<f32>, origin: vec2<f32>, mask: u32) -> bool {
   let slot = u32(cell.y * ${overviewTerrainTileSize / CELL} + cell.x);
   return (mask & (1u << slot)) != 0u;
 }
-@fragment fn fragmentOverview(v: Vertex) -> @location(0) vec4<f32> {
+@fragment fn fragmentOverview(v: Vertex) -> SceneFragment {
   // The overview uniform puts the surface mask and tile origin in the
   // tint words, which this untextured entry point never reads as tint.
   if (coveredOverviewCell(v.world.xy, surfaceMaterial.alternate.xy, surfaceMaterial.flags.y)) { discard; }
-  return shadeSurface(v, vec4(1.0), false, false, vec3(0.0), false);
+  return sceneFragment(shadeSurface(v, vec4(1.0), false, false, vec3(0.0), false));
 }
-@fragment fn fragmentMain(v: Vertex) -> @location(0) vec4<f32> {
+@fragment fn fragmentMain(v: Vertex) -> SceneFragment {
 ${
   bindless
     ? `  let color = getResource<texture_2d<f32>>(v.flags);
@@ -914,7 +977,7 @@ ${
     : `  let uv = select(v.uv, clamp(v.uv, vec2(0.0), vec2(1.0)), projectedVertex(v));
   let sampled = grassCoverageAlpha(textureSample(diffuse, baseSampler, uv), uv, diffuse, v.vegetationCoverage);`
 }
-  return shadeOrdinarySurface(v, sampled);
+  return sceneFragment(shadeOrdinarySurface(v, sampled));
 }
 fn shadeOrdinarySurface(v: Vertex, sampled: vec4<f32>) -> vec4<f32> {
   let rejectedAlpha = rejectsDiffuse(sampled.a, v);
@@ -943,8 +1006,8 @@ fn sampleTerrainCell(flags: u32, uv: vec2<f32>) -> vec4<f32> {
   let secondary = textureSample(cellArray1, baseSampler, uv, layer);
   return select(primary, secondary, (flags & ${terrainBatchLayout.arrayFlag}u) != 0u);
 }
-@fragment fn fragmentTerrainCells(v: Vertex) -> @location(0) vec4<f32> {
-  return shadeTerrainCell(v);
+@fragment fn fragmentTerrainCells(v: Vertex) -> SceneFragment {
+  return sceneFragment(shadeTerrainCell(v));
 }
 fn shadeTerrainCell(v: Vertex) -> vec4<f32> {
   let uv = select(v.uv, clamp(v.uv, vec2(0.0), vec2(1.0)), projectedVertex(v));
@@ -990,7 +1053,7 @@ fn propNormal(v: Vertex, front: bool) -> vec3<f32> {
   }
   return normal;
 }
-@fragment fn fragmentPropNormal(v: Vertex, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+@fragment fn fragmentPropNormal(v: Vertex, @builtin(front_facing) front: bool) -> SceneFragment {
   var sampled = grassCoverageAlpha(textureSample(diffuse, baseSampler, v.uv), v.uv, diffuse, v.vegetationCoverage);
   var normal = propNormal(v, front);
   var plant = unresolvedPlant;
@@ -1012,13 +1075,15 @@ fn propNormal(v: Vertex, front: bool) -> vec3<f32> {
     let material=foliageMaterial(spec,normal,view,surfaceMaterial.alternate.w);
     if (packedVegetationTint && v.material == ${nativeBatchTintMaterial}.0) {
       surface.tint.a *= spec.r;
-      ground=GroundResponse(material.roughness,drySurface,0.,true);
+      let relief = (primary.b-${terrainAuxiliaryBlend.heightMidpoint})*surfaceMaterial.alternate.x
+        + surfaceMaterial.alternate.y;
+      ground=GroundResponse(material.roughness,drySurface,0.,true,relief,true);
     } else {plant=material;}
   }
   if (rejectsDiffuse(sampled.a, v) || rejectVegetation(v)) { discard; }
   let rasterFacingNormal = (surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.authoredTree}u
     || surfaceMaterial.flags.w == ${streetWebgpuPropNormalMode.authoredGrass}u) && dot(normal,normal)>0.0;
-  return foliageEdgeColor(shadeSurfaceWithRoom(surface, sampled, surfaceMaterial.flags.x != 0u, false, normal, true, vec4(0.0), rasterFacingNormal,plant,ground),sampled.a,v.position);
+  return sceneFragment(foliageEdgeColor(shadeSurfaceWithRoom(surface, sampled, surfaceMaterial.flags.x != 0u, false, normal, true, vec4(0.0), rasterFacingNormal,plant,ground),sampled.a,v.position));
 }
 ${streetWebgpuInstancePaletteShader}
 ${streetWebgpuRoadShader}

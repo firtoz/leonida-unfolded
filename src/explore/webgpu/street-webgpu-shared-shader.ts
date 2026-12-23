@@ -23,7 +23,7 @@ import {
 
 // Used by more than one pass. Changes need a fresh renderer.
 export const layeredPlacement = streetWebgpuLayeredPlacementAttributes;
-export const frameShader = `
+export const frameUniformShader = `
 struct Frame {
   camera: mat4x4<f32>,
   eye: vec4<f32>,
@@ -44,6 +44,8 @@ struct Frame {
   ambientSkyPrevious: array<vec4f,${streetSkyIrradiance.coefficients}>,
 }
 @group(0) @binding(0) var<uniform> frame: Frame;
+`;
+export const frameShader = `${frameUniformShader}
 @group(0) @binding(1) var<storage, read> atlasOrigins: array<vec2<f32>>;
 @group(0) @binding(2) var<storage, read> cloudMask: array<f32>;
 fn materialArrival(endMs: f32) -> f32 {

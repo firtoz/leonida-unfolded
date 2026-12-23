@@ -1,3 +1,4 @@
+import { streetSceneTargets } from "./street-webgpu-ground-contacts";
 import { StreetBufferUpdates } from "./street-webgpu-buffer-updates.hot";
 import type { StreetScenePass } from "./street-webgpu-scene-bundles.hot";
 import { bakeEnvironmentBrdf } from "./street-webgpu-environment-brdf";
@@ -161,7 +162,16 @@ export class StreetWebgpuSky {
         label,
         layout: "auto",
         vertex: { module, entryPoint: "vertexMain" },
-        fragment: { module, entryPoint: "fragmentMain", targets: [{ format: target }] },
+        fragment: {
+          module,
+          entryPoint: "fragmentMain",
+          targets:
+            variant === "screen"
+              ? streetSceneTargets({ format: target }).map((entry, index) =>
+                  index ? { ...entry, writeMask: 0 } : entry,
+                )
+              : [{ format: target }],
+        },
         primitive: { topology: "triangle-list" },
         depthStencil:
           variant === "screen"

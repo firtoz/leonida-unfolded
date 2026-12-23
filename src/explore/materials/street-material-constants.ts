@@ -597,6 +597,8 @@ export const standardBatchLayout = {
   buffers: 8,
   strength: 0x20,
   tintGain: 0x24,
+  reliefScale: 0x2c,
+  reliefBias: 0x30,
   grazing: 0x38,
   normalGain: 0x8c,
   maskAmount: 0xb4,

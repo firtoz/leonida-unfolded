@@ -335,7 +335,8 @@ fn broadGroundVisibility(point: vec3f, visibility: f32) -> f32 {
 // Min-filtering every blocker like a contact makes a distant twig
 // cast a dark streak. Return the close contact bound separately so
 // broad filtering cannot lift a pebble off the surface.
-fn groundShadowVisibility(coordinate: vec3f, normal: vec3f, visibility: f32, coverage: f32) -> vec2f {
+// Return the close bound, broader visibility and support for a local crest.
+fn groundShadowVisibility(coordinate: vec3f, normal: vec3f, visibility: f32, coverage: f32) -> vec3f {
   let x = shadows.detailX.xyz;
   let y = shadows.detailY.xyz;
   let z = shadows.detailZ.xyz;
@@ -365,7 +366,10 @@ fn groundShadowVisibility(coordinate: vec3f, normal: vec3f, visibility: f32, cov
   // A lone blocker covers only part of the footprint. Keep full contact
   // where all five plane-adjusted taps agree and filter remote shade below.
   let close = 1. - coverage * (contact / f32(tapCount)) * ${softContact.blocker.strength};
-  if (support <= 0.) { return vec2f(close,visibility); }
+  // Ease the grazing mask only where a close blocker is resolved.
+  // Distant foliage in this same footprint must still cast broad shade.
+  let crest = saturate(coverage*contact) * (1.-saturate(coverage*support));
+  if (support <= 0.) { return vec3f(close,visibility,crest); }
   let radius = clamp(${streetReflectedSun.tangent}*distanceSum/(support*texelMeters),1.,${groundFilter.maxRadiusTexels}.);
   let offsets = array(${discOffsets});
   let depth = coordinate.z-${softContact.depthBias};
@@ -378,21 +382,21 @@ fn groundShadowVisibility(coordinate: vec3f, normal: vec3f, visibility: f32, cov
   }
   // Retain the broad cascade for blockers outside the close map.
   let weight = coverage*${groundFilter.maxWeight}*smoothstep(0.,${groundFilter.fullSupport},support);
-  return vec2f(close,mix(visibility,sum/${2 * groundFilter.halfDisc.length + 1}.,weight));
+  return vec3f(close,mix(visibility,sum/${2 * groundFilter.halfDisc.length + 1}.,weight),crest);
 }
 
-fn softContactVisibility(point: vec3f, normal: vec3f, visibility: f32, depthAware: bool, ground: bool) -> f32 {
+fn softContactVisibility(point: vec3f, normal: vec3f, visibility: f32, depthAware: bool, ground: bool) -> vec2f {
   if (normal.z <= ${softContact.minimumUpNormal} || (!ground && visibility <= 0.0)
       || shadows.detailActive.x == 0.0) {
-    return visibility;
+    return vec2f(visibility,0.);
   }
   let coordinate = shadowCoordinates(vec4f(point, 1.0), shadows.detailX, shadows.detailY, shadows.detailZ);
   let coverage = nearShadowCoverage(coordinate);
-  if (coverage <= 0.0) { return visibility; }
+  if (coverage <= 0.0) { return vec2f(visibility,0.); }
   if (ground) {
     let local = groundShadowVisibility(coordinate,normal,visibility,coverage);
     let broad = broadGroundVisibility(point,local.y);
-    return min(local.x,mix(local.y,broad,coverage));
+    return vec2f(min(local.x,mix(local.y,broad,coverage)),local.z);
   }
   let size = vec2f(textureDimensions(detailShadow));
   var contact = visibility;
@@ -407,14 +411,14 @@ fn softContactVisibility(point: vec3f, normal: vec3f, visibility: f32, depthAwar
       contact = min(contact, 1.0 - (1.0 - sample)*weight);
     }
   }
-  if (!depthAware || contact <= 0.0) { return mix(visibility, contact, coverage); }
+  if (!depthAware || contact <= 0.0) { return vec2f(mix(visibility, contact, coverage),0.); }
   let xAxis = shadows.detailX.xyz;
   let yAxis = shadows.detailY.xyz;
   let zAxis = shadows.detailZ.xyz;
   let zScale = length(zAxis);
   let planeFacing = dot(normal, zAxis/zScale);
   if (abs(planeFacing) < ${softContact.blocker.minimumPlaneFacing}) {
-    return mix(visibility, contact, coverage);
+    return vec2f(mix(visibility, contact, coverage),0.);
   }
   // Measure separation from the receiver plane at each texel center.
   let gradient = vec2f(-dot(normal,xAxis)/dot(xAxis,xAxis),
@@ -439,7 +443,7 @@ fn softContactVisibility(point: vec3f, normal: vec3f, visibility: f32, depthAwar
   }
   let blockerCoverage = smoothstep(${softContact.blocker.supportStart},${softContact.blocker.supportFull},support);
   contact = min(contact, visibility*(1.0-${softContact.blocker.strength}*blockerCoverage));
-  return mix(visibility, contact, coverage);
+  return vec2f(mix(visibility, contact, coverage),0.);
 }
 `;
 

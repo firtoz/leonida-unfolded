@@ -762,7 +762,8 @@ export async function readDecalControl(pack: Pack, texture: Texture): Promise<Im
 }
 
 // Consume two freshly decoded, privately owned mip chains. Repack the
-// tint mask (A) and roughness (G) as a single linear RG8 sample.
+// tint mask (A) and roughness (G) into RG. Keep the original blue
+// channel for single-layer batches that also use signed height.
 // Validate the whole chain before recycling the mask's storage.
 export function combineBatchSurface(
   mask: StreetTextureImage,

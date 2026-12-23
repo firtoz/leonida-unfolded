@@ -34,6 +34,7 @@ import {
   terrainHeightPrefix,
   isTerrainColorChain,
   terrainNormalPrefix,
+  batchReliefPrefix,
   batchSurfacePrefix,
   layeredBatchPrefix,
   terrainParallaxControlPrefix,
@@ -582,7 +583,8 @@ export class StreetTextures {
       return batchImage(await Promise.all(batch.sources.map((source) => this.image(source, true))));
     }
     if (id.startsWith(batchSurfacePrefix)) {
-      const [maskId, specId, extra] = id.slice(batchSurfacePrefix.length).split(":");
+      const prefix = id.startsWith(batchReliefPrefix) ? batchReliefPrefix : batchSurfacePrefix;
+      const [maskId, specId, extra] = id.slice(prefix.length).split(":");
       if (!maskId || !specId || extra !== undefined) return null;
       const [packed, spec] = await Promise.all([
         this.findSourceWithAlias(maskId),

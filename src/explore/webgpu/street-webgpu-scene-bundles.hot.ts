@@ -1,3 +1,4 @@
+import { streetSceneFormats } from "./street-webgpu-scene-attachments.hot";
 import { livePipeline } from "./street-webgpu-live-bindings.hot";
 import type { StreetOpaqueSelection } from "./street-webgpu-opaque-selection.hot";
 import {
@@ -231,7 +232,10 @@ export class StreetSceneBundles implements StreetScenePass {
     readonly format: GPUTextureFormat,
     readonly usesResourceTable = false,
   ) {
-    this.descriptor = { colorFormats: [format], depthStencilFormat: streetWebgpuDepthFormat };
+    this.descriptor = {
+      colorFormats: streetSceneFormats(format),
+      depthStencilFormat: streetWebgpuDepthFormat,
+    };
     if (usesResourceTable) this.descriptor.usesResourceTable = true;
   }
 

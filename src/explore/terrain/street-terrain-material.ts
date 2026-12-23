@@ -151,6 +151,8 @@ export const materialMaskPrefix = terrainTexturePrefix + "material-mask:";
 export const materialMaskChainPrefix = terrainTexturePrefix + "material-mask-chain:";
 export const authoredDiffusePrefix = terrainTexturePrefix + "diffuse-chain:";
 export const batchSurfacePrefix = terrainTexturePrefix + "batch-surface:";
+// Only batches with authored relief need the third channel in GPU memory.
+export const batchReliefPrefix = batchSurfacePrefix + "relief:";
 export const layeredBatchPrefix = terrainTexturePrefix + "layered-batch:";
 // Preserve the archive codecs in two arrays. Each array has a single
 // sRGB colour plane. The shader decodes that sample after filtering.

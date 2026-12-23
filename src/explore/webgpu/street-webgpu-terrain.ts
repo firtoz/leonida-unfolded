@@ -308,18 +308,18 @@ function terrainFragment(batch: boolean, separateControl = false) {
   return `
 ${
   batch
-    ? `@fragment fn fragmentTerrainTable(v: Vertex, @builtin(front_facing) front: bool) -> @location(0) vec4f {
+    ? `@fragment fn fragmentTerrainTable(v: Vertex, @builtin(front_facing) front: bool) -> SceneFragment {
   if (terrainTableCullBackFaces && !front && (v.flags & ${terrainTable.vertexCullBackBit}u) != 0u) { discard; }
   let row = layeredTerrainRows[v.flags>>${terrainTable.materialShift}u];
   if (terrainRowMode(row) == ${terrainTable.ordinaryMode}u) {
     let uv = select(v.uv,clamp(v.uv,vec2(0.0),vec2(1.0)),projectedVertex(v));
-    return shadeOrdinarySurface(v,sampleLayeredTerrain(terrainTextureSlot(row,${terrainTable.projectedColor}u),baseSampler,uv));
+    return sceneFragment(shadeOrdinarySurface(v,sampleLayeredTerrain(terrainTextureSlot(row,${terrainTable.projectedColor}u),baseSampler,uv)));
   }
   if (terrainRowMode(row) == ${terrainTable.roadMode}u) {
-    return shadeRoadTable(v,row);
+    return sceneFragment(shadeRoadTable(v,row));
   }
   let road = row.material;`
-    : `@fragment fn fragmentTerrain(v: Vertex) -> @location(0) vec4<f32> {
+    : `@fragment fn fragmentTerrain(v: Vertex) -> SceneFragment {
   if (road.flags.w == ${streetWebgpuTerrainSectorPageMode.baked}.0 || road.flags.w == ${streetWebgpuTerrainSectorPageMode.relief}.0) {
     let uv = (v.world.xy - road.primary.xy) * road.primary.zw;
     var color = textureSample(roadColor0,terrainMaskSampler,uv).rgb;
@@ -335,7 +335,7 @@ ${
     let east = safeNormalize(vec3(1.0,0.0,0.0)-base*base.x);
     let north = cross(base,east);
     let normal = safeNormalize(east*detail.x+north*detail.y+base*detail.z);
-    return shadeSurface(v,vec4(color,1.0),true,true,normal,true);
+    return sceneFragment(shadeSurface(v,vec4(color,1.0),true,true,normal,true));
   }`
 }
   let projectedSpx = ${batch ? "false" : `road.terrainFlags.z == ${terrainProjection.spxProjected}.0`};
@@ -578,6 +578,13 @@ ${
     let dry=dot(roughness,weights)+sectorWeight*${streetGroundSunReflection.perceptualRoughness};
     response.resolved=true;
     response.roughness=filteredRoughness(n,dry);
+    if (parallax) {
+      let relief = (localHeights-${terrainAuxiliaryBlend.heightMidpoint})*road.staticMarch + road.staticControlChannels;
+      // Keep the same contribution as the material mix. A fifth sector
+      // layer has no local height and must fade the relief back to zero.
+      response.height = dot(weights,relief);
+      response.hasRelief = dot(weights,vec4f(1.)) > ${roadWeightDenominatorMinimum};
+    }
     // Blend alpha and transmission separately. Sector layers contribute no
     // local transmission, and this term affects only the directional light.
     response.transmission=saturate(dot(weights,packedAlpha)*dot(weights,road.staticSurface));
@@ -598,7 +605,7 @@ ${
     if (projectedSpx && dot(resolvedNormal,resolvedNormal)>0.0) {
       resolvedNormal = safeNormalize(mix(resolvedNormal,baseNormal,v.decalBlendAndPlantLight.x));
     }
-    return shadeSurfaceWithRoom(v,vec4(color,1.0),true,true,resolvedNormal,true,vec4f(0.),false,unresolvedPlant,response);
+    return sceneFragment(shadeSurfaceWithRoom(v,vec4(color,1.0),true,true,resolvedNormal,true,vec4f(0.),false,unresolvedPlant,response));
   }
   let decode = !vertexWeights && !localBlend;
   let raw0 = ${sample("roadColor0", 1, "roadSurfaceSampler", "uv0")}.rgb;
@@ -655,12 +662,13 @@ ${
     let atlas = textureSample(diffuse,baseSampler,clamp(v.atlasUvOrParallax.xy,vec2(0.0),vec2(1.0))).rgb;
     let requiresNativeDetail = v.position.w > 1.0/${spxLayout.detailFadeEndDepthMeters}.0;
     let useAtlas = (requiresNativeDetail && !spxDetailReady) || v.decalBlendAndPlantLight.x > 0.0;
+    if (useAtlas) { response.hasRelief = false; }
     let local = shadeSurfaceWithRoom(v,vec4(color,1.0),true,true,resolvedNormal,true,vec4f(0.),false,unresolvedPlant,response);
     let fallback = shadeSurface(v,vec4(atlas,1.0),true,false,vec3(0.0),false);
-    return select(local,fallback,useAtlas);
+    return sceneFragment(select(local,fallback,useAtlas));
   }`
   }
-  return shadeSurfaceWithRoom(v,vec4(color,1.0),true,true,resolvedNormal,true,vec4f(0.),false,unresolvedPlant,response);
+  return sceneFragment(shadeSurfaceWithRoom(v,vec4(color,1.0),true,true,resolvedNormal,true,vec4f(0.),false,unresolvedPlant,response));
 }
 `;
 }

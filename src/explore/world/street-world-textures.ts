@@ -25,6 +25,7 @@ import {
   roomGlassTexturePrefix,
   streetBlueNoiseId,
   terrainNormalPrefix,
+  batchReliefPrefix,
   batchSurfacePrefix,
   layeredBatchPrefix,
   terrainParallaxControlPrefix,
@@ -880,7 +881,10 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, texture.webgl);
       }
-      const packedRG = id.startsWith(terrainNormalPrefix) || id.startsWith(batchSurfacePrefix);
+      const batchRelief =
+        this.webgpuPreview && rendererReview.groundContacts && id.startsWith(batchReliefPrefix);
+      const packedRG =
+        id.startsWith(terrainNormalPrefix) || (id.startsWith(batchSurfacePrefix) && !batchRelief);
       const twoChannels = packedRG || id.startsWith(terrainHeightPrefix);
       const tint = id.startsWith(terrainTintPrefix);
       const diffuse =
@@ -985,6 +989,7 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
         this.stageNativeRoadControl(texture, id, ground, image);
       else if (
         compressed ||
+        batchRelief ||
         tint ||
         diffuse ||
         roomGlass ||

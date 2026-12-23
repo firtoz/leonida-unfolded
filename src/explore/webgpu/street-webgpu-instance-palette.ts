@@ -55,29 +55,29 @@ fn sampleInstancePalette(v:Vertex,front:bool) -> vec4<f32>{
   return sampleMaskedPalette(v,front,bitcast<f32>(instancePalette[${layout.maskScaleWord}]),bitcast<f32>(instancePalette[${layout.backBlendWord}]));
 }
 
-@fragment fn fragmentMaskedPalette(v:Vertex,@builtin(front_facing) front:bool) -> @location(0) vec4<f32>{
+@fragment fn fragmentMaskedPalette(v:Vertex,@builtin(front_facing) front:bool) -> SceneFragment{
   let sampled=sampleMaskedPalette(v,front,surfaceMaterial.alternate.x,surfaceMaterial.alternate.y);
   if(rejectsDiffuse(sampled.a,v)){discard;}
-  return shadeSurface(v,sampled,true,false,vec3(0.0),false);
+  return sceneFragment(shadeSurface(v,sampled,true,false,vec3(0.0),false));
 }
 
-@fragment fn fragmentMaskedPaletteNormal(v:Vertex,@builtin(front_facing) front:bool) -> @location(0) vec4<f32>{
+@fragment fn fragmentMaskedPaletteNormal(v:Vertex,@builtin(front_facing) front:bool) -> SceneFragment{
   let sampled=sampleMaskedPalette(v,front,surfaceMaterial.alternate.x,surfaceMaterial.alternate.y);
   let normal=propNormal(v,front);
   if(rejectsDiffuse(sampled.a,v)){discard;}
-  return shadeSurface(v,sampled,true,false,normal,true);
+  return sceneFragment(shadeSurface(v,sampled,true,false,normal,true));
 }
 
-@fragment fn fragmentInstancePalette(v:Vertex,@builtin(front_facing) front:bool) -> @location(0) vec4<f32>{
+@fragment fn fragmentInstancePalette(v:Vertex,@builtin(front_facing) front:bool) -> SceneFragment{
   let sampled=sampleInstancePalette(v,front);
   if((alphaCutout && sampled.a < ${streetDiffuseCutoutAlpha}) || rejectVegetation(v)){discard;}
-  return shadeSurface(v,sampled,true,false,vec3(0.0),false);
+  return sceneFragment(shadeSurface(v,sampled,true,false,vec3(0.0),false));
 }
 
-@fragment fn fragmentInstancePaletteNormal(v:Vertex,@builtin(front_facing) front:bool) -> @location(0) vec4<f32>{
+@fragment fn fragmentInstancePaletteNormal(v:Vertex,@builtin(front_facing) front:bool) -> SceneFragment{
   let sampled=sampleInstancePalette(v,front);
   let normal=propNormal(v,true);
   if((alphaCutout && sampled.a < ${streetDiffuseCutoutAlpha}) || rejectVegetation(v)){discard;}
-  return shadeSurface(v,sampled,true,false,normal,true);
+  return sceneFragment(shadeSurface(v,sampled,true,false,normal,true));
 }
 `;
