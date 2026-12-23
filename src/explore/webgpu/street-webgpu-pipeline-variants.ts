@@ -1,3 +1,4 @@
+import { currentDescriptor, currentVariant } from "./street-webgpu-live-shaders";
 import { streetWebgpuFramePacing } from "./street-webgpu-constants";
 import type { SkylinePipeline } from "./street-webgpu-pipeline-types";
 import {
@@ -89,13 +90,22 @@ export class StreetPipelineVariants {
       if (resident || requested || this.disposed) return resident;
       requested = true;
       if (!this.onReady) {
-        resident = this.device.createRenderPipeline(descriptor);
+        resident = this.device.createRenderPipeline(
+          import.meta.hot ? currentDescriptor(descriptor) : descriptor,
+        );
         this.descriptors.set(resident, descriptor);
         return resident;
       }
       this.pending.push(async () => {
         try {
-          const result = await this.device.createRenderPipelineAsync(descriptor);
+          // A shader may change while this variant is compiling. Register
+          // only a pipeline for the revision still in use.
+          let result: GPURenderPipeline;
+          let source: GPURenderPipelineDescriptor;
+          do {
+            source = import.meta.hot ? currentDescriptor(descriptor) : descriptor;
+            result = await this.device.createRenderPipelineAsync(source);
+          } while (import.meta.hot && !this.disposed && !currentVariant(descriptor, source));
           if (this.disposed) return;
           this.descriptors.set(result, descriptor);
           resident = result;

@@ -37,6 +37,40 @@ import {
   selectPlantLevels,
 } from "./street-plant-levels.hot";
 
+// The curb extractor retains narrow horizontal tops only. A sloping
+// terrain face can also hide the sun from a second, front-lit face.
+// Use the resident, opaque relief surfaces in the same small depth map.
+// Stored bounds are already relative to the renderer's current origin.
+export function appendTerrainReliefCasters(
+  casters: StreetWebgpuShadowCaster[],
+  chunk: Chunk,
+  eye: StreetStreamView["eye"],
+) {
+  const { mesh, spanBounds } = chunk;
+  const spans = mesh.appearance?.spans;
+  if (!spans) return;
+  let last: StreetWebgpuShadowCaster | undefined;
+  for (let i = 0; i < spans.length; i++) {
+    const { first, count, terrain, overlay, cutout, water, noDecalColor } = spans[i];
+    if (
+      !count ||
+      overlay ||
+      cutout ||
+      water ||
+      noDecalColor ||
+      !(terrain?.parallax || terrain?.projectedDetail)
+    )
+      continue;
+    const bounds = spanBounds?.[i];
+    if (bounds && streetDistance(bounds, eye) > streetTerrainLipShadow.radiusMeters ** 2) continue;
+    if (last && last.first + last.count === first) last.count += count;
+    else {
+      last = { mesh, first, count, mask: null, range: 0 };
+      casters.push(last);
+    }
+  }
+}
+
 export interface StreetWorldShadowsHotMethods {
   setShadowSampling(
     near: StreetShadowSample | undefined,
@@ -196,12 +230,16 @@ export const streetWorldShadowsHot: StreetWorldShadowsHotMethods & ThisType<Stre
     const plantProjection = native ? plantProjectionScale(native.camera.fov) : 1;
     if (native?.target.detail && preview?.usesTerrainLipShadows) {
       const casters: StreetWebgpuShadowCaster[] = [];
-      for (const { mesh, bounds } of this.cache.keys()) {
+      for (const chunk of this.cache.keys()) {
+        const { mesh, bounds } = chunk;
         if (mesh.kind !== "terrain" || !mesh.id.endsWith(":detail")) continue;
         const [x, y] = native.eye;
         const dx = Math.max(bounds[0] - x, x - bounds[3], 0);
         const dy = Math.max(bounds[1] - y, y - bounds[4], 0);
         if (dx * dx + dy * dy > streetTerrainLipShadow.radiusMeters ** 2) continue;
+        if (!mesh.instances && !mesh.overview && !mesh.visualOnly && preview.geometry.has(mesh)) {
+          appendTerrainReliefCasters(casters, chunk, native.eye);
+        }
         let pairs =
           !mesh.instances &&
           !preview.inspection?.active &&

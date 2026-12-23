@@ -1,3 +1,4 @@
+import { streetNearPlane, validStreetNearPlane } from "../world/street-grid";
 import { conditionRanges, type StreetConditions } from "../lighting/street-conditions";
 import {
   type StreetEntry,
@@ -72,6 +73,8 @@ export function streetLink(query: URLSearchParams) {
   const clouds = query.has("clouds") ? Number(query.get("clouds")) : undefined;
   if (query.has("time") && !time) return;
   if (clouds !== undefined && (!Number.isInteger(clouds) || clouds < 0 || clouds > 100)) return;
+  const nearPlane = query.has("near") ? Number(query.get("near")) : streetNearPlane;
+  if (!validStreetNearPlane(nearPlane)) return;
   const speedText = query.get("speed");
   const speed = speedText === null ? undefined : Number(speedText);
   if (speed !== undefined && !(speed > 0 && Number.isFinite(speed))) return;
@@ -109,6 +112,7 @@ export function streetLink(query: URLSearchParams) {
       : undefined;
   if (aa && quality?.antialiasing !== aa) return;
   return {
+    nearPlane,
     destination: {
       ...destination,
       cloudOffsetKm: offset ? ([offset[0], offset[1]] as const) : undefined,
@@ -155,6 +159,7 @@ export function formatStreetLink(
     entry?: StreetEntry;
     flying: boolean;
     speed?: number;
+    nearPlane?: number;
     renderer: StreetRendererPreference;
     quality: StreetWebgpuQualityPreference;
     minute: number;
@@ -196,6 +201,8 @@ export function formatStreetLink(
   if (conditions?.exposure !== undefined) q.set("exposure", String(conditions.exposure));
   if (!options.lighting) q.set("lighting", "0");
   q.set("flight", String(Number(options.flying)));
+  if (options.nearPlane !== undefined && options.nearPlane !== streetNearPlane)
+    q.set("near", String(options.nearPlane));
   if (options.speed !== undefined) q.set("speed", String(Number(options.speed.toFixed(3))));
   q.set("skipExploreControls", "1");
   if (entry?.cloudOffsetKm) q.set("cloudOffsetKm", entry.cloudOffsetKm.join(","));

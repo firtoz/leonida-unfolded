@@ -34,6 +34,7 @@ export function waterReflectionCandidates(
     view.aspect === camera.aspect &&
     view.fov === camera.fov &&
     view.roll === camera.roll &&
+    view.nearPlane === camera.nearPlane &&
     view.farPlane === camera.farPlane &&
     view.eye.every((value, i) => value === camera.eye[i])
   )

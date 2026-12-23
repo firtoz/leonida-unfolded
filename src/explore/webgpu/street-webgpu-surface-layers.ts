@@ -1,4 +1,8 @@
-import { terrainDecalLayout } from "../materials/street-material-constants";
+import { batchDetail, batchMasks } from "../terrain/street-terrain-material";
+import {
+  terrainDecalLayout,
+  layeredBatchLayout as batch,
+} from "../materials/street-material-constants";
 import { streetWebgpuVertexFlags } from "./street-webgpu-constants";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import {
@@ -35,6 +39,40 @@ export type StreetWebgpuStaticInputs = {
 };
 
 export const streetWebgpuSurfaceLayersShader = `
+struct LayeredBatchSurface {
+  base: vec3f,
+  normal: vec3f,
+  roughness: f32,
+}
+fn layeredBatchSurface(v: Vertex, base: vec3f, normal: vec3f, tint: f32) -> LayeredBatchSurface {
+  let uv = v.layerUvs.xy;
+  let spec = textureSample(detailNormal, detailNormalSampler, v.uv, ${batchDetail.spec}).g;
+  let control = textureSample(detailNormal, detailNormalSampler, uv, ${batchDetail.control}).b;
+  let coating = textureSample(detailNormal, detailNormalSampler, uv, ${batchDetail.color});
+  let layer = textureSample(detailNormal, detailNormalSampler, uv, ${batchDetail.coatingNormal});
+  let coatSpec = textureSample(detailNormal, detailNormalSampler, uv, ${batchDetail.coatingSpec}).g;
+  let coatTint = textureSample(plantSpec, detailNormalSampler, uv, ${batchMasks.coatingTint}).a;
+  let dirt = textureSample(plantSpec, detailNormalSampler, uv, ${batchMasks.color});
+  // A full placement byte selects the control channel's default (zero).
+  // The separate gain after the curve still reaches full coverage.
+  let placement = unpack4x8unorm(v.flags).yz;
+  let channel = select(placement.x, 0., placement.x >= 1.);
+  let raw = saturate(v.layerUvs.z * (1. + control * channel));
+  let curve = mix(${1 / (batch.layerPower * batch.layerPower)}, 1., raw);
+  let coverage = saturate(placement.x * ${batch.placementScale}.);
+  let weight = saturate(raw / max(${streetLayeredWeightFloor}, curve)) * coverage * coating.a;
+  let diffuse = mix(linearColor(base),linearColor(coating.rgb),weight);
+  let color = dot(diffuse,vec3f(.2125,.7154,.0721))*v.tint.rgb;
+  let stained = mix(diffuse,color,saturate(v.tint.a*mix(tint,coatTint,weight)));
+  let gain = select(placement.y, ${batch.dirtGain}, placement.y >= 1.);
+  let opacity = saturate((dirt.a+gain-1.)*${batch.dirtContrast}.);
+  let xy = 2.*layer.rg-1.;
+  let mapped = vec3f(xy,sqrt(max(.0001,1.-dot(xy,xy))));
+  let second = roadNormalInWorld(mapped,v.roadTangent,surfaceNormalOf(v));
+  return LayeredBatchSurface(mix(stained,linearColor(dirt.rgb),opacity),
+    safeNormalize(mix(normal,second,weight)),mix(spec,coatSpec,weight));
+}
+
 fn marchStaticHeight(mask: texture_2d<f32>, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>,
     direction: vec2<f32>, steps: f32, travel: f32, start: f32) -> vec2<f32> {
   var previousRay = 1.0;
@@ -88,13 +126,13 @@ fn pavementDirtShift(primary: vec2<f32>, secondary: vec2<f32>, weight: f32, gree
   return mix(primary,secondary,max(0.0,weight-green));
 }
 
-@fragment fn fragmentStaticLayers(v: Vertex) -> @location(0) vec4<f32> {
+@fragment fn fragmentStaticLayers(v: Vertex) -> SceneFragment {
   if (road.staticFlags.w==${streetStaticLayerMode.terrainLodDiffuse}.0) {
     // Ground atlases use unorm views, with the authored colors still encoded as sRGB.
     let primary=textureSample(roadMask,roadSurfaceSampler,v.uv).rgb;
     let secondary=textureSample(roadColor0,roadSurfaceSampler,v.layerUvs.zw).rgb;
     let color=srgbColor(mix(linearColor(primary),linearColor(secondary),v.decalBlendAndPlantLight.x));
-    return shadeSurface(v,vec4(color,1.0),true,false,vec3(0.0),false);
+    return sceneFragment(shadeSurface(v,vec4(color,1.0),true,false,vec3(0.0),false));
   }
   var uv0=v.uv;
   var uv1=select(v.layerUvs.zw,v.uv,road.staticSurface.z==${streetStaticDirtMode.direct}.0);
@@ -165,10 +203,10 @@ fn pavementDirtShift(primary: vec2<f32>, secondary: vec2<f32>, weight: f32, gree
     let overlay=select(2.0*faded*dirt.rgb,1.0-2.0*(1.0-faded)*(1.0-dirt.rgb),dirt.rgb>vec3(.5));
     color=mix(color,select(overlay,dirt.rgb,direct),v.bitangentAndOpacity.w*dirt.a);
   }
-  return shadeSurface(v,vec4(srgbColor(color),1.0),true,true,normal,false);
+  return sceneFragment(shadeSurface(v,vec4(srgbColor(color),1.0),true,true,normal,false));
 }
 
-@fragment fn fragmentLayeredDecal(v: Vertex, @builtin(front_facing) facing: bool) -> @location(0) vec4<f32> {
+@fragment fn fragmentLayeredDecal(v: Vertex, @builtin(front_facing) facing: bool) -> SceneFragment {
   // The ground overlay owns a single diffuse layer. Its packed map holds
   // roughness, relief and palette weight. None of them is a second albedo.
   if (road.primary.z > 0.) {
@@ -195,10 +233,10 @@ fn pavementDirtShift(primary: vec2<f32>, secondary: vec2<f32>, weight: f32, gree
     let weights = vec2f(height * alpha, (1. - height) * (1. - alpha));
     let raised = pow(weights / max(weights.x, weights.y), vec2f(road.primary.z));
     let coverage = road.primary.w * layer.a * raised.x / (raised.x + raised.y);
-    let material = GroundResponse(roughness, drySurface, 0., true);
+    let material = GroundResponse(roughness, drySurface, 0., true, 0., false);
     let result = shadeSurfaceWithRoom(v, vec4f(srgbColor(color), 1.), true, true,
       normal, true, vec4f(0.), true, unresolvedPlant, material);
-    return vec4f(result.rgb, coverage);
+    return sceneFragment(vec4f(result.rgb, coverage));
   }
   let retro=road.decalFlags.x>0.0;
   let palette=road.decalFlags.w!=0.0;
@@ -223,6 +261,6 @@ fn pavementDirtShift(primary: vec2<f32>, secondary: vec2<f32>, weight: f32, gree
   let opacity=select(mix(primary.a,secondary.a,weight),secondary.a*weight,secondaryOnly);
   let shaded=shadeSurface(v,vec4(srgbColor(color),opacity),true,true,vec3(0.0),false);
   if(frontOnlyDecal && facing == ((v.flags & ${streetWebgpuVertexFlags.mirrored}u) != 0u)){discard;}
-  return shaded;
+  return sceneFragment(shaded);
 }
 `;

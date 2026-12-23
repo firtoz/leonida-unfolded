@@ -79,6 +79,7 @@ export class StreetWebgpuTextureFeedback {
       previous.fov === camera.fov &&
       previous.aspect === camera.aspect &&
       previous.pixelHeight === camera.pixelHeight &&
+      previous.nearPlane === camera.nearPlane &&
       previous.farPlane === camera.farPlane &&
       Math.abs(previous.pitch - camera.pitch) <= immediateTurnRadians &&
       Math.cos(previous.yaw - camera.yaw) >= Math.cos(immediateTurnRadians);

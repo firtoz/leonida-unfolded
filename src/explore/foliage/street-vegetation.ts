@@ -69,8 +69,11 @@ export const grassDrawRadius = 30,
 export const nativePaletteMaterial = 81;
 export const nativeRegionTintMaterial = 84;
 export const nativePackedTintMaterial = 82;
+export const nativeBatchTintMaterial = 90;
+export const nativeLayeredBatchMaterial = 91;
 export const nativePackedTintInstanceTag = 2;
 export const nativeRegionTintInstanceTag = 3;
+export const nativeBatchTintInstanceTag = 4;
 export const vegetationUpdateSize = 16;
 export const grassQueryRadius = grassDrawRadius + vegetationUpdateSize;
 export const canopyQueryRadius = canopyDrawRadius + vegetationUpdateSize;
@@ -1196,11 +1199,32 @@ export async function placeVegetation(
       );
     } else if (!grass && mesh.instanceBaseColor) {
       const color = offset + nativeWoodyInstanceLayout.regionTintRgbOffsetBytes;
+      let tag = nativeRegionTintInstanceTag;
+      if (mesh.instanceBaseColor === "batch" || mesh.instanceBaseColor === "layeredBatch") {
+        // With the high bit clear the low bits select a variant and
+        // the shader exports full strength. Otherwise they store UNORM7.
+        const layout = nativeWoodyInstanceLayout;
+        const control = data.getUint8(offset + layout.batchTintControlOffsetBytes);
+        const strength =
+          control & layout.batchStrengthFlag
+            ? control & layout.batchStrengthMask
+            : layout.batchStrengthMask;
+        // Three bytes fit exactly in the existing f32 lane. Mark the
+        // low byte as UNORM7 so other spans can distinguish the word
+        // from their usual small tags even if both layer bytes are zero.
+        tag =
+          mesh.instanceBaseColor === "layeredBatch"
+            ? layout.batchStrengthFlag |
+              strength |
+              (data.getUint8(offset + layout.layerWeightOffsetBytes) << layout.layerWeightShift) |
+              (data.getUint8(offset + layout.layerDirtOffsetBytes) << layout.layerDirtShift)
+            : nativeBatchTintInstanceTag + strength / layout.batchStrengthMask;
+      }
       group.poses.push(
         data.getUint8(color) / 255,
         data.getUint8(color + 1) / 255,
         data.getUint8(color + 2) / 255,
-        nativeRegionTintInstanceTag,
+        tag,
       );
     } else group.poses.push(1, 1, 1, fadeOffset ?? 1);
     group.ids.push(id + ":" + i);

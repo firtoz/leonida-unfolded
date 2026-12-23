@@ -25,6 +25,9 @@ import {
   roomGlassTexturePrefix,
   streetBlueNoiseId,
   terrainNormalPrefix,
+  batchReliefPrefix,
+  batchSurfacePrefix,
+  layeredBatchPrefix,
   terrainParallaxControlPrefix,
   terrainChannels,
   terrainSurfaceMip,
@@ -790,6 +793,7 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
         !image &&
         this.usesNativeRenderer &&
         (recordedSlice !== undefined ||
+          id.startsWith(layeredBatchPrefix) ||
           id.startsWith(terrainNormalPrefix) ||
           (expandColor && id.startsWith(terrainColorPrefix)) ||
           id.startsWith(terrainHeightPrefix));
@@ -877,8 +881,11 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
         gl.activeTexture(gl.TEXTURE1);
         gl.bindTexture(gl.TEXTURE_2D, texture.webgl);
       }
-      const normal = id.startsWith(terrainNormalPrefix);
-      const twoChannels = normal || id.startsWith(terrainHeightPrefix);
+      const batchRelief =
+        this.webgpuPreview && rendererReview.groundContacts && id.startsWith(batchReliefPrefix);
+      const packedRG =
+        id.startsWith(terrainNormalPrefix) || (id.startsWith(batchSurfacePrefix) && !batchRelief);
+      const twoChannels = packedRG || id.startsWith(terrainHeightPrefix);
       const tint = id.startsWith(terrainTintPrefix);
       const diffuse =
         id.startsWith(terrainTexturePrefix + "diffuse:") ||
@@ -892,9 +899,9 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
       const uploadLevel = (level: number, { width, height, rgba }: StreetTextureImage) => {
         if (twoChannels) {
           const packed =
-            nativePacked && !normal
+            nativePacked && !packedRG
               ? terrainSurfaceMip({ width, height, rgba })
-              : terrainChannels({ width, height, rgba }, normal ? 0 : 2);
+              : terrainChannels({ width, height, rgba }, packedRG ? 0 : 2);
           if (legacy)
             gl.texImage2D(
               gl.TEXTURE_2D,
@@ -905,7 +912,7 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
               0,
               gl.RG,
               gl.UNSIGNED_BYTE,
-              nativePacked && !normal
+              nativePacked && !packedRG
                 ? terrainChannels({ width, height, rgba }, 2).channels
                 : packed.channels,
             );
@@ -943,7 +950,7 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
           else gl.generateMipmap(gl.TEXTURE_2D);
         }
         for (const [level, mip] of mips.entries()) uploadLevel(level + 1, mip);
-        const pixelBytes = normal || (twoChannels && !nativePacked) ? 2 : 4;
+        const pixelBytes = packedRG || (twoChannels && !nativePacked) ? 2 : 4;
         bytes = authoredChain
           ? mips.reduce((size, mip) => size + mip.width * mip.height, image.width * image.height) *
             pixelBytes
@@ -975,13 +982,14 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
           id,
           ground,
           kind: "terrainRG",
-          channel: normal ? 0 : 2,
+          channel: packedRG ? 0 : 2,
         });
         this.webgpuPreview?.installRoadHeight(texture, nativePacked, !authoredChain, id);
       } else if (id.startsWith(terrainParallaxControlPrefix))
         this.stageNativeRoadControl(texture, id, ground, image);
       else if (
         compressed ||
+        batchRelief ||
         tint ||
         diffuse ||
         roomGlass ||
@@ -991,6 +999,7 @@ export const streetWorldTextures: StreetWorldTexturesMethods & ThisType<StreetWo
         id.startsWith(detailAtlasSlicePrefix) ||
         id.startsWith(materialMaskChainPrefix) ||
         id.startsWith(materialMaskPrefix) ||
+        id.startsWith(layeredBatchPrefix) ||
         id.startsWith(terrainTexturePrefix + "layer-control:")
       )
         this.stageNativeColor(

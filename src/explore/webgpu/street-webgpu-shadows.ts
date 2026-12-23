@@ -53,6 +53,7 @@ import {
 import {
   streetWebgpuPropTangentStrideBytes,
   streetWebgpuVertexLayout,
+  streetReflectedSun,
 } from "./street-webgpu-constants";
 
 const shadowFormat = "depth24plus";
@@ -271,15 +272,132 @@ fn ${map}ShadowVisibility(point: vec3f, normal: vec3f, incidence: f32, underlyin
 `;
 };
 
+const groundFilter = softContact.groundFilter;
+const farFilter = groundFilter.far;
+const discOffsets = groundFilter.halfDisc.map(([a, b]) => `vec2f(${a},${b})`).join(", ");
 export const streetWebgpuSoftContactShadowShader = `
-fn softContactVisibility(point: vec3f, normal: vec3f, visibility: f32, depthAware: bool) -> f32 {
-  if (normal.z <= ${softContact.minimumUpNormal} || visibility <= 0.0
+// The local depth map can miss an entire crown. Probe the wider map
+// separately so its penumbra can extend beyond the hard shadow. Ignore
+// nearby receivers here. They are handled by the high-resolution pass.
+fn canopyVisibility(uv: vec3f, layer: i32, x: vec3f, z: vec3f, visibility: f32) -> f32 {
+  let coverage = nearShadowCoverage(uv);
+  if (coverage <= 0.) { return visibility; }
+  let size = vec2f(textureDimensions(nearShadow));
+  let depthMeters = 2./length(z);
+  let spread = .5*length(x)*${streetReflectedSun.tangent};
+  let border = shadowBorder(uv) - .5/size.x;
+  let search = min(border, spread*${farFilter.searchMeters}.);
+  let offsets = array(${discOffsets});
+  // Center and opposite pairs on the two outer axes of the disc.
+  var support = 0.;
+  var distanceSum = 0.;
+  for (var i = 0; i < 5; i++) {
+    let delta = offsets[i%2]*select(1.,-1.,i>=2);
+    let p = uv.xy + select(delta,vec2f(0.),i==4)*search;
+    let gap = (uv.z - textureLoad(nearShadow,vec2i(p*size),layer,0))*depthMeters;
+    let far = smoothstep(${farFilter.separationStartMeters},${farFilter.separationFullMeters},gap);
+    support += far;
+    distanceSum += gap*far;
+  }
+  if (support <= 0.) { return visibility; }
+  let separation = distanceSum/support;
+  let canopy = smoothstep(${farFilter.canopyStartMeters}.,${farFilter.canopyFullMeters}.,separation);
+  // Allow for the coarse texel footprint when the projected disc is small.
+  let disc = spread*separation*mix(${farFilter.branchRadiusScale},1.,canopy);
+  let radius = clamp(disc, .5/size.x, min(border,${farFilter.maximumRadiusTexels}./size.x));
+  let threshold = max(${farFilter.separationStartMeters},separation*${farFilter.relativeDepthThreshold});
+  let depth = uv.z-threshold/depthMeters;
+  var sum = textureSampleCompareLevel(nearShadow,shadowSampler,uv.xy,layer,depth);
+  for (var i = 0; i < ${groundFilter.halfDisc.length}; i++) {
+    let d = offsets[i]*radius;
+    sum += textureSampleCompareLevel(nearShadow,shadowSampler,uv.xy+d,layer,depth)
+         + textureSampleCompareLevel(nearShadow,shadowSampler,uv.xy-d,layer,depth);
+  }
+  // Soften a branch at its projected radius. At larger separations
+  // approximate two overlapping layers and preserve existing occlusion.
+  let transmission = sum/${2 * groundFilter.halfDisc.length + 1}.;
+  let shade = mix(transmission,min(visibility,transmission*transmission),canopy);
+  return mix(visibility, shade, coverage*smoothstep(0.,1.,support));
+}
+
+fn broadGroundVisibility(point: vec3f, visibility: f32) -> f32 {
+  if (shadows.flags.x <= 0.) { return visibility; }
+  let layer = i32(shadows.flags.y);
+  let p = vec4f(point,1.);
+  let current = shadowCoordinates(p,shadows.nearX,shadows.nearY,shadows.nearZ);
+  let now = canopyVisibility(current,layer,shadows.nearX.xyz,shadows.nearZ.xyz,visibility);
+  if (shadows.flags.z <= 0.) { return now; }
+  let previous = shadowCoordinates(p,shadows.previousX,shadows.previousY,shadows.previousZ);
+  let prior = canopyVisibility(previous,1-layer,shadows.previousX.xyz,shadows.previousZ.xyz,visibility);
+  return mix(now,prior,smoothstep(0.,1.,shadows.flags.z));
+}
+
+// Min-filtering every blocker like a contact makes a distant twig
+// cast a dark streak. Return the close contact bound separately so
+// broad filtering cannot lift a pebble off the surface.
+// Return the close bound, broader visibility and support for a local crest.
+fn groundShadowVisibility(coordinate: vec3f, normal: vec3f, visibility: f32, coverage: f32) -> vec3f {
+  let x = shadows.detailX.xyz;
+  let y = shadows.detailY.xyz;
+  let z = shadows.detailZ.xyz;
+  let size = vec2f(textureDimensions(detailShadow));
+  let zScale = length(z);
+  let texelMeters = 2.0/(length(x)*size.x);
+  let facing = dot(normal,z)/zScale;
+  let plane = select(-1.,1.,facing>=0.) * max(abs(facing),${softContact.blocker.minimumPlaneFacing});
+  let gradient = vec2f(-dot(normal,x)/dot(x,x),dot(normal,y)/dot(y,y))*zScale/plane;
+  let center = vec2i(coordinate.xy*size);
+  const tapCount = 5;
+  const directions = array<vec2i,tapCount>(vec2i(0),vec2i(1,0),vec2i(-1,0),vec2i(0,1),vec2i(0,-1));
+  var support = 0.;
+  var distanceSum = 0.;
+  var contact = 0.;
+  for (var i = 0; i < tapCount; i++) {
+    let texel = center + directions[i]*${softContact.radiusTexels};
+    let offset = vec2f(texel)+.5-coordinate.xy*size;
+    let receiver = coordinate.z + dot(gradient,offset/size);
+    let gap = 2.*(receiver-textureLoad(detailShadow,texel,0))/zScale;
+    let far = smoothstep(${softContact.blocker.fadeStartMeters},${softContact.blocker.fadeEndMeters},gap);
+    support += far;
+    distanceSum += gap*far;
+    let near = smoothstep(${softContact.blocker.separationStartMeters},${softContact.blocker.separationFullMeters},gap);
+    contact += near * (1. - far);
+  }
+  // A lone blocker covers only part of the footprint. Keep full contact
+  // where all five plane-adjusted taps agree and filter remote shade below.
+  let close = 1. - coverage * (contact / f32(tapCount)) * ${softContact.blocker.strength};
+  // Ease the grazing mask only where a close blocker is resolved.
+  // Distant foliage in this same footprint must still cast broad shade.
+  let crest = saturate(coverage*contact) * (1.-saturate(coverage*support));
+  if (support <= 0.) { return vec3f(close,visibility,crest); }
+  let radius = clamp(${streetReflectedSun.tangent}*distanceSum/(support*texelMeters),1.,${groundFilter.maxRadiusTexels}.);
+  let offsets = array(${discOffsets});
+  let depth = coordinate.z-${softContact.depthBias};
+  var sum = textureSampleCompareLevel(detailShadow,shadowSampler,coordinate.xy,depth);
+  for (var i = 0; i < ${groundFilter.halfDisc.length}; i++) {
+    let offset = offsets[i]*radius/size;
+    let shift = dot(gradient,offset);
+    sum += textureSampleCompareLevel(detailShadow,shadowSampler,coordinate.xy+offset,depth+shift)
+         + textureSampleCompareLevel(detailShadow,shadowSampler,coordinate.xy-offset,depth-shift);
+  }
+  // Retain the broad cascade for blockers outside the close map.
+  let weight = coverage*${groundFilter.maxWeight}*smoothstep(0.,${groundFilter.fullSupport},support);
+  return vec3f(close,mix(visibility,sum/${2 * groundFilter.halfDisc.length + 1}.,weight),crest);
+}
+
+fn softContactVisibility(point: vec3f, normal: vec3f, visibility: f32, depthAware: bool, ground: bool) -> vec2f {
+  if (normal.z <= ${softContact.minimumUpNormal} || (!ground && visibility <= 0.0)
       || shadows.detailActive.x == 0.0) {
-    return visibility;
+    return vec2f(visibility,0.);
   }
   let coordinate = shadowCoordinates(vec4f(point, 1.0), shadows.detailX, shadows.detailY, shadows.detailZ);
   let coverage = nearShadowCoverage(coordinate);
-  if (coverage <= 0.0) { return visibility; }
+  if (coverage <= 0.0) { return vec2f(visibility,0.); }
+  if (ground) {
+    let local = groundShadowVisibility(coordinate,normal,visibility,coverage);
+    let broad = broadGroundVisibility(point,local.y);
+    return vec2f(min(local.x,mix(local.y,broad,coverage)),local.z);
+  }
   let size = vec2f(textureDimensions(detailShadow));
   var contact = visibility;
   for (var y = -${softContact.radiusTexels}; y <= ${softContact.radiusTexels}; y++) {
@@ -293,14 +411,14 @@ fn softContactVisibility(point: vec3f, normal: vec3f, visibility: f32, depthAwar
       contact = min(contact, 1.0 - (1.0 - sample)*weight);
     }
   }
-  if (!depthAware || contact <= 0.0) { return mix(visibility, contact, coverage); }
+  if (!depthAware || contact <= 0.0) { return vec2f(mix(visibility, contact, coverage),0.); }
   let xAxis = shadows.detailX.xyz;
   let yAxis = shadows.detailY.xyz;
   let zAxis = shadows.detailZ.xyz;
   let zScale = length(zAxis);
   let planeFacing = dot(normal, zAxis/zScale);
   if (abs(planeFacing) < ${softContact.blocker.minimumPlaneFacing}) {
-    return mix(visibility, contact, coverage);
+    return vec2f(mix(visibility, contact, coverage),0.);
   }
   // Measure separation from the receiver plane at each texel center.
   let gradient = vec2f(-dot(normal,xAxis)/dot(xAxis,xAxis),
@@ -325,7 +443,7 @@ fn softContactVisibility(point: vec3f, normal: vec3f, visibility: f32, depthAwar
   }
   let blockerCoverage = smoothstep(${softContact.blocker.supportStart},${softContact.blocker.supportFull},support);
   contact = min(contact, visibility*(1.0-${softContact.blocker.strength}*blockerCoverage));
-  return mix(visibility, contact, coverage);
+  return vec2f(mix(visibility, contact, coverage),0.);
 }
 `;
 

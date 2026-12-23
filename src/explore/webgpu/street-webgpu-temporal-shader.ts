@@ -1,5 +1,4 @@
 import { streetWebgpuTemporal as settings } from "./street-webgpu-constants";
-import { streetNearPlane } from "../world/street-grid";
 import { waterStencil } from "../world/street-stencil-constants";
 
 const filter = settings.reconstruction;
@@ -12,6 +11,7 @@ struct Camera {
   displacement: vec3f,
   depthOffset: f32,
   weight: f32,
+  nearPlane: f32,
   jitter: vec2f,
 }
 @group(0) @binding(0) var scene: texture_2d<f32>;
@@ -109,7 +109,7 @@ struct Result {
   let rgb = textureLoad(scene,p,0).rgb;
   let upper = vec2i(size)-1;
   let z = foregroundDepth(p,upper);
-  let meters = min(${settings.maxHistoryMeters}.0, ${streetNearPlane} / (camera.depthOffset + z));
+  let meters = min(${settings.maxHistoryMeters}.0, camera.nearPlane / (camera.depthOffset + z));
 
   // Output pixels are centered. Only the incoming raster sample is jittered.
   // Reproject relative to the previous eye to avoid large world coordinates.

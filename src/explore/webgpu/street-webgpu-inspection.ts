@@ -48,6 +48,7 @@ export interface StreetWebgpuInspectionMethods {
     range: number,
     depth: readonly [number, number],
     meshes: readonly StreetMeshMapItem[],
+    nearPlane?: number,
   ): void;
   recordMeshDebugDraw(mesh: StreetChunk, draw: StreetMeshDebugDraw): void;
   readonly submittedMeshes: Map<StreetChunk, StreetMeshDebugDraw[]> | undefined;
@@ -90,7 +91,7 @@ export const streetWebgpuInspection: StreetWebgpuInspectionMethods & ThisType<St
           if (!original || !fragment) return;
           const targets = Array.from(fragment.targets);
           const target = targets[0];
-          if (targets.length !== 1 || target?.blend !== decalBlend) return;
+          if (target?.blend !== decalBlend) return;
           return {
             ...original,
             label: "Explore blended priority tint",
@@ -105,6 +106,7 @@ export const streetWebgpuInspection: StreetWebgpuInspectionMethods & ThisType<St
                     alpha: decalBlend.alpha,
                   },
                 },
+                ...targets.slice(1),
               ],
             },
           };
@@ -209,13 +211,22 @@ export const streetWebgpuInspection: StreetWebgpuInspectionMethods & ThisType<St
       range: number,
       depth: readonly [number, number],
       meshes: readonly StreetMeshMapItem[],
+      nearPlane?: number,
     ) {
       if (this.disposed || !this.meshDebugDraws || !this.depth) return;
       if (this.meshMap?.canvas !== canvas) {
         this.meshMap?.dispose();
         this.meshMap = new StreetWebgpuMeshMap(this.device, canvas, this.camera, this.sampler);
       }
-      this.meshMap.paint(eye, range, depth, this.depth, meshes, (mesh) => this.geometry.get(mesh));
+      this.meshMap.paint(
+        eye,
+        range,
+        depth,
+        this.depth,
+        meshes,
+        (mesh) => this.geometry.get(mesh),
+        nearPlane,
+      );
     },
 
     recordMeshDebugDraw(mesh: StreetChunk, draw: StreetMeshDebugDraw) {

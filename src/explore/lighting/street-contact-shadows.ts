@@ -16,12 +16,13 @@ const depthLookup = `
 uniform highp sampler2D sceneDepth;
 uniform vec2 screenSize;
 uniform float inverseFarPlane;
+uniform float nearPlane;
 ivec2 depthPixel(vec2 p){
   return ivec2(clamp(p*screenSize,vec2(0.0),screenSize-1.0));
 }
 float depthAtPixel(ivec2 pixel){
   float raw=texelFetch(sceneDepth,pixel,0).r;
-  return ${streetNearPlane}/(1.0-raw+${streetNearPlane}*inverseFarPlane);
+  return nearPlane/(1.0-raw+nearPlane*inverseFarPlane);
 }
 float depthAt(vec2 p){
   return depthAtPixel(depthPixel(p));
@@ -92,7 +93,7 @@ void main(){
   for(int i=1;i<=${streetContactShadow.rayStepCount};i++){
     float fraction=float(i)/${streetContactShadow.rayStepCount}.0;
     vec3 probe=start+sun*(fraction*contact.x);
-    if(probe.z<=${streetNearPlane})break;
+    if(probe.z<=nearPlane)break;
     vec2 p=probe.xy/probe.z*projection*.5+.5;
     if(any(lessThanEqual(p,vec2(0.0)))||any(greaterThanEqual(p,vec2(1.0))))break;
     float occluder=depthAt(p),separation=probe.z-occluder;
@@ -182,6 +183,7 @@ export class StreetContactShadows {
     } = frame;
     const key = [
       ...camera.eye,
+      camera.nearPlane ?? streetNearPlane,
       ...projection,
       inverseFar,
       screenWidth,
@@ -219,6 +221,7 @@ export class StreetContactShadows {
       gl.uniform2f(location("contact"), ...contact);
       gl.uniform1i(location("ambientEnabled"), Number(ambient));
       gl.uniform1f(location("inverseFarPlane"), inverseFar);
+      gl.uniform1f(location("nearPlane"), camera.nearPlane ?? streetNearPlane);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, screenWidth, screenHeight);
@@ -242,6 +245,7 @@ export class StreetContactShadows {
       gl.uniform2f(mix("screenSize"), screenWidth, screenHeight);
       gl.uniform2f(mix("maskSize"), width, height);
       gl.uniform1f(mix("inverseFarPlane"), inverseFar);
+      gl.uniform1f(mix("nearPlane"), camera.nearPlane ?? streetNearPlane);
     }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     gl.disable(gl.BLEND);

@@ -1,3 +1,5 @@
+import type { StreetGroundContacts } from "./street-webgpu-scene-attachments.hot";
+import { createStreetGroundContacts } from "./street-webgpu-ground-contacts";
 import { streetContactShadowFrame } from "../lighting/street-contact-shadow-frame";
 import { streetNearPlane } from "../world/street-grid";
 import { rendererReview } from "../inspection/street-renderer-review";
@@ -23,6 +25,7 @@ struct Parameters {
   strength: f32,
   contact: vec2<f32>,
   lowHeight: f32,
+  nearPlane: f32,
   surfaceUp: vec4f,
 }
 @group(0) @binding(0) var<uniform> params: Parameters;
@@ -37,8 +40,8 @@ fn depthPixel(p: vec2<f32>) -> vec2<i32> {
   return vec2<i32>(clamp(p*params.screen,vec2(0.0),params.screen-1.0));
 }
 fn depthAtPixel(pixel: vec2<i32>) -> f32 {
-  let raw=1.0-textureLoad(sceneDepth,vec2(pixel.x,i32(params.screen.y)-1-pixel.y),0);
-  return ${streetNearPlane}/(1.0-raw+${streetNearPlane}*params.inverseFar);
+  let reversed=textureLoad(sceneDepth,vec2(pixel.x,i32(params.screen.y)-1-pixel.y),0);
+  return params.nearPlane/(reversed+params.nearPlane*params.inverseFar);
 }
 fn position(p:vec2<f32>,z:f32) -> vec3<f32> {
   return vec3((p*2.0-1.0)*z/params.projection,z);
@@ -109,7 +112,7 @@ fn sunlightOcclusion(uv:vec2<f32>,surface:vec3<f32>,normal:vec3<f32>,footprint:f
   for(var step=1;step<=${contact.rayStepCount};step++){
     let fraction=f32(step)/${contact.rayStepCount}.0;
     let probe=start+params.sun*(fraction*params.contact.x);
-    if(probe.z<=${streetNearPlane}){break;}
+    if(probe.z<=params.nearPlane){break;}
     let p=probe.xy/probe.z*params.projection*.5+.5;
     if(any(p<=vec2(0.0))||any(p>=vec2(1.0))){break;}
     let separation=probe.z-depthAtPixel(depthPixel(p));
@@ -184,11 +187,12 @@ export class StreetWebgpuContactShadows {
     private readonly composite: GPURenderPipeline,
     private readonly uniform: GPUBuffer,
     private readonly sampler: GPUSampler,
+    readonly ground?: StreetGroundContacts,
   ) {}
 
   static async create(device: GPUDevice, format: GPUTextureFormat) {
     const module = device.createShaderModule({ label: "Explore contact shadows", code: shader });
-    const [trace, composite] = await Promise.all([
+    const [trace, composite, ground] = await Promise.all([
       device.createComputePipelineAsync({
         label: "Explore contact shadow trace",
         layout: "auto",
@@ -212,6 +216,7 @@ export class StreetWebgpuContactShadows {
           ],
         },
       }),
+      createStreetGroundContacts(device, format),
     ]);
     const uniform = device.createBuffer({
       label: "Explore contact shadow parameters",
@@ -224,6 +229,7 @@ export class StreetWebgpuContactShadows {
       composite,
       uniform,
       device.createSampler({ minFilter: "linear", magFilter: "linear" }),
+      ground,
     );
   }
 
@@ -260,6 +266,7 @@ export class StreetWebgpuContactShadows {
       strength,
       contact: ray,
     } = settings;
+    const nearPlane = camera.nearPlane ?? streetNearPlane;
     const lowHeight = Number(ambientMode === "low-height" && !moving);
     const bindings = this.prepareBindings(depth, maskWidth, maskHeight);
     const key = [
@@ -272,6 +279,7 @@ export class StreetWebgpuContactShadows {
       ...ray,
       ambientStrength,
       lowHeight,
+      nearPlane,
       revision,
     ].join(",");
     const redraw = depthChanged || key !== this.lastTrace;
@@ -291,7 +299,7 @@ export class StreetWebgpuContactShadows {
         strength,
         ...ray,
         lowHeight,
-        0,
+        nearPlane,
         0,
         Math.cos(camera.pitch),
         Math.sin(camera.pitch),
@@ -304,10 +312,11 @@ export class StreetWebgpuContactShadows {
   paint(
     encoder: GPUCommandEncoder,
     color: GPUTexture,
-    frame: NonNullable<ReturnType<StreetWebgpuContactShadows["prepare"]>>,
+    frame: ReturnType<StreetWebgpuContactShadows["prepare"]>,
+    includeGround: boolean,
   ) {
-    const { bindings, maskWidth, maskHeight, redraw } = frame;
-    if (redraw) {
+    if (frame?.redraw) {
+      const { bindings, maskWidth, maskHeight } = frame;
       const trace = encoder.beginComputePass({ label: "Explore contact shadow trace" });
       trace.setPipeline(this.trace);
       trace.setBindGroup(0, bindings.trace);
@@ -321,9 +330,12 @@ export class StreetWebgpuContactShadows {
       label: "Setup · Contact shadow composite",
       colorAttachments: [{ view: color.createView(), loadOp: "load", storeOp: "store" }],
     });
-    composite.setPipeline(this.composite);
-    composite.setBindGroup(0, bindings.composite);
-    composite.draw(3);
+    if (includeGround) this.ground?.resolve(composite);
+    if (frame) {
+      composite.setPipeline(this.composite);
+      composite.setBindGroup(0, frame.bindings.composite);
+      composite.draw(3);
+    }
     return composite;
   }
 

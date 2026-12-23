@@ -8,9 +8,13 @@ import {
   type NativePart,
   type Bounds,
 } from "../src/map/native-spatial";
+import { streetDrawColorRoute } from "../src/explore/materials/street-material-constants";
+import { closeMaterialLimit } from "../src/explore/world/street-world-render-inputs.hot";
 import { StreetWorld } from "../src/explore/world/street-world";
 import {
   authoredDiffusePrefix,
+  batchMasks,
+  batchSurfacePrefix,
   terrainNormalPrefix,
 } from "../src/explore/terrain/street-terrain-material";
 import { streetInteriorCubePrefix } from "../src/explore/environment/street-cube-texture";
@@ -74,6 +78,75 @@ test("material selection is independent of mesh delivery order and prior residen
   expect(cold[0]).toBe("material-1000");
   expect(cold).not.toContain("material-1383");
   expect(plan([...meshes].reverse(), 1383)).toEqual(cold);
+});
+
+test("only lit, nearby batches fill spare close colour slots", () => {
+  const world = new StreetWorld(
+    null,
+    [0, 0, 0],
+    () => {},
+    () => {},
+  );
+  const patch = (id: string, x: number, prefix: string): StreetChunk => ({
+    id,
+    kind: "foliage",
+    origin: [x, 0, 0],
+    bounds: [0, -1, -1, 1, 1, 1],
+    vertices: new Float32Array(12),
+    indices: new Uint16Array([0, 1, 2]),
+    packedVegetationTint: true,
+    appearance: {
+      uv: new Float32Array(6),
+      spans: [
+        {
+          first: 0,
+          count: 3,
+          texture: id,
+          bump: terrainNormalPrefix + id,
+          plantSurface: { spec: prefix + id, grazing: -0.3 },
+        },
+      ],
+    },
+  });
+  world.install(null, [
+    patch("ordinary", 2, batchSurfacePrefix),
+    patch("coat", 3, batchMasks.prefix),
+    patch("leaf", 1, "other:"),
+    patch("far", 45, batchSurfacePrefix),
+    ...Array.from({ length: closeMaterialLimit + 2 }, (_, i) =>
+      patch("scatter" + i, 6 + i, batchSurfacePrefix),
+    ),
+  ]);
+  const preview = {
+    residency: { textureBytes: Infinity },
+    authoredTreeNormals: true,
+    setGroundTextureDemand() {},
+    setPlacedDecalSources() {},
+    setSurfaceSourceKeys() {},
+  };
+  Object.assign(world, { lightingMaterials: true, webgpuPreview: preview });
+  world.closestCenterSurface = () => null;
+  const camera: StreetStreamView = { eye: [0, 0, 0], yaw: 0, pitch: 0, aspect: 1 };
+  const prepare = (limit?: number) =>
+    world.prepareTextures(
+      [...world.chunks.values()].slice(0, limit),
+      camera,
+      streetFrustum(camera),
+      [],
+      false,
+    );
+  prepare(4);
+  expect(world.closeWanted).toEqual(new Set(["ordinary", "coat"]));
+  expect(world.chunks.get("ordinary")?.drawColorRoutes?.[0]).toBe(
+    streetDrawColorRoute.preferredRefinement,
+  );
+  expect(world.chunks.get("leaf")?.drawColorRoutes?.[0]).toBe(streetDrawColorRoute.refined);
+  prepare();
+  expect(world.closeWanted.size).toBe(closeMaterialLimit);
+  expect(world.closeWanted.has("far")).toBe(false);
+  preview.authoredTreeNormals = false;
+  prepare();
+  expect(world.closeWanted.size).toBe(0);
 });
 
 test("approaching an interior prepares nearby colors before extra normal maps", () => {

@@ -1,3 +1,4 @@
+import { streetSceneAttachments } from "./street-webgpu-scene-attachments.hot";
 import {
   streetWebgpuOcclusion as depthLayout,
   streetWebgpuOpaqueSelection as layout,
@@ -8,6 +9,7 @@ import type { StreetOpaqueBlock } from "./street-webgpu-resources";
 type Frame = {
   encoder: GPUCommandEncoder;
   color: GPUTextureView;
+  contacts?: GPUTextureView;
   depth: GPUTexture;
   depthView: GPUTextureView;
 };
@@ -78,9 +80,10 @@ export class StreetOpaqueSelection {
     color: GPUTextureView,
     depth: GPUTexture,
     depthView: GPUTextureView,
+    contacts?: GPUTextureView,
   ) {
     this.serial++;
-    this.frame = { encoder, color, depth, depthView };
+    this.frame = { encoder, color, depth, depthView, contacts };
     return this;
   }
 
@@ -144,7 +147,7 @@ export class StreetOpaqueSelection {
   }
 
   resume() {
-    const { encoder, depth, depthView, color } = this.frame!;
+    const { encoder, depth, depthView, color, contacts } = this.frame!;
     const input = this.input(depth);
     const pass = encoder.beginComputePass({ label: "Select visible opaque spans" });
     pass.setPipeline(this.reduction);
@@ -156,7 +159,7 @@ export class StreetOpaqueSelection {
     pass.end();
     return encoder.beginRenderPass({
       label: "Continue opaque scene",
-      colorAttachments: [{ view: color, loadOp: "load", storeOp: "store" }],
+      colorAttachments: streetSceneAttachments(color, "load", contacts),
       depthStencilAttachment: {
         view: depthView,
         depthLoadOp: "load",

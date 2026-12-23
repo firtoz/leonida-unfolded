@@ -1,4 +1,3 @@
-import { streetNearPlane } from "../world/street-grid";
 import { streetSkyEnvironment } from "../environment/street-sky-constants";
 import {
   streetInlandWater,
@@ -27,6 +26,7 @@ struct WaterParameters {
   oceanPhase: vec4<f32>,
   reflectionCamera: mat4x4<f32>,
   reflection: vec4<f32>,
+  nearPlane: f32,
 }
 @group(2) @binding(0) var<uniform> water: WaterParameters;
 @group(2) @binding(1) var waterEnvironment: texture_2d<f32>;
@@ -104,7 +104,7 @@ fn unpackSlope(value: vec4<f32>) -> vec2<f32> {
   return select((value.rg*255.0-128.0)/127.0,(value.ag-vec2(${streetWaterRoughness.slopeCenter.join(",")}))*${streetWaterRoughness.slopeScale},water.flags.z>0.0);
 }
 fn waterDistance(reversedDepth:f32) -> f32 {
-  return ${streetNearPlane}/max(.000001,reversedDepth+${streetNearPlane}/water.headingFar.z);
+  return water.nearPlane/max(.000001,reversedDepth+water.nearPlane/water.headingFar.z);
 }
 fn flatWaterFresnel(cosine:f32) -> f32 {
   return .0204+.9796*pow(saturate(1.0-cosine),5.0);

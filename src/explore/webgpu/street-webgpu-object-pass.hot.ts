@@ -1,3 +1,4 @@
+import { livePipeline } from "./street-webgpu-live-bindings.hot";
 import { streetWebgpuFixedTextureBudget } from "./street-webgpu-cache-budget";
 import type { StreetCanopyTiles } from "../world/street-world-visibility.hot";
 import { StreetCanopyCulling } from "./street-webgpu-canopy-culling.hot";
@@ -262,7 +263,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
 
   bindDrawGeometry(pass: StreetScenePass, pipeline: GPURenderPipeline, geometry: GpuGeometry) {
     if (pipeline !== this.pipeline) {
-      pass.setPipeline(pipeline);
+      pass.setPipeline(import.meta.hot ? livePipeline(pipeline) : pipeline);
       this.pipeline = pipeline;
     }
     if (geometry !== this.boundGeometry) {
@@ -375,7 +376,8 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
       this.recordOrderedTerrainDepth(inputs);
       return;
     }
-    pass.setPipeline(setup!.variants[Number(first.singleSided) + 2 * Number(first.cutout)]);
+    const variant = setup!.variants[Number(first.singleSided) + 2 * Number(first.cutout)];
+    pass.setPipeline(import.meta.hot ? livePipeline(variant) : variant);
     pass.setVertexBuffer(0, batch.vertices);
     this.bindAuxiliaryVertexBuffer(pass, 1, batch.materials);
     pass.setIndexBuffer(batch.indices, "uint32");
@@ -1626,7 +1628,7 @@ export const streetWebgpuObjectPassHot: StreetWebgpuObjectPassHotMethods &
     const pipeline = this.portalIndex ? this.portalPipeline(basePipeline) : basePipeline;
     if (!pipeline) return false;
     if (this.pipeline !== pipeline) {
-      pass.setPipeline(pipeline);
+      pass.setPipeline(import.meta.hot ? livePipeline(pipeline) : pipeline);
       this.pipeline = pipeline;
     }
     this.bindInteriorClip(pass, this.portalIndex);

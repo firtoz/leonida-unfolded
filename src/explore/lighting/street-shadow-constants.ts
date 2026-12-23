@@ -52,6 +52,30 @@ export const streetSoftContactShadow = {
   radiusTexels: 2,
   falloff: 0.18,
   depthBias: 0.00003,
+  // Bound the footprint inside the local map's guard band. Paired
+  // offsets give a stable, centered disc without temporal noise.
+  groundFilter: {
+    maxRadiusTexels: 6,
+    fullSupport: 1.5,
+    maxWeight: 0.65,
+    // Coarse map probe and projected filter footprint for tree shadows.
+    far: {
+      searchMeters: 20,
+      separationStartMeters: 1.2,
+      separationFullMeters: 4.8,
+      maximumRadiusTexels: 16,
+      relativeDepthThreshold: 0.22,
+      canopyStartMeters: 10,
+      canopyFullMeters: 18,
+      branchRadiusScale: 1.5,
+    },
+    halfDisc: [
+      [0.27, 0.85],
+      [0.85, -0.27],
+      [0.43, 0.24],
+      [0.24, -0.43],
+    ],
+  },
   blocker: {
     radiusTexels: 1,
     minimumPlaneFacing: 0.15,
@@ -215,6 +239,7 @@ export const streetShadowSelection = {
 } as const;
 
 export const streetDirectionalAmbient = {
+  source: { unavailable: 0, hemisphere: 1, reflections: 2 },
   fieldBinding: 5,
   controlBinding: 6,
   workgroupSide: 8,
@@ -230,4 +255,20 @@ export const streetDirectionalAmbient = {
   directionCount: 8,
   ringCount: 4,
   strength: 0.85,
+} as const;
+
+// Stationary, full-pixel depth for the optional ground reflection experiment.
+// The reach and relative depth rejection are estimates, independent of the
+// standard diffuse and contact settings.
+export const streetReflectionCones = {
+  maximumSamples: 3840 * 2160,
+  radiusPixels: 18,
+  referenceHeight: 1080,
+  relativeDepthScale: 35,
+  minimumOffsetPixels: 1.3,
+  receiverToleranceMeters: 0.002,
+  maximumSlopeMeters: 0.015,
+  minimumLength: 0.01,
+  minimumRoughness: 0.1,
+  projectionFloor: 0.15,
 } as const;

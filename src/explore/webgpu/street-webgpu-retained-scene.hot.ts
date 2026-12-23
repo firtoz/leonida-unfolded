@@ -1,3 +1,4 @@
+import { streetSceneAttachments } from "./street-webgpu-scene-attachments.hot";
 import { streetGpuTrace, streetRendererTrace } from "../inspection/street-pipeline-trace";
 import { rendererReview } from "../inspection/street-renderer-review";
 import type { StreetLighting } from "../lighting/street-lighting";
@@ -86,7 +87,17 @@ export class StreetRetainedScene {
       this.width !== width ||
       this.height !== height ||
       this.stationary === moving ||
+      // A stationary depth snapshot belongs to one projection. A retained
+      // selection can otherwise cover a small camera move without regathering.
+      (rendererReview.groundCones &&
+        !moving &&
+        (prior.yaw !== camera.yaw ||
+          prior.pitch !== camera.pitch ||
+          prior.eye[0] !== camera.eye[0] ||
+          prior.eye[1] !== camera.eye[1] ||
+          prior.eye[2] !== camera.eye[2])) ||
       prior.fov !== camera.fov ||
+      prior.nearPlane !== camera.nearPlane ||
       prior.farPlane !== camera.farPlane ||
       prior.roll !== camera.roll ||
       prior.aspect !== camera.aspect
@@ -174,6 +185,7 @@ export function streetColorTarget(
       streetCameraClipDepths(camera).scale,
       width,
       height,
+      camera.nearPlane,
     );
     p.antialiasingFrame = { destination, mode };
   } else p.antialiasingPass?.releaseTarget();
@@ -212,17 +224,11 @@ function scenePass(
   color: GPUTexture,
   depth: GPUTextureView,
   load: GPULoadOp,
+  contacts?: GPUTextureView,
 ) {
   return encoder.beginRenderPass({
     label: load === "clear" ? "Scene · Retained geometry" : "Scene · Retained foliage depth",
-    colorAttachments: [
-      {
-        view: color.createView(),
-        clearValue: [0.11, 0.13, 0.17, 1],
-        loadOp: load,
-        storeOp: "store",
-      },
-    ],
+    colorAttachments: streetSceneAttachments(color.createView(), load, contacts),
     depthStencilAttachment: {
       view: depth,
       depthClearValue: streetWebgpuDepthClear,
@@ -280,7 +286,7 @@ export function redrawStreetScene(
       moving ||
       p.foliageRayWarmup ||
       !ambient?.needsFrame ||
-      !p.quality.directionalAmbientOcclusion
+      (!p.quality.directionalAmbientOcclusion && !rendererReview.groundCones)
     )
       return false;
     ambient.prepare(p.depth, camera, true);
@@ -297,20 +303,26 @@ export function redrawStreetScene(
   frameUniform[55] = 0;
   if (p.sky.cloudShadowSample && lighting) frameUniform.set(p.sky.cloudShadowSample, 52);
   const color = streetColorTarget(p, camera, width, height);
-  scene.color.draw(scenePass(encoder, color, p.depthView, "clear"));
+  const ground = p.contactShadows?.ground;
+  scene.color.draw(scenePass(encoder, color, p.depthView, "clear", ground?.view));
   // A contact mask is screen-space. Reproject from the new depth on a
   // moving frame, and composite even a reused stationary mask before water.
-  if (lighting && scene.contactRevision !== undefined) {
-    const contact = p.contactShadows.prepare(
-      p.depth,
-      camera,
-      lighting,
-      scene.contactRevision,
-      moving,
-      false,
-      p.quality.ambientOcclusion,
-    );
-    if (contact) p.contactShadows.paint(encoder, color, contact).end();
+  if (lighting) {
+    const resolveGround = ground?.receiverFrame === p.frame && lighting.sunDirection[2] > 0;
+    const contact =
+      scene.contactRevision === undefined
+        ? undefined
+        : p.contactShadows.prepare(
+            p.depth,
+            camera,
+            lighting,
+            scene.contactRevision,
+            moving,
+            false,
+            p.quality.ambientOcclusion,
+          );
+    if (contact || resolveGround)
+      p.contactShadows.paint(encoder, color, contact, resolveGround).end();
   }
   if (scene.water) {
     const { draws, commands, ...water } = scene.water;
@@ -342,7 +354,7 @@ export function redrawStreetScene(
     submitted.pass.end();
   }
   if (!scene.historyDepth.empty)
-    scene.historyDepth.draw(scenePass(encoder, color, p.depthView, "load"));
+    scene.historyDepth.draw(scenePass(encoder, color, p.depthView, "load", ground?.view));
   resolveStreetTarget(p, encoder);
   device.queue.submit([encoder.finish()]);
   p.workerFrameListener?.(performance.timeOrigin + performance.now());

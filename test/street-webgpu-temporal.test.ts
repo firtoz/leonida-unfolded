@@ -55,3 +55,22 @@ test("temporal projection preserves distant reversed depth at the frame uniform 
     expect(Math.abs(meters / distance - 1)).toBeLessThan(1e-6);
   }
 });
+
+test("changing near clip discards old depth history once, even at a stationary camera", () => {
+  const camera = new TemporalCamera();
+  for (const [near, weight] of [
+    [0.24, 0],
+    [0.24, 0.5],
+    [0.05, 0],
+    [0.05, 0.5],
+    [0.24, 0],
+  ]) {
+    const uniform = new Float32Array(20);
+    uniform[11] = 1;
+    camera.prepare(uniform, [0, 0, 0], 1 + near / streetFarPlane, 1920, 1080, near);
+    expect(camera.data[36]).toBe(weight);
+    expect(camera.data[37]).toBe(Math.fround(near));
+    const depth = Math.fround(near / 0.09 - near / streetFarPlane);
+    expect(camera.data[37] / (camera.data[35] + depth)).toBeCloseTo(0.09, 6);
+  }
+});

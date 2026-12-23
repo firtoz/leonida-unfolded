@@ -115,6 +115,7 @@ export function mayPrepareStreetInstanceRanges(
     camera.fov !== prior.fov ||
     camera.aspect !== prior.aspect ||
     camera.pixelHeight !== prior.pixelHeight ||
+    camera.nearPlane !== prior.nearPlane ||
     camera.farPlane !== prior.farPlane
   )
     return false;

@@ -1,3 +1,4 @@
+import { streetNearPlane, validStreetNearPlane } from "../world/street-grid";
 import type { MemoryListener } from "../webgpu/street-webgpu-memory";
 import { installRendererMethods } from "../renderer-methods";
 import { StreetViewShadowPass } from "./street-view-shadow-pass";
@@ -148,6 +149,7 @@ export class StreetView {
   yaw = 0;
   pointerTurn = 0;
   fov = defaultStreetFov;
+  nearPlane = streetNearPlane;
   pitch = 0;
   flying = false;
   airborne = false;
@@ -463,6 +465,12 @@ export class StreetView {
 
   get movementSpeedRange() {
     return this.flying ? streetFlightSpeeds : streetWalkingSpeeds;
+  }
+
+  setNearPlane(meters: number) {
+    if (meters === this.nearPlane || !validStreetNearPlane(meters)) return;
+    this.nearPlane = meters;
+    this.draw();
   }
 
   setMovementSpeed(speed: number) {

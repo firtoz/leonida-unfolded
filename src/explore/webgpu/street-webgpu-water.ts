@@ -1,3 +1,4 @@
+import { streetNearPlane } from "../world/street-grid";
 import type { StreetWebgpuReflectionSample } from "./street-webgpu-water-reflection";
 import { rendererReview } from "../inspection/street-renderer-review";
 import type { StreetOceanPhase, StreetOceanWave } from "../water/street-ocean-waves";
@@ -41,7 +42,7 @@ import type { StreetWebgpuWaterMoments } from "./street-webgpu-water-moments";
 import { prepareOceanResources } from "./street-webgpu-ocean";
 import { StreetWebgpuOcean } from "./street-webgpu-ocean.hot";
 
-const parameterFloats = 56;
+const parameterFloats = 60;
 const emptyReflectionMatrix = new Float32Array(16);
 const oceanMipCount = Math.log2(streetOceanSpectrum.side) + 1;
 type WaterMipEncoder = (texture: GPUTexture, count: number, layer: number) => void;
@@ -773,6 +774,7 @@ export class StreetWebgpuWater {
         reflection?.plane ?? 0,
         Number(Boolean(reflection)),
         ...(reflection?.heading ?? [1, 0]),
+        frame.camera.nearPlane ?? streetNearPlane,
       ]),
     );
     const slot = phase?.slots[0] ?? 0;

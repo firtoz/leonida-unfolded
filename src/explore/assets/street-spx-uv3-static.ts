@@ -4,14 +4,11 @@ import {
   spxUv3StaticLayout as layout,
   spxUV3LandscapeEffect,
 } from "../materials/street-material-constants";
-import {
-  detailAtlasSlicePrefix,
-  terrainTexturePrefix,
-  type TerrainLayers,
-} from "../terrain/street-terrain-material";
+import { terrainTexturePrefix, type TerrainLayers } from "../terrain/street-terrain-material";
 import { colorBinding, readTerrainSurfaceNormal } from "./street-mesh-layer-materials";
 import { systemReference } from "./street-drawable-pointers";
-import { placementMatrix, type Placement } from "./street-placement";
+import type { Placement } from "./street-placement";
+import { terrainAtlasDetail } from "./street-terrain-detail";
 
 type Vector = readonly [number, number, number, number];
 
@@ -69,7 +66,7 @@ export function readSpxUv3Static(data: DataView, material: number, placement?: P
   const displacementCenter = read(layout.displacementCenter);
   const displacementRefine = read(layout.displacementRefine);
   const detailSlices = read(layout.detailSlices);
-  const detail = frame.map((_, i) => read(layout.detailLayer + i * 16));
+  const detail = frame.map((_, i) => read(layout.detailLayer + i * layout.detailLayerBytes));
 
   const binary = (v: number) => v === 0 || v === 1;
   const unit = (v: number) => v >= 0 && v <= 1;
@@ -144,7 +141,15 @@ export function readSpxUv3Static(data: DataView, material: number, placement?: P
     displacementRefine,
     detailSlices,
     detail,
-    normalDetail: spxUv3NormalDetail(data, material, buffers, detailSlices, detail, placement),
+    normalDetail: terrainAtlasDetail(
+      data,
+      material,
+      buffers,
+      detailSlices,
+      detail,
+      "spx",
+      placement,
+    ),
     tintInset: tintSampler > 1,
     tintSampler: tintSampler > 0 ? "alternate" : "base",
     sectorMode,
@@ -157,63 +162,6 @@ export function readSpxUv3Static(data: DataView, material: number, placement?: P
     packedSectorAlpha: packedSectorAlpha === 1,
     packedVertexAlpha: packedVertexAlpha === 1,
   } as const;
-}
-
-function spxUv3NormalDetail(
-  data: DataView,
-  material: number,
-  buffers: number,
-  slices: Vector,
-  layers: Vector[],
-  placement?: Placement,
-): TerrainLayers["detail"] {
-  if (!placement) return;
-  const slots = systemReference(data, material + 0x10, (layout.detailDefaultSlot + 1) * 8);
-  const small = systemReference(data, buffers, layout.detailSmallBufferBytes);
-  if (
-    slots < 0 ||
-    small < 0 ||
-    data.getBigUint64(slots + layout.detailDefaultSlot * 8, true) !== 0n ||
-    !slices.every(
-      (slice) => Number.isInteger(slice) && slice >= 0 && slice < layout.detailAtlasSliceCount,
-    )
-  )
-    return;
-  // This lane subset has no detail-dependent color or roughness terms.
-  for (
-    let offset = 0;
-    offset < layout.detailSmallBufferBytes;
-    offset += Float32Array.BYTES_PER_ELEMENT
-  ) {
-    if (data.getFloat32(small + offset, true) !== 0) return;
-  }
-  const [x, , , y, , , z] = placementMatrix(placement, placement.position);
-  const basis = Math.hypot(x, y, z);
-  if (
-    basis <= 0 ||
-    !layers.every(
-      ([color, normal, u, v]) =>
-        color >= 0 &&
-        color <= 1 &&
-        normal >= 0 &&
-        normal <= 1 &&
-        u > 0 &&
-        v > 0 &&
-        Number.isFinite(u * basis) &&
-        Number.isFinite(v * basis),
-    )
-  )
-    return;
-
-  return {
-    textures: slices.map((slice) => detailAtlasSlicePrefix + slice) as NonNullable<
-      TerrainLayers["detail"]
-    >["textures"],
-    strength: [0, 0, 0, 0],
-    u: layers.map((layer) => basis * layer[2]) as TerrainLayers["primary"],
-    v: layers.map((layer) => basis * layer[3]) as TerrainLayers["primary"],
-    normalStrength: layers.map((layer) => layer[1]) as TerrainLayers["primary"],
-  };
 }
 
 export type SpxUv3Static = NonNullable<ReturnType<typeof readSpxUv3Static>>;

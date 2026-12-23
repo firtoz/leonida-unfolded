@@ -110,7 +110,7 @@ export const streetWorldOcclusionHot: StreetWorldOcclusionHotMethods & ThisType<
       const distance = Math.hypot(dx, dy, dz),
         ahead = dx * cos + dy * sin,
         depth = ahead * ct + dz * st;
-      if (distance >= nearest || depth <= streetNearPlane) continue;
+      if (distance >= nearest || depth <= (view.nearPlane ?? streetNearPlane)) continue;
       const clip = rolled?.(dx, dy, dz);
       const sx = clip ? clip[0] / depth : ((dx * sin - dy * cos) * scale) / (depth * aspect),
         sy = clip ? clip[1] / depth : ((dz * ct - ahead * st) * scale) / depth;

@@ -3,7 +3,6 @@ import { streetAffineInstanceLayout } from "../world/street-instance-layout";
 import type { StreetChunk } from "../assets/street-mesh";
 import { streetCameraClipDepths, streetUnrollOffset } from "../view/street-camera-projection.hot";
 import { streetProjection } from "../view/street-destination";
-import { streetNearPlane } from "../world/street-grid";
 import type { StreetStreamView } from "../streaming/street-priority";
 import {
   streetFrontDecalNormalOffsetMeters,
@@ -105,7 +104,7 @@ export function streetShadowReceiverFootprints(
     exceptional.some((bounds) => !validStreetShadowReceiverBounds(bounds))
   )
     return;
-  const { scale } = streetCameraClipDepths(camera);
+  const { scale, offset: nearPlane } = streetCameraClipDepths(camera);
   const tanHalf = 1 / streetProjection(camera.fov);
   if (
     ![...camera.eye, camera.yaw, camera.pitch, scale, tanHalf, camera.aspect].every(
@@ -124,7 +123,7 @@ export function streetShadowReceiverFootprints(
   const tiles: Point[][] = [];
   for (const [index, z] of confirmed.entries()) {
     if (!(z >= 0 && z + depthMargin < 1)) return;
-    const distance = streetNearPlane / (scale - z - depthMargin);
+    const distance = nearPlane / (scale - z - depthMargin);
     const left = (index % columns) * tilePixels;
     const top = Math.floor(index / columns) * tilePixels;
     const points: Point[] = [camera.eye];

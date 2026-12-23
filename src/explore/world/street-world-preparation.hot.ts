@@ -58,6 +58,7 @@ export function takePreparedVisibility(plan: VisibilityPlan, camera: StreetStrea
     prior.fov === camera.fov &&
     prior.roll === camera.roll &&
     prior.pixelHeight === camera.pixelHeight &&
+    prior.nearPlane === camera.nearPlane &&
     prior.farPlane === camera.farPlane &&
     Math.abs(prior.yaw - camera.yaw) + Math.abs(prior.pitch - camera.pitch) <
       pacing.preparedTurnRadians &&

@@ -329,9 +329,9 @@ fn shadeCanopy(v:CanopyVertex)->vec4<f32>{
   let haze=mix(frame.horizon.xyz,frame.zenith.xyz,.15*max(0.0,-toward.z));
   return vec4(mix(displaySceneRadiance(linear),haze,atmosphereHaze(distance,v.world.z)),1.0);
 }
-@fragment fn fragmentCanopy(v:CanopyVertex)->@location(0) vec4<f32>{
+@fragment fn fragmentCanopy(v:CanopyVertex)->SceneFragment{
   let color=shadeCanopy(v);
   if(interiorPortalEnabled&&!insideInteriorPortal(v.position.xy,frame.viewport.xy)){discard;}
-  return color;
+  return sceneFragment(color);
 }
 `;

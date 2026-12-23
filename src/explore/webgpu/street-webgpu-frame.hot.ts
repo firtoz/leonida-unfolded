@@ -1,3 +1,4 @@
+import { streetSceneAttachments } from "./street-webgpu-scene-attachments.hot";
 import { StreetSceneBundles, type StreetScenePass } from "./street-webgpu-scene-bundles.hot";
 import { createOpaqueSelectionPipeline } from "./street-webgpu-opaque-selection";
 import { StreetOpaqueSelection } from "./street-webgpu-opaque-selection.hot";
@@ -244,6 +245,7 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
         usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
       });
       this.depthView = this.depth.createView();
+      this.contactShadows.ground?.resize(this.depth, this.camera);
     }
     const uniform = this.frameUniform;
     uniform.set(streetReversedDepthProjection(camera));
@@ -341,7 +343,12 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     this.directionalAmbient?.prepare(
       this.depth,
       camera,
-      Boolean(this.quality.directionalAmbientOcclusion && lighting && sceneReady && stationary),
+      Boolean(
+        (this.quality.directionalAmbientOcclusion || rendererReview.groundCones) &&
+        lighting &&
+        sceneReady &&
+        stationary,
+      ),
     );
     if (lighting && this.usesFoliageCoverage) this.foliageCoverage?.prepare(encoder, camera.eye);
     this.sky.prepare(encoder, camera, lighting, origin, this.skyMotion);
@@ -393,14 +400,11 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     const attachments: GPURenderPassDescriptor & { resourceTable?: StreetGpuResourceTable } = {
       label: "Scene · Opaque and decals",
       resourceTable: this.activeBindless?.textures.table,
-      colorAttachments: [
-        {
-          view: colorView,
-          clearValue: [0.11, 0.13, 0.17, 1],
-          loadOp: "clear",
-          storeOp: "store",
-        },
-      ],
+      colorAttachments: streetSceneAttachments(
+        colorView,
+        "clear",
+        this.contactShadows.ground?.view,
+      ),
       depthStencilAttachment: {
         view: this.depthView!,
         depthClearValue: streetWebgpuDepthClear,
@@ -451,7 +455,13 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
       }
       const selection =
         selectOpaque && !camera.roll && !this.solidFrame
-          ? this.opaqueSelection?.begin(encoder, colorView, this.depth, this.depthView!)
+          ? this.opaqueSelection?.begin(
+              encoder,
+              colorView,
+              this.depth,
+              this.depthView!,
+              this.contactShadows.ground?.view,
+            )
           : undefined;
       pass = this.sceneBundles.begin(scene, selection, this.retainedScene?.color);
     } else this.sceneBundles = undefined;
@@ -535,34 +545,40 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
 
   drawContactShadows(revision: number, moving: boolean, loading: boolean, depthChanged: boolean) {
     const frame = this.waterFrame;
-    if (!this.pass || !this.encoder || !this.depth || !frame?.lighting || !this.ready || loading) {
+    if (!this.pass || !this.encoder || !this.depth || !frame?.lighting || !this.ready) {
       this.contactShadows.invalidate();
       return false;
     }
-    const parameters = this.contactShadows.prepare(
-      this.depth,
-      frame.camera,
-      frame.lighting,
-      revision,
-      moving,
-      depthChanged || this.geometryUploadBytes > 0 || this.textureUploadBytes > 0,
-      this.quality.ambientOcclusion,
-    );
+    // The material target was generated with this frame's geometry, so its
+    // resolve can run during streaming, independently of the cached AO mask.
+    const ground =
+      this.contactShadows.ground?.receiverFrame === this.frame &&
+      frame.lighting.sunDirection[2] > 0 &&
+      !this.inspection?.active;
+    if (loading) this.contactShadows.invalidate();
+    const parameters = loading
+      ? undefined
+      : this.contactShadows.prepare(
+          this.depth,
+          frame.camera,
+          frame.lighting,
+          revision,
+          moving,
+          depthChanged || this.geometryUploadBytes > 0 || this.textureUploadBytes > 0,
+          this.quality.ambientOcclusion,
+        );
     const directionalAmbient = this.directionalAmbient;
-    const gather = directionalAmbient?.shouldGather(
-      revision,
-      depthChanged || this.geometryUploadBytes > 0 || this.textureUploadBytes > 0,
-    );
-    if (!parameters && !gather) return false;
+    const gather =
+      !loading &&
+      directionalAmbient?.shouldGather(
+        revision,
+        depthChanged || this.geometryUploadBytes > 0 || this.textureUploadBytes > 0,
+      );
+    if (!parameters && !gather && !ground) return false;
     if (parameters && this.retainedScene) this.retainedScene.contactRevision = revision;
     this.finishScenePass(this.pass);
     if (gather && directionalAmbient) directionalAmbient.gather(this.encoder, this.depth, revision);
-    this.pass = parameters
-      ? this.contactShadows.paint(this.encoder, frame.color, parameters)
-      : this.encoder.beginRenderPass({
-          label: "Scene · After ambient occlusion",
-          colorAttachments: [{ view: frame.color.createView(), loadOp: "load", storeOp: "store" }],
-        });
+    this.pass = this.contactShadows.paint(this.encoder, frame.color, parameters, ground);
     return true;
   },
 
@@ -688,7 +704,11 @@ export const streetWebgpuFrameHot: StreetWebgpuFrameHotMethods & ThisType<Street
     const attachments: GPURenderPassDescriptor & { resourceTable?: StreetGpuResourceTable } = {
       label: stage === "history" ? "Scene · Foliage history depth" : "Scene · After depth sampling",
       resourceTable: this.activeBindless?.textures.table,
-      colorAttachments: [{ view: waterFrame.color.createView(), loadOp: "load", storeOp: "store" }],
+      colorAttachments: streetSceneAttachments(
+        waterFrame.color.createView(),
+        "load",
+        this.contactShadows.ground?.view,
+      ),
       depthStencilAttachment: {
         view: depthView,
         depthLoadOp: "load",

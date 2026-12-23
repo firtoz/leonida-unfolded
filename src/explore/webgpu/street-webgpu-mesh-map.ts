@@ -26,6 +26,7 @@ struct MapView {
   top: f32,
   inverseDepth: f32,
   context: f32,
+  nearPlane: f32,
 }
 @group(0) @binding(0) var<uniform> camera: MapView;
 @group(0) @binding(1) var<uniform> eyeProjection: mat4x4f;
@@ -73,7 +74,7 @@ fn project(point: vec3f, uv: vec2f) -> Vertex {
   let pixel = vec2i(clamp((clip.xy * vec2f(0.5, -0.5) + 0.5) * size, vec2f(0), size - 1));
   let visibleDepth = 1.0 - textureLoad(eyeDepth, pixel, 0);
   let bias = ${streetMeshMapDepthBias} +
-    ${streetNearPlane * streetMeshMapDepthToleranceMeters} / (projected.w * projected.w);
+    camera.nearPlane * ${streetMeshMapDepthToleranceMeters} / (projected.w * projected.w);
   // The eye pass stores reversed depth, so put both sides in the standard range.
   if (1.0 - clip.z > visibleDepth + bias) { discard; }
   return vec4f(color, 1);
@@ -189,6 +190,7 @@ export class StreetWebgpuMeshMap {
     viewerDepth: GPUTexture,
     meshes: readonly StreetMeshMapItem[],
     geometry: (mesh: StreetChunk) => MeshBuffers | undefined,
+    nearPlane = streetNearPlane,
   ) {
     const { device, canvas } = this;
     const { width, height } = canvas;
@@ -214,7 +216,16 @@ export class StreetWebgpuMeshMap {
         }),
       );
     }
-    const uniforms = new Float32Array([east, north, 1 / range, top, 1 / (top - bottom), 1, 0, 0]);
+    const uniforms = new Float32Array([
+      east,
+      north,
+      1 / range,
+      top,
+      1 / (top - bottom),
+      1,
+      nearPlane,
+      0,
+    ]);
     device.queue.writeBuffer(this.cameras[0], 0, uniforms);
     uniforms[5] = 0;
     device.queue.writeBuffer(this.cameras[1], 0, uniforms);

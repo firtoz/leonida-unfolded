@@ -91,6 +91,7 @@ export const streetWorldViewStreaming: StreetWorldViewStreamingMethods & ThisTyp
             (depth.roll ?? 0) !== (camera.roll ?? 0) ||
             depth.fov !== camera.fov ||
             depth.aspect !== camera.aspect ||
+            depth.nearPlane !== camera.nearPlane ||
             depth.farPlane !== camera.farPlane ||
             depth.pixelHeight !== camera.pixelHeight))),
     );
@@ -134,6 +135,7 @@ export const streetWorldViewStreaming: StreetWorldViewStreamingMethods & ThisTyp
         (camera.roll ?? 0) !== (previous.roll ?? 0) ||
         camera.pixelHeight !== previous.pixelHeight ||
         camera.fov !== previous.fov ||
+        camera.nearPlane !== previous.nearPlane ||
         Math.abs(camera.yaw - previous.yaw) + Math.abs(camera.pitch - previous.pitch) > 0.18 ||
         streetDistance([...previous.eye, ...previous.eye], camera.eye) > 64)
     ) {

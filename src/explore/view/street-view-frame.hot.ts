@@ -18,7 +18,6 @@ import { streetRunSpeedMultiplier } from "./street-movement-constants";
 import { streetLocalShadow, streetOverheadOcclusion } from "../lighting/street-shadow-constants";
 import { rendererReview } from "../inspection/street-renderer-review";
 import { CELL } from "../../map/recover";
-import { streetNearPlane } from "../world/street-grid";
 import { headingDegrees, maximumStreetPitch, streetProjection } from "./street-destination";
 import type { StreetStreamView } from "../streaming/street-priority";
 import {
@@ -535,6 +534,7 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
         pixelHeight: h,
         fov: this.fov,
         farPlane,
+        nearPlane: this.nearPlane,
       };
       if (paced && this.flying) {
         camera.flying = true;
@@ -643,7 +643,7 @@ export const streetViewFrameHot: StreetViewFrameHotMethods & ThisType<StreetView
         return;
       }
       if (legacy) {
-        gl.uniform1f(this.locations("nearPlane"), this.world ? streetNearPlane : 0.045);
+        gl.uniform1f(this.locations("nearPlane"), this.world ? this.nearPlane : 0.045);
         gl.uniform1f(this.locations("inverseHalfFarPlane"), this.world ? 2 / farPlane : 1 / 240);
         const octaTint = this.lighting ? this.environment?.octaDiffuseTint : undefined;
         gl.uniform3f(this.locations("octaDiffuseTint"), ...(octaTint?.rgb ?? ([1, 1, 1] as const)));

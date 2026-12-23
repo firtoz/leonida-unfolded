@@ -177,6 +177,7 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
           prior.camera.aspect === aspect &&
           prior.camera.fov === fov &&
           prior.camera.pixelHeight === camera.pixelHeight &&
+          prior.camera.nearPlane === camera.nearPlane &&
           prior.camera.farPlane === camera.farPlane &&
           prior.camera.eye[0] === x &&
           prior.camera.eye[1] === y &&

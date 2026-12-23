@@ -1,5 +1,6 @@
 import {
   squareSignGlyphAtlasAddressBits,
+  terrainRgbaLayout as rgbaPage,
   rectangularAlphaMaskLayout,
 } from "./street-material-constants";
 import {
@@ -49,8 +50,8 @@ import {
   bc1AlphaCutout,
 } from "./street-texture-decode-memory";
 
-const rgbaTile64KOffsets = Uint16Array.from({ length: 16384 }, (_, texel) => {
-  const order = [0, 1, 7, 8, 9, 2, 10, 3, 11, 4, 12, 5, 13, 6];
+const rgbaTile64KOffsets = Uint16Array.from({ length: rgbaPage.tileSide ** 2 }, (_, texel) => {
+  const order = rgbaPage.addressBits;
   let address = 0;
   for (let i = 0; i < order.length; i++) address |= ((texel >> order[i]) & 1) << i;
   return address * 4;
@@ -383,12 +384,19 @@ async function readRgbaTiles64K(pack: Pack, row: number, side: number): Promise<
   if (textureChunkSize(pack, row) !== size) return null;
   const raw = await readTextureChunk(pack, row, size);
   if (!raw) return null;
-  const rgba = new Uint8ClampedArray(size);
-  const pitch = side / 128;
+  return decodeRgbaTiles(raw, side);
+}
+
+function decodeRgbaTiles(raw: Uint8Array, side: number, left = 0, top = 0): Image {
+  const rgba = new Uint8ClampedArray(side * side * 4);
+  const tileSide = rgbaPage.tileSide;
+  const mask = tileSide - 1;
+  const pitch = Math.ceil(side / tileSide);
   for (let y = 0; y < side; y++)
     for (let x = 0; x < side; x++) {
-      const tile = (y >> 7) * pitch + (x >> 7);
-      const source = tile * 65536 + rgbaTile64KOffsets[(y & 127) * 128 + (x & 127)];
+      const tile = Math.floor(y / tileSide) * pitch + Math.floor(x / tileSide);
+      const local = ((top + y) & mask) * tileSide + ((left + x) & mask);
+      const source = tile * tileSide * tileSide * 4 + rgbaTile64KOffsets[local];
       const dest = (y * side + x) * 4;
       rgba[dest] = raw[source];
       rgba[dest + 1] = raw[source + 1];
@@ -396,6 +404,42 @@ async function readRgbaTiles64K(pack: Pack, row: number, side: number): Promise<
       rgba[dest + 3] = raw[source + 3];
     }
   return { width: side, height: side, rgba };
+}
+
+async function readRgbaHeightMips(
+  pack: Pack,
+  texture: Texture,
+  baseOnly: boolean,
+): Promise<StreetTextureImage | null> {
+  const { width, surface, start, end } = texture;
+  const layout = width === rgbaPage.small.side ? rgbaPage.small : rgbaPage.large;
+  if (
+    width !== layout.side ||
+    surface?.format !== rgbaPage.format ||
+    surface.dimension !== 1 ||
+    surface.depth !== 1 ||
+    surface.mipLevels !== layout.levels ||
+    end - start !== layout.sizes.length ||
+    !layout.sizes.every((size, i) => textureChunkSize(pack, start + i) === size)
+  )
+    return null;
+  const base = await readRgbaTiles64K(pack, end - 1, width);
+  if (!base || baseOnly) return base;
+  const authoredMips: Image[] = [];
+  // The compact page comes first. At 1024 the 128² level follows
+  // it in the same chunk. At 512 it has a separate chunk.
+  for (let row = end - 2, side = width / 2; row > start; row--, side /= 2) {
+    const level = await readRgbaTiles64K(pack, row, side);
+    if (!level) return null;
+    authoredMips.push(level);
+  }
+  const compact = await readTextureChunk(pack, start, layout.sizes[0]);
+  if (compact?.length !== layout.sizes[0]) return null;
+  const tileBytes = rgbaPage.tileSide ** 2 * 4;
+  if (compact.length > tileBytes)
+    authoredMips.push(decodeRgbaTiles(compact.subarray(tileBytes), rgbaPage.tileSide));
+  for (const [side, x, y] of rgbaPage.tail) authoredMips.push(decodeRgbaTiles(compact, side, x, y));
+  return { ...base, authoredMips };
 }
 
 export async function readSignGlyph(
@@ -507,7 +551,8 @@ export async function readTerrainLayerInput(
   pack: Pack,
   texture: Texture,
   role: "weights" | "height" | "normal" | "indices",
-): Promise<Image | null> {
+  baseOnly = false,
+): Promise<StreetTextureImage | null> {
   const { mode, width, height, start, end, tileMode } = texture;
   if (
     role === "normal" &&
@@ -585,19 +630,26 @@ export async function readTerrainLayerInput(
     return readPoolBc1(pack, texture, Math.max(width, height), true);
   if (width !== height || (tileMode !== 0 && mode !== 0x23b)) return null;
   if (role === "indices")
-    return mode === 0xe1 && width === 1024 && end === start + 1
+    return mode === rgbaPage.indexMode && width === 1024 && end === start + 1
       ? readRgbaTiles64K(pack, start, width)
       : null;
   if (role === "weights")
     return mode === 0x311 && width === 2048 && end === start + 1
       ? readTiledBc7(pack, start, width, height)
       : null;
-  if (mode === 0xe3 && width === 512 && end === start + 4) {
+  if (
+    role === "height" &&
+    mode === rgbaPage.heightMode &&
+    texture.surface?.format === rgbaPage.format
+  )
+    return readRgbaHeightMips(pack, texture, baseOnly);
+  // Legacy descriptors without surface metadata only establish the 256² level.
+  if (mode === rgbaPage.heightMode && width === 512 && end === start + 4) {
     const row = start + 2;
     if (pack.addresses[row] - pack.addresses[start] !== 131072) return null;
     return readRgbaTiles64K(pack, row, 256);
   }
-  if (role === "height" && mode === 0xe3 && width === 1024 && end === start + 4) {
+  if (role === "height" && mode === rgbaPage.heightMode && width === 1024 && end === start + 4) {
     // The compact tail is followed by separate 256², 512² and 1024² RGBA levels.
     const row = start + 1;
     if (
@@ -707,6 +759,41 @@ export async function readDecalControl(pack: Pack, texture: Texture): Promise<Im
     return null;
   // The separate 256×256 BC7 mip occupies one 64 KiB tile of 64×64 blocks.
   return readTiledBc7(pack, texture.start + 1, side, side);
+}
+
+// Consume two freshly decoded, privately owned mip chains. Repack the
+// tint mask (A) and roughness (G) into RG. Keep the original blue
+// channel for single-layer batches that also use signed height.
+// Validate the whole chain before recycling the mask's storage.
+export function combineBatchSurface(
+  mask: StreetTextureImage,
+  roughness: StreetTextureImage,
+): StreetTextureImage | null {
+  const to = [mask, ...(mask.authoredMips ?? [])],
+    from = [roughness, ...(roughness.authoredMips ?? [])];
+  if (to.length !== from.length || mask.baseLevelOnly !== roughness.baseLevelOnly) return null;
+  for (let i = 0; i < to.length; i++) {
+    const a = to[i],
+      b = from[i];
+    if (
+      a.width <= 0 ||
+      a.height <= 0 ||
+      a.width !== b.width ||
+      a.height !== b.height ||
+      a.rgba.length !== a.width * a.height * 4 ||
+      b.rgba.length !== a.rgba.length
+    )
+      return null;
+  }
+  for (let i = 0; i < to.length; i++) {
+    const a = to[i].rgba,
+      b = from[i].rgba;
+    for (let j = 0; j < a.length; j += 4) {
+      a[j] = a[j + 3];
+      a[j + 1] = b[j + 1];
+    }
+  }
+  return mask;
 }
 
 export async function authoredTerrainMips(

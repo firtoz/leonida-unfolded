@@ -4,7 +4,6 @@ import {
   streetStreamingFocus,
   streetTexturePlanning,
 } from "../streaming/street-streaming-constants";
-import { streetNearPlane } from "../world/street-grid";
 import type { StreetChunk } from "../assets/street-mesh";
 import { streetScreenProjector, type StreetStreamView } from "../streaming/street-priority";
 import { sameStreetShadowContributionVolumes } from "../lighting/street-shadows";
@@ -86,10 +85,10 @@ function foregroundDepth(
   camera: StreetStreamView,
   range: number = settings.minimumObjectDepthMeters,
 ) {
-  const { scale } = streetCameraClipDepths(camera);
+  const { scale, offset: nearPlane } = streetCameraClipDepths(camera);
   // Only near geometry can act as an occluder, so a skipped draw can
   // never be the depth that justified skipping another draw.
-  return scale - streetNearPlane / range - settings.depthMargin;
+  return scale - nearPlane / range - settings.depthMargin;
 }
 
 export function hasStreetOccludingDepth(camera: StreetStreamView, tiles: StreetDepthTiles) {
@@ -123,6 +122,7 @@ export function sameStreetOcclusionView(camera: StreetStreamView, view?: StreetS
     camera.fov === view.fov &&
     camera.aspect === view.aspect &&
     camera.pixelHeight === view.pixelHeight &&
+    camera.nearPlane === view.nearPlane &&
     camera.farPlane === view.farPlane
   );
 }
@@ -202,7 +202,7 @@ export function streetOpaqueOccluder(
   const dy = Math.sin(camera.yaw) * Math.cos(camera.pitch);
   const dz = Math.sin(camera.pitch);
   const { eye } = camera;
-  const { scale } = streetCameraClipDepths(camera);
+  const { scale, offset: nearPlane } = streetCameraClipDepths(camera);
   const limit = foregroundDepth(camera);
   const solidLimit = foregroundDepth(camera, settings.solidObjectDepthMeters);
   const project = streetScreenProjector(camera);
@@ -217,7 +217,7 @@ export function streetOpaqueOccluder(
       (bounds[dz < 0 ? 5 : 2] - eye[2]) * dz;
     if (
       !Number.isFinite(nearest) ||
-      nearest < (solidSpans ? streetNearPlane : settings.minimumObjectDepthMeters)
+      nearest < (solidSpans ? nearPlane : settings.minimumObjectDepthMeters)
     )
       return false;
     const projection = project(bounds);
@@ -232,7 +232,7 @@ export function streetOpaqueOccluder(
     // For a static span, compare the nearest possible depth against a
     // proof made only from opaque geometry. The threshold accounts for
     // the span's actual depth instead of a fixed neighborhood radius.
-    const spanLimit = scale - streetNearPlane / nearest - settings.depthMargin;
+    const spanLimit = scale - nearPlane / nearest - settings.depthMargin;
     for (let y = y0; y <= y1; y++)
       for (let x = x0; x <= x1; x++) {
         const index = y * columns + x;

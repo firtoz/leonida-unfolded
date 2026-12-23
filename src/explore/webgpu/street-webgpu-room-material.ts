@@ -329,7 +329,7 @@ fn roomCoordinates(v:RoomVertex,relative:vec3<f32>,eyeRay:vec3<f32>) -> RoomCoor
   let border=saturate((vec2f(.5)-abs(middle.yz))/${roomLighting.projectionBorder});
   return RoomCoordinates(rotateRoom(ray,turns),rotateRoom(hit,turns),uv,unwrapped,path,scale*room.state.z,inside,valid,border.x*border.y);
 }
-@fragment fn fragmentRoom(v:RoomVertex) -> @location(0) vec4<f32> {
+@fragment fn fragmentRoom(v:RoomVertex) -> SceneFragment {
   let relative=v.world-frame.eye.xyz;
   let eyeRay=safeNormalize(relative);
   let secondUv=room.uvBounds.xy+v.coatingUV*room.uvBounds.zw;
@@ -394,6 +394,6 @@ fn roomCoordinates(v:RoomVertex,relative:vec3<f32>,eyeRay:vec3<f32>) -> RoomCoor
   let surface=Vertex(v.position,v.uv,v.world,v.normal,v.tint,v.material,0u,vec4(0.0,0.0,0.0,1.0),vec4f(v.anchor,v.size),v.bitangent,v.dimensions,vec4f(v.uv,0.0,0.0),
     vec4(v.tangent,0.0),vec4(v.bitangent,0.0),vec4f(0.0,1.0,0.0,0.0),1.0);
   let fallback=select(sampled,vec4f(srgbColor(sampled.rgb),sampled.a),room.available.x!=0.);
-  return shadeSurfaceLight(surface,fallback,surfaceMaterial.flags.x!=0u,false,normal,true,interior,false,unresolvedPlant,dryGround,pane);
+  return sceneFragment(shadeSurfaceLight(surface,fallback,surfaceMaterial.flags.x!=0u,false,normal,true,interior,false,unresolvedPlant,dryGround,pane));
 }
 `;

@@ -1,5 +1,6 @@
 import { createStreetConditionControls } from "./explore/view/street-condition-controls";
 import { solarDirection } from "./explore/lighting/street-lighting";
+import { streetNearPlane, streetNearPlaneRange } from "./explore/world/street-grid";
 import { streetLink, pastedStreetLink, formatStreetLink } from "./explore/view/street-link";
 import type { MemorySample } from "./explore/webgpu/street-webgpu-memory";
 import { createStreetMemoryControls } from "./explore/view/street-memory-controls";
@@ -2763,6 +2764,8 @@ function mountStreet(
           : undefined,
       );
     street.setTerrainScheduler(terrainSchedulerToggle.checked);
+    get("street-near-control").hidden = !worldEntry;
+    if (worldEntry) street.setNearPlane(streetNear.valueAsNumber);
     if (webgpuPreview) {
       disposeStreetFrameInspector?.();
       disposeStreetFrameInspector = mountStreetFrameInspector(webgpuPreview, street, get);
@@ -3529,6 +3532,7 @@ async function copyStreetView(full: boolean) {
         entry: streetOpeningDestination,
         flying: street.savePose().flying,
         speed: streetPoseSpeed(street.savePose()),
+        nearPlane: streetNear.valueAsNumber,
         renderer: streetRendererPreference(),
         quality: streetQuality.preference(),
         minute: input("street-time").valueAsNumber,
@@ -3572,6 +3576,7 @@ function openLinkedStreet(link: NonNullable<ReturnType<typeof streetLink>>) {
   if (bindless !== undefined) selectedStreetBindlessTextures = bindless;
   if (quality) streetQuality.applyLink(quality);
   skipExploreControls = link.skipControls;
+  updateStreetNear(link.nearPlane);
   streetConditions.apply(link.conditions);
   if (minute !== undefined) input("street-time").valueAsNumber = minute;
   if (clouds !== undefined) input("street-cloud-cover").valueAsNumber = clouds;
@@ -3582,6 +3587,7 @@ function openLinkedStreet(link: NonNullable<ReturnType<typeof streetLink>>) {
     const pose = streetDestinationAngles(destination, street.savePose());
     if (street.relocate(destination.position, pose.yaw, pose.pitch, pose.fov)) {
       if (destination.speed !== undefined) street.setMovementSpeed(destination.speed);
+      street.setNearPlane(link.nearPlane);
       updateStreetLighting();
       showStreetDestination(false);
       get("street-canvas").focus();
@@ -3812,6 +3818,21 @@ meshDebugContent.addEventListener(
   },
   { passive: false },
 );
+const streetNear = input("street-near");
+streetNear.min = String(streetNearPlaneRange.minimum);
+streetNear.max = String(streetNearPlaneRange.maximum);
+streetNear.step = String(streetNearPlaneRange.step);
+function updateStreetNear(meters: number) {
+  streetNear.valueAsNumber = meters;
+  const label = `${Math.round(meters * 100)} cm`;
+  get<HTMLOutputElement>("street-near-value").value = label;
+  streetNear.setAttribute("aria-valuetext", label);
+}
+updateStreetNear(streetNearPlane);
+streetNear.oninput = () => {
+  updateStreetNear(streetNear.valueAsNumber);
+  street?.setNearPlane(streetNear.valueAsNumber);
+};
 get<HTMLInputElement>("street-movement-speed").oninput = ({ currentTarget }) => {
   if (currentTarget instanceof HTMLInputElement)
     street?.setMovementSpeedPosition(currentTarget.valueAsNumber);

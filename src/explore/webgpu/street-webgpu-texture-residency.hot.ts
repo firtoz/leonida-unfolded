@@ -8,7 +8,7 @@ import {
   streetBlockUntileTransientBytes,
   terrainColorUploadBytes,
 } from "./street-webgpu-block-untile";
-import { terrainColorBytes } from "../terrain/street-terrain-material";
+import { detailAtlasSlicePrefix, terrainColorBytes } from "../terrain/street-terrain-material";
 import type { StreetTextureHandle } from "../materials/street-texture-handle";
 import { streetDetailAtDistance, streetTextureFirstMip } from "./street-webgpu-quality";
 import { streetDistance } from "../streaming/street-priority";
@@ -414,7 +414,7 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
         this.pendingPriorityTextures.add(handle);
       return resident;
     }
-    const size = [width, height, source.cube ? streetCubeFaceCount : 1];
+    const size = [width, height, source.cube ? streetCubeFaceCount : (source.arrayLayers ?? 1)];
     // Compressed subresources use complete blocks even past the logical mip bounds.
     const generateMips = compactFactor > 1 || mipLevelCount > levels.length;
     const descriptor: GPUTextureDescriptor = {
@@ -425,6 +425,7 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
         GPUTextureUsage.COPY_DST |
         GPUTextureUsage.TEXTURE_BINDING |
         (this.terrainTablePipeline ||
+        source.sourceKey?.startsWith(detailAtlasSlicePrefix) ||
         batchTextureFormat(format, Boolean(this.orderedSurfacePipelines))
           ? GPUTextureUsage.COPY_SRC
           : 0) |
@@ -466,7 +467,9 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
               ? source
               : { ...source, levels, bytes, mipLevelCount },
           );
-          const view = texture.createView();
+          const view = source.arrayLayers
+            ? texture.createView({ dimension: "2d", arrayLayerCount: 1 })
+            : texture.createView();
           const group = this.device.createBindGroup({
             layout: this.textureLayout,
             entries: [
@@ -520,7 +523,11 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
         texture,
         levels === source.levels ? source : { ...source, levels, bytes, mipLevelCount },
       );
-    const view = source.cube ? texture.createView({ dimension: "cube" }) : texture.createView();
+    const view = source.cube
+      ? texture.createView({ dimension: "cube" })
+      : source.arrayLayers
+        ? texture.createView({ dimension: "2d", arrayLayerCount: 1 })
+        : texture.createView();
     const group = source.cube
       ? this.fallback.group
       : this.device.createBindGroup({
@@ -663,10 +670,12 @@ export const streetWebgpuTextureResidencyHot: StreetWebgpuTextureResidencyHotMet
           rows = Math.ceil(level.height / blockSide);
         const rowBytes = columns * blockBytes,
           faceBytes = rowBytes * rows;
-        for (let face = 0; face < (cube ? streetCubeFaceCount : 1); face++) {
-          const bytes = cube
-            ? level.bytes.subarray(face * faceBytes, (face + 1) * faceBytes)
-            : level.bytes;
+        const layers = cube ? streetCubeFaceCount : (source.arrayLayers ?? 1);
+        for (let face = 0; face < layers; face++) {
+          const bytes =
+            layers > 1
+              ? level.bytes.subarray(face * faceBytes, (face + 1) * faceBytes)
+              : level.bytes;
           this.device.queue.writeTexture(
             { texture, mipLevel, origin: [0, 0, layer + face] },
             bytes,

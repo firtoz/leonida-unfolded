@@ -70,7 +70,10 @@ export function streetCanopyShadowPriority(
           points.push([x - height * shiftX, y - height * shiftY]);
     }
     const world = footprint(points);
-    const projected = clip(world.map(project), (point) => point[2] - streetNearPlane);
+    const projected = clip(
+      world.map(project),
+      (point) => point[2] - (camera.nearPlane ?? streetNearPlane),
+    );
     let visible: Point[] = projected.map(([x, y, z]) => [x / z, y / z]);
     for (const sign of [-1, 1])
       for (const axis of [0, 1]) visible = clip(visible, (point) => 1 + sign * point[axis]);

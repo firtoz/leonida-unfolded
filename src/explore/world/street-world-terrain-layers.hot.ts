@@ -84,10 +84,17 @@ export class StreetTerrainTextures extends StreetMaterialMap<string, StreetTextu
         : undefined;
     const tint = material.tint;
     const tintTexture = tint && this.get(tint.texture);
-    const parallaxControl = material.parallax && this.get(material.parallax.control);
+    // The local SPX map only controls the UV shift. Keep rendering all
+    // available surface layers during its upload or if it is missing.
+    const parallaxControl =
+      material.parallax && (native || !material.spxLocal)
+        ? this.get(material.parallax.control)
+        : undefined;
     if (
       (material.sectorBlendPage && !sectorBlend) ||
-      (material.parallax && (!parallaxControl || (!tintTexture && (!native || tint)))) ||
+      (material.parallax &&
+        !material.spxLocal &&
+        (!parallaxControl || (!tintTexture && (!native || tint)))) ||
       ((material.projectedDetail || material.spxStatic) && !atlas) ||
       ((material.vertexWeightUV || material.nativeLocalBlend || material.standaloneDpm) &&
         tint &&

@@ -17,6 +17,7 @@ import {
 } from "../src/explore/streaming/street-streaming-constants";
 import {
   terrainTexturePrefix,
+  detailAtlasSlicePrefix,
   terrainWeightPrefix,
   terrainRgbWeightPrefix,
 } from "../src/explore/terrain/street-terrain-material";
@@ -524,13 +525,15 @@ function layeredFixture(effect: number) {
 
 function pxmFixture(effect = parallaxUv3GroundEffect, atlas = false) {
   const { data, material, vector, key } = layeredFixture(effect);
-  const read = () => terrainLayers(data, material, false, atlas, {} as Placement);
+  const read = (
+    placement: Placement = { position: [0, 0, 0], rotation: [0, 0, 0, 1], scale: [1, 1] },
+  ) => terrainLayers(data, material, false, atlas, placement);
   vector(0x150, [1, 1, 1, 1]);
   vector(0x160, [1, 1, 1, 1]);
   vector(0x170, [1, 0.3, 1, 1]);
   vector(0x180, [1, 0, 0, 0]);
   vector(0x190, [0, 1, 1, 0]);
-  return { read, vector, key };
+  return { read, vector, key, data };
 }
 
 test("a sector page is needed for either a routed layer or a painted fifth weight", () => {
@@ -638,6 +641,50 @@ test("PXM retains layers with disabled texture tint but rejects malformed active
   assert.equal(read(), undefined);
 });
 
+test("PXM samples the default atlas at the placed frequency and keeps signed roughness slopes", () => {
+  for (const effect of [parallaxUv3GroundEffect, fixedUVLandscapeEffect]) {
+    const { read, vector, data } = pxmFixture(effect, effect === fixedUVLandscapeEffect);
+    const layout = spxUv3StaticLayout;
+    vector(layout.layerFrame, [1, 1, 1, 1]);
+    vector(layout.normalStrength, [1, 1, 1, 1]);
+    const small = 0x1600;
+    data.setUint32(0x60, system + small, true);
+    const slot = 0x600 + layout.detailDefaultSlot * 8;
+    vector(layout.detailSlices, [1, 1, 2, 3]);
+    for (let i = 0; i < 4; i++)
+      vector(layout.detailLayer + i * layout.detailLayerBytes, [0, 0.75, i + 2, i + 3]);
+    const row = small + 2 * layout.detailRowBytes;
+    data.setFloat32(row + layout.detailColorStrength, 0.25, true);
+    data.setFloat32(row + layout.detailLowRoughness, -0.5, true);
+    data.setFloat32(row + layout.detailHighRoughness, 0.125, true);
+    assert.equal(read()?.detail, undefined); // A custom atlas must not silently become the default atlas.
+    data.setBigUint64(slot, 0n, true);
+    const surface = read({ position: [1, 2, 3], rotation: [0, 0, 0, 1], scale: [2, 1] });
+    assert.ok(surface?.parallax && surface.detail);
+    assert.deepEqual(surface.detail, {
+      textures: [1, 1, 2, 3].map((i) => detailAtlasSlicePrefix + i),
+      strength: [0, 0, 0.25, 0],
+      normalStrength: [0.75, 0.75, 0.75, 0.75],
+      roughnessLow: [0, 0, -0.5, 0],
+      roughnessHigh: [0, 0, 0.125, 0],
+      u: [4, 6, 8, 10],
+      v: [6, 8, 10, 12],
+    });
+    vector(layout.detailLayer + 2 * layout.detailLayerBytes, [0, 0, 4, 5]);
+    assert.equal(read()?.detail?.strength[2], 0);
+    assert.equal(read()?.detail?.roughnessLow?.[2], 0);
+    vector(layout.detailLayer + 2 * layout.detailLayerBytes, [1, 0, 4, 5]);
+    assert.equal(read()?.detail?.strength[2], 0.25);
+    vector(layout.detailSlices, [1, 1, layout.detailAtlasSliceCount, 3]);
+    assert.ok(read()?.parallax);
+    assert.equal(read()?.detail, undefined);
+    vector(layout.detailSlices, [1, 1, 2, 3]);
+    data.setFloat32(row + layout.detailLowRoughness, NaN, true);
+    assert.ok(read()?.parallax);
+    assert.equal(read()?.detail, undefined);
+  }
+});
+
 test("PXM keeps signed relief controls separate from layer selection and normal gain", () => {
   const { read, vector } = pxmFixture();
   const { reliefScale, reliefBias } = terrainParallaxControls;
@@ -655,6 +702,53 @@ test("PXM keeps signed relief controls separate from layer selection and normal 
   assert.ok(withoutGain);
   assert.equal(withoutGain.reliefScale, undefined);
   assert.deepEqual(withoutGain.reliefBias, offset);
+});
+
+test("atlas-backed DPM cells preserve four independent layers when the local tint is clamped", () => {
+  const { data, material, vector, key } = layeredFixture(vertexBlendedGroundEffect);
+  const read = (atlas = true) => terrainLayers(data, material, false, atlas, {} as Placement);
+  vector(dpmTerrainControls.maskAndTintSampling, [3, 0, 1, 1]);
+  vector(dpmTerrainControls.tintMode, [1, 1, 1, 1]);
+  vector(dpmTerrainControls.tintAmount, [1, 1, 0.5, 0.75]);
+  const surface = read();
+  assert.ok(surface?.standaloneDpm);
+  assert.equal(surface.maskUV, 3);
+  assert.deepEqual(surface.layerUV, [0, 0, 1, 0]);
+  assert.equal(surface.textures[0], terrainRgbWeightPrefix + key(2));
+  assert.equal(surface.tint?.texture, terrainTexturePrefix + "tint:" + key(16));
+  assert.equal(surface.tint?.uv, undefined);
+  assert.equal(surface.tint?.inset, false);
+  assert.ok(surface.sectorHeightBlend);
+  assert.equal(read(false), undefined);
+  vector(dpmTerrainControls.sectorReroute, [0, 0, 0.3, 0]);
+  assert.equal(read(), undefined);
+  vector(dpmTerrainControls.sectorReroute, [0, 0, 0, 0]);
+  vector(dpmTerrainControls.maskAndTintSampling, [3, 0, 1, 0]);
+  assert.equal(read(), undefined);
+});
+
+test("an atlas cell may repeat both mask and tint on UV3 only for local DPM layers", () => {
+  const { data, material, vector, key } = layeredFixture(vertexBlendedGroundEffect);
+  const read = (atlas = true) => terrainLayers(data, material, false, atlas, {} as Placement);
+  vector(dpmTerrainControls.layerUv, [1, 2, 2, 1]);
+  vector(dpmTerrainControls.maskAndTintSampling, [3, 0, 3, 0]);
+  vector(dpmTerrainControls.tintMode, [1, 1, 1, 1]);
+  vector(dpmTerrainControls.tintAmount, [1, 1, 0.5, 0.75]);
+  const surface = read();
+  assert.ok(surface?.standaloneDpm && surface.sectorHeightBlend);
+  assert.deepEqual(surface.layerUV, [0, 1, 1, 0]);
+  assert.equal(surface.maskUV, 3);
+  assert.equal(surface.tint?.texture, terrainTexturePrefix + "tint:" + key(16));
+  assert.equal(surface.tint?.repeat, true);
+  assert.equal(read(false), undefined);
+  vector(dpmTerrainControls.sectorReroute, [0, 0.25, 0, 0]);
+  assert.equal(read(), undefined);
+  vector(dpmTerrainControls.sectorReroute, [0, 0, 0, 0]);
+  vector(dpmTerrainControls.layerUv, [1, 2, 3, 1]);
+  assert.equal(read(), undefined);
+  vector(dpmTerrainControls.layerUv, [1, 2, 2, 1]);
+  vector(dpmTerrainControls.maskAndTintSampling, [3, 0, 3, 1]);
+  assert.equal(read(), undefined);
 });
 
 test("standalone DPM materials use reflected UV3 weights and separate packed heights", () => {

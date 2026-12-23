@@ -31,6 +31,7 @@ export type StreetStreamView = {
   aspect: number;
   pixelHeight?: number;
   fov?: number;
+  nearPlane?: number;
   farPlane?: number;
   // A flight can start or pause above rooftops before it has any speed.
   flying?: boolean;
@@ -60,6 +61,7 @@ export function streetViewChanged(view: StreetStreamView, previous: StreetStream
       Math.cos(Math.PI / 6) ||
     Math.abs((view.fov ?? defaultStreetFov) - (previous.fov ?? defaultStreetFov)) >= 8 ||
     Math.abs(view.aspect / previous.aspect - 1) >= 0.12 ||
+    view.nearPlane !== previous.nearPlane ||
     (view.roll ?? 0) !== (previous.roll ?? 0)
   );
 }
@@ -184,6 +186,7 @@ export function streetScreenBounds(bounds: Bounds, camera: StreetStreamView) {
     Math.sin(pitch),
     streetProjection(fov),
     aspect,
+    camera.nearPlane ?? streetNearPlane,
   );
 }
 
@@ -196,12 +199,13 @@ export function streetScreenProjector(camera: StreetStreamView, reuseCornerTerms
     st = Math.sin(pitch),
     scale = streetProjection(fov);
   const project = reuseCornerTerms ? projectStreetBoundsWithSharedCornerTerms : projectStreetBounds;
-  return (bounds: Bounds) => project(bounds, eye, cos, sin, ct, st, scale, aspect);
+  const near = camera.nearPlane ?? streetNearPlane;
+  return (bounds: Bounds) => project(bounds, eye, cos, sin, ct, st, scale, aspect, near);
 }
 
 function rotatedScreenProjector(camera: StreetStreamView) {
   const clip = streetCameraClipOffset(camera);
-  const { eye } = camera;
+  const { eye, nearPlane: near = streetNearPlane } = camera;
   return (bounds: Bounds) => {
     const result: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
     for (let i = 0; i < 8; i++) {
@@ -210,7 +214,7 @@ function rotatedScreenProjector(camera: StreetStreamView) {
         bounds[i & 2 ? 4 : 1] - eye[1],
         bounds[i & 4 ? 5 : 2] - eye[2],
       );
-      if (depth <= streetNearPlane) return;
+      if (depth <= near) return;
       const right = x / depth,
         up = y / depth;
       result[0] = Math.min(result[0], right);
@@ -231,6 +235,7 @@ function projectStreetBounds(
   st: number,
   scale: number,
   aspect: number,
+  near: number,
 ) {
   const result: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
   for (let corner = 0; corner < 8; corner++) {
@@ -239,7 +244,7 @@ function projectStreetBounds(
       z = bounds[corner & 4 ? 5 : 2] - eye[2];
     const ahead = x * cos + y * sin,
       depth = ahead * ct + z * st;
-    if (depth <= streetNearPlane) return;
+    if (depth <= near) return;
     const right = ((x * sin - y * cos) * scale) / (depth * aspect),
       up = ((z * ct - ahead * st) * scale) / depth;
     result[0] = Math.min(result[0], right);
@@ -260,6 +265,7 @@ function projectStreetBoundsWithSharedCornerTerms(
   st: number,
   scale: number,
   aspect: number,
+  near: number,
 ) {
   const lowZ = bounds[2] - eye[2];
   const highZ = bounds[5] - eye[2];
@@ -278,7 +284,7 @@ function projectStreetBoundsWithSharedCornerTerms(
     const depthXY = ahead * ct;
     const depth0 = depthXY + lowDepth,
       depth1 = depthXY + highDepth;
-    if (depth0 <= streetNearPlane || depth1 <= streetNearPlane) return;
+    if (depth0 <= near || depth1 <= near) return;
     const side = (x * sin - y * cos) * scale;
     const vertical = ahead * st;
     const r0 = side / (depth0 * aspect),
@@ -459,7 +465,7 @@ export function streetFocusPriority(
 // Test the actual center ray after a mesh has arrived. A wide part can overlap
 // the center in its bounds while leaving empty space between its triangles.
 export function streetCenterSurface(
-  { eye, yaw, pitch, roll, aspect, fov }: StreetStreamView,
+  { eye, yaw, pitch, roll, aspect, fov, nearPlane = streetNearPlane }: StreetStreamView,
   screenX = 0,
   screenY = 0,
 ) {
@@ -478,7 +484,7 @@ export function streetCenterSurface(
   const originAt = (poses: Float32Array, offset: number) =>
     [eye[0] - poses[offset], eye[1] - poses[offset + 1], eye[2] - poses[offset + 2]] as const;
   return {
-    ...streetSurfaceRay(eye, direction),
+    ...streetSurfaceRay(eye, direction, nearPlane),
     rigidPose(poses: Float32Array, offset: number) {
       const scaleXY = poses[offset + 7],
         scaleZ = poses[offset + 8];
@@ -499,7 +505,7 @@ export function streetCenterSurface(
       };
       // Transform the ray into the model's coordinates without normalizing.
       // Intersection depths then remain comparable across different scales.
-      return streetSurfaceRay(local(originAt(poses, offset)), local(direction));
+      return streetSurfaceRay(local(originAt(poses, offset)), local(direction), nearPlane);
     },
     affinePose(poses: Float32Array, offset: number) {
       const start =
@@ -518,17 +524,21 @@ export function streetCenterSurface(
           (cx[1] * x + cy[1] * y + cz[1] * z) / determinant,
           (cx[2] * x + cy[2] * y + cz[2] * z) / determinant,
         ] as const;
-      return streetSurfaceRay(local(originAt(poses, offset)), local(direction));
+      return streetSurfaceRay(local(originAt(poses, offset)), local(direction), nearPlane);
     },
   };
 }
 
-function streetSurfaceRay(eye: StreetStreamView["eye"], direction: StreetStreamView["eye"]) {
+function streetSurfaceRay(
+  eye: StreetStreamView["eye"],
+  direction: StreetStreamView["eye"],
+  nearPlane: number,
+) {
   const [dx, dy, dz] = direction;
   const boundsEntry = (
     bounds: Bounds | Float64Array,
     limit: number,
-    minimum = streetNearPlane,
+    minimum = nearPlane,
     offset = 0,
   ) => {
     let near = minimum;
@@ -553,7 +563,7 @@ function streetSurfaceRay(eye: StreetStreamView["eye"], direction: StreetStreamV
     first: number,
     count: number,
     limit: number,
-    minimum = streetNearPlane,
+    minimum = nearPlane,
   ) => {
     let closest = limit;
     for (let at = first; at + 2 < first + count; at += 3) {

@@ -1,7 +1,5 @@
-const options =
-  typeof location === "undefined"
-    ? []
-    : (new URLSearchParams(location.search).get("rendererReview") ?? "").split(",");
+const params = typeof location === "undefined" ? undefined : new URLSearchParams(location.search);
+const options = (params?.get("rendererReview") ?? "").split(",");
 
 const opaqueSelection = options.includes("opaqueSelection");
 const occlusionStreamPriority = options.includes("occlusionStreamPriority");
@@ -12,9 +10,16 @@ const stableAsyncInstanceRanges = options.includes("stableAsyncInstanceRanges");
 const settledInstancePacking =
   !instanceRangeBatch && !garageInstanceRanges && !options.includes("noAsyncInstanceRanges");
 
+const fastShaderEdits = import.meta.hot && import.meta.env.MODE === "shaders";
+export const editingShaders =
+  fastShaderEdits || (import.meta.hot && import.meta.env.MODE === "shaders-full");
+
 export const rendererReview = {
   // The worker URL does not contain the page's review options.
   active: options.some(Boolean),
+  // Keep the usual scheduling and scene retention for this lighting comparison.
+  groundCones: params?.get("groundCones") === "1",
+  groundContacts: params?.get("groundContacts") !== "0",
   opaque: options.includes("opaque"),
   shadows: options.includes("shadows"),
   shadowSelection: !options.includes("noShadowSelection"),
@@ -41,7 +46,9 @@ export const rendererReview = {
   terrainBlockUpload: !options.includes("noTerrainBlockUpload"),
   terrainUntile: !options.includes("noTerrainUntile"),
   terrainMaskUpload: !options.includes("noTerrainMaskUpload"),
-  layeredTerrainTable: !options.includes("noLayeredTerrainTable"),
+  // Fast shader editing uses the ordinary material draws to avoid compiling
+  // a large texture switch for each sample in the table shader.
+  layeredTerrainTable: !fastShaderEdits && !options.includes("noLayeredTerrainTable"),
   terrainIndexScatter: !options.includes("noTerrainIndexScatter"),
   terrainFillBatch: !options.includes("noTerrainFillBatch"),
   terrainDecalBatch: options.includes("terrainDecalBatch"),

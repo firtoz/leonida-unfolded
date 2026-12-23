@@ -210,6 +210,39 @@ test("a retained submission rasterizes at the new pose and drains the same bound
   expect(events.at(-1)).toBe("wake");
 });
 
+test("a new camera resolves terrain contacts with no cached AO mask, only in daylight", () => {
+  for (const [day, current] of [
+    [true, true],
+    [false, true],
+    [true, false],
+  ]) {
+    const lighting = { sunDirection: [0, 0, day ? 1 : -1] } as StreetLighting;
+    const { events, fence, memory, paint, preview } = retainedFrame(lighting);
+    memory.retainScene();
+    Object.assign(preview, {
+      contactShadows: {
+        ground: { view: {}, receiverFrame: preview.frame - Number(!current) },
+        paint: (_encoder: unknown, _color: unknown, mask: unknown, ground: boolean) => {
+          expect(mask).toBeUndefined();
+          expect(ground).toBeTrue();
+          return { end: () => events.push("terrain") };
+        },
+      },
+    });
+    expect(paint()).toBeTrue();
+    expect(events).toEqual([
+      "write",
+      "draw",
+      "end",
+      ...(day && current ? ["terrain"] : []),
+      "submit",
+      "frame",
+    ]);
+    releaseStreetScene(preview);
+    fence.resolve();
+  }
+});
+
 test("contact shadows follow the new pose after directional ambient samples are ready", () => {
   const lighting = {} as StreetLighting;
   const { events, fence, memory, paint, preview, scene } = retainedFrame(lighting);

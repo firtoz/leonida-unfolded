@@ -415,7 +415,7 @@ export class StreetFrameInspector {
     }
     const targets = Array.from(fragment.targets);
     const target = targets[0];
-    if (!target || target.blend || targets.length !== 1) {
+    if (!target || target.blend) {
       this.tints.set(pipeline, null);
       return;
     }
