@@ -261,7 +261,7 @@ test("opaque selection alone retains GPU instances through the worker review opt
       process.execPath,
       "-e",
       `globalThis.location = new URL("http://localhost/?rendererReview=${option}");
-       const { rendererReview } = await import(${JSON.stringify(module.pathname)});
+       const { rendererReview } = await import(${JSON.stringify(module.href)});
        const flags = structuredClone(rendererReview);
        console.log(JSON.stringify([flags.active, flags.opaqueSelection, flags.onlyOpaqueSelection]));`,
     ]);
@@ -271,8 +271,7 @@ test("opaque selection alone retains GPU instances through the worker review opt
 });
 
 test("streaming priority collects solid support without enabling camera culling", () => {
-  const reviewPath = new URL("../src/explore/inspection/street-renderer-review.ts", import.meta.url)
-    .pathname;
+  const module = new URL("../src/explore/inspection/street-renderer-review.ts", import.meta.url);
   // The options module reads the URL once. Exercise an independent launch for
   // each configuration without changing the options of this test process.
   for (const [option, cameraCulling] of [
@@ -283,7 +282,7 @@ test("streaming priority collects solid support without enabling camera culling"
       process.execPath,
       "-e",
       `globalThis.location = new URL("http://localhost/?rendererReview=${option}");
-       const { rendererReview } = await import(${JSON.stringify(reviewPath)});
+       const { rendererReview } = await import(${JSON.stringify(module.href)});
        console.log(JSON.stringify([rendererReview.solidDepthOcclusion, rendererReview.solidDepthStreaming]));`,
     ]);
     expect(result.exitCode).toBe(0);

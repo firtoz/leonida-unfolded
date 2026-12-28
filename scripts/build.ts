@@ -109,7 +109,7 @@ try {
 
   const expected = new Set(
     output.outputs.map((file) => {
-      const name = file.path.split("/").at(-1)!;
+      const name = basename(file.path);
       return workerOutputs.get(name) ?? name;
     }),
   );
