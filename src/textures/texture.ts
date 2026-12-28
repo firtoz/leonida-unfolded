@@ -36,11 +36,12 @@ export function mipRecords(pack: Pack, texture: Texture) {
   for (let stream = texture.start; stream < texture.end; stream++) {
     const offset = pack.offsets[stream];
     const delta = textureChunkSize(pack, stream);
-    const length = pack.offsets[stream + 1] - offset;
+    const length = pack.offsets[stream + 1] - offset - pack.padding[stream];
+    // Raw rows must supply the entire mip without borrowing alignment bytes.
+    if (length <= 0 || (pack.codecs[stream] === 0 && length !== delta)) continue;
     for (const side of [128, 256, 512, 1024]) {
       const expected = (side * side) / 2;
-      if (expected === delta && length - pack.padding[stream] <= expected + 1024)
-        rows.push({ side, stream, offset });
+      if (expected === delta && length <= expected + 1024) rows.push({ side, stream, offset });
     }
   }
   return rows;
