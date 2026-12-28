@@ -117,6 +117,7 @@ export class StreetWorld {
   flightTerrain = false;
   distantCanopy = false;
   readonly chunks = new Map<string, Chunk>();
+  readonly outgoingTerrain = new Set<Chunk>();
   readonly installedMaterials?: StreetInstalledMaterials;
   readonly staticSpans = new StreetObjectSpans();
   readonly navigation = new Map<string, Chunk>();
@@ -489,6 +490,7 @@ export class StreetWorld {
   });
 
   dispose() {
+    this.outgoingTerrain.clear();
     this.pendingTexturePlan = undefined;
     for (const end of this.terrainPageSubmissionWaits?.values() ?? []) end();
     this.terrainPageSubmissionWaits?.clear();

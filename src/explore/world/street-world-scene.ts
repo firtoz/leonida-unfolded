@@ -24,6 +24,7 @@ import { samePackedFoliage } from "../foliage/street-packed-foliage-mesh";
 import { type StreetWorld } from "./street-world";
 import { meshHorizon, nativeMeshFoliage } from "./street-world-render-inputs.hot";
 import { streetChunkOwner } from "./street-world-installed-materials.hot";
+import { hasStreetTerrainBase } from "./street-world-terrain-lod.hot";
 import { visibilityPlacement } from "./street-world-placement";
 
 // Ordinals are authored identifiers, while tiles refer to the sorted pose
@@ -50,6 +51,7 @@ export interface StreetWorldSceneMethods {
     error?: string,
     lane?: "region" | "vegetation" | "interior",
   ): boolean;
+  releaseInstalledChunk(chunk: Chunk): void;
   installBridgeLods(links: [string, NonNullable<StreetChunk["placementLod"]>][]): boolean;
 }
 
@@ -344,6 +346,7 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       this.visibilityPlan = undefined;
       if (mesh.placementLod || previous?.mesh.placementLod) this.attachedLodFamilies = undefined;
       if (previous) {
+        this.outgoingTerrain.delete(previous);
         this.removeVisibilityCell(previous);
         const gpu = this.cache.get(previous);
         if (gpu) {
@@ -393,6 +396,10 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
       this.pendingBoxes.clear();
     }
     const keep = new Set(wanted);
+    // A reversal can reclaim the outgoing detail while the base is still pending.
+    if (lane === "region" && this.outgoingTerrain.size)
+      for (const detail of this.outgoingTerrain)
+        if (keep.has(detail.mesh.id)) this.outgoingTerrain.delete(detail);
     const owned = this.installedMaterials?.byOwner[lane];
     for (const [key, chunk] of owned ?? this.chunks) {
       if (
@@ -408,28 +415,53 @@ export const streetWorldScene: StreetWorldSceneMethods & ThisType<StreetWorld> =
         !this.chunks.has(alternate)
       )
         continue;
-      this.invalidateOcclusionSupport(key);
-      const gpu = this.cache.get(chunk);
-      if (gpu) {
-        this.release(gpu);
-        this.cache.delete(chunk);
+      // Receiving the replacement on the CPU does not guarantee any opaque draw.
+      // Only retain native detail that actually provided recent coverage.
+      const base = chunk.mesh.replaces;
+      if (
+        lane === "region" &&
+        this.usesNativeRenderer &&
+        base &&
+        key === base + ":detail" &&
+        chunk.visibilityKind === "terrain" &&
+        !chunk.mesh.indexedTerrain &&
+        !chunk.mesh.foregroundPreview &&
+        keep.has(base) &&
+        (this.outgoingTerrain.has(chunk) ||
+          (this.cache.get(chunk)?.opaqueCoverageFrame ?? -Infinity) >= this.frame - 1) &&
+        !hasStreetTerrainBase(this, chunk)
+      ) {
+        this.outgoingTerrain.add(chunk);
+        continue;
       }
-      this.collision.delete(chunk);
-      this.removeVisibilityCell(chunk);
-      this.installedMaterials?.remove(chunk);
-      this.visibilityPlan = undefined;
-      this.chunks.delete(key);
-      this.chunkRevision++;
-      this.webgpuPreview?.removeFoliageCoverage(key);
-      if (this.usesNativeRenderer) {
-        this.retireUnreferencedTextures = true;
-        this.textureSelectionDirty = true;
-      }
-      this.rollers.delete(key);
-      this.rollerMotion.delete(key);
-      if (chunk.mesh.placementLod) this.attachedLodFamilies = undefined;
+      this.releaseInstalledChunk(chunk);
     }
     return redraw;
+  },
+
+  releaseInstalledChunk(chunk: Chunk) {
+    const key = chunk.mesh.id;
+    this.outgoingTerrain.delete(chunk);
+    this.invalidateOcclusionSupport(key);
+    const gpu = this.cache.get(chunk);
+    if (gpu) {
+      this.release(gpu);
+      this.cache.delete(chunk);
+    }
+    this.collision.delete(chunk);
+    this.removeVisibilityCell(chunk);
+    this.installedMaterials?.remove(chunk);
+    this.visibilityPlan = undefined;
+    this.chunks.delete(key);
+    this.chunkRevision++;
+    this.webgpuPreview?.removeFoliageCoverage(key);
+    if (this.usesNativeRenderer) {
+      this.retireUnreferencedTextures = true;
+      this.textureSelectionDirty = true;
+    }
+    this.rollers.delete(key);
+    this.rollerMotion.delete(key);
+    if (chunk.mesh.placementLod) this.attachedLodFamilies = undefined;
   },
 
   installBridgeLods(links: [string, NonNullable<StreetChunk["placementLod"]>][]) {

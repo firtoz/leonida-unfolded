@@ -139,6 +139,13 @@ export const streetWorldFrameHot: StreetWorldFrameHotMethods & ThisType<StreetWo
     hasStencil: boolean,
     moving = false,
   ): VisibilityPlan {
+    // Cleanup precedes visibility reuse: the handoff completes even at a stationary camera.
+    if (this.outgoingTerrain.size) {
+      for (const detail of this.outgoingTerrain) {
+        if (!this.cache.has(detail) || hasStreetTerrainBase(this, detail))
+          this.releaseInstalledChunk(detail);
+      }
+    }
     const preview = this.webgpuPreview;
     const cullCanopies = Boolean(
       moving &&
